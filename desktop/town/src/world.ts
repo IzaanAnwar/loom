@@ -52,7 +52,7 @@ export class World {
   private slots: Slot[][] = [];
   private screenAt: { seat: number; i: number }[][] = [];
   private rugAt: number[] = [];
-  private lounges: THREE.Group[] = [];
+  private lounges: THREE.Group | null = null;
   private shown = '';
   private podSet = '';
   private painted = '';
@@ -326,16 +326,17 @@ export class World {
 
   private buildLounges(pods: Set<number>) {
     const { G, M } = this.kit;
-    for (const g of this.lounges) this.group.remove(g);
+    if (this.lounges) this.group.remove(this.lounges);
     for (const m of this.loungeBaked) m.geometry.dispose();
-    this.loungeBaked = [];
-    this.lounges = [];
+    // every lounge bakes into one set of meshes, a draw per material for all of them
+    const all = new THREE.Group();
+    this.group.add(all);
+    this.lounges = all;
     this.floor.lots.forEach((l, li) => {
       if (pods.has(li)) return;
       const g = new THREE.Group();
       g.position.set(l.x, 0, l.z - 0.4);
-      this.group.add(g);
-      this.lounges.push(g);
+      all.add(g);
       addMesh(g, G.cyl, M.roundRug, 0, 0.006, 0.3, 4.6, 0.01, 3.6, 0, false, true);
       addMesh(g, G.box, M.sofa, 0, 0.3, -0.9, 2.6, 0.42, 0.95);
       addMesh(g, G.box, M.sofa, 0, 0.72, -1.3, 2.6, 0.62, 0.22);
@@ -355,8 +356,8 @@ export class World {
       addMesh(g, G.sphere, M.bulb, -2.2, 1.55, -1.1, 0.14, 0.1, 0.14, 0, false, false);
       this.plant(g, 2.2, 0.9, 0.95);
       this.plant(g, -1.9, 1.1, 0.75, true);
-      this.loungeBaked.push(...bake(g));
     });
+    this.loungeBaked = bake(all);
   }
 
   private buildLights() {

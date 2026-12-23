@@ -10,16 +10,12 @@ import { lookOf } from '../look';
 import { disposeKit, makeGeometries, makeMaterials, type Kit } from '../materials';
 import { poseTargets, type Pose as RigPose } from '../motion';
 import { makeTextures } from '../textures';
-import { Figures } from './figures';
-import { Homes } from './homes';
-import { disposeTownKit, makeTownKit, type TownKit } from './kit';
 import { Labels, type Target } from './labels';
-import { Weather } from './weather';
 import { islandCentreZ, layoutOf, lotsOf, nearestLot, padSize, type TownLayout } from './layout';
 import type { TownModel } from './model';
 import { PickGrid, type Pickable } from './pick';
 import { FAR_M, MAX_FULL, specOf, type Lod, type Pose, type ResidentNode, type SceneSpec } from './spec';
-import { disposeWorld, buildWorld, drawEveryone, drawOwnerBoard, setTank, type WorldParts } from './world';
+import { toyLook, type LookFigures, type LookHomes, type LookInstance, type LookWeather, type LookWorld, type TownLook } from './look';
 
 export type View = { kind: 'city' } | { kind: 'district'; id: string } | { kind: 'home'; id: string };
 
@@ -33,6 +29,8 @@ export interface StageOptions {
   onDrop: (resident: string, district: string, x: number, z: number) => void;
   /** A drag started or ended: the page holds loom's own moves while one is live. */
   onCarry: (carrying: boolean) => void;
+  /** How the town is drawn; the toy look by default. */
+  look?: TownLook;
 }
 
 /** Ambient motion (typing, breathing) runs at this rate while full characters are on screen. */
@@ -55,19 +53,19 @@ export class TownStage {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(26, 1, 1, 2000);
   readonly controls: OrbitControls;
-  private kit: TownKit = makeTownKit();
+  private look: LookInstance;
   private rigKit: Kit;
   private cache = new RigCache();
   private pmrem: THREE.PMREMGenerator;
   private env: THREE.Texture;
   private sun = new THREE.DirectionalLight('#FFF1DC', 2.6);
   private hemi = new THREE.HemisphereLight('#CFE8FF', '#9CB77A', 1.0);
-  private world: WorldParts | null = null;
+  private world: LookWorld | null = null;
   private worldKey = '';
-  private homes: Homes;
-  private figures: Figures;
+  private homes: LookHomes;
+  private figures: LookFigures;
   private words: Labels;
-  private weather: Weather;
+  private weather: LookWeather;
   private full = new Map<string, Full>();
   private tiers = new Map<string, Lod>();
   private spec: SceneSpec | null = null;
@@ -114,10 +112,11 @@ export class TownStage {
     this.scene.add(this.sun, this.sun.target, this.hemi);
     const tex = makeTextures();
     this.rigKit = { T: tex, M: makeMaterials(tex), G: makeGeometries() } as Kit;
-    this.homes = new Homes(this.kit, 128);
-    this.figures = new Figures(capacity);
+    this.look = (opts.look ?? toyLook)();
+    this.homes = this.look.homes(128);
+    this.figures = this.look.figures(capacity);
     this.words = new Labels((t) => opts.onPick(t));
-    this.weather = new Weather(this.kit);
+    this.weather = this.look.weather();
     this.ghost.visible = false;
     this.ghost.renderOrder = 2;
     this.scene.add(this.weather.group, this.homes.group, this.figures.group, this.words.root, this.ghost);
@@ -143,10 +142,10 @@ export class TownStage {
     if (key !== this.worldKey) {
       if (this.world) {
         this.scene.remove(this.world.group);
-        disposeWorld(this.world);
+        this.look.disposeWorld(this.world);
       }
       this.layout = layoutOf(districts);
-      this.world = buildWorld(this.kit, this.layout, districts, [...model.plaques.values()], homesAt);
+      this.world = this.look.world(this.layout, districts, [...model.plaques.values()], homesAt);
       this.scene.add(this.world.group);
       this.fitSun();
       const first = !this.worldKey;
@@ -155,9 +154,7 @@ export class TownStage {
       this.setLook(this.opts.night, this.opts.reduced);
       if (first) this.go(this.view, true);
     }
-    drawOwnerBoard(this.world!.ownerBoard, model.summary.need_you);
-    drawEveryone(this.world!.everyone, model.summary.everyone);
-    if (model.summary.disk_free_gb !== undefined) setTank(this.world!.tank, model.summary.disk_free_gb);
+    this.world!.show(model.summary);
     this.weather.sync(model, this.layout!);
     this.refresh();
   }
@@ -389,7 +386,6 @@ export class TownStage {
   setLook(night: boolean, reduced: boolean) {
     this.opts = { ...this.opts, night, reduced };
     this.controls.enableDamping = !reduced;
-    const k = this.kit;
     const lay = this.layout;
     const cz = lay ? islandCentreZ(lay) : 0;
     if (night) {
@@ -415,12 +411,7 @@ export class TownStage {
       this.scene.environmentIntensity = 0.3;
     }
     this.sun.target.position.set(0, 0, cz);
-    k.M.tower.map = night ? k.T.towerNight : k.T.towerDay;
-    k.M.tower.needsUpdate = true;
-    k.M.bulb.emissiveIntensity = night ? 2.2 : 0;
-    k.M.water.color.set(night ? '#1C3456' : '#6FC1D6');
-    k.M.foam.opacity = night ? 0.18 : 0.55;
-    if (this.world) this.world.pools.visible = night;
+    this.look.setNight(night, this.world);
     if (this.spec) this.homes.sync(this.spec.homes, night);
     this.renderer.shadowMap.needsUpdate = true;
     this.dirty = true;
@@ -520,14 +511,14 @@ export class TownStage {
     window.removeEventListener('blur', this.onBlur);
     for (const f of this.full.values()) this.dropFull(f);
     this.full.clear();
-    if (this.world) disposeWorld(this.world);
+    if (this.world) this.look.disposeWorld(this.world);
     this.homes.dispose();
     this.weather.dispose();
     this.figures.dispose();
     this.words.dispose();
     this.cache.dispose();
     disposeKit(this.rigKit);
-    disposeTownKit(this.kit);
+    this.look.dispose();
     this.ghost.geometry.dispose();
     (this.ghost.material as THREE.Material).dispose();
     this.env.dispose();

@@ -21,13 +21,13 @@ function tinted(geo: THREE.BufferGeometry, hex: string) {
 
 function shapes() {
   const body = mergeGeometries([
-    tinted(new THREE.CapsuleGeometry(0.22, 0.24, 2, 8).translate(0, 0.62, 0), '#ffffff'),
+    tinted(new THREE.CapsuleGeometry(0.22, 0.24, 1, 6).translate(0, 0.62, 0), '#ffffff'),
     tinted(new THREE.CylinderGeometry(0.09, 0.08, 0.42, 6).translate(-0.11, 0.2, 0), '#6A7186'),
     tinted(new THREE.CylinderGeometry(0.09, 0.08, 0.42, 6).translate(0.11, 0.2, 0), '#6A7186'),
   ])!;
-  // a figure is seen from 25 m and more: about 400 triangles is plenty
-  const head = new THREE.SphereGeometry(0.33, 10, 7).translate(0, 1.25, 0);
-  const hair = new THREE.SphereGeometry(0.35, 10, 4, 0, Math.PI * 2, 0, Math.PI * 0.55).rotateX(-0.25).translate(0, 1.29, -0.02);
+  // a figure is seen from 25 m and more: about 200 triangles is plenty
+  const head = new THREE.SphereGeometry(0.33, 8, 6).translate(0, 1.25, 0);
+  const hair = new THREE.SphereGeometry(0.35, 8, 3, 0, Math.PI * 2, 0, Math.PI * 0.55).rotateX(-0.25).translate(0, 1.29, -0.02);
   return { body, head, hair };
 }
 

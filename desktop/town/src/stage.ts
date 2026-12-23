@@ -32,6 +32,9 @@ const WHITE = new THREE.Color('#ffffff');
 const M4 = new THREE.Matrix4();
 /** Soft shadows under everyone, one instanced draw; more characters than this go without. */
 const MAX_BLOBS = 512;
+// characters nearest the camera's focus cast real shadows; the rest keep only their blob, so a crowded room stays
+// in the draw budget
+export const MAX_CASTERS = 24;
 
 export interface StageOptions {
   reduced: boolean;
@@ -117,6 +120,17 @@ export class Stage {
     if (this.you) put(this.you);
     this.blobs.count = n;
     this.blobs.instanceMatrix.needsUpdate = true;
+  }
+
+  private ranked: Actor[] = [];
+
+  private pickCasters() {
+    const f = this.controls.target;
+    const d = (a: Actor) => (a.rig.root.position.x - f.x) ** 2 + (a.rig.root.position.z - f.z) ** 2;
+    this.ranked.length = 0;
+    for (const a of this.actors.values()) this.ranked.push(a);
+    if (this.ranked.length > MAX_CASTERS) this.ranked.sort((a, b) => d(a) - d(b));
+    this.ranked.forEach((a, i) => (a.rig.mesh.castShadow = i < MAX_CASTERS));
   }
 
   /** Draw calls in the last frame, for the fps readout. */
@@ -902,6 +916,7 @@ export class Stage {
 
   render() {
     this.placeBlobs();
+    this.pickCasters();
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
     this.tags.layout(this.everyone(), this.camera, this.renderer.domElement, this.tagView());

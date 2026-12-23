@@ -131,7 +131,9 @@ test('without WebGL the town is a list, with the same data', async ({ page }) =>
   const errors = await open(page, 'town=small&theme=light&nogl=1');
   await expect(page.locator('canvas.town-canvas')).toHaveCount(0);
   const tree = page.getByRole('tree');
-  await expect(tree).toBeVisible();
+  // shown as the page, not only kept for VoiceOver
+  await expect(page.locator('.town.listing')).toHaveCount(1);
+  expect((await page.locator('.town-tree').boundingBox())!.width).toBeGreaterThan(300);
   await expect(tree.getByRole('treeitem', { name: /^Loom district, 31 shipped this month, 5 in review/ })).toBeVisible();
   await expect(tree.getByRole('treeitem', { name: /^Kai, Claude, busy, .*7 questions wait on you, 3 helpers/ })).toBeAttached();
   await page.screenshot({ path: `${OUT}/town-list-nogl.png` });
@@ -181,6 +183,12 @@ test('a hidden town stops drawing and reading, and catches up when shown', async
   await hide(false);
   await expect(page.locator('.top-bar .needpill')).toHaveText('11 need you');
   await expect.poll(async () => (await state()).drawn).toBeGreaterThan(before.drawn);
+  // hidden and shown again while a read is parked: the old reader ends, so only one reads on
+  await hide(true);
+  await hide(false);
+  const shown = await state();
+  await page.waitForTimeout(1000);
+  expect((await state()).next - shown.next).toBeLessThanOrEqual(1);
 });
 
 test('at rest the town draws nothing', async ({ page }) => {

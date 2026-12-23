@@ -119,7 +119,8 @@ test('without WebGL the list shows the room', async ({ page }) => {
   const errors = await open(page, 'six', 'light', '&nogl=1');
   await expect(page.locator('.list tbody tr')).toHaveCount(6);
   await expect(page.getByRole('alert')).toContainText("can't run here");
-  expect(errors).toEqual([]);
+  // three.js reports the missing context itself; nothing else may fail
+  expect(errors.filter((e) => !/Error creating WebGL context/.test(e))).toEqual([]);
 });
 
 test('a loom without the room map says so instead of failing', async ({ page }) => {
@@ -152,7 +153,8 @@ test('200 helpers come and go and the GPU memory returns to where it was', async
   const memory = () =>
     page.evaluate(() => {
       const st = (window as any).officePage.scene3d.stageForTests;
-      for (let i = 0; i < 300; i++) st.step(1 / 60);
+      // long enough for everyone who waved goodbye to walk out of the door
+      for (let i = 0; i < 3600; i++) st.step(1 / 60);
       st.render();
       const m = st.renderer.info.memory;
       return { geometries: m.geometries as number, textures: m.textures as number, characters: st.characters as number };
