@@ -333,13 +333,20 @@ pub fn slug_of_url(url: &str, host: &str) -> Option<String> {
 /// Live rivals of the files: reservations by anyone but the caller, and open PRs changing them, less the pairs
 /// settled.
 fn rivals(r: &dyn Reader, ctx: &Ctx, p: &Proposal) -> Result<Vec<Rival>> {
-    rivals_of(r, ctx, p, Holder::of(ctx).as_ref())
+    let me = Holder::of(ctx);
+    rivals_of(r, ctx, p, me.as_ref(), me.as_ref().map(|h| h.session.as_str()))
 }
 
 /// Live rivals of the files for the holder `me`: reservations by anyone else, less those in the same worktree on
 /// the same branch (S26: never a rival, whoever holds it; a detached HEAD is no branch, P15), and open PRs changing
-/// them, less the pairs settled.
-fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>) -> Result<Vec<Rival>> {
+/// them, less the pairs settled. `session` is the change's own session, whose other branches are never its rivals.
+fn rivals_of(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    p: &Proposal,
+    me: Option<&Holder>,
+    session: Option<&str>,
+) -> Result<Vec<Rival>> {
     let dir = p.tree.dir.display().to_string();
     let prs = open_prs(r, ctx, &p.repo)?;
     let bases = stack_bases(&prs);
@@ -366,12 +373,12 @@ fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>) -> Re
                 tree: res.tree.clone(),
                 objects: Some(res.objects.clone()),
             };
-            if !settled(r, ctx, p, &who, &bases, me.map(|h| h.session.as_str()))? {
+            if !settled(r, ctx, p, &who, &bases, session)? {
                 out.push(Rival { key: res.id.clone(), who, theirs, res: Some(res) });
             }
         }
     }
-    out.extend(pr_rivals_in(r, ctx, p, &prs, &bases, me.map(|h| h.session.as_str()))?);
+    out.extend(pr_rivals_in(r, ctx, p, &prs, &bases, session)?);
     Ok(out)
 }
 
@@ -409,16 +416,27 @@ pub struct MadeVerdict {
     pub unjudged: Vec<(String, NoAnswer)>,
 }
 
-/// Rivals a judgement after the fact passes over: a PR's own head branch and the PR itself (the gate, Q9).
+/// What a judgement after the fact passes over: a PR's own head branch and the PR itself (the gate, Q9), its
+/// session's other branches, and the conflicts a rival already has with `base`, the commit the change lands on.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Skip<'a> {
     pub branch: Option<&'a str>,
     pub pr: Option<&'a str>,
+    pub session: Option<&'a str>,
+    pub base: Option<&'a str>,
+}
+
+impl Skip<'_> {
+    /// The change's own session: the holder's, else the PR owner's.
+    fn session<'h>(&'h self, holder: Option<&'h Holder>) -> Option<&'h str> {
+        holder.map(|h| h.session.as_str()).or(self.session)
+    }
 }
 
 /// Whether any live rival (but `skip`'s) holds one of the proposal's files: no git runs without one.
 pub fn has_rivals(l: &mut impl Ledger, p: &Proposal, holder: Option<&Holder>, skip: Skip) -> Result<bool> {
-    Ok(!l.read(|r, ctx| rivals_of(r, ctx, p, holder))?.iter().all(|r| skipped(r, skip)))
+    let rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder, skip.session(holder)))?;
+    Ok(!rivals.iter().all(|r| skipped(r, skip)))
 }
 
 fn skipped(r: &Rival, skip: Skip) -> bool {
@@ -436,17 +454,18 @@ pub fn judge_made(
     skip: Skip,
     b: &Budget,
 ) -> Result<MadeVerdict> {
-    let mut rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder))?;
+    let mut rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder, skip.session(holder)))?;
     rivals.retain(|r| !skipped(r, skip));
     let mut v = MadeVerdict::default();
     let mine: Vec<String> = p.paths().into_iter().map(str::to_string).collect();
     for rival in &rivals {
-        let judged = match current(&p.tree, rival, b) {
+        let theirs = match current(&p.tree, rival, b) {
             Ok(None) => continue,
-            Ok(Some(theirs)) => git::conflicted(&p.tree, &theirs, b),
+            Ok(Some(theirs)) => Ok(theirs),
             Err(NoAnswer::OutOfTime) => Err(NoAnswer::OutOfTime),
-            Err(_) => git::conflicted(&p.tree, &rival.theirs, b),
+            Err(_) => Ok(rival.theirs.clone()),
         };
+        let judged = theirs.and_then(|t| charged(&p.tree, &t, git::conflicted(&p.tree, &t, b)?, skip.base, b));
         match judged {
             Ok(paths) => {
                 for path in paths {
@@ -470,13 +489,34 @@ pub fn judge_made(
     Ok(v)
 }
 
+/// `paths` less those `theirs` already conflicts on with `base`: a rival's own conflicts with the commit the change
+/// lands on are the rival's to settle.
+fn charged(
+    ours: &git::Tree,
+    theirs: &git::Theirs,
+    paths: BTreeSet<String>,
+    base: Option<&str>,
+    b: &Budget,
+) -> std::result::Result<BTreeSet<String>, NoAnswer> {
+    let Some(base) = base.filter(|_| !paths.is_empty()) else { return Ok(paths) };
+    let tree = git::tree_of(&ours.dir, base, b)?;
+    let at_base = git::Tree { head: base.to_string(), tree, staged: None, ..ours.clone() };
+    let own = git::conflicted(&at_base, theirs, b)?;
+    Ok(paths.into_iter().filter(|p| !own.contains(p)).collect())
+}
+
 /// A rival's version as it stands now, from the caller's repo.
 ///
 /// `None` when the caller already has it: the same blob at the path, or the commit it landed in (a stack, however its
-/// base was rebased). Otherwise the branch's current tip when [`git::since`] finds one, else the reservation as it
-/// was made. A PR's head is judged as synced.
+/// base was rebased); and when no branch holds its commit any more, so nothing of it can land. Otherwise the branch's
+/// current tip when [`git::since`] finds one, else the reservation as it was made. A PR's head is judged as synced.
 fn current(ours: &git::Tree, rival: &Rival, b: &Budget) -> std::result::Result<Option<git::Theirs>, NoAnswer> {
     let Some(res) = &rival.res else { return Ok(Some(rival.theirs.clone())) };
+    if let Some(commit) = res.commit.as_deref()
+        && git::unbranched(&ours.dir, &res.objects, commit, b)?
+    {
+        return Ok(None);
+    }
     let (blob, mode) = (res.blob.as_deref(), res.mode.as_deref());
     let since = git::since(ours, &res.path, blob, mode, res.commit.as_deref(), res.branch.as_deref(), b)?;
     Ok(match since {
@@ -543,9 +583,12 @@ fn pr_rival(
 
 /// A pair the sessions settled: acknowledged (`loom coord ack`), stacked one on the other (K4: a stack is an order,
 /// the upper branch lands after the lower and rebases on it, so at an edit, a commit or the gate neither stops the
-/// other), its work ordered either way, or one session's own branches for one item (`me`, the caller's session: it
-/// stacks them itself; another session on the same item still meets it).
+/// other), its work ordered either way, or one session's own branches (`me`, the change's session: it orders its own
+/// series, as coord says; another session still meets it).
 fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases, me: Option<&str>) -> Result<bool> {
+    if me.is_some() && theirs.session.as_deref() == me {
+        return Ok(true);
+    }
     if let (Some(mine), Some(other)) = (p.tree.branch.as_deref(), theirs.branch.as_deref())
         && (r.has_dedupe(&super::overlap::ack_key(&p.repo, mine, other))?
             || stacked_on(bases, mine, other)
@@ -555,9 +598,6 @@ fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases,
     }
     let Some(other) = theirs.work.clone() else { return Ok(false) };
     let Some(mine) = p.work(r, ctx) else { return Ok(false) };
-    if mine == other && me.is_some() && theirs.session.as_deref() == me {
-        return Ok(true);
-    }
     let after = |a: &str| super::work::ordered_after(r, a);
     Ok(after(&mine)?.as_deref() == Some(other.as_str()) || after(&other)?.as_deref() == Some(mine.as_str()))
 }

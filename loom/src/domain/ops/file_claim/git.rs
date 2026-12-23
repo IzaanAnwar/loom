@@ -219,10 +219,7 @@ pub fn conflicted(ours: &Tree, theirs: &Theirs, b: &Budget) -> Result<BTreeSet<S
     let joined = std::env::join_paths(&alternates).map_err(|_| NoAnswer::Unreadable)?;
     let env =
         [("GIT_OBJECT_DIRECTORY", scratch_objects.into_os_string()), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", joined)];
-    let Some(base) = out(&ours.dir, &["merge-base", &ours.head, &theirs.head], &env, None, b)? else {
-        return Err(NoAnswer::Unreadable);
-    };
-    let base = format!("--merge-base={}", base.trim());
+    let base = format!("--merge-base={}", merge_base_of(&ours.dir, &ours.head, &theirs.head, &env, b)?);
     let args = ["merge-tree", "--write-tree", "--name-only", "-z", &base, &ours.tree, &theirs.tree];
     let o = run(&ours.dir, &args, &env, None, b)?;
     if !readable() {
@@ -236,6 +233,40 @@ pub fn conflicted(ours: &Tree, theirs: &Theirs, b: &Budget) -> Result<BTreeSet<S
         Some(129) => Err(NoAnswer::OldGit),
         _ => Err(NoAnswer::Unreadable),
     }
+}
+
+/// The merge base git's own merge would use for `a` and `b`: their one merge base, or for a criss-cross history the
+/// virtual base built by merging all of them, as `git merge` does. Objects it writes go to `env`'s scratch store.
+fn merge_base_of(dir: &Path, a: &str, b2: &str, env: &Env, b: &Budget) -> Result<String, NoAnswer> {
+    let all = need(dir, &["merge-base", "--all", a, b2], env, None, b)?;
+    let bases: Vec<&str> = all.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let (first, rest) = bases.split_first().ok_or(NoAnswer::Unreadable)?;
+    let mut acc = first.to_string();
+    for (i, next) in rest.iter().enumerate() {
+        let o = run(dir, &["merge-tree", "--write-tree", &acc, next], env, None, b)?;
+        let tree = String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or_default().trim().to_string();
+        if !matches!(o.status.code(), Some(0 | 1)) || !is_oid(&tree) {
+            return Err(NoAnswer::Unreadable);
+        }
+        acc = match i + 1 == rest.len() {
+            true => tree,
+            false => virtual_commit(dir, &tree, &acc, next, env, b)?,
+        };
+    }
+    Ok(acc)
+}
+
+/// A commit of `tree` on `a` and `b` in `env`'s scratch store: the step that folds a third merge base in.
+fn virtual_commit(dir: &Path, tree: &str, a: &str, b2: &str, env: &Env, b: &Budget) -> Result<String, NoAnswer> {
+    let mut with_id = env.to_vec();
+    for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+        with_id.push((key, "loom".into()));
+    }
+    for key in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
+        with_id.push((key, "loom@localhost".into()));
+    }
+    let args = ["commit-tree", tree, "-p", a, "-p", b2, "-m", "merged bases"];
+    Ok(need(dir, &args, &with_id, None, b)?.trim().to_string())
 }
 
 /// Whether any conflict `git merge-tree --name-only -z` reports names one of `mine`. Its messages name every path a
@@ -585,6 +616,34 @@ fn is_oid(s: &str) -> bool {
 /// The merge base of two commits, when git finds one.
 pub fn merge_base(dir: &Path, a: &str, b2: &str, b: &Budget) -> Result<Option<String>, NoAnswer> {
     Ok(out(dir, &["merge-base", a, b2], &[], None, b)?.map(|s| s.trim().to_string()))
+}
+
+/// Whether no branch holds `commit`: no local or remote-tracking branch reaches it in the caller's repo, nor in the
+/// rival's own (`objects`'s, when it still exists). A commit neither repo has is not called unbranched.
+pub fn unbranched(dir: &Path, objects: &Path, commit: &str, b: &Budget) -> Result<bool, NoAnswer> {
+    let held = |repo: &Path| -> Result<Option<bool>, NoAnswer> {
+        if !has_commit(repo, commit, b)? {
+            return Ok(None);
+        }
+        let contains = format!("--contains={commit}");
+        let args = ["for-each-ref", "--count=1", &contains, "--format=%(refname)", "refs/heads", "refs/remotes"];
+        Ok(Some(!need(repo, &args, &[], None, b)?.trim().is_empty()))
+    };
+    let own = objects.parent().filter(|repo| repo.is_dir());
+    let mut seen = false;
+    for repo in std::iter::once(dir).chain(own) {
+        match held(repo)? {
+            Some(true) => return Ok(false),
+            Some(false) => seen = true,
+            None => {}
+        }
+    }
+    Ok(seen)
+}
+
+/// The tree of `commit`.
+pub fn tree_of(dir: &Path, commit: &str, b: &Budget) -> Result<String, NoAnswer> {
+    Ok(need(dir, &["rev-parse", &format!("{commit}^{{tree}}")], &[], None, b)?.trim().to_string())
 }
 
 /// Whether `sha` names a commit in this repo.

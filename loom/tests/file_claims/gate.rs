@@ -56,8 +56,16 @@ fn gate(b: &Bench, n: u32, head: &str) -> (i32, serde_json::Value) {
 }
 
 fn gate_on(b: &Bench, n: u32, head: &str, base: &str) -> (i32, serde_json::Value) {
+    gate_as(b, None, n, head, base)
+}
+
+/// The gate run by session `sid`, or from the owner's terminal.
+fn gate_as(b: &Bench, sid: Option<&str>, n: u32, head: &str, base: &str) -> (i32, serde_json::Value) {
     let mut c = Command::new(BIN);
     b.env(&mut c);
+    if let Some(sid) = sid {
+        c.env("LOOM_SESSION", sid);
+    }
     c.current_dir(&b.repo.root).env("LOOM_NOW", b.clock.borrow().as_str()).args([
         "--json",
         "gate",
@@ -175,6 +183,106 @@ fn a_rival_that_merged_the_pr_and_moved_on_is_no_conflict() {
     let second = std::fs::canonicalize(second).unwrap();
     b.bash(S2, &second, "git merge -q -s ours --no-edit item-1-a");
     commit_line(&b, S2, &second, 30, "later");
+    let (code, claims) = gate(&b, 10, &mine);
+    assert!(claims.is_null(), "exit {code}: {claims}");
+}
+
+/// Session `sid` claims PR `n`, as a builder that opened it does.
+fn claim_pr(b: &Bench, sid: &str, n: u32) {
+    let mut c = Command::new(BIN);
+    b.env(&mut c);
+    let url = format!("https://github.com/acme/acme-app/pull/{n}");
+    c.current_dir(&b.repo.root).env("LOOM_NOW", b.clock.borrow().as_str()).env("LOOM_SESSION", sid);
+    let out = c.args(["session", "claim", "pr", &url]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Commits line `n` as `text` with plain git, outside any agent: no reservation.
+fn plain_commit(dir: &Path, n: usize, text: &str) -> String {
+    super::bench::sed(dir, n, text);
+    super::repo::commit(dir, text)
+}
+
+/// A criss-cross history is judged with every merge base, as git merges it: one base alone conflicts here, the
+/// two together don't.
+#[test]
+fn a_criss_cross_rival_git_merges_cleanly_is_no_conflict() {
+    let b = Bench::new("gate-criss-cross");
+    let one = b.repo.branch("item-1-a", "main");
+    let two = b.repo.branch("item-2-b", "main");
+    let p1 = plain_commit(&one, 3, "a");
+    let q1 = plain_commit(&two, 20, "b");
+    git(&one, &["merge", "-q", "--no-ff", "--no-edit", &q1]);
+    git(&two, &["merge", "-q", "--no-ff", "--no-edit", &p1]);
+    commit_line(&b, S2, &two, 20, "b2");
+    let mine = commit_line(&b, S1, &one, 3, "a2");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    let (code, claims) = gate(&b, 10, &mine);
+    assert!(claims.is_null(), "exit {code}: {claims}");
+}
+
+/// A conflict the rival already has with the PR's base is the rival's to settle, not charged to the PR.
+#[test]
+fn a_rivals_own_conflict_with_the_base_is_not_charged() {
+    let b = Bench::new("gate-rival-base");
+    let two = b.repo.branch("item-2-b", "main");
+    commit_line(&b, S2, &two, 3, "theirs");
+    plain_commit(&b.repo.root, 3, "main moved on");
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 30, "mine");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    let (code, claims) = gate(&b, 10, &mine);
+    assert!(claims.is_null(), "exit {code}: {claims}");
+}
+
+/// One session's own branches never refuse each other at the gate, as coord never calls them an overlap; another
+/// session's PR with the same change still does.
+#[test]
+fn the_gate_never_refuses_a_session_against_its_own_branches() {
+    let b = Bench::new("gate-own-series");
+    let other = b.repo.branch("item-3-c", "main");
+    commit_line(&b, S1, &other, 3, "second");
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 3, "first");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    claim_pr(&b, "s1", 10);
+    let (code, claims) = gate_as(&b, Some("s1"), 10, &mine, "main");
+    assert!(claims.is_null(), "exit {code}: {claims}");
+    let rival = b.repo.branch("item-2-b", "main");
+    let theirs = plain_commit(&rival, 3, "theirs");
+    seed(&b, &[pr(9, "item-2-b", &theirs, PrState::Open)]);
+    let (code, claims) = gate_as(&b, Some("s1"), 10, &mine, "main");
+    assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "{claims}");
+    assert!(claims["text"].as_str().unwrap_or_default().contains("item-2-b"), "{claims}");
+}
+
+/// An edit in a worktree that was removed can never land, so it holds nothing.
+#[test]
+fn an_edit_in_a_removed_worktree_holds_nothing() {
+    let b = Bench::new("gone-worktree");
+    let now = super::hooks::NOW;
+    let two = b.repo.branch("item-2-b", "main");
+    assert_eq!(b.write_at(now, "s2", &two, "theirs", &super::bench::id()), None);
+    let one = b.repo.branch("item-1-a", "main");
+    assert!(b.write_at(now, "s1", &one, "mine", &super::bench::id()).is_some(), "while it exists: refused");
+    git(&b.repo.root, &["worktree", "remove", "--force", two.to_str().unwrap()]);
+    assert_eq!(b.write_at(now, "s1", &one, "mine", &super::bench::id()), None, "removed: nothing holds it");
+}
+
+/// A rival whose branch is deleted is no rival, though its worktree is still checked out at its commit: no branch
+/// holds what it reserved, so nothing of it can land.
+#[test]
+fn a_rival_whose_branch_is_deleted_is_no_conflict() {
+    let b = Bench::new("gate-branch-gone");
+    let two = b.repo.branch("item-2-b", "main");
+    commit_line(&b, S2, &two, 3, "theirs");
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 3, "mine");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    let (code, claims) = gate(&b, 10, &mine);
+    assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "while it exists: {claims}");
+    git(&two, &["checkout", "-q", "--detach"]);
+    git(&b.repo.root, &["branch", "-D", "item-2-b"]);
     let (code, claims) = gate(&b, 10, &mine);
     assert!(claims.is_null(), "exit {code}: {claims}");
 }

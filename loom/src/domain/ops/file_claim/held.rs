@@ -190,8 +190,8 @@ pub fn parse(e: &Event) -> Option<Reservation> {
     })
 }
 
-/// Whether a reservation still holds its file: not cleared, its holder live (`Holder::live`), and its branch not
-/// released by a PR. A PR of its branch that merged or closed (`merged_at`, else its last update) at or after it was
+/// Whether a reservation still holds its file: not cleared, its holder live (`Holder::live`), not an edit in a
+/// worktree that is gone, and its branch not released by a PR. A PR of its branch that merged or closed (`merged_at`, else its last update) at or after it was
 /// taken releases it; one that closed before it, or whose finish loom doesn't know, says nothing of it. A merged
 /// branch's leftover worktree holds nothing either: a reservation taken after its PR merged, with no open PR of the
 /// branch now, is released while it sits on the merged head (taken there, and not since landed in a new commit). That
@@ -208,7 +208,7 @@ type BranchPrs = BTreeMap<(String, String), Vec<Pr>>;
 
 /// `active`, reading each branch's PRs once across calls that share `seen`.
 fn active_among(r: &dyn Reader, ctx: &Ctx, res: &Reservation, seen: &mut BranchPrs) -> Result<bool> {
-    if res.state == State::Cleared || !res.holder.live(r, ctx.now)? {
+    if res.state == State::Cleared || !res.holder.live(r, ctx.now)? || unlandable(res) {
         return Ok(false);
     }
     let Some(branch) = &res.branch else { return Ok(true) };
@@ -226,6 +226,11 @@ fn active_among(r: &dyn Reader, ctx: &Ctx, res: &Reservation, seen: &mut BranchP
     let open = prs.iter().any(|pr| matches!(pr.state, PrState::Open | PrState::Draft));
     let leftover = !open && prs.iter().any(|pr| pr.state == PrState::Merged && at_merged_head(res, pr));
     Ok(!finished && !leftover)
+}
+
+/// An edit no commit holds yet, in a worktree that is gone: it can never land.
+fn unlandable(res: &Reservation) -> bool {
+    res.commit.is_none() && !std::path::Path::new(&res.dir).exists()
 }
 
 /// Whether `res` sits on `pr`'s merged head: taken there, and landed (if it has) in that commit, not a newer one.
