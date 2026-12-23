@@ -30,6 +30,7 @@ pub mod session;
 pub mod setup;
 pub mod status;
 pub mod text;
+pub mod throttle;
 pub mod train;
 pub mod usage;
 pub mod vault;

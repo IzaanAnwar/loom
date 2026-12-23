@@ -110,6 +110,12 @@ pub mod ty {
     /// An owner proof loom took (`ops::owner_proof`): a dialog it showed, or an ordinary act the unlock window let
     /// through; subject the act.
     pub const OWNER_PROOF: &str = "owner.proof";
+    /// The owner turned full throttle on (`{until}`) or off (subject the `throttle.on` id).
+    pub const THROTTLE_ON: &str = "throttle.on";
+    pub const THROTTLE_OFF: &str = "throttle.off";
+    /// loom answered an agent's non-critical ask with its recommended option (`{option, why}`), for the owner's
+    /// digest (`loom decide digest`).
+    pub const DECISION_AUTO: &str = "decision.auto_decided";
     pub const RULE_ADDED: &str = "rule.added";
     pub const RULE_CONFIRMED: &str = "rule.confirmed";
     pub const RULE_RETIRED: &str = "rule.retired";

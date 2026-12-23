@@ -236,6 +236,7 @@ paths = ["**/backfill*", "**/stripe/**", "**/registrar/**", "**/epp/**", "**/ope
 id = "customer-ui"
 name = "UI customers see"
 kind = "owner"
+# The owner's plain look (`merge::PLAIN_LOOK`): the one check full throttle drops.
 paths = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html"]
 why = "UI customers see: the owner looks at its screenshots once before it merges"
 
@@ -470,6 +471,8 @@ roots = []
 "cockpit.min_question_words" = "30"
 "cockpit.similar_pct" = "45"
 "cockpit.hold" = "30m"
+# Asks wait for the owner here; tests/decide_critical.rs turns auto-decide on.
+"decide.critical_only" = "off"
 "cockpit.away_after" = "20m"
 "delivery.reply_by" = "10m"
 "delivery.escalate_after" = "10m"

@@ -1007,7 +1007,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
             assert!(!why.contains("Act on that answer") && why.contains("not yours"), "{why}");
         }
         CliAsked::Existing(d, line) => panic!("the CLI took {}'s answer: {line}", d.id),
-        CliAsked::New(d) => panic!("{} was asked though D-n matched", d.id),
+        CliAsked::New(d) | CliAsked::Decided(d, _) => panic!("{} was asked though D-n matched", d.id),
     }
     let extra = AskContext { distinct_from: vec![decision.clone()], ..extra };
     let CliAsked::New(dropped) = env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra))
@@ -1028,7 +1028,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
     let again = DecisionAsk { ask: format!("{w}: Approve the plan?"), ..input };
     match env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &again, &follow)) {
         CliAsked::Existing(d, _) | CliAsked::Refused(d, _) => assert_eq!(d.id, decision, "the unchanged repeat"),
-        CliAsked::New(d) => panic!("{} was asked though it repeats {decision}", d.id),
+        CliAsked::New(d) | CliAsked::Decided(d, _) => panic!("{} was asked though it repeats {decision}", d.id),
     }
 }
 
