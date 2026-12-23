@@ -147,7 +147,7 @@ pub struct Snapshot {
 }
 
 pub fn snapshot(r: &dyn Reader, ctx: &Ctx) -> Result<Snapshot> {
-    let seq = super::super::desk::newest_seq(r)?;
+    let seq = r.last_seq()?;
     let room = map(r, ctx)?;
     let lay = layout(r, ctx)?;
     Ok(Snapshot { room, spots: lay.spots.clone(), pairs: lay.pairs(), seq })
@@ -226,7 +226,7 @@ pub fn events(r: &dyn Reader, ctx: &Ctx, since_seq: i64, limit: usize) -> Result
     // A full page ends at its last event; a short one read everything, so the next read starts at the newest.
     let next_seq = match page.len() == limit {
         true => page.last().map_or(since_seq, |e| e.seq),
-        false => super::super::desk::newest_seq(r)?.max(since_seq),
+        false => r.last_seq()?.max(since_seq),
     };
     let presence = super::present(r, ctx)?
         .into_iter()
