@@ -12,6 +12,8 @@ export default defineConfig(({ mode }) => ({
     assetsDir: 'assets',
     emptyOutDir: true,
     target: 'es2022',
+    // three.js is one ~650 kB chunk, read from the app's own disk
+    chunkSizeWarningLimit: 800,
     rollupOptions: { input: mode === 'harness' ? ['index.html', 'harness.html'] : ['index.html'] },
   },
   test: { include: ['src/**/*.test.ts'], environment: 'node' },

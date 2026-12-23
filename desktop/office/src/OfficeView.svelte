@@ -14,6 +14,7 @@
     night = false,
     reduced = false,
     player,
+    hour,
     frozenAt,
     onopen,
   }: {
@@ -21,6 +22,8 @@
     night?: boolean;
     reduced?: boolean;
     player?: Player;
+    /** The sun's hour in the light look; the local time by default. */
+    hour?: number;
     frozenAt?: number;
     onopen?: (mate: Mate) => void;
   } = $props();
@@ -61,6 +64,7 @@
           night: dark,
           reduced: calm,
           player,
+          hour,
           frozenAt,
           onView: (v) => (view = v),
         });

@@ -157,8 +157,10 @@
   box-shadow: 0 4px 12px rgba(240, 138, 46, 0.55), 0 0 0 3px rgba(255, 255, 255, 0.95);
   animation: office-bob 1.2s ease-in-out infinite;
 }
+/* CSS2DRenderer centres the element on the head: the padding puts the marks up and right of the name tag */
 .office .zzz {
   display: none;
+  padding: 0 0 48px 130px;
   font: 700 13px var(--o-font);
   color: #8fa6e6;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.3);

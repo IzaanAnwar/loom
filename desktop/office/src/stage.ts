@@ -643,9 +643,12 @@ export class Stage {
       z1 = Math.max(z1, l.z + 2.3);
     }
     if (!Number.isFinite(x0)) ({ x0, x1, z0, z1 } = b);
-    if (this.pods.size <= 6) {
+    // a small office also frames the owner's board, the coffee corner and the meeting table; the walls may run off
+    if (f.lots.length <= 9) {
+      x0 = Math.min(x0, f.coffeeTable.x - 0.6);
       x1 = Math.max(x1, f.boardRight);
       z0 = Math.min(z0, b.z0 + 0.4);
+      z1 = Math.max(z1, f.meeting.z + 1.2);
     }
     const target = new THREE.Vector3((x0 + x1) / 2, 0.8, (z0 + z1) / 2);
     const cam = this.camera.clone();

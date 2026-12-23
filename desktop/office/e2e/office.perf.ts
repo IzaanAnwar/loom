@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 
 // The 20-session room live (about 90 people, random traffic three times a second) for 10 seconds: frame times
 // from requestAnimationFrame, and a Chrome trace of the same window for the GPU side.
-const OUT = process.env.LOOM_OFFICE_SHOTS ?? 'test-results/office';
+const OUT = process.env.OFFICE_SHOTS ?? 'test-results/office';
 const FRAMES = 600;
 
 test('perf: 20 roommates hold 60 fps', async ({ page, browser }) => {

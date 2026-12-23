@@ -260,7 +260,7 @@ export function makeRig(kit: Kit, cache: RigCache, look: Look, kind?: string): R
     o.position.set(0, 0.4, 0);
     head.add(o);
   }
-  zzzObj.position.set(0.25, 0.42, 0);
+  zzzObj.position.set(0, 0.4, 0);
   head.add(zzzObj);
   return {
     root, body, torso, head, armL, armR, legL, legR, eyes, meshes, mat, carryShadow, carryMat, scale,

@@ -16,6 +16,8 @@ mount(OfficeView, {
   props: {
     transport: bridgeTransport(),
     player: playerOf(fixture),
+    // late afternoon, so every run draws the same light
+    hour: 16.8,
     night: q.get('theme') === 'dark',
     reduced: q.get('rm') === '1',
     frozenAt: at === null ? undefined : Number(at),

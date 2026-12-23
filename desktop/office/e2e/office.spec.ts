@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 // Fixed rooms, one frozen frame each: the 6-session room and the 20-session room, light and dark. The frames are
 // saved for review; the checks are what must hold on any GPU (pixel-exact baselines differ between GPUs).
-const OUT = process.env.LOOM_OFFICE_SHOTS ?? 'test-results/office';
+const OUT = process.env.OFFICE_SHOTS ?? 'test-results/office';
 
 async function open(page: Page, fixture: string, theme: string, extra = '') {
   const errors: string[] = [];
@@ -62,12 +62,14 @@ test('the list view shows the same room and moves a desk by keyboard', async ({ 
   const rows = page.locator('.list tbody tr');
   await expect(rows).toHaveCount(6);
   const ren = page.getByRole('button', { name: 'Ren', exact: true });
+  // other rows name Ren under "Hears first": the row is the one whose button is Ren
+  const desk = rows.filter({ has: ren }).locator('td').nth(4);
   await ren.focus();
-  const before = await rows.filter({ hasText: 'Ren' }).locator('td').nth(4).innerText();
+  const before = await desk.innerText();
   await page.keyboard.press('ArrowLeft');
   await expect(page.locator('.list .live')).toContainText('Drop here and Ren hears');
   await page.keyboard.press('Enter');
-  await expect(rows.filter({ hasText: 'Ren' }).locator('td').nth(4)).toContainText('pinned');
-  expect(await rows.filter({ hasText: 'Ren' }).locator('td').nth(4).innerText()).not.toBe(before);
+  await expect(desk).toContainText('pinned');
+  expect(await desk.innerText()).not.toBe(before);
   await page.screenshot({ path: `${OUT}/office-6-list.png` });
 });
