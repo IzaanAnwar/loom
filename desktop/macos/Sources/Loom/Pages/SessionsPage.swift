@@ -95,9 +95,9 @@ private struct PastePanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Paste this in your terminal", systemImage: "doc.on.clipboard").font(.headline)
-            Text(paste.why).font(.caption).foregroundStyle(.secondary)
-            Text(paste.lines.joined(separator: "\n")).font(.caption.monospaced()).textSelection(.enabled)
+            Label("Paste this in your terminal", systemImage: "doc.on.clipboard").font(TextStyle.headline).foregroundStyle(Ink.label)
+            Text(paste.why).font(TextStyle.detail).foregroundStyle(Ink.secondary)
+            Text(paste.lines.joined(separator: "\n")).font(TextStyle.mono).foregroundStyle(Ink.label).textSelection(.enabled)
             HStack {
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
@@ -106,7 +106,10 @@ private struct PastePanel: View {
                 Button("Dismiss", action: dismiss)
             }
         }
-        .pagePanel()
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.card).elevation(.raised))
+        .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line))
     }
 }
 
