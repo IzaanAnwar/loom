@@ -865,3 +865,66 @@ fn the_quick_pass_is_words_only() {
     assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 0, "the full pass asks for one");
     assert!(full.results.iter().any(|x| x.why == "phrase"), "{:?}", ids(&full));
 }
+
+/// How long a search takes on a stand-in index of 50,000 items, printed, never asserted (tests never time the wall
+/// clock): `cargo test --test search -- --ignored --nocapture fifty_thousand`.
+#[test]
+#[ignore = "a measurement: run by hand"]
+fn fifty_thousand_items_measured() {
+    use loom::search::model::{Kind, NewChunk, NewDoc};
+    let fx = fixture("search-50k");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    const WORDS: [&str; 24] = [
+        "session", "resume", "room", "map", "merge", "gate", "disk", "guard", "heavy", "search", "index", "app",
+        "palette", "review", "release", "build", "proof", "handoff", "subagent", "owner", "thread", "reach", "sync", "page",
+    ];
+    let mut batch = Vec::new();
+    for n in 0..50_000usize {
+        let w = |k: usize| WORDS[(n.wrapping_mul(2654435761).wrapping_add(k * 7919)) % WORDS.len()];
+        let title = format!("{} {} {} for item {n}", w(1), w(2), w(3));
+        let body = format!("{} {} {} {} {} and the {} {} it needs, item {n}", w(4), w(5), w(6), w(7), w(8), w(9), w(10));
+        batch.push(NewDoc {
+            key: format!("work:BENCH-{n}"),
+            kind: Kind::Item,
+            target: format!("/work/BENCH-{n}"),
+            title,
+            work_id: Some(format!("BENCH-{n}")),
+            session_id: None,
+            repo: None,
+            actor_id: None,
+            at: "2026-12-01T00:00:00.000Z".into(),
+            chunks: vec![NewChunk { body, keep: true, src_line: None, src_from: None, src_len: None }],
+            refs: Vec::new(),
+        });
+        if batch.len() == 1000 {
+            db.put(&batch).unwrap();
+            batch.clear();
+        }
+    }
+    let queries = [
+        "session resume", "room map", "merge gate", "disk guard heavy", "search index", "app palette", "review proof",
+        "handoff subagent", "thread reach", "sesion resme",
+    ];
+    let embed = engine::Embed(std::sync::Arc::new(|q: &str| Ok(concept_vector(q))));
+    for quick in [true, false] {
+        let mut took = Vec::new();
+        for q in queries {
+            let req = Request {
+                q: q.into(),
+                limit: 20,
+                now: Some(fx.env.now()),
+                quick,
+                embed: (!quick).then(|| embed.clone()),
+                ..Default::default()
+            };
+            let reader = reader(&fx);
+            let start = std::time::Instant::now();
+            let r = engine::search(&reader, &fx.env.cfg, &req).unwrap();
+            took.push((start.elapsed().as_secs_f64() * 1000.0, q, r.total, r.suggestion));
+        }
+        for (ms, q, total, suggestion) in &took {
+            eprintln!("MEASURE quick={quick} {ms:7.1} ms  {q:<18} total {total:<5} suggestion {suggestion:?}");
+        }
+    }
+}

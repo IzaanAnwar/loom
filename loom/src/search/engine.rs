@@ -28,8 +28,9 @@ pub const FINISHED_DAMPING: f64 = 0.85;
 /// `kind` and `depth` joined the v1 pair because the eval showed the gain (LOOM-158 report): `kind` puts the items and
 /// decisions the owner opens over the commits that repeat their PR.
 const KIND_BOOST: f64 = 1.3;
-/// `title`: a row whose title holds every word goes over one that only mentions them.
-const TITLE_BOOST: f64 = 1.5;
+/// `title`: a row whose title holds every word goes over one that only mentions them, however many of its docs do
+/// (`depth` adds at most 0.9 of the best doc's score).
+const TITLE_BOOST: f64 = 2.0;
 const COMMIT_DAMPING: f64 = 0.7;
 /// `depth`: a row's other matching docs add this share of their score, at most 3 of them.
 const DEPTH_SHARE: f64 = 0.3;
