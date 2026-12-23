@@ -149,6 +149,8 @@ struct Open {
     by: Option<Ts>,
     /// Accepted or running requests still wait on their result, but nobody is reminded about them.
     status: super::request::Status,
+    /// The decision this request says is the same question (`room ask --covered-by D-n`).
+    covered_by: Option<String>,
 }
 
 /// Requests of the last week that are not done or cancelled (a reply from someone else is done; accepted
@@ -174,12 +176,13 @@ fn open_requests(r: &dyn Reader, now: Ts) -> Result<Vec<Open>> {
         let m = msg::outgoing(e);
         // Nobody waits on the reply to an asker that is gone.
         if !status.is_final() && !asker_gone(&m)? {
-            open.push((m, *status));
+            let covered = e.data.get("covered_by").and_then(Value::as_str).map(str::to_string);
+            open.push((m, *status, covered));
         }
     }
     Ok(open
         .into_iter()
-        .map(|(m, status)| Open {
+        .map(|(m, status, covered_by)| Open {
             status,
             at: m.at,
             from: m.from_session.clone().map(|session| Member { session, agent: m.from_agent.clone() }),
@@ -187,6 +190,7 @@ fn open_requests(r: &dyn Reader, now: Ts) -> Result<Vec<Open>> {
             to_label: m.to.clone(),
             to: m.recipients.clone(),
             by: m.by,
+            covered_by,
             id: m.id,
         })
         .collect())
@@ -492,21 +496,28 @@ impl Waits {
         })
     }
 
-    /// A main agent (`m.agent` none) takes what its session did outside any subagent run. Requests count only while
-    /// current: asked within `fresh`, due later, or while the member blocks on the reply (`room ask --wait`, `room
-    /// wait`). Older ones were escalated or answered some other way, and a card naming them sends the reader after a
-    /// wait nobody has.
+    /// A main agent (`m.agent` none) takes what its session did outside any subagent run. Requests show in
+    /// `waiting_on` only while current: asked within `fresh`, due later, or while the member blocks on the reply
+    /// (`room ask --wait`, `room wait`). Older ones were escalated or answered some other way, and a card naming
+    /// them sends the reader after a wait nobody has. `owner_asks` has no such window: it is every question the
+    /// owner has not answered yet.
     fn fill(&self, row: &mut RoomMember, m: &Member, run: Option<&str>) {
         let main = m.agent.is_none();
         let mine = |session: Option<&str>, by: Option<&str>| {
             session == Some(m.session.as_str()) && ((by.is_some() && by == run) || (main && by.is_none()))
         };
+        // A lead's hand also counts what any run of its session asked or joined, so a subagent that ended
+        // before the owner answered still raises it.
+        let session = |s: Option<&str>| main && s == Some(m.session.as_str());
         for d in self.decisions.iter().filter(|d| d.kind != DecisionKind::Note) {
-            let waits = mine(d.asked_by_session.as_deref(), d.run_id.as_deref())
-                || self.waited.iter().any(|(s, r, id)| *id == d.id && mine(Some(s), r.as_deref()));
-            if waits {
+            let joined = |own: &dyn Fn(Option<&str>, Option<&str>) -> bool| {
+                self.waited.iter().any(|(s, r, id)| *id == d.id && own(Some(s), r.as_deref()))
+            };
+            if mine(d.asked_by_session.as_deref(), d.run_id.as_deref()) || joined(&mine) {
                 row.waiting_on.push(format!("{} (owner): {}", d.id, d.what));
                 row.waiting.push(Waiting::Owner(d.id.clone()));
+                row.owner_asks.push(d.id.clone());
+            } else if session(d.asked_by_session.as_deref()) || joined(&|s, _| session(s)) {
                 row.owner_asks.push(d.id.clone());
             }
         }
@@ -520,8 +531,14 @@ impl Waits {
             if o.from.as_ref() == Some(m) && current {
                 row.waiting_on.push(format!("reply to {} from {}{status}{}", o.id, o.to_label, due(o.by, self.now)));
                 row.waiting.push(Waiting::Reply(o.id.clone()));
-                if o.to_label == self.owner {
-                    row.owner_asks.push(o.id.clone());
+            }
+            // Unanswered is unanswered: no freshness window. A request covered by a decision is that question,
+            // and is settled once the decision is.
+            if o.from.as_ref() == Some(m) && o.to_label == self.owner {
+                match &o.covered_by {
+                    Some(d) if self.decisions.iter().any(|x| &x.id == d) => row.owner_asks.push(d.clone()),
+                    Some(_) => {}
+                    None => row.owner_asks.push(o.id.clone()),
                 }
             }
             if o.to.contains(&m.key()) {

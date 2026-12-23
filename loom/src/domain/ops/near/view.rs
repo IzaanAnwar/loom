@@ -183,7 +183,8 @@ pub struct RoomEvent {
     pub seq: i64,
     pub at: Ts,
     /// The event's type: `msg.sent`, `run.started`, `run.ended`, `run.lost`, `session.started`, `session.ended`,
-    /// `session.named`, `room.desk_placed`, `room.desk_pinned`, `room.desk_unpinned`.
+    /// `session.named`, `room.desk_placed`, `room.desk_pinned`, `room.desk_unpinned`, or `needs_you` when a
+    /// decision for the owner is asked, joined, answered or closed (`id` the decision).
     pub kind: String,
     /// The member it is about: a message's sender, the subagent or session that came or went, the desk's handle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,7 +219,21 @@ pub struct Presence {
     pub since: Option<Ts>,
 }
 
-const FEED_KINDS: [&str; 10] = [
+/// The feed's kind for a change in what waits on the owner: a decision asked, joined, answered or closed.
+pub const NEEDS_YOU: &str = "needs_you";
+
+/// Decision events that open, join or settle a question for the owner.
+const NEEDS_YOU_KINDS: [&str; 7] = [
+    ty::DECISION_ASKED,
+    ty::DECISION_JOINED,
+    ty::DECISION_WAITING,
+    ty::DECISION_ANSWERED,
+    ty::DECISION_AUTO,
+    ty::DECISION_DONE,
+    ty::DECISION_DROPPED,
+];
+
+const FEED_KINDS: [&str; 17] = [
     ty::MSG_SENT,
     ty::RUN_STARTED,
     ty::RUN_ENDED,
@@ -229,6 +244,13 @@ const FEED_KINDS: [&str; 10] = [
     ty::ROOM_DESK_PLACED,
     ty::ROOM_DESK_PINNED,
     ty::ROOM_DESK_UNPINNED,
+    ty::DECISION_ASKED,
+    ty::DECISION_JOINED,
+    ty::DECISION_WAITING,
+    ty::DECISION_ANSWERED,
+    ty::DECISION_AUTO,
+    ty::DECISION_DONE,
+    ty::DECISION_DROPPED,
 ];
 
 /// The room's events after `since_seq`, oldest first, at most `limit` (`EVENTS_MAX`).
@@ -291,6 +313,20 @@ fn room_event(r: &dyn Reader, e: &Event) -> Result<RoomEvent> {
             };
             out.who = match run.and_then(|run| Some((run.session_id?, run.agent_id))) {
                 Some((session, agent)) => Some(msg::handle(r, &Member { session, agent })?),
+                None => None,
+            };
+        }
+        k if NEEDS_YOU_KINDS.contains(&k) => {
+            // A cue to read the snapshot again, never a count: `who` is the session whose hand may change.
+            out.kind = NEEDS_YOU.into();
+            out.id = e.decision_id.clone();
+            let session = match (k, &e.decision_id) {
+                (ty::DECISION_JOINED | ty::DECISION_WAITING, _) => e.session_id.clone(),
+                (_, Some(id)) => r.decision(id)?.and_then(|d| d.asked_by_session),
+                (_, None) => None,
+            };
+            out.who = match session {
+                Some(s) => Some(msg::handle(r, &Member::main(&s))?),
                 None => None,
             };
         }

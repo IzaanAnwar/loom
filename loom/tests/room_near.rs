@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use loom::cli::app::Caller;
 use loom::domain::event::ty;
+use loom::domain::input::DecisionAsk;
 use loom::domain::model::*;
 use loom::domain::ops::msg::{Kind, Member, Post};
 use loom::domain::ops::near::place::PITCH;
@@ -551,4 +552,84 @@ fn needs_you_adds_subagents_questions_to_the_lead() {
     let subs: Vec<_> = snap.room.members.iter().filter(|m| m.parent.is_some()).collect();
     assert!(!subs.is_empty(), "the subagent is on the map");
     assert!(subs.iter().all(|m| m.needs_you.is_none()), "only the lead walks to the owner's door");
+}
+
+fn decision(env: &mut Env, who: &Caller, what: &str) -> Decision {
+    let ask = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: what.into(),
+        ask: "yes or no".into(),
+        unblocks: "the merge".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: None,
+    };
+    env.as_(who, |tx, ctx| ops::decide::ask(tx, ctx, &ask))
+}
+
+fn needs_you(env: &mut Env, handle: &str) -> Option<usize> {
+    let snap = read(env, near::view::snapshot);
+    snap.room.members.iter().find(|m| m.handle == handle).unwrap().needs_you
+}
+
+/// One question counts once across a session and its subagents: a subagent asks D-1, the lead joins it and asks
+/// D-2 of its own.
+#[test]
+fn needs_you_counts_a_joined_decision_once() {
+    let mut env = room("near-needs-you-joined", 1);
+    let w = env.work("sync");
+    env.subagent("sa", "ag-aa11bb22", &w);
+    let d1 = decision(&mut env, &agent("sa", "ag-aa11bb22"), "Ship the sync change?");
+    env.emit(&session("sa"), Source::Cli, |ctx| ctx.event(ty::DECISION_JOINED).decision(&d1.id));
+    decision(&mut env, &session("sa"), "Move the cache to disk?");
+    assert_eq!(needs_you(&mut env, "ann"), Some(2));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d1.id, "yes"));
+    assert_eq!(needs_you(&mut env, "ann"), Some(1), "an answered decision lowers the hand");
+}
+
+/// A request that says it is the same question as a decision (`--covered-by`) is that question.
+#[test]
+fn needs_you_counts_a_covered_request_with_its_decision() {
+    let mut env = room("near-needs-you-covered", 1);
+    let d = decision(&mut env, &session("sa"), "Ship the sync change?");
+    let ask = Post {
+        kind: Kind::Request,
+        to: Some("owner".into()),
+        text: "need the answer to go on".into(),
+        covered_by: Some(d.id.clone()),
+        ..Default::default()
+    };
+    post(&mut env, "sa", ask);
+    assert_eq!(needs_you(&mut env, "ann"), Some(1));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "yes"));
+    assert_eq!(needs_you(&mut env, "ann"), None, "the covered request is settled with its decision");
+}
+
+/// Unanswered stays unanswered: an old request to the owner and a decision from a subagent that has ended still
+/// raise the lead's hand.
+#[test]
+fn needs_you_keeps_old_and_orphaned_questions() {
+    let mut env = room("near-needs-you-old", 1);
+    let w = env.work("sync");
+    let run = env.subagent("sa", "ag-aa11bb22", &w);
+    decision(&mut env, &agent("sa", "ag-aa11bb22"), "Ship the sync change?");
+    env.as_(&session("sa"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    let ask = Post { kind: Kind::Request, to: Some("owner".into()), text: "may I merge?".into(), ..Default::default() };
+    post(&mut env, "sa", ask);
+    env.advance(45);
+    assert_eq!(needs_you(&mut env, "ann"), Some(2), "past the 30-minute window, and asked by an ended subagent");
+}
+
+/// A decision asked, joined or answered reaches the feed as a `needs_you` cue naming the session, never a count.
+#[test]
+fn feed_cues_a_needs_you_change() {
+    let mut env = room("near-needs-you-feed", 1);
+    let since = read(&mut env, |r, _| r.last_seq());
+    let d = decision(&mut env, &session("sa"), "Ship the sync change?");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "yes"));
+    let feed = read(&mut env, |r, ctx| near::view::events(r, ctx, since, 50));
+    let cues: Vec<_> = feed.events.iter().filter(|e| e.kind == near::view::NEEDS_YOU).collect();
+    assert_eq!(cues.len(), 2, "asked and answered: {:?}", feed.events);
+    assert!(cues.iter().all(|e| e.who.as_deref() == Some("ann") && e.id.as_deref() == Some(d.id.as_str())));
+    assert!(feed.events.iter().all(|e| !e.kind.starts_with("decision.")), "the raw decision events stay inside loom");
 }
