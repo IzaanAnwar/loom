@@ -78,12 +78,17 @@ pub fn verdict<'a>(n: &'a PrNode, commit: Option<&'a Commit>, now: Ts, facts: Ci
     let more_checks = rollup.is_some_and(|r| r.truncated());
     let started = started_on_github(n, &suites, &contexts);
     let appeared = facts.head_seen.map_or(started, |seen| seen.max(started));
+    // A REST list counts only if read once the head's checks were done (as `green_since` dates them), or, with no
+    // checks yet, since the head appeared: a check required after the read would go unseen.
+    let ready = last_finished(&contexts).map_or(appeared, |t| t.max(started));
+    let current = facts.required.filter(|r| r.read_at >= ready);
     let names = facts.required.map(|r| r.names);
     let hold = unfinished_workflows(&suites)
         .or_else(|| suites_truncated(commit))
         .or_else(|| approval_needed(&suites))
         .or_else(|| (!more_checks).then(|| missing_required(n, &contexts, names)).flatten())
-        .or_else(|| merge_blocked(n, facts.required, started))
+        .or_else(|| list_outdated(n, state, facts.required.is_some() && current.is_none()))
+        .or_else(|| merge_blocked(n, current.is_some()))
         .or_else(|| settling(state, appeared, now, facts.settle));
     match hold {
         Some(h) => Verdict {
@@ -166,12 +171,19 @@ fn required_checks<'a>(n: &'a PrNode, rest: Option<&'a [String]>) -> Vec<&'a str
     out
 }
 
+/// A head that reads green on a REST list of required checks read before its checks were done: the sync reads the
+/// list again before it counts as green.
+fn list_outdated(n: &PrNode, state: CiState, outdated: bool) -> Option<Hold> {
+    let rule_shown = n.base_ref.as_ref().is_some_and(|b| b.branch_protection_rule.is_some());
+    let why = "this branch's required checks were read before this head's checks finished; loom reads them again";
+    (outdated && !rule_shown && state == CiState::Success).then(|| Hold::running(why.into()))
+}
+
 /// Where loom can't tell every required check, GitHub's own merge state stands in: blocked for a reason other than
-/// a missing review. Loom can tell them when GraphQL shows the protection rule, or REST named its checks after the
-/// head's CI started (a check required since an older read would go unseen), and the rulesets fit in the first page.
-fn merge_blocked(n: &PrNode, rest: Option<RestChecks>, started: Ts) -> Option<Hold> {
+/// a missing review. Loom can tell them when GraphQL shows the protection rule, or REST named its checks once the
+/// head's checks were done (`rest_current`), and the rulesets fit in the first page.
+fn merge_blocked(n: &PrNode, rest_current: bool) -> Option<Hold> {
     let base = n.base_ref.as_ref();
-    let rest_current = rest.is_some_and(|r| r.read_at >= started);
     let rule_known = base.is_some_and(|b| b.branch_protection_rule.is_some()) || rest_current;
     let rules_cut = base.and_then(|b| b.rules.as_ref()).is_some_and(|r| r.truncated());
     if (rule_known && !rules_cut) || !github_blocks(n) {
@@ -183,7 +195,7 @@ fn merge_blocked(n: &PrNode, rest: Option<RestChecks>, started: Ts) -> Option<Ho
 }
 
 /// GitHub blocks the PR's merge for a reason other than a missing review, and not as a draft.
-pub fn github_blocks(n: &PrNode) -> bool {
+fn github_blocks(n: &PrNode) -> bool {
     let review_missing = matches!(n.review_decision.as_deref(), Some("REVIEW_REQUIRED" | "CHANGES_REQUESTED"));
     n.merge_state_status.as_deref() == Some("BLOCKED") && !review_missing && !n.is_draft
 }
@@ -211,11 +223,17 @@ fn started_on_github(n: &PrNode, suites: &[&HeadSuite], contexts: &[&CheckContex
     [first, Some(n.created_at), restarted(n)].into_iter().flatten().max().unwrap_or(n.created_at)
 }
 
-/// When GitHub shows the PR's head's CI starting, read from the PR alone.
-pub fn head_started(n: &PrNode) -> Ts {
+/// When the head's checks were last done, for a head whose checks read green; read from the PR alone.
+pub fn green_since(n: &PrNode) -> Option<Ts> {
     let commit = n.commits.iter().next().map(|c| &c.commit);
-    let (_, contexts) = pr_checks(commit.and_then(|c| c.status_check_rollup.as_ref()), &n.head_ref_name);
-    started_on_github(n, &head_suites(commit, &n.head_ref_name), &contexts)
+    let (state, contexts) = pr_checks(commit.and_then(|c| c.status_check_rollup.as_ref()), &n.head_ref_name);
+    let started = started_on_github(n, &head_suites(commit, &n.head_ref_name), &contexts);
+    (state == CiState::Success).then(|| last_finished(&contexts).map_or(started, |t| t.max(started)))
+}
+
+/// When the last of the head's checks finished, as far as GitHub dates them.
+fn last_finished(contexts: &[&CheckContext]) -> Option<Ts> {
+    contexts.iter().filter_map(|c| c.completed_at.or(c.started_at).or(c.created_at)).max()
 }
 
 /// When GitHub last started the PR's workflows again on this head: a reopen, a draft marked ready, or a force push
@@ -498,11 +516,47 @@ mod tests {
         assert!(hold.as_deref().is_some_and(|h| h.contains("conversations or signatures")), "{hold:?}");
         let none: [String; 0] = [];
         let after = CiFacts { settle: SETTLE, head_seen: None, required: Some(rest(&none, "2026-12-22T17:38:00Z")) };
-        assert_eq!(ci_with(&pr, NOW, after).0, CiState::Success, "REST named the checks after the push");
-        let before = CiFacts { required: Some(rest(&none, "2026-12-22T17:30:00Z")), ..after };
-        assert_eq!(ci_with(&pr, NOW, before).1, hold, "a list read before the push may miss a check required since");
-        pr["mergeStateStatus"] = "CLEAN".into();
-        assert_eq!(ci_with(&pr, NOW, before).0, CiState::Success, "an older list stands while GitHub doesn't block");
+        assert_eq!(ci_with(&pr, NOW, after).0, CiState::Success, "REST named the checks after they finished");
+    }
+
+    /// A list read before the head's last check finished may miss a check required since, whether GitHub blocks
+    /// the PR or not (a draft, a PR awaiting review): the head waits for the read the same sync makes.
+    #[test]
+    fn a_list_read_before_the_heads_checks_finished_is_read_again() {
+        let none: [String; 0] = [];
+        let read = |at: &str| CiFacts { settle: SETTLE, head_seen: None, required: Some(rest(&none, at)) };
+        let mut late = run("e2e", ACTIONS_APP, "COMPLETED", Some("SUCCESS"));
+        late["completedAt"] = "2026-12-22T17:39:00Z".into();
+        let mut checks = green_checks();
+        checks.push(late);
+        let mut pr = pr_on(Some("SUCCESS"), checks, done_suites(), json!(null));
+        pr["mergeStateStatus"] = "BLOCKED".into();
+        pr["reviewDecision"] = "APPROVED".into();
+        let (ci, hold, blocked) = ci_with(&pr, NOW, read("2026-12-22T17:38:00Z"));
+        assert_eq!((ci, blocked), (CiState::Pending, false), "read while e2e still ran");
+        assert!(hold.as_deref().is_some_and(|h| h.contains("loom reads them again")), "{hold:?}");
+        assert_eq!(ci_with(&pr, NOW, read("2026-12-22T17:39:30Z")).0, CiState::Success, "read once it finished");
+        for (field, value) in [("reviewDecision", json!("REVIEW_REQUIRED")), ("isDraft", json!(true))] {
+            let mut open = green_pr();
+            open[field] = value;
+            assert_eq!(ci_with(&open, NOW, read("2026-12-22T17:30:00Z")).0, CiState::Pending, "{field}");
+            assert_eq!(ci_with(&open, NOW, read("2026-12-22T17:38:00Z")).0, CiState::Success, "{field}");
+        }
+    }
+
+    /// A head with no checks yet counts a list only if read since loom saw the head, not since the PR opened.
+    #[test]
+    fn a_head_with_no_checks_counts_a_list_read_since_it_appeared() {
+        let none: [String; 0] = [];
+        let mut pr = pr_on(None, vec![], vec![], json!(null));
+        pr["mergeStateStatus"] = "BLOCKED".into();
+        pr["reviewDecision"] = "APPROVED".into();
+        let seen = Some("2026-12-22T17:39:00Z".parse().unwrap());
+        let read = |at: &str| CiFacts { settle: SETTLE, head_seen: seen, required: Some(rest(&none, at)) };
+        let (ci, hold, _) = ci_with(&pr, "2026-12-22T17:45:00Z", read("2026-12-22T17:20:00Z"));
+        assert_eq!(ci, CiState::Pending, "read after the PR opened, before this head");
+        assert!(hold.as_deref().is_some_and(|h| h.contains("GitHub blocks the merge")), "{hold:?}");
+        assert_eq!(ci_with(&pr, "2026-12-22T17:45:00Z", read("2026-12-22T17:40:00Z")), (CiState::None, None, false));
     }
 
     /// A hold a slow check may still end says so; one waiting on a person doesn't.
@@ -517,6 +571,10 @@ mod tests {
         };
         let required = json!({"branchProtectionRule": {"requiredStatusCheckContexts": ["e2e"]}});
         assert_eq!(slow(&pr_on(Some("SUCCESS"), green_checks(), done_suites(), required)), (true, true));
+        let mut blocked = green_pr();
+        blocked["mergeStateStatus"] = "BLOCKED".into();
+        blocked["reviewDecision"] = "APPROVED".into();
+        assert_eq!(slow(&blocked), (true, true), "GitHub's merge block may be a required check still to report");
         let mut approval = done_suites();
         approval.push(concluded(ACTIONS_APP, "ACTION_REQUIRED"));
         assert_eq!(slow(&pr_on(Some("SUCCESS"), green_checks(), approval, json!(null))), (true, false));

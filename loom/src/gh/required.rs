@@ -80,15 +80,15 @@ impl Required {
 }
 
 /// The base branches to read over REST: those of open PRs where GraphQL shows no protection rule, whose last read
-/// (refused or not) is older than `FRESH`, or older than the head's CI on a PR GitHub blocks, as a check required
-/// since that read would otherwise go unseen.
+/// (refused or not) is older than `FRESH`, or older than the last check of a head that reads green, as a check
+/// required since that read would otherwise go unseen. The read lands in the same sync, before the head is judged.
 pub fn wanted(resp: &Response, have: &Required, now: Ts) -> Vec<Branch> {
     let Some(data) = resp.data.as_ref() else { return Vec::new() };
     let mut out: Vec<Branch> = Vec::new();
     for (repo, n) in data.prs() {
         let Some(branch) = n.base_ref_name.as_deref().filter(|_| hidden(n)) else { continue };
         let stale = have.read_at(repo, branch).is_none_or(|at| {
-            now.secs_since(at) >= FRESH.as_secs() as i64 || (ci::github_blocks(n) && at < ci::head_started(n))
+            now.secs_since(at) >= FRESH.as_secs() as i64 || ci::green_since(n).is_some_and(|green| at < green)
         });
         let b = (repo.to_string(), branch.to_string());
         if stale && !out.contains(&b) {
@@ -228,18 +228,37 @@ mod tests {
         assert_eq!(wanted(&r, &have, now.plus(FRESH)).len(), 1, "asked again once it is stale");
     }
 
-    /// On a PR GitHub blocks, a list read before the head's CI started is read again, once.
+    /// A head whose checks read green, `state` its rollup, its last check done at 17:06.
+    fn checked(state: &str, extra: Value) -> Value {
+        let check = json!({"name": "e2e", "status": "COMPLETED", "conclusion": "SUCCESS",
+            "completedAt": "2026-12-22T17:06:00Z"});
+        let rollup = json!({"state": state, "contexts": {"nodes": [check]}});
+        let mut v = pr(
+            1,
+            "main",
+            json!({"commits": {"nodes": [{"commit": {"oid": "6e0167e", "statusCheckRollup": rollup}}]},
+            "headRefOid": "6e0167e"}),
+        );
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    }
+
+    /// A head that reads green on a list read before its last check finished has the branch read again in the
+    /// same sync, whether GitHub blocks the PR or it awaits review, and once only.
     #[test]
-    fn a_blocked_head_newer_than_the_read_is_read_again() {
+    fn a_green_head_newer_than_the_read_is_read_again() {
         let now = at("2026-12-22T17:10:00Z");
-        let blocked = json!({"mergeStateStatus": "BLOCKED", "reviewDecision": "APPROVED"});
-        let r = resp(json!([pr(1, "main", blocked)]));
-        let before = one(found(at("2026-12-22T16:55:00Z"), &[]));
-        assert_eq!(wanted(&r, &before, now).len(), 1, "read before the PR opened at 17:00");
-        let after = one(found(at("2026-12-22T17:05:00Z"), &[]));
-        assert!(wanted(&r, &after, now).is_empty(), "read since");
-        let clean = resp(json!([pr(1, "main", json!({"mergeStateStatus": "CLEAN"}))]));
-        assert!(wanted(&clean, &before, now).is_empty(), "nothing blocks it");
+        let before = one(found(at("2026-12-22T17:05:00Z"), &[]));
+        let after = one(found(at("2026-12-22T17:07:00Z"), &[]));
+        for extra in [json!({"mergeStateStatus": "BLOCKED"}), json!({"reviewDecision": "REVIEW_REQUIRED"})] {
+            let r = resp(json!([checked("SUCCESS", extra.clone())]));
+            assert_eq!(wanted(&r, &before, now).len(), 1, "{extra}: read while e2e ran");
+            assert!(wanted(&r, &after, now).is_empty(), "{extra}: read since");
+        }
+        let running = resp(json!([checked("PENDING", json!({}))]));
+        assert!(wanted(&running, &before, now).is_empty(), "not green yet: read when it is");
     }
 
     /// A list older than a day names nothing: the branch is read again before it counts.
