@@ -36,11 +36,11 @@ pub mod ty {
     pub const CAPACITY_SET: &str = "capacity.set";
     /// The owner changed a runtime setting (subject: its key; data: the value, null for the default, and why).
     pub const SETTING_SET: &str = "setting.set";
-    /// A stop was pushed back for claiming a limit without proof (`{agent, quotes}`).
+    /// A stop was pushed back for claiming a limit with nothing tried (`{agent, quotes}`).
     pub const LIMIT_CHALLENGED: &str = "limit.challenged";
-    /// The reply to a challenged stop: each claim `proved`, `overturned` (the agent did it) or `stood` unproved.
+    /// The turn after a challenged stop: each claim `proved`, `overturned` (a call on it succeeded), `stood` or `dropped`.
     pub const LIMIT_SETTLED: &str = "limit.settled";
-    /// A limit proved real: `{claim, tried, evidence}`.
+    /// A limit proved real for its session and repo: `{claim, tried, evidence, repo, auto}`.
     pub const LIMIT_PROVED: &str = "limit.proved";
     pub const DOMAIN_CONFLICT: &str = "domain.conflict";
 

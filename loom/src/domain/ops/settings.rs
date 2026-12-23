@@ -340,13 +340,13 @@ pub const SPECS: &[Spec] = &[
         key: super::principles::NO_SELF_LIMITS,
         kind: Kind::Flag,
         fallback: "off",
-        about: "No self-limits: an agent's stop that claims it can't, or settles for less, is pushed back until it does the work or proves the limit (`loom limit prove`), and an agent's owner ask says why an agent can't do it; off: no check and no reminder",
+        about: "No self-limits: an agent's stop that claims it can't, or hands work off, with nothing tried in its turn is pushed back once until it does the work or proves the limit (a failed call on it, or `loom limit prove` with that call's output), and an agent's owner ask says why an agent can't do it; off: no check and no reminder",
     },
     Spec {
         key: super::principles::SKIP_REPOS,
         kind: Kind::Text,
         fallback: "",
-        about: "Repos (keys or names, comma separated) where both principle checks stay off even when switched on",
+        about: "Repos where both principle checks stay off even when switched on, comma separated: a [gh.repos] key, a repo name or owner/name, each meaning the same repo at every check",
     },
 ];
 
@@ -704,6 +704,13 @@ fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, edit: Edit) -> Result<Ctx<'a>> {
             ctx.prove_owner_for(act, &words)?;
         }
         return Ok(ctx.clone());
+    }
+    // The principle switches decide what a review and a stop must show: the owner's own, but no system check.
+    if key.starts_with("principles.") && !ctx.is_human() {
+        return Err(Error::refused(format!(
+            "{key} is the owner's own: he changes it in a terminal or on the board's Settings, never an agent, \
+             whatever access"
+        )));
     }
     let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
     if needs_confirmation(key) && !ctx.is_human() {

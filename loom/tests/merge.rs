@@ -2201,6 +2201,10 @@ fn a_review_counts_only_with_a_first_principles_answer_when_the_switch_is_on() {
     let c = check_as(&mut env, &human(), PR);
     let missing = c.ready.as_ref().unwrap().missing.join("\n");
     assert!(!c.ok && missing.contains("First principles"), "{missing}");
+    let skip = ops::principles::SKIP_REPOS;
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, skip, Some("app"), None));
+    assert!(check_as(&mut env, &human(), PR).ok, "a repo skipped by its key is skipped at the gate too");
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, skip, None, None));
 
     let answered = EvidenceAdd {
         body_md: "No findings.\n## First principles\nThe retry wrapper is habit but right here: GitHub drops calls \

@@ -1,18 +1,24 @@
 //! Two owner switches loom enforces where the behaviour happens, not through text an agent must remember:
 //! `principles.first_principles` keeps an inherited practice only with why it is right (plans, reviews, owner
-//! asks), and `principles.no_self_limits` lets an agent claim a limit only with proof (its stop, owner asks).
+//! asks), and `principles.no_self_limits` lets an agent claim a limit only after it tried: a failed tool call on
+//! the same thing in its turn, or a proof backed by one (its stop, owner asks).
 
-use std::collections::{BTreeMap, BTreeSet};
+pub mod claims;
+
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use claims::{about, covers, same_claim};
+pub use claims::{content_words, limit_claims};
+
 use super::{Ctx, emit, settings};
 use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx};
 
 pub const FIRST_PRINCIPLES: &str = "principles.first_principles";
@@ -26,8 +32,14 @@ pub const QUESTION: &str =
 /// The fewest words an answer needs to count as one.
 pub const MIN_WORDS: usize = 6;
 
-/// How many claims one stop names.
-const CLAIMS_SHOWN: usize = 3;
+/// The fewest subject words a proved claim names: "I can't do this for now" proves nothing.
+pub const PROOF_WORDS: usize = 3;
+
+/// How long a proof holds: a limit true today on this machine may not be tomorrow.
+pub const PROOF_LIFE: Duration = Duration::from_secs(24 * 3600);
+
+/// How much of a tool call's input and result a proof keeps.
+const KEPT: usize = 300;
 
 /// Whether the switch `key` is on for `repo` (`None`: no repo known): on, and the repo not in `principles.skip_repos`.
 pub fn on(r: &dyn Reader, cfg: &Config, key: &str, repo: Option<&str>) -> Result<bool> {
@@ -35,7 +47,24 @@ pub fn on(r: &dyn Reader, cfg: &Config, key: &str, repo: Option<&str>) -> Result
         return Ok(false);
     }
     let skipped = settings::get(r, cfg, SKIP_REPOS)?;
-    Ok(!repo.is_some_and(|repo| skipped.split(',').map(str::trim).any(|s| s.eq_ignore_ascii_case(repo))))
+    let mut listed = skipped.split(',').map(str::trim).filter(|s| !s.is_empty());
+    Ok(!repo.is_some_and(|repo| listed.any(|s| same_repo(cfg, s, repo))))
+}
+
+/// Whether two names are one repo: a `[gh.repos]` key, its name or short name, or `owner/name`.
+pub fn same_repo(cfg: &Config, a: &str, b: &str) -> bool {
+    let full = |x: &str| -> Option<String> {
+        let known = cfg.gh.resolve_service(x).and_then(|(key, _)| cfg.gh.repo_full(&cfg.gh.repos[&key]).ok());
+        known.or_else(|| x.contains('/').then(|| x.to_string())).map(|f| f.to_lowercase())
+    };
+    let name = |x: &str| x.rsplit('/').next().unwrap_or(x).to_lowercase();
+    match (full(a), full(b)) {
+        (Some(fa), Some(fb)) if fa.contains('/') && fb.contains('/') => fa == fb,
+        (fa, fb) => {
+            let (na, nb) = (name(&fa.unwrap_or_else(|| a.into())), name(&fb.unwrap_or_else(|| b.into())));
+            na == nb || cfg.gh.short_name(&na) == cfg.gh.short_name(&nb)
+        }
+    }
 }
 
 /// Missing, or too thin to be an answer: under `min` words, or a placeholder.
@@ -45,123 +74,31 @@ pub fn is_token(answer: &str, min: usize) -> bool {
     PLACEHOLDERS.contains(&a.as_str()) || a.split_whitespace().count() < min
 }
 
-/// Phrases that claim a limit or settle for less, matched in lower case.
-const LIMIT_PHRASES: &[&str] = &[
-    "i can't",
-    "i cannot",
-    "i can not",
-    "i couldn't",
-    "i could not",
-    "i'm unable",
-    "i am unable",
-    "i was unable",
-    "i'm not able",
-    "i am not able",
-    "i wasn't able",
-    "we can't",
-    "we cannot",
-    "we couldn't",
-    "not possible",
-    "isn't possible",
-    "impossible",
-    "you'll need to",
-    "you will need to",
-    "you'll have to",
-    "you will have to",
-    "out of scope",
-    "beyond my",
-    "beyond what i",
-    "beyond the scope",
-    "a limitation",
-    "the limitation",
-    "workaround",
-    "for now",
-    "not supported",
-    "isn't supported",
-    "unsupported",
-    "i'll leave",
-    "i will leave",
-    "i've left",
-    "i'll skip",
-    "i skipped",
-    "i'm skipping",
-];
-
-/// The sentences of an agent's message that claim a limit, at most a few; code, quotes and quoted text don't count.
-pub fn limit_claims(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for sentence in sentences(&prose(text)) {
-        let lower = sentence.to_lowercase();
-        let manual = lower.contains("manually") && lower.contains("you");
-        if (manual || LIMIT_PHRASES.iter().any(|p| lower.contains(p))) && !out.contains(&sentence) {
-            out.push(sentence);
-        }
-        if out.len() == CLAIMS_SHOWN {
-            break;
-        }
-    }
-    out
+/// One tool call of a turn as the transcript holds it: what was called, the start of its result, whether it failed.
+#[derive(Clone, Debug, Default)]
+pub struct Attempt {
+    pub what: String,
+    pub result: String,
+    pub failed: bool,
 }
 
-/// `text` without fenced code, quoted lines, inline code or double-quoted spans; curly apostrophes made plain.
-fn prose(text: &str) -> String {
-    let mut out = String::new();
-    let mut fenced = false;
-    for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced || line.trim_start().starts_with('>') {
-            continue;
-        }
-        out.push_str(&without_spans(line, '`'));
-        out.push('\n');
-    }
-    without_spans(&out.replace(['\u{2019}', '\u{2018}'], "'"), '"')
-}
-
-/// `line` without each span between a pair of `mark`s.
-fn without_spans(line: &str, mark: char) -> String {
-    line.split(mark).enumerate().filter(|(i, _)| i % 2 == 0).map(|(_, part)| part).collect::<Vec<_>>().join(" ")
-}
-
-fn sentences(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let mut start = 0;
-        let chars: Vec<(usize, char)> = line.char_indices().collect();
-        for (k, (i, c)) in chars.iter().enumerate() {
-            let next_is_space = chars.get(k + 1).is_none_or(|(_, n)| n.is_whitespace());
-            if matches!(c, '.' | '!' | '?') && next_is_space {
-                push_sentence(&mut out, &line[start..i + c.len_utf8()]);
-                start = i + c.len_utf8();
-            }
-        }
-        push_sentence(&mut out, &line[start..]);
-    }
-    out
-}
-
-fn push_sentence(out: &mut Vec<String>, s: &str) {
-    let s = s.trim().trim_start_matches(['-', '*', ' ']).trim();
-    if !s.is_empty() {
-        out.push(s.chars().take(240).collect());
+impl Attempt {
+    fn text(&self) -> String {
+        format!("{}\n{}", self.what, self.result)
     }
 }
 
-fn words(text: &str) -> BTreeSet<String> {
-    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 3).map(str::to_string).collect()
+/// What a stop's transcript says of its turn: the tool calls since the last prompt, those since the last stop
+/// block, and the last hand-back made in that span (a subagent's report).
+#[derive(Clone, Debug, Default)]
+pub struct Turn {
+    pub attempts: Vec<Attempt>,
+    pub since_block: Vec<Attempt>,
+    pub handback: Option<String>,
 }
 
-/// Whether two claims say the same: most of the shorter one's words are in the other.
-fn same_claim(a: &str, b: &str) -> bool {
-    let (a, b) = (words(a), words(b));
-    let least = a.len().min(b.len());
-    least >= 3 && a.intersection(&b).count() * 10 >= least * 6
-}
-
-/// A limit an agent proved: what it tried and what rules the rest out.
+/// A limit proved real, for one session and repo and `PROOF_LIFE`: by hand (`loom limit prove`) or by a failed
+/// tool call on it in the turn that claimed it (`auto`).
 #[derive(Clone, Debug, Serialize)]
 pub struct Proved {
     pub claim: String,
@@ -169,41 +106,110 @@ pub struct Proved {
     pub evidence: String,
     pub by: String,
     pub at: Ts,
+    pub session: Option<String>,
+    pub repo: Option<String>,
+    pub auto: bool,
 }
 
-/// Records that `claim` is a real limit, with what was tried and the error, doc or command that rules it out.
-pub fn prove(tx: &mut dyn Tx, ctx: &Ctx, claim: &str, tried: &str, evidence: &str) -> Result<Proved> {
-    let thin = [("the claim", claim, 3), ("--tried", tried, MIN_WORDS), ("--evidence", evidence, 3)];
+/// Records that `claim` is a real limit in the caller's session and `repo`. `seen`: the evidence is text from a tool
+/// result in that session's transcript; a proof without it, without a session, or with a claim that names too
+/// little is refused.
+pub fn prove(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    repo: Option<&str>,
+    claim: &str,
+    tried: &str,
+    evidence: &str,
+    seen: bool,
+) -> Result<Proved> {
+    let Some(session) = ctx.session_id.clone() else {
+        return Err(Error::usage(
+            "a proof holds for the session that claims the limit: run `loom limit prove` from that session",
+        ));
+    };
+    if content_words(claim).len() < PROOF_WORDS {
+        return Err(Error::usage(format!(
+            "the claim needs at least {PROOF_WORDS} words that name what is limited (the tool, test, file or service), \
+             not filler like \"this\" or \"for now\""
+        )));
+    }
+    let thin = [("--tried", tried, MIN_WORDS), ("--evidence", evidence, 3)];
     if let Some((name, _, min)) = thin.iter().find(|(_, v, min)| is_token(v, *min)) {
-        return Err(crate::error::Error::usage(format!(
+        return Err(Error::usage(format!(
             "{name} needs at least {min} words: say exactly what was tried and the error, doc or command that rules \
              the rest out"
         )));
     }
-    let data = json!({"claim": claim.trim(), "tried": tried.trim(), "evidence": evidence.trim()});
-    emit(tx, ctx, ctx.event(ty::LIMIT_PROVED).subject(claim.trim()).data(data))?;
+    if !seen {
+        return Err(Error::usage(
+            "--evidence must be text copied from a tool result in this session's transcript (the error or output \
+             that rules the rest out): loom found none that holds it. Run the command that shows the limit, then \
+             quote its output",
+        ));
+    }
+    record(tx, ctx, &session, repo, claim, tried, evidence, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    session: &str,
+    repo: Option<&str>,
+    claim: &str,
+    tried: &str,
+    evidence: &str,
+    auto: bool,
+) -> Result<Proved> {
+    let kept = |s: &str| s.trim().chars().take(KEPT).collect::<String>();
+    let (claim, tried, evidence) = (claim.trim().to_string(), kept(tried), kept(evidence));
+    let data = json!({"claim": claim, "tried": tried, "evidence": evidence, "repo": repo, "auto": auto});
+    emit(tx, ctx, ctx.event(ty::LIMIT_PROVED).session(Some(session)).subject(&claim).data(data))?;
     Ok(Proved {
-        claim: claim.trim().into(),
-        tried: tried.trim().into(),
-        evidence: evidence.trim().into(),
+        claim,
+        tried,
+        evidence,
         by: ctx.actor.id.clone(),
         at: ctx.now,
+        session: Some(session.into()),
+        repo: repo.map(str::to_string),
+        auto,
     })
+}
+
+fn proof_of(e: crate::domain::model::Event) -> Proved {
+    Proved {
+        claim: text(&e.data, "claim"),
+        tried: text(&e.data, "tried"),
+        evidence: text(&e.data, "evidence"),
+        by: e.actor_id,
+        at: e.ts,
+        session: e.session_id,
+        repo: e.data["repo"].as_str().map(str::to_string),
+        auto: e.data["auto"].as_bool().unwrap_or(false),
+    }
 }
 
 /// Every proved limit, newest first.
 pub fn proved(r: &dyn Reader) -> Result<Vec<Proved>> {
     let q = EventQuery { kinds: vec![ty::LIMIT_PROVED.into()], newest_first: true, ..Default::default() };
-    Ok(r.events(&q)?
-        .into_iter()
-        .map(|e| Proved {
-            claim: text(&e.data, "claim"),
-            tried: text(&e.data, "tried"),
-            evidence: text(&e.data, "evidence"),
-            by: e.actor_id,
-            at: e.ts,
-        })
-        .collect())
+    Ok(r.events(&q)?.into_iter().map(proof_of).collect())
+}
+
+/// The proofs that hold for `session` in `repo` now: made in it, for the same repo, within `PROOF_LIFE`.
+pub fn proofs(r: &dyn Reader, cfg: &Config, session: &str, repo: Option<&str>, now: Ts) -> Result<Vec<Proved>> {
+    let q = EventQuery {
+        kinds: vec![ty::LIMIT_PROVED.into()],
+        session_id: Some(session.into()),
+        since: Some(now.minus(PROOF_LIFE)),
+        ..Default::default()
+    };
+    let same = |p: &Proved| match (p.repo.as_deref(), repo) {
+        (Some(a), Some(b)) => same_repo(cfg, a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    Ok(r.events(&q)?.into_iter().map(proof_of).filter(same).collect())
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -215,33 +221,59 @@ fn agent_key(agent: Option<&str>) -> Value {
     agent.map_or(Value::Null, Value::from)
 }
 
-/// The claims challenged at this member's last stop that no later stop settled.
-fn pending(r: &dyn Reader, session: &str, agent: Option<&str>) -> Result<Option<Vec<String>>> {
+fn quotes(v: &Value, key: &str) -> Vec<String> {
+    v[key].as_array().into_iter().flatten().filter_map(|q| q.as_str().map(str::to_string)).collect()
+}
+
+/// This member's challenges and their outcomes in the session, newest first.
+fn history(r: &dyn Reader, session: &str, agent: Option<&str>) -> Result<Vec<crate::domain::model::Event>> {
     let q = EventQuery {
         kinds: vec![ty::LIMIT_CHALLENGED.into(), ty::LIMIT_SETTLED.into()],
         session_id: Some(session.into()),
         newest_first: true,
-        limit: Some(50),
         ..Default::default()
     };
-    let last = r.events(&q)?.into_iter().find(|e| e.data["agent"] == agent_key(agent));
-    Ok(last.filter(|e| e.kind == ty::LIMIT_CHALLENGED).map(|e| {
-        e.data["quotes"].as_array().into_iter().flatten().filter_map(|q| q.as_str().map(str::to_string)).collect()
-    }))
+    Ok(r.events(&q)?.into_iter().filter(|e| e.data["agent"] == agent_key(agent)).collect())
 }
 
-/// At a stop: the challenge that blocks it, when its final message claims a limit no proof covers. Once a stop
-/// was blocked (`after_block`), the reply settles it instead.
+/// The first failed tool call in `attempts` that is about `claim`.
+fn failed_at<'a>(attempts: &'a [Attempt], claim: &str) -> Option<&'a Attempt> {
+    attempts.iter().find(|a| a.failed && about(claim, &a.text()))
+}
+
+/// At a stop: the challenge that blocks it, when its final message claims a limit with no attempt behind it. A
+/// claim passes when a proof covers it, when a tool call on the same thing failed in this turn (recorded as its
+/// proof), or when it was already challenged in this session.
 pub fn stop_check(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     session: &str,
     agent: Option<&str>,
+    repo: Option<&str>,
     message: &str,
+    turn: Option<&Turn>,
 ) -> Result<Option<String>> {
-    let known = proved(&*tx)?;
-    let open: Vec<String> =
-        limit_claims(message).into_iter().filter(|c| !known.iter().any(|p| same_claim(c, &p.claim))).collect();
+    let claims = limit_claims(message);
+    if claims.is_empty() {
+        return Ok(None);
+    }
+    let known = proofs(&*tx, ctx.cfg, session, repo, ctx.now)?;
+    let asked: Vec<String> = history(&*tx, session, agent)?
+        .into_iter()
+        .filter(|e| e.kind == ty::LIMIT_CHALLENGED)
+        .flat_map(|e| quotes(&e.data, "quotes"))
+        .collect();
+    let mut open = Vec::new();
+    for claim in claims {
+        if known.iter().any(|p| covers(&p.claim, &claim)) || asked.iter().any(|q| same_claim(q, &claim)) {
+            continue;
+        }
+        if let Some(a) = turn.and_then(|t| failed_at(&t.attempts, &claim)) {
+            record(tx, ctx, session, repo, &claim, &a.what, &a.result, true)?;
+            continue;
+        }
+        open.push(claim);
+    }
     if open.is_empty() {
         return Ok(None);
     }
@@ -253,65 +285,111 @@ pub fn stop_check(
 fn challenge_text(claims: &[String]) -> String {
     let quoted: Vec<String> = claims.iter().map(|c| format!("\"{c}\"")).collect();
     format!(
-        "loom (no self-limits): you said {}. Agents can do far more than they assume. Either do it now, or prove the \
-         limit: `loom limit prove \"<the limit>\" --tried \"<what you tried>\" --evidence \"<the exact error, doc or \
-         command that rules it out>\"`.",
+        "loom (no self-limits): you said {}, and nothing in this turn tried it. Do it now; if it fails, the failed \
+         call is the proof. Or prove it with an error you already have: `loom limit prove \"<the limit>\" --tried \
+         \"<what you ran>\" --evidence \"<its exact output, copied from the tool result>\"`.",
         quoted.join(" and ")
     )
 }
 
-/// The outcome of a challenge, from the reply that ended the blocked stop.
+/// The outcome of a challenge, from the turn that answered the blocked stop.
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Settled {
+    /// A proof covers it, or a call on it failed after the block.
     pub proved: Vec<String>,
+    /// A call on it succeeded after the block: the agent did it.
     pub overturned: Vec<String>,
+    /// Still claimed, with no call on it.
     pub stood: Vec<String>,
+    /// No longer said, and no call on it either: reworded, not done.
+    pub dropped: Vec<String>,
 }
 
-/// After a blocked stop: each challenged claim was proved, dropped (the agent did it), or stood unproved.
+/// After a blocked stop: each challenged claim proved, overturned (a call on it succeeded), stood or dropped.
+#[allow(clippy::too_many_arguments)]
 pub fn after_block(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     session: &str,
     agent: Option<&str>,
+    repo: Option<&str>,
     message: &str,
+    turn: Option<&Turn>,
 ) -> Result<Option<Settled>> {
-    let Some(quotes) = pending(&*tx, session, agent)? else { return Ok(None) };
-    let known = proved(&*tx)?;
+    let last = history(&*tx, session, agent)?.into_iter().next();
+    let Some(pending) = last.filter(|e| e.kind == ty::LIMIT_CHALLENGED).map(|e| quotes(&e.data, "quotes")) else {
+        return Ok(None);
+    };
+    let known = proofs(&*tx, ctx.cfg, session, repo, ctx.now)?;
     let still = limit_claims(message);
+    let reply: &[Attempt] = turn.map_or(&[], |t| &t.since_block);
     let mut s = Settled::default();
-    for q in quotes {
-        if known.iter().any(|p| same_claim(&q, &p.claim)) {
+    for q in pending {
+        if known.iter().any(|p| covers(&p.claim, &q)) {
+            s.proved.push(q);
+        } else if reply.iter().any(|a| !a.failed && about(&q, &a.text())) {
+            s.overturned.push(q);
+        } else if let Some(a) = failed_at(reply, &q) {
+            record(tx, ctx, session, repo, &q, &a.what, &a.result, true)?;
             s.proved.push(q);
         } else if still.iter().any(|c| same_claim(&q, c)) {
             s.stood.push(q);
         } else {
-            s.overturned.push(q);
+            s.dropped.push(q);
         }
     }
-    let data = json!({"agent": agent_key(agent), "proved": s.proved, "overturned": s.overturned, "stood": s.stood});
+    let data = json!({
+        "agent": agent_key(agent), "proved": s.proved, "overturned": s.overturned, "stood": s.stood,
+        "dropped": s.dropped,
+    });
     emit(tx, ctx, ctx.event(ty::LIMIT_SETTLED).session(Some(session)).data(data))?;
     Ok(Some(s))
 }
 
-/// Whether a review answers the first-principles question: a "First principles" section with a real answer.
+/// Whether a review answers the first-principles question: a "First principles" heading or label whose section
+/// says at least 12 words of its own.
 pub fn review_answers(body: &str) -> bool {
     let lines: Vec<&str> = body.lines().collect();
-    let Some(at) = lines.iter().position(|l| l.to_lowercase().contains("first principles")) else { return false };
-    let heading = lines[at];
-    let inline = heading.split_once(':').map_or("", |(_, rest)| rest);
-    let below: Vec<&str> = lines[at + 1..].iter().take_while(|l| !l.trim_start().starts_with('#')).copied().collect();
-    !is_token(&format!("{inline} {}", below.join(" ")), 12)
+    let Some((at, inline)) = lines.iter().enumerate().find_map(|(i, l)| section_label(l).map(|rest| (i, rest))) else {
+        return false;
+    };
+    let below: Vec<&str> = lines[at + 1..].iter().take_while(|l| !ends_section(l)).copied().collect();
+    !is_token(&format!("{inline} {}", below.join(" ")).replace(QUESTION, " "), 12)
+}
+
+/// The text after a "First principles" heading (`## First principles`) or label (`**First principles**`,
+/// `First principles:` opening a line); `None` for any other line, a title that mentions it included.
+fn section_label(line: &str) -> Option<&str> {
+    const NAME: &str = "first principles";
+    let line = line.trim();
+    let heading = line.starts_with('#');
+    let start = line.trim_start_matches(['#', '-', ' ']);
+    let bold = start.starts_with("**") || start.starts_with("__");
+    let start = start.trim_start_matches(['*', '_', ' ']);
+    if !start.get(..NAME.len()).is_some_and(|p| p.eq_ignore_ascii_case(NAME)) {
+        return None;
+    }
+    let rest = &start[NAME.len()..];
+    let after = rest.trim_start_matches(['*', '_']).trim_start();
+    let labelled = after.starts_with(':') || (bold && rest.starts_with(['*', '_']));
+    (heading || labelled).then(|| after.trim_start_matches(':').trim_start_matches(['*', '_']).trim())
+}
+
+/// A line that ends a section: the next heading, or a report's closing label.
+fn ends_section(line: &str) -> bool {
+    let l = line.trim().trim_start_matches(['*', '_', '-', ' ']).to_lowercase();
+    line.trim_start().starts_with('#')
+        || ["review verdict:", "verdict:", "reviewed:", "owner needed:", "rules followed:"]
+            .iter()
+            .any(|p| l.starts_with(p))
 }
 
 /// What the checks caught over a span, per member, with recent examples.
 #[derive(Debug, Default, Serialize)]
 pub struct Report {
     pub since: Option<Ts>,
-    pub challenged: usize,
-    pub proved: usize,
-    pub overturned: usize,
-    pub stood: usize,
+    #[serde(flatten)]
+    pub total: Counts,
     pub by_member: BTreeMap<String, Counts>,
     pub examples: Vec<Example>,
 }
@@ -322,6 +400,19 @@ pub struct Counts {
     pub proved: usize,
     pub overturned: usize,
     pub stood: usize,
+    pub dropped: usize,
+}
+
+impl Counts {
+    /// Each outcome's name and counter, in the order settled events hold them.
+    fn outcomes(&mut self) -> [(&'static str, &mut usize); 4] {
+        [
+            ("proved", &mut self.proved),
+            ("overturned", &mut self.overturned),
+            ("stood", &mut self.stood),
+            ("dropped", &mut self.dropped),
+        ]
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -332,7 +423,8 @@ pub struct Example {
     pub outcome: String,
 }
 
-/// Limit claims caught, proved real, overturned (the agent then did it) and left standing over the last `span`.
+/// Limit claims caught, proved real, overturned (a call on it then succeeded), left standing and dropped over the
+/// last `span`, per member by its room name.
 pub fn report(r: &dyn Reader, now: Ts, span: Duration) -> Result<Report> {
     let since = now.minus(span);
     let q = EventQuery {
@@ -341,31 +433,31 @@ pub fn report(r: &dyn Reader, now: Ts, span: Duration) -> Result<Report> {
         ..Default::default()
     };
     let mut rep = Report { since: Some(since), ..Default::default() };
+    let mut names: BTreeMap<(Option<String>, Option<String>), String> = BTreeMap::new();
     for e in r.events(&q)? {
-        let member = format!(
-            "{}{}",
-            e.session_id.as_deref().unwrap_or("?").chars().take(8).collect::<String>(),
-            e.data["agent"].as_str().map(|a| format!("/{a}")).unwrap_or_default()
-        );
-        let list = |k: &str| -> Vec<String> {
-            e.data[k].as_array().into_iter().flatten().filter_map(|q| q.as_str().map(str::to_string)).collect()
+        let agent = e.data["agent"].as_str().map(str::to_string);
+        let key = (e.session_id.clone(), agent.clone());
+        let member = match names.get(&key) {
+            Some(name) => name.clone(),
+            None => {
+                let name = match e.session_id.clone() {
+                    Some(session) => super::msg::handle(r, &super::msg::Member { session, agent })?,
+                    None => "?".into(),
+                };
+                names.entry(key).or_insert(name).clone()
+            }
         };
         let c = rep.by_member.entry(member.clone()).or_default();
         if e.kind == ty::LIMIT_CHALLENGED {
-            let n = list("quotes").len();
+            let n = quotes(&e.data, "quotes").len();
             c.challenged += n;
-            rep.challenged += n;
+            rep.total.challenged += n;
             continue;
         }
-        for (outcome, claims) in
-            [("proved", list("proved")), ("overturned", list("overturned")), ("stood", list("stood"))]
-        {
-            let n = claims.len();
-            match outcome {
-                "proved" => (c.proved += n, rep.proved += n),
-                "overturned" => (c.overturned += n, rep.overturned += n),
-                _ => (c.stood += n, rep.stood += n),
-            };
+        for ((outcome, mine), (_, all)) in c.outcomes().into_iter().zip(rep.total.outcomes()) {
+            let claims = quotes(&e.data, outcome);
+            *mine += claims.len();
+            *all += claims.len();
             for claim in claims {
                 rep.examples.push(Example { at: e.ts, member: member.clone(), claim, outcome: outcome.into() });
             }
@@ -386,10 +478,10 @@ pub fn reminder(r: &dyn Reader, cfg: &Config, now: Ts, repo: Option<&str>) -> Re
             .push(format!("loom principle: {QUESTION} Plans, reviews and owner asks answer it, or loom refuses them."));
     }
     if limits {
-        let w = report(r, now, Duration::from_secs(7 * 24 * 3600))?;
+        let w = report(r, now, Duration::from_secs(7 * 24 * 3600))?.total;
         lines.push(format!(
-            "loom principle: never settle or claim a limit without proof; a stop that does is pushed back \
-             (`loom limit prove`). This week: {} claims challenged, {} proved, {} overturned.",
+            "loom principle: try before you claim a limit; a stop that claims one with nothing tried is pushed back. \
+             This week: {} claims challenged, {} proved, {} overturned.",
             w.challenged, w.proved, w.overturned
         ));
     }
@@ -400,30 +492,6 @@ pub fn reminder(r: &dyn Reader, cfg: &Config, now: Ts, repo: Option<&str>) -> Re
 mod tests {
     use super::*;
 
-    /// First-person limits and settling are caught; a bug's own words, code and quotes are not.
-    #[test]
-    fn limit_claims_are_found_in_prose_only() {
-        let msg = "Fixed the parser. I can't run the iOS tests here.\nUsers can't log in when the token expires.\n\
-                   ```\necho \"I cannot\"\n```\n> I couldn't reproduce it\nYou'll need to restart the server manually.";
-        assert_eq!(
-            limit_claims(msg),
-            ["I can't run the iOS tests here.", "You'll need to restart the server manually."]
-        );
-        assert!(limit_claims("All 40 tests pass; the PR is open.").is_empty());
-        assert!(limit_claims("The error said `not supported`.").is_empty());
-        assert_eq!(limit_claims("I couldn\u{2019}t reach the API, so I used a stub for now.").len(), 1);
-    }
-
-    /// Two wordings of one limit match; different limits don't.
-    #[test]
-    fn claims_match_by_their_words() {
-        assert!(same_claim(
-            "I can't run the iOS simulator tests here.",
-            "iOS simulator tests can't run on this machine"
-        ));
-        assert!(!same_claim("I can't run the iOS simulator tests.", "The billing API is not supported in sandbox."));
-    }
-
     /// Placeholders and one-word answers are tokens; a real sentence is not.
     #[test]
     fn token_answers_are_refused() {
@@ -433,13 +501,27 @@ mod tests {
         assert!(!is_token("Keep the queue: retries need ordering and Postgres already gives us that", MIN_WORDS));
     }
 
-    /// A review answers only with a real "First principles" section.
+    /// A review answers only with a real "First principles" heading or label and a section of its own words.
     #[test]
     fn a_review_answers_with_a_real_section() {
         let good = "## Findings\nnone\n## First principles\nThe retry loop is habit: a queue with backoff is the \
                     right design here, and the change settled for polling where a webhook exists.\n## Verdict\npass";
         assert!(review_answers(good));
+        let label = "Findings: none.\n**First principles:** the retry loop is habit, and a queue with backoff is the \
+                     right design for these webhooks.\nReview verdict: PASS";
+        assert!(review_answers(label));
         assert!(!review_answers("## Findings\nnone\n## First principles\nn/a\n## Verdict\npass"));
         assert!(!review_answers("## Findings\nall good\nReview verdict: pass"));
+        let title = "# PR 35 review: first principles and no self-limits\nAll findings fixed and every test passes \
+                     on the head; nothing else to add here at all.\nReview verdict: PASS";
+        assert!(!review_answers(title), "a title that mentions it is no section");
+        let mention = "- The first principles switch is read once per stop, which is cheap and keeps the hook fast \
+                       enough for every session.\nReview verdict: PASS";
+        assert!(!review_answers(mention), "a passing mention is no section");
+        let question = format!("## First principles\n{QUESTION} Yes.\nReview verdict: PASS");
+        assert!(!review_answers(&question), "the question copied is not an answer");
+        let trailer = "## First principles\nIt is right.\nReview verdict: PASS\nReviewed: acme/app#1@abc by the \
+                       reviewer on the head with every test\nOwner needed: no";
+        assert!(!review_answers(trailer), "the report's closing lines are not the section's words");
     }
 }

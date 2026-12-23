@@ -1,7 +1,7 @@
 //! What loom reads from a Claude Code transcript (JSON lines): for a mistake record, one tool call and its result,
 //! the context size the harness reported, and the instruction files and skills loaded before it; for `usage count`,
-//! each API response's token usage and model. Only those fields are parsed; assistant text, thinking and prompts
-//! are skipped and never stored.
+//! each API response's token usage and model; for a stop, its turn's tool calls and their results. Only those fields
+//! are parsed; assistant text, thinking and prompts are never stored, and a prompt is read only to find a turn's start.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::clock::Ts;
 use crate::domain::model::TokenUsage;
 use crate::domain::ops::mistake::TEXT_CAP;
+use crate::domain::ops::principles::{Attempt, Turn};
 
 const TAIL: u64 = 512 * 1024;
 const INSTRUCTION_FILES: [&str; 5] = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "SKILL.md", "MEMORY.md"];
@@ -279,6 +280,135 @@ pub fn find_call(path: &str, tool_use_id: &str, around: Option<&str>) -> std::io
     Ok(call)
 }
 
+/// How far back a stop reads its own turn.
+const TURN_TAIL: u64 = 2 * 1024 * 1024;
+
+/// How much of a call's input and result the turn keeps for matching.
+const ATTEMPT_TEXT: usize = 1500;
+
+/// The tool calls of a transcript's last turn, for `principles::stop_check`: since the last prompt, since the last
+/// stop block, and the last hand-back in that span. Prompts are read only to find where a turn starts.
+pub fn turn(path: &str) -> Option<Turn> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let from = len.saturating_sub(TURN_TAIL);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let lines = text.lines().skip(usize::from(from > 0));
+    Some(turn_of(lines))
+}
+
+/// The last turn of `lines` (transcript JSON lines, oldest first).
+pub fn turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
+    let mut t = Turn::default();
+    let mut calls: HashMap<String, String> = HashMap::new();
+    for line in lines {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let kind = v.get("type").and_then(Value::as_str);
+        let content = v.pointer("/message/content");
+        match (kind, content) {
+            (Some("assistant"), Some(Value::Array(parts))) => {
+                for p in parts.iter().filter(|p| p.get("type").and_then(Value::as_str) == Some("tool_use")) {
+                    let name = p.get("name").and_then(Value::as_str).unwrap_or_default();
+                    let input = p.get("input").cloned().unwrap_or(Value::Null);
+                    if name == "SubagentHandback" {
+                        t.handback = input.get("message").and_then(Value::as_str).map(str::to_string);
+                        continue;
+                    }
+                    let what = call_text(name, &input);
+                    // A proof of the claim is no attempt at it.
+                    if what.contains("loom limit") {
+                        continue;
+                    }
+                    if let Some(id) = p.get("id").and_then(Value::as_str) {
+                        calls.insert(id.to_string(), what);
+                    }
+                }
+            }
+            (Some("user"), Some(Value::Array(parts)))
+                if parts.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("tool_result")) =>
+            {
+                for p in parts {
+                    let Some(what) = p.get("tool_use_id").and_then(Value::as_str).and_then(|id| calls.remove(id))
+                    else {
+                        continue;
+                    };
+                    let text = result_text(p);
+                    let exit =
+                        text.strip_prefix("Exit code ").and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next());
+                    let failed = p.get("is_error").and_then(Value::as_bool).unwrap_or(false)
+                        || exit.and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| n != 0);
+                    let a = Attempt { what, result: text.chars().take(ATTEMPT_TEXT).collect(), failed };
+                    t.since_block.push(a.clone());
+                    t.attempts.push(a);
+                }
+            }
+            (Some("user"), Some(c)) if v.get("isMeta").and_then(Value::as_bool) != Some(true) => {
+                let said = match c {
+                    Value::String(s) => s.clone(),
+                    Value::Array(parts) => parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                };
+                let said = said.trim_start();
+                if said.starts_with("Stop hook feedback") || said.starts_with("SubagentStop hook feedback") {
+                    t.since_block.clear();
+                    t.handback = None;
+                } else if !["<task-notification>", "[SYSTEM NOTIFICATION", "<system-reminder>"]
+                    .iter()
+                    .any(|m| said.starts_with(m))
+                {
+                    t = Turn::default();
+                }
+            }
+            _ => {}
+        }
+    }
+    t
+}
+
+/// A call as the turn keeps it: the tool and the inputs that say what it did.
+fn call_text(name: &str, input: &Value) -> String {
+    let fields = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"];
+    let said: Vec<String> = fields
+        .iter()
+        .filter_map(|k| input.get(*k).and_then(Value::as_str))
+        .map(|s| s.chars().take(ATTEMPT_TEXT).collect())
+        .collect();
+    format!("{name}: {}", said.join(" "))
+}
+
+/// Whether `evidence` (whitespace and case aside) is in a tool result of any transcript in `paths`, read from each
+/// one's tail.
+pub fn result_holds(paths: &[String], evidence: &str) -> bool {
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let want = norm(evidence);
+    if want.is_empty() {
+        return false;
+    }
+    paths.iter().any(|path| {
+        let Ok(mut f) = std::fs::File::open(path) else { return false };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut buf = Vec::new();
+        if f.seek(SeekFrom::Start(len.saturating_sub(TURN_TAIL * 4))).is_err() || f.read_to_end(&mut buf).is_err() {
+            return false;
+        }
+        String::from_utf8_lossy(&buf).lines().filter(|l| l.contains("tool_result")).any(|line| {
+            let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
+            let parts = v.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
+            parts
+                .iter()
+                .filter(|p| p.get("type").and_then(Value::as_str) == Some("tool_result"))
+                .any(|p| norm(&result_text(p)).contains(&want))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,5 +504,44 @@ mod tests {
         let e = excerpt(&text, Some("React is not defined"));
         assert!(e.contains("React is not defined") && e.starts_with('…') && e.ends_with('…'));
         assert!(e.len() <= TEXT_CAP + 2 * '…'.len_utf8());
+    }
+
+    /// A turn starts at the owner's prompt; a stop block starts the reply's own calls and drops an older hand-back.
+    #[test]
+    fn a_turn_is_read_from_its_prompt_and_its_block() {
+        use serde_json::json;
+        let call = |id: &str, cmd: &str| {
+            json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": cmd}}]}})
+        };
+        let result = |id: &str, out: &str, err: bool| {
+            json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": err, "content": out}]}})
+        };
+        let lines = [
+            json!({"type": "user", "message": {"content": "first task"}}),
+            call("a", "make old"),
+            result("a", "Exit code 2\nold failure", true),
+            json!({"type": "user", "message": {"content": "second task"}}),
+            json!({"type": "user", "isMeta": true, "message": {"content": "a hook's note"}}),
+            call("b", "xcodebuild test"),
+            result("b", "Exit code 70\nSDK cannot be located", false),
+            call("p", "loom limit prove \"x\""),
+            result("p", "Exit code 2\nrefused", true),
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "h", "name": "SubagentHandback", "input": {"message": "old report"}}]}}),
+            json!({"type": "user", "message": {"content": "Stop hook feedback:\nloom: try it"}}),
+            call("c", "xcodebuild test again"),
+            result("c", "TEST SUCCEEDED", false),
+        ];
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        let t = turn_of(text.iter().map(String::as_str));
+        let whats: Vec<(&str, bool)> = t.attempts.iter().map(|a| (a.what.as_str(), a.failed)).collect();
+        assert_eq!(whats, [("Bash: xcodebuild test", true), ("Bash: xcodebuild test again", false)]);
+        assert_eq!(t.since_block.len(), 1);
+        assert_eq!(t.handback, None, "the hand-back before the block was already read");
+        let path = write(&lines);
+        assert_eq!(turn(&path).unwrap().attempts.len(), 2);
+        let _ = std::fs::remove_file(path);
     }
 }
