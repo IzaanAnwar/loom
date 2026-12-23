@@ -535,3 +535,20 @@ fn needs_you_counts_open_questions_for_the_owner() {
     assert_eq!(of("ben"), None);
     assert_eq!(snap.owner, env.cfg.me.id);
 }
+
+/// A subagent's question for the owner raises its session's hand: the lead carries the count, the subagent none.
+#[test]
+fn needs_you_adds_subagents_questions_to_the_lead() {
+    let mut env = room("near-needs-you-sub", 2);
+    let w = env.work("sync");
+    env.subagent("sa", "ag-aa11bb22", &w);
+    let ask = || Post { kind: Kind::Request, to: Some("owner".into()), text: "may I?".into(), ..Default::default() };
+    post(&mut env, "sa", ask());
+    env.as_(&agent("sa", "ag-aa11bb22"), |tx, ctx| msg::post(tx, ctx, &ask()));
+    let snap = read(&mut env, near::view::snapshot);
+    let ann = snap.room.members.iter().find(|m| m.handle == "ann").unwrap();
+    assert_eq!(ann.needs_you, Some(2), "the session's own question and its subagent's");
+    let subs: Vec<_> = snap.room.members.iter().filter(|m| m.parent.is_some()).collect();
+    assert!(!subs.is_empty(), "the subagent is on the map");
+    assert!(subs.iter().all(|m| m.needs_you.is_none()), "only the lead walks to the owner's door");
+}
