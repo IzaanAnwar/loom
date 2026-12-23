@@ -327,6 +327,10 @@ final class TodayModel {
     /// The toolbar's search field: what it holds and whether it has the keyboard.
     var query = ""
     var search = false
+    /// A search hit read where it matched, in a sheet over the window.
+    var searchPreview: SearchHit?
+    /// The item tab a search hit asked for (a comment opens the thread); the item takes it and clears it.
+    var wantedItemField: SearchOpening.Field?
     /// An item to open in its own window; the window shell picks it up.
     var windowRequest: Selection?
     var create = false

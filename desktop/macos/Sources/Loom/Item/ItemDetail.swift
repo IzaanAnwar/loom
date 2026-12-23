@@ -66,6 +66,11 @@ struct ItemDetail: View {
         }
         .onExitCommand { if isPanel { model.select(nil) } }
         .task(id: "\(selection)|\(model.refreshCount)") { await load() }
+        .onChange(of: model.wantedItemField, initial: true) { _, field in
+            guard let field else { return }
+            model.wantedItemField = nil
+            tab = field == .thread ? .thread : .overview
+        }
     }
 
     /// A linked item takes the inspector's place, or opens beside this window.

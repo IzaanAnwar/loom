@@ -40,6 +40,7 @@ struct WorkspaceView: View {
         // The first click on the window, coming from another app, also works the control under it.
         .allowsWindowActivationEvents(true)
         .sheet(isPresented: $model.create) { NewItemView(model: model) }
+        .sheet(item: $model.searchPreview) { hit in SearchPreview(model: model, hit: hit) }
         .onOpenURL { url in Task { await model.open(url) } }
         // Done today ends at local midnight even while the window stays open.
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
