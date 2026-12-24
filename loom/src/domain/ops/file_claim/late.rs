@@ -449,7 +449,13 @@ fn post_merge(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
         }
         let (Some(head), Some(merge)) = (pr.head_sha.clone(), pr.merge_sha.clone()) else { continue };
         let owner = l.read(|r, ctx| pr_owner(r, ctx, &pr.url))?;
-        let skip = Skip { branch: pr.branch.as_deref(), pr: Some(&pr.url), owner: owner.as_deref(), onto: None };
+        let skip = Skip {
+            branch: pr.branch.as_deref(),
+            pr: Some(&pr.url),
+            owner: owner.as_deref(),
+            base: pr.base.as_deref(),
+            onto: None,
+        };
         let named =
             Proposal { repo: repo.clone(), tree: named_tree(files, &pr, &head), by: By::Commit, tool_use: None };
         if !super::has_rivals(l, &named, None, skip)? {
@@ -518,6 +524,22 @@ fn record_gate(tx: &mut dyn Tx, ctx: &Ctx, url: &str, head: &str, after: bool, u
     emit(tx, ctx, ev).map(drop)
 }
 
+/// A conflict the gate refused, recorded `once` (per PR head and rival): `loom coord ack` settles the pair it names.
+fn record_refusal(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    p: &Proposal,
+    url: &str,
+    path: &str,
+    theirs: &Who,
+    once: String,
+) -> Result<()> {
+    let data = json!({"repo": p.repo, "branch": p.tree.branch, "path": path, "by": "gate", "reason": "conflict",
+        "theirs": made::who_value(theirs), "pr": url});
+    let ev = ctx.event(ty::CLAIM_REFUSED).run(None).subject(subject(&p.repo, path)).data(data).dedupe(once);
+    emit(tx, ctx, ev).map(drop)
+}
+
 /// A proposal naming only a PR's synced files: enough to find its rivals without git.
 fn named_tree(files: &Files, pr: &Pr, head: &str) -> git::Tree {
     let paths = pr.detail.files.iter().chain(&pr.detail.previous_files);
@@ -554,7 +576,8 @@ pub fn gate(
     let base = base.map(str::to_string).or_else(|| pr.base.clone()).unwrap_or_else(|| "main".into());
     let repo = l.read(|_, ctx| Ok(repo_of_slug(ctx, &pr.repo)))?;
     let owner = l.read(|r, ctx| pr_owner(r, ctx, url))?;
-    let skip = Skip { branch: pr.branch.as_deref(), pr: Some(url), owner: owner.as_deref(), onto: None };
+    let skip =
+        Skip { branch: pr.branch.as_deref(), pr: Some(url), owner: owner.as_deref(), base: Some(&base), onto: None };
     let clone = clone_of(l, &repo, &pr.repo, cwd, b)?;
     let here = clone.clone().unwrap_or_else(|| Files {
         top: cwd.to_path_buf(),
@@ -633,14 +656,16 @@ pub fn gate(
     }
     let skip = Skip { onto: tip.as_deref(), ..skip };
     let v = super::judge_made(l, &p, None, skip, b)?;
-    if let Some((path, who, _)) = v.conflicts.first() {
+    if let Some((path, who, key)) = v.conflicts.first() {
+        let mine = l.read(|r, ctx| Ok(p.work(r, ctx)))?;
         let text = format!(
-            "loom: {url} changes {path}, which git can't merge with {}. Settle it first: stack one on the other (a PR \
-             into the other's branch), order the work (`loom work order`), or agree with them who lands first ({}). \
-             The gate stays shut while both are live.",
+            "loom: {url} changes {path}, which git can't merge with {}. Settle it first: {}. The gate stays shut \
+             while both are live.",
             super::label(who),
-            super::talk(who)
+            super::settle_ways(&p, who, mine.as_deref())
         );
+        let once = format!("claim-gate-refused:{url}@{head}:{key}");
+        l.write(|tx, ctx| record_refusal(tx, ctx, &p, url, path, who, once.clone()))?;
         return Ok(Some(ClaimsVerdict {
             reason: "conflict".into(),
             path: Some(path.clone()),

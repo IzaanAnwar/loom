@@ -337,7 +337,7 @@ pub fn slug_of_url(url: &str, host: &str) -> Option<String> {
 /// settled.
 fn rivals(r: &dyn Reader, ctx: &Ctx, p: &Proposal) -> Result<Vec<Rival>> {
     let me = Holder::of(ctx);
-    rivals_of(r, ctx, p, me.as_ref(), Own::item(me.as_ref().map(|h| h.session.as_str())))
+    rivals_of(r, ctx, p, me.as_ref(), Own::item(me.as_ref().map(|h| h.session.as_str())), None)
 }
 
 /// The session a change belongs to, and how much of its own work it passes over.
@@ -361,17 +361,31 @@ impl<'a> Own<'a> {
 
 /// Live rivals of the files for the holder `me`: reservations by anyone else, less those in the same worktree on
 /// the same branch (S26: never a rival, whoever holds it; a detached HEAD is no branch, P15), and open PRs changing
-/// them, less the pairs settled and the branches `own` passes over.
-fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>, own: Own) -> Result<Vec<Rival>> {
+/// them, less the pairs settled, the branches `own` passes over and those landing on another branch than the
+/// change. The change lands on `lands` when given, else on its branch's open PR's base.
+fn rivals_of(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    p: &Proposal,
+    me: Option<&Holder>,
+    own: Own,
+    lands: Option<&str>,
+) -> Result<Vec<Rival>> {
     let dir = p.tree.dir.display().to_string();
     let prs = open_prs(r, ctx, &p.repo)?;
     let bases = stack_bases(&prs);
+    let ours = lands.or_else(|| p.tree.branch.as_deref().and_then(|b| bases.get(b)).map(String::as_str));
+    let elsewhere = |branch: Option<&str>| {
+        let theirs = branch.and_then(|b| bases.get(b)).map(String::as_str);
+        !super::overlap::land_together(ours, theirs)
+    };
     let mut workplaces: Option<Vec<PathBuf>> = None;
     let mut out: Vec<Rival> = Vec::new();
     for path in p.paths() {
         for res in held::on(r, &p.repo, path)? {
             let shared = res.dir == dir && res.branch.is_some() && res.branch == p.tree.branch;
-            if Some(&res.holder) == me || shared || out.iter().any(|x| x.key == res.id) || !active(r, ctx, &res)? {
+            let skip = Some(&res.holder) == me || shared || elsewhere(res.branch.as_deref());
+            if skip || out.iter().any(|x| x.key == res.id) || !active(r, ctx, &res)? {
                 continue;
             }
             let who = Who {
@@ -404,7 +418,7 @@ fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>, own: 
             }
         }
     }
-    out.extend(pr_rivals_in(r, ctx, p, &prs, &bases, own)?);
+    out.extend(pr_rivals_in(r, ctx, p, &prs, &bases, own, ours)?);
     Ok(out)
 }
 
@@ -459,14 +473,16 @@ pub struct MadeVerdict {
     pub unjudged: Vec<(String, NoAnswer)>,
 }
 
-/// What a judgement after the fact passes over: a PR's own head branch and the PR itself (the gate), and the
-/// other branches of `owner`, the session that holds the PR. With `onto`, the commit the PR lands on, each rival is
-/// judged as it would stand once it took that commit, so its own conflicts with it stay its own.
+/// What a judgement after the fact passes over: a PR's own head branch and the PR itself (the gate), the other
+/// branches of `owner`, the session that holds the PR, and rivals landing on another branch than `base`, the PR's.
+/// With `onto`, the commit the PR lands on, each rival is judged as it would stand once it took that commit, so its
+/// own conflicts with it stay its own.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Skip<'a> {
     pub branch: Option<&'a str>,
     pub pr: Option<&'a str>,
     pub owner: Option<&'a str>,
+    pub base: Option<&'a str>,
     pub onto: Option<&'a str>,
 }
 
@@ -483,7 +499,7 @@ impl Skip<'_> {
 
 /// Whether any live rival (but `skip`'s) holds one of the proposal's files: no git runs without one.
 pub fn has_rivals(l: &mut impl Ledger, p: &Proposal, holder: Option<&Holder>, skip: Skip) -> Result<bool> {
-    let rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder, skip.own(holder)))?;
+    let rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder, skip.own(holder), skip.base))?;
     Ok(!rivals.iter().all(|r| skipped(r, skip)))
 }
 
@@ -502,7 +518,7 @@ pub fn judge_made(
     skip: Skip,
     b: &Budget,
 ) -> Result<MadeVerdict> {
-    let mut rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder, skip.own(holder)))?;
+    let mut rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder, skip.own(holder), skip.base))?;
     rivals.retain(|r| !skipped(r, skip));
     let mut v = MadeVerdict::default();
     let mine: Vec<String> = p.paths().into_iter().map(str::to_string).collect();
@@ -583,13 +599,24 @@ fn landable(
 /// pairs settled. Read again inside the take's transaction: a PR that moved since it was judged is judged again.
 fn pr_rivals(r: &dyn Reader, ctx: &Ctx, p: &Proposal) -> Result<Vec<Rival>> {
     let prs = open_prs(r, ctx, &p.repo)?;
-    pr_rivals_in(r, ctx, p, &prs, &stack_bases(&prs), Own::item(ctx.session_id.as_deref()))
+    let bases = stack_bases(&prs);
+    let ours = p.tree.branch.as_deref().and_then(|b| bases.get(b)).map(String::as_str);
+    pr_rivals_in(r, ctx, p, &prs, &bases, Own::item(ctx.session_id.as_deref()), ours)
 }
 
-fn pr_rivals_in(r: &dyn Reader, ctx: &Ctx, p: &Proposal, prs: &[Pr], bases: &Bases, own: Own) -> Result<Vec<Rival>> {
+/// Open PRs changing one of `p`'s files, but those landing on another branch than `ours`.
+fn pr_rivals_in(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    p: &Proposal,
+    prs: &[Pr],
+    bases: &Bases,
+    own: Own,
+    ours: Option<&str>,
+) -> Result<Vec<Rival>> {
     let paths = p.paths();
     let mut out = Vec::new();
-    for pr in prs {
+    for pr in prs.iter().filter(|pr| super::overlap::land_together(ours, pr.base.as_deref())) {
         if let Some(rival) = pr_rival(r, ctx, pr, &paths, own.session)?
             && !settled(r, ctx, p, &rival.who, bases, own)?
         {
@@ -747,6 +774,17 @@ pub(super) fn label(theirs: &Who) -> String {
 /// What the refused session reads: whose change it would conflict with, and the ways to settle it, every value in
 /// a command quoted for the shell.
 fn refusal(p: &Proposal, theirs: &Who, mine: Option<&str>) -> String {
+    format!(
+        "loom: {} would conflict with {}: git can't merge the two. Nothing was changed. Settle it first: {}.",
+        what(p),
+        label(theirs),
+        settle_ways(p, theirs, mine)
+    )
+}
+
+/// The ways to settle a conflict between `p` (of item `mine`) and `theirs`, each one a pair the claims and the gate
+/// then pass over (`settled`): a stack, an order of the work, or an agreement recorded with `loom coord ack`.
+pub(super) fn settle_ways(p: &Proposal, theirs: &Who, mine: Option<&str>) -> String {
     let q = super::home::shell_quote;
     let mut ways = Vec::new();
     if let Some(b) = &theirs.branch {
@@ -765,12 +803,7 @@ fn refusal(p: &Proposal, theirs: &Who, mine: Option<&str>) -> String {
     if let Some(id) = &theirs.hold {
         ways.push(format!("if their hold is stale, its holder or the owner drops it (`loom claim drop {id}`)"));
     }
-    format!(
-        "loom: {} would conflict with {}: git can't merge the two. Nothing was changed. Settle it first: {}.",
-        what(p),
-        label(theirs),
-        ways.join(", or ")
-    )
+    ways.join(", or ")
 }
 
 pub(super) fn talk(theirs: &Who) -> String {

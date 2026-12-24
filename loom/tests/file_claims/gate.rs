@@ -10,7 +10,10 @@ use loom::store::Store;
 
 use super::bench::{S1, S2};
 use super::hooks::{BIN, Bench};
-use super::repo::{FILE, git};
+use super::repo::{FILE, git, numbered, with_line_of};
+
+/// A second file, so a rival can share one file with a PR and not another.
+const OTHER: &str = "src/lib.rs";
 
 fn pr(n: u32, head: &str, sha: &str, state: PrState) -> Pr {
     let t = |s: &str| s.parse().unwrap();
@@ -138,7 +141,7 @@ fn the_gate_names_the_fetch_for_a_base_the_clone_lacks() {
     let b = Bench::new("gate-no-base");
     let two = b.repo.branch("item-2-b", "main");
     let theirs = commit_line(&b, S2, &two, 3, "theirs");
-    seed(&b, &[pr(9, "item-2-b", &theirs, PrState::Open)]);
+    seed(&b, &[pr_into(9, "item-2-b", &theirs, "item-9-gone", &[FILE])]);
     let one = b.repo.branch("item-1-a", "main");
     let mine = commit_line(&b, S1, &one, 30, "mine");
     seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
@@ -146,6 +149,7 @@ fn the_gate_names_the_fetch_for_a_base_the_clone_lacks() {
     assert_eq!((code, claims["reason"].as_str()), (5, Some("unreadable")), "{claims}");
     let text = claims["text"].as_str().unwrap_or_default();
     assert!(text.contains("git fetch origin item-9-gone"), "{text}");
+    seed(&b, &[pr(9, "item-2-b", &theirs, PrState::Open)]);
     let (_, claims) = gate_on(&b, 10, &mine, "main");
     assert!(claims.is_null(), "with its base, its own change is clean: {claims}");
 }
@@ -409,4 +413,89 @@ fn detached_head_work_still_conflicts() {
     seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
     let (code, claims) = gate(&b, 10, &mine);
     assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "{claims}");
+}
+
+/// PR `n` into `base`, changing `files`.
+fn pr_into(n: u32, head: &str, sha: &str, base: &str, files: &[&str]) -> Pr {
+    let detail = PrDetail { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+    Pr { base: Some(base.into()), detail, ..pr(n, head, sha, PrState::Open) }
+}
+
+/// Adds the second file to `dir`'s branch with plain git.
+fn add_other(dir: &Path) {
+    std::fs::write(dir.join(OTHER), numbered(|_| None)).unwrap();
+    git(dir, &["add", OTHER]);
+    git(dir, &["commit", "-q", "-m", "other file"]);
+}
+
+/// Rewrites each `(path, line, text)` in `dir` and commits them through `who`'s hooks; the new head.
+fn commit_lines(b: &Bench, who: super::bench::Who, dir: &Path, edits: &[(&str, usize, &str)]) -> String {
+    for (path, n, text) in edits {
+        std::fs::write(dir.join(path), with_line_of(dir, path, *n, text)).unwrap();
+    }
+    b.bash(who, dir, "git commit -qam change");
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// Cuts `name` from `from` in the main clone with one plain commit of `line` as `text`.
+fn plain_branch(root: &Path, name: &str, from: &str, line: usize, text: &str) {
+    git(root, &["checkout", "-q", "-b", name, from]);
+    plain_commit(root, line, text);
+    git(root, &["checkout", "-q", "main"]);
+}
+
+/// A rival PR into another branch never refuses a PR, though its tree carries that branch's difference from the
+/// PR's base on the PR's file; the same branch with no PR may land anywhere, so it is judged.
+#[test]
+fn a_rival_pr_into_another_base_never_refuses_the_pr() {
+    let b = Bench::new("gate-other-base");
+    let root = b.repo.root.clone();
+    add_other(&root);
+    plain_branch(&root, "release", "main", 3, "release");
+    plain_branch(&root, "patch-release", "main", 35, "patch");
+    let two = b.repo.branch("item-2-b", "release");
+    let theirs = commit_lines(&b, S2, &two, &[(OTHER, 30, "theirs")]);
+    let one = b.repo.branch("item-1-a", "patch-release");
+    let mine = commit_lines(&b, S1, &one, &[(FILE, 3, "mine"), (OTHER, 3, "mine")]);
+    seed(&b, &[pr_into(10, "item-1-a", &mine, "patch-release", &[FILE, OTHER])]);
+    let (code, claims) = gate_on(&b, 10, &mine, "patch-release");
+    assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "no PR, lands anywhere: {claims}");
+    seed(&b, &[pr_into(9, "item-2-b", &theirs, "release", &[OTHER])]);
+    let (code, claims) = gate_on(&b, 10, &mine, "patch-release");
+    assert!(claims.is_null(), "lands on release: exit {code}: {claims}");
+}
+
+/// A conflict on one base still refuses, and the `loom coord ack` its text offers is accepted and opens the gate.
+#[test]
+fn a_same_base_conflict_refuses_until_the_ack_it_offers() {
+    let b = Bench::new("gate-ack");
+    let two = b.repo.branch("item-2-b", "main");
+    commit_line(&b, S2, &two, 3, "theirs");
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 3, "mine");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    let (code, claims) = gate(&b, 10, &mine);
+    assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "{claims}");
+    let text = claims["text"].as_str().unwrap_or_default();
+    let ack = text.split('`').find(|s| s.starts_with("loom coord ack ")).unwrap_or_else(|| panic!("{text}"));
+    let out = b.sh(None, &b.repo.root, &ack.replace("\"...\"", "\"item-1-a lands first\""));
+    assert!(out.status.success(), "{ack}: {}", String::from_utf8_lossy(&out.stderr));
+    let (code, claims) = gate(&b, 10, &mine);
+    assert!(claims.is_null(), "settled: exit {code}: {claims}");
+}
+
+/// A rival branch with no PR, far behind the base, is judged by its own change from its fork: the base's newer
+/// line in the PR's file is no change of the rival's.
+#[test]
+fn a_rival_behind_the_base_is_charged_only_its_own_change() {
+    let b = Bench::new("gate-rival-behind");
+    add_other(&b.repo.root);
+    let two = b.repo.branch("item-2-b", "main");
+    commit_lines(&b, S2, &two, &[(OTHER, 30, "theirs")]);
+    plain_commit(&b.repo.root, 3, "main moved on");
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_lines(&b, S1, &one, &[(FILE, 3, "mine"), (OTHER, 3, "mine")]);
+    seed(&b, &[pr_into(10, "item-1-a", &mine, "main", &[FILE, OTHER])]);
+    let (code, claims) = gate(&b, 10, &mine);
+    assert!(claims.is_null(), "exit {code}: {claims}");
 }

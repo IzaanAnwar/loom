@@ -303,6 +303,20 @@ pub(super) fn pr_side(r: &dyn Reader, ctx: &Ctx, pr: &Pr) -> Result<Option<Side>
     Ok(Some(side))
 }
 
+/// The branch a side lands on: its open PR's base. A branch with no PR may land anywhere.
+fn landing(s: &Side) -> Option<&str> {
+    s.pr.as_ref().and(s.base.as_deref())
+}
+
+/// The one rule for whether two changes can collide: only when they land on one branch. A change whose landing is
+/// unknown may land on either. The merge gate, claims and overlaps all ask this.
+pub(super) fn land_together(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => x == y,
+        _ => true,
+    }
+}
+
 fn stacked(a: &Side, b: &Side) -> bool {
     a.base.as_deref() == Some(b.branch.as_str()) || b.base.as_deref() == Some(a.branch.as_str())
 }
@@ -390,14 +404,14 @@ pub fn find(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Overlap>> {
 }
 
 /// The detector itself, on any branches of one repo: the pairs that change a file in common or add one migration
-/// number, unless stacked, one holder's own series or one inside the other, each with what git says landing both
-/// would do. Who holds a branch decides only `same_holder`, so branches nobody holds (a controlled run's arm,
+/// number, unless stacked, one holder's own series, landing on different branches or one inside the other, each
+/// with what git says landing both would do. Who holds a branch decides only `same_holder`, so branches nobody holds (a controlled run's arm,
 /// `loom replay conflicts`) are judged as any others.
 pub fn pairs(cfg: &crate::config::Config, repo: &str, clone: Option<&Path>, sides: &[Side]) -> Vec<Overlap> {
     let mut out = Vec::new();
     for (i, a) in sides.iter().enumerate() {
         for b in &sides[i + 1..] {
-            if stacked(a, b) || same_holder(a, b) {
+            if stacked(a, b) || same_holder(a, b) || !land_together(landing(a), landing(b)) {
                 continue;
             }
             let files: Vec<String> = a.files.intersection(&b.files).cloned().collect();
@@ -478,8 +492,8 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, a: &str, b: &str, why: &str) 
     if why.trim().is_empty() {
         return Err(Error::usage("say why it is settled: --why \"who lands first\""));
     }
-    // An overlap that exists now, or an edit a claim refused between the two (`file_claim`), settled by the owner
-    // or one of its two sessions.
+    // An overlap that exists now, or a change a claim or the merge gate refused between the two (`file_claim`),
+    // settled by the owner or one of its two sessions.
     let pair = |x: &str, y: &str| (x == a && y == b) || (x == b && y == a);
     let found = find(&*tx, ctx)?;
     let existing = found.iter().find(|o| short_repo(&o.repo) == short_repo(repo) && pair(&o.a.branch, &o.b.branch));
@@ -506,7 +520,8 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, a: &str, b: &str, why: &str) 
     Ok(emit(tx, ctx, ev)?.is_some())
 }
 
-/// The two sessions of the newest edit a claim refused between the branches `pair` matches in `repo`.
+/// The two sessions of the newest change a claim or the merge gate refused between the branches `pair` matches in
+/// `repo`.
 fn refused_between(
     r: &dyn Reader,
     repo: &str,
