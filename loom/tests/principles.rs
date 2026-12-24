@@ -1068,9 +1068,9 @@ fn each_kind_of_evidence_lets_a_claim_through() {
     assert!(!challenged(&stop_in(&env, None, told, false, Some(&t.0))), "the owner's prompt limits it");
 
     let sub = Transcript::new(&env, "agent-ag-1");
-    sub.add(&[prompt("Build the lexer. Never merge, and never push the base branch.")]);
+    sub.add(&[prompt("Build the lexer. Never run the fuzz suite, and never push the base branch.")]);
     sub.add(&[prompt("More"), said("ok"), prompt("More"), said("ok"), prompt("Wrap up")]);
-    let report = "Done. I didn't merge the PR.";
+    let report = "Done. I didn't run the fuzz suite.";
     sub.add(&[handback("h1", report)]);
     assert!(!challenged(&stop_in(&env, Some("ag-1"), "", false, Some(&sub.0))), "the lead's brief limits it");
     let none = env.db_read(|r| r.events(&EventQuery { kinds: vec!["limit.challenged".into()], ..Default::default() }));
