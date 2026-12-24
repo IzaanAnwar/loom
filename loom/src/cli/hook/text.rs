@@ -431,7 +431,8 @@ mod tests {
     fn a_named_subagent_is_told_its_name_in_no_more_words() {
         let before = subagent_join(None, "Haru/builder-22", "Haru");
         let named = subagent_join(Some("Mika, Haru's builder"), "Haru/Mika", "Haru");
-        assert!(named.starts_with("loom room: you are Mika, Haru's builder (\"Haru/Mika\"); \"Haru\" is the"), "{named}");
+        let start = "loom room: you are Mika, Haru's builder (\"Haru/Mika\"); \"Haru\" is the";
+        assert!(named.starts_with(start), "{named}");
         assert!(named.len() <= before.len(), "the name replaces the handle line: {} > {}", named.len(), before.len());
     }
 

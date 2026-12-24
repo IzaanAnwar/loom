@@ -70,8 +70,9 @@ pub struct ResidentView {
     pub since: Option<Ts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// When that action began, in epoch seconds: the page writes its age.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action_at: Option<Ts>,
+    pub action_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,8 +121,19 @@ pub enum Severity {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blast {
+    /// The residents it stops, downstream included, each once.
     pub residents: u32,
-    pub resident_minutes: u32,
+    /// The stops summed over its chain: a resident stopped by two blocks counts twice.
+    pub stopped: u32,
+    /// When the loss began on average, in epoch seconds, so the loss is `stopped × (now − since)`.
+    pub since: i64,
+}
+
+impl Blast {
+    /// The resident-minutes lost by `now`.
+    pub fn resident_minutes(&self, now: Ts) -> u32 {
+        (self.stopped as i64 * (now.unix_ms().div_euclid(1000) - self.since).max(0) / 60) as u32
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,12 +348,23 @@ pub struct Summary {
     pub disk_free_gb: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub everyone: Option<Everyone>,
+    pub light: Light,
+}
+
+/// The town's light from the owner's local hour; it changes four times a day.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Light {
+    Night,
+    Dawn,
+    #[default]
+    Day,
+    Dusk,
 }
 
 /// The town at one moment, keyed for diffing; `Snapshot` is it in the page's shape.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
-    pub clock: String,
     pub summary: Summary,
     pub districts: BTreeMap<String, DistrictView>,
     pub residents: BTreeMap<String, ResidentView>,
@@ -356,7 +379,6 @@ pub struct State {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub cursor: Cursor,
-    pub clock: String,
     pub summary: Summary,
     pub districts: Vec<DistrictView>,
     pub residents: Vec<ResidentView>,
@@ -373,7 +395,6 @@ impl State {
         plaques.sort_by(|a, b| b.to.cmp(&a.to).then(a.id.cmp(&b.id)));
         Snapshot {
             cursor,
-            clock: self.clock.clone(),
             summary: self.summary.clone(),
             districts: self.districts.values().cloned().collect(),
             residents: self.residents.values().cloned().collect(),
@@ -390,7 +411,6 @@ impl Snapshot {
     /// The town a page holds after this snapshot, as the core keys it.
     pub fn state(&self) -> State {
         State {
-            clock: self.clock.clone(),
             summary: self.summary.clone(),
             districts: self.districts.iter().map(|d| (d.id.clone(), d.clone())).collect(),
             residents: self.residents.iter().map(|r| (r.id.clone(), r.clone())).collect(),

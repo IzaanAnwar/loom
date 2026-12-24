@@ -73,7 +73,7 @@ impl Cache {
 pub fn state(r: &dyn Reader, ctx: &Ctx, cache: &mut Cache, facts: Option<&Facts>) -> Result<State> {
     let room = room::who(r, ctx, false)?;
     let cards = cards::cards_of(r, ctx, &room)?;
-    let mut st = State { clock: clock_line(ctx), ..Default::default() };
+    let mut st = State::default();
 
     // Sessions first: their districts place their helpers.
     let mut sessions: BTreeMap<String, Session> = BTreeMap::new();
@@ -102,8 +102,8 @@ pub fn state(r: &dyn Reader, ctx: &Ctx, cache: &mut Cache, facts: Option<&Facts>
         let v = match &m.agent_id {
             None => {
                 let mut v = session_view(m, sessions.get(&m.session_id), district);
-                v.action = card.map(|c| c.doing.clone()).filter(|d| !d.is_empty());
-                v.action_at = card.and_then(|c| c.action_at);
+                v.action = card.map(|c| c.bare.clone()).filter(|d| !d.is_empty());
+                v.action_at = card.and_then(|c| c.action_at).map(secs);
                 v.needs_you = asks.get(&m.session_id).map(|ids| ids.len() as u32).filter(|n| *n > 0);
                 v
             }
@@ -114,7 +114,7 @@ pub fn state(r: &dyn Reader, ctx: &Ctx, cache: &mut Cache, facts: Option<&Facts>
                 *seat += 1;
                 let sub = card.and_then(|c| c.subs.iter().find(|s| s.handle == m.handle));
                 v.action = sub.map(|s| s.doing.clone()).filter(|d| !d.is_empty());
-                v.action_at = sub.and_then(|s| s.action_at);
+                v.action_at = sub.and_then(|s| s.action_at).map(secs);
                 v
             }
         };
@@ -177,8 +177,13 @@ pub fn state(r: &dyn Reader, ctx: &Ctx, cache: &mut Cache, facts: Option<&Facts>
         yard: st.yard.values().filter(|p| p.state == "open").count() as u32,
         disk_free_gb: facts.and_then(|f| f.disk_free_bytes).map(|b| (b as f64 / 1e9 * 10.0).round() / 10.0),
         everyone: everyone(r, ctx)?,
+        light: light(ctx),
     };
     Ok(st)
+}
+
+fn secs(t: Ts) -> i64 {
+    t.unix_ms().div_euclid(1000)
 }
 
 fn session_view(m: &RoomMember, s: Option<&Session>, district: String) -> ResidentView {
@@ -212,6 +217,20 @@ fn session_view(m: &RoomMember, s: Option<&Session>, district: String) -> Reside
     }
 }
 
+/// A helper's status from its run's state as the room words it (`busy` is a running run).
+fn helper_status(word: &str) -> Status {
+    let state = match word {
+        "busy" => Ok(ExecState::Running),
+        w => w.parse::<ExecState>(),
+    };
+    match state {
+        Ok(ExecState::Running | ExecState::Validating) => Status::Busy,
+        Ok(ExecState::AwaitingOwner) => Status::Waiting,
+        Ok(ExecState::Stalled) => Status::Dark,
+        _ => Status::Idle,
+    }
+}
+
 fn helper_view(m: &RoomMember, named: Option<&Resident>, district: String, seat: u32) -> ResidentView {
     let (name, full) = match named {
         Some(n) => (n.name.clone(), n.full_name.clone()),
@@ -220,12 +239,7 @@ fn helper_view(m: &RoomMember, named: Option<&Resident>, district: String, seat:
             (tail, m.handle.clone())
         }
     };
-    let status = match m.status.parse::<ExecState>() {
-        Ok(ExecState::Running | ExecState::Validating) => Status::Busy,
-        Ok(ExecState::AwaitingOwner) => Status::Waiting,
-        Ok(ExecState::Stalled) => Status::Dark,
-        _ => Status::Idle,
-    };
+    let status = helper_status(&m.status);
     ResidentView {
         id: m.agent_id.as_deref().map(res::helper_id).unwrap_or_default(),
         kind: view::ResidentKind::Helper,
@@ -395,36 +409,17 @@ fn everyone(r: &dyn Reader, ctx: &Ctx) -> Result<Option<Everyone>> {
     Ok(None)
 }
 
-/// "Thu 24 Dec · 10:30" in the owner's time zone.
-pub fn clock_line(ctx: &Ctx) -> String {
+/// The light at the owner's local hour: dawn from 5, day from 8, dusk from 17, night from 20.
+pub fn light(ctx: &Ctx) -> view::Light {
     let secs = ctx.now.unix_ms().div_euclid(1000);
     let offset = ctx.cfg.today.utc_offset_minutes.unwrap_or_else(|| crate::sys::local_offset_minutes(secs));
-    let local = secs + offset as i64 * 60;
-    let days = local.div_euclid(86_400);
-    let mins = local.rem_euclid(86_400) / 60;
-    const WEEK: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let (_, m, d) = civil(days);
-    format!(
-        "{} {d} {} · {:02}:{:02}",
-        WEEK[days.rem_euclid(7) as usize],
-        MONTHS[(m - 1) as usize],
-        mins / 60,
-        mins % 60
-    )
-}
-
-/// The calendar date of a day count since 1970-01-01 (Howard Hinnant's civil_from_days).
-fn civil(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
+    let hour = (secs + offset as i64 * 60).rem_euclid(86_400) / 3600;
+    match hour {
+        5..=7 => view::Light::Dawn,
+        8..=16 => view::Light::Day,
+        17..=19 => view::Light::Dusk,
+        _ => view::Light::Night,
+    }
 }
 
 #[cfg(test)]
@@ -432,11 +427,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn civil_dates_and_weekdays() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        // 24 Dec 2026 is a Thursday.
-        let day = 20_811;
-        assert_eq!(civil(day), (2026, 12, 24));
-        assert_eq!(day % 7, 0, "day 0 was a Thursday, as is this one");
+    fn a_helpers_status_follows_its_run() {
+        for (word, status) in [
+            ("busy", Status::Busy),
+            ("running", Status::Busy),
+            ("validating", Status::Busy),
+            ("awaiting_owner", Status::Waiting),
+            ("stalled", Status::Dark),
+            ("queued", Status::Idle),
+        ] {
+            assert_eq!(helper_status(word), status, "{word}");
+        }
     }
 }

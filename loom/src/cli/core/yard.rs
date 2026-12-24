@@ -41,7 +41,13 @@ pub fn run(app: &mut App, cmd: Option<YardCmd>) -> Result<Out> {
                 .or_else(|| here.as_deref().and_then(|h| app.cfg.gh.repo_for_path(h)))
                 .ok_or_else(|| Error::usage("which repo? `--repo <name>` (a [gh.repos] name)"))?;
             let plot = app.write(Source::Cli, |tx, ctx| yard::open(tx, ctx, &repo, &slug, &why))?;
-            let fence = match std::env::current_dir().map_err(|e| e.to_string()).and_then(|d| fence(&d)) {
+            // The hook goes in the plot's repo: this checkout when it is that repo's, else the repo's clone.
+            let in_here = here.as_deref().and_then(|h| app.cfg.gh.repo_for_path(h)).is_some_and(|r| r == plot.repo);
+            let checkout = match here.filter(|_| in_here) {
+                Some(h) => Ok(std::path::PathBuf::from(h)),
+                None => app.cfg.gh.clone_dir(&plot.repo).map_err(|e| e.message),
+            };
+            let fence = match checkout.and_then(|d| fence(&d)) {
                 Ok(path) => format!("A pre-push hook at {} refuses yard refs too.", path.display()),
                 Err(why) => format!("No pre-push hook was added ({why}); loom's push guard still refuses yard refs."),
             };
@@ -139,36 +145,45 @@ while read local_ref local_sha remote_ref remote_sha; do
       echo "loom: $local_ref is yard work: it stays on this machine (loom yard promote takes an idea on)" >&2
       exit 1 ;;
   esac
-  case "$remote_ref" in
-    refs/tags/*)
-      commit=$(git rev-parse --verify --quiet "$local_sha^{commit}") || continue
-      holders=$(git for-each-ref --contains "$commit" --format='%(refname)' refs/heads refs/remotes)
-      if [ -n "$holders" ] && ! printf '%s\n' "$holders" | grep -qv '^refs/heads/yard/'; then
-        echo "loom: $remote_ref points at yard work only: it stays on this machine" >&2
-        exit 1
-      fi ;;
-  esac
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+  commit=$(git rev-parse --verify --quiet "$local_sha^{commit}") || continue
+  holders=$(git for-each-ref --contains "$commit" --format='%(refname)' refs/heads refs/remotes)
+  if [ -n "$holders" ] && ! printf '%s\n' "$holders" | grep -qv '^refs/heads/yard/'; then
+    echo "loom: $remote_ref would carry commits only yard branches hold: they stay on this machine" >&2
+    exit 1
+  fi
 done
 exit 0
 "#;
 
-/// Installs loom's pre-push hook in the checkout at `dir`, where git reads hooks (`core.hooksPath` too); a hook
-/// of the repo's own is left as it is.
+/// Installs loom's pre-push hook where git reads the hooks of the checkout at `dir`. It writes only where nothing
+/// is: never over a file, a link or anything it can't read, and never when `core.hooksPath` names the hooks.
 pub fn fence(dir: &std::path::Path) -> std::result::Result<std::path::PathBuf, String> {
     let io = crate::gh::cmd::GitIo { isolated: true, ..Default::default() };
-    let out = crate::gh::cmd::git_with(dir, &["rev-parse", "--path-format=absolute", "--git-path", "hooks"], &io)
-        .map_err(|e| e.to_string())?;
+    let git = |args: &[&str]| crate::gh::cmd::git_with(dir, args, &io).map_err(|e| e.to_string());
+    let set = git(&["config", "--get", "core.hooksPath"])?;
+    if set.status.success() {
+        let to = String::from_utf8_lossy(&set.stdout).trim().to_string();
+        return Err(format!("core.hooksPath is set ({to}), so the repo's hooks are its own"));
+    }
+    let out = git(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"])?;
     if !out.status.success() {
         return Err("not a git checkout".into());
     }
     let hooks = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
     let path = hooks.join("pre-push");
-    match std::fs::read_to_string(&path) {
-        Ok(text) if !text.contains(FENCE_MARK) => return Err(format!("{} is the repo's own", path.display())),
-        _ => {}
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() && std::fs::read_to_string(&path).is_ok_and(|t| t.contains(FENCE_MARK)) => {
+            return Ok(path);
+        }
+        Ok(_) => return Err(format!("{} is already there", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{} can't be read ({e})", path.display())),
     }
     std::fs::create_dir_all(&hooks).map_err(|e| e.to_string())?;
-    std::fs::write(&path, FENCE).map_err(|e| e.to_string())?;
+    // `create_new` never follows a link or replaces what appeared since the check.
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, FENCE.as_bytes()).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -213,13 +228,15 @@ mod tests {
         git(&repo, &["tag", "v9.9.9"]);
         git(&repo, &["switch", "-q", "main"]);
         assert!(super::fence(&repo).is_ok());
-        assert!(super::fence(&repo).is_ok(), "loom's own hook is written again");
+        assert!(super::fence(&repo).is_ok(), "loom's own hook is kept");
         for args in [
             &["push", "elsewhere", "heads/yard/mika/try"][..],
             &["push", "elsewhere", "refs/heads/*:refs/heads/*"],
             &["-c", "remote.elsewhere.push=refs/heads/*:refs/heads/*", "push", "elsewhere"],
             &["push", "--tags", "elsewhere"],
             &["push", "--mirror", "elsewhere"],
+            &["push", "elsewhere", "yard/mika/try~0:refs/heads/copy"],
+            &["push", "elsewhere", "v9.9.9^{commit}:refs/heads/copy"],
         ] {
             let out = git(&repo, args);
             assert!(!out.status.success(), "{args:?} went through");
@@ -228,8 +245,32 @@ mod tests {
         assert!(git(&repo, &["push", "elsewhere", "main"]).status.success(), "a normal branch goes");
         let listed = git(&bare, &["for-each-ref", "--format=%(refname)"]);
         assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), "refs/heads/main", "nothing of the yard left");
-        std::fs::write(repo.join(".git/hooks/pre-push"), "#!/bin/sh\nexit 0\n").unwrap();
-        assert!(super::fence(&repo).is_err(), "the repo's own hook is never written over");
+        let hook = repo.join(".git/hooks/pre-push");
+        let target = root.join("tool");
+        std::fs::write(&target, [0xffu8, 0xfe, 0]).unwrap();
+        type Case<'a> = (&'a str, Box<dyn Fn() + 'a>);
+        let mut cases: Vec<Case> = vec![
+            ("a hook of the repo's own", Box::new(|| std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap())),
+            ("a hook that isn't text", Box::new(|| std::fs::write(&hook, [0xffu8, 0xfe]).unwrap())),
+        ];
+        #[cfg(unix)]
+        {
+            cases.push(("a link to a program", Box::new(|| std::os::unix::fs::symlink(&target, &hook).unwrap())));
+            cases.push(("a dangling link", Box::new(|| std::os::unix::fs::symlink(root.join("gone"), &hook).unwrap())));
+        }
+        for (what, make) in &cases {
+            let _ = std::fs::remove_file(&hook);
+            make();
+            let why = super::fence(&repo).unwrap_err();
+            assert!(why.contains("is already there"), "{what} is never written over: {why}");
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), [0xffu8, 0xfe, 0], "a link's target is untouched");
+        assert!(!root.join("gone").exists(), "a dangling link's target is never made");
+        let _ = std::fs::remove_file(&hook);
+        git(&repo, &["config", "core.hooksPath", ".husky"]);
+        let why = super::fence(&repo).unwrap_err();
+        assert!(why.contains("core.hooksPath"), "{why}");
+        assert!(!repo.join(".husky/pre-push").exists() && !hook.exists(), "nothing written under a hooks path");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

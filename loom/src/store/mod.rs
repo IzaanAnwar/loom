@@ -441,7 +441,12 @@ pub trait Tx: Reader {
 
     /// Appends one event. `None` when its `dedupe` key already exists (nothing is written).
     fn insert_event(&mut self, ev: &NewEvent, id: &str, ts: Ts) -> Result<Option<Event>>;
-    fn set_delivered(&mut self, seqs: &[i64], session_id: &str, at: Ts) -> Result<Vec<i64>>;
+    fn set_delivered(&mut self, seqs: &[i64], session_id: &str, at: Ts) -> Result<Vec<i64>> {
+        self.set_delivered_to(seqs, session_id, None, at)
+    }
+    /// Marks items delivered, and on a letter (`msg.received`) records whom it reached: `agent`, or its session
+    /// when `None` (`delivered_to`).
+    fn set_delivered_to(&mut self, seqs: &[i64], session_id: &str, agent: Option<&str>, at: Ts) -> Result<Vec<i64>>;
     fn set_inbox_target(&mut self, seq: i64, session_id: &str) -> Result<()>;
 
     fn upsert_actor(&mut self, a: &Actor) -> Result<()>;

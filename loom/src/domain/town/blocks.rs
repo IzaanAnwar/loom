@@ -289,7 +289,7 @@ pub fn derive(
     for b in out.values_mut() {
         b.district = b.district.clone().or_else(|| district_of(st, &b.stops));
     }
-    chain(&mut out, ctx.now, st);
+    chain(&mut out, st);
     Ok(out)
 }
 
@@ -303,7 +303,7 @@ fn district_of(st: &State, stops: &[String]) -> Option<String> {
 }
 
 /// Roots, blast radii, and the root's clear first on every block in its chain.
-fn chain(out: &mut BTreeMap<String, BlockView>, now: Ts, _st: &State) {
+fn chain(out: &mut BTreeMap<String, BlockView>, _st: &State) {
     let ids: Vec<String> = out.keys().cloned().collect();
     let parent: BTreeMap<String, Option<String>> =
         out.iter().map(|(k, b)| (k.clone(), b.caused_by.clone().filter(|c| out.contains_key(c)))).collect();
@@ -318,15 +318,16 @@ fn chain(out: &mut BTreeMap<String, BlockView>, now: Ts, _st: &State) {
         }
         at
     };
-    // Each block's own loss, then summed up its chain.
-    let own: BTreeMap<String, (BTreeSet<String>, u32)> = out
+    // Each block's own loss as who it stops, how many stops, and the stops' summed start (epoch seconds), then
+    // summed up its chain: the loss at any moment is stops × now − starts, so the page counts the minutes.
+    let own: BTreeMap<String, (BTreeSet<String>, i64, i64)> = out
         .iter()
         .map(|(k, b)| {
-            let mins = ((now.unix_ms() - b.since.unix_ms()).max(0) / 60_000) as u32;
-            (k.clone(), (b.stops.iter().cloned().collect(), mins * b.stops.len() as u32))
+            let n = b.stops.len() as i64;
+            (k.clone(), (b.stops.iter().cloned().collect(), n, n * b.since.unix_ms().div_euclid(1000)))
         })
         .collect();
-    let mut blast: BTreeMap<String, (BTreeSet<String>, u32)> = own.clone();
+    let mut blast = own.clone();
     for id in &ids {
         let mut at = parent.get(id).cloned().flatten();
         let mut seen = BTreeSet::new();
@@ -334,18 +335,20 @@ fn chain(out: &mut BTreeMap<String, BlockView>, now: Ts, _st: &State) {
             if !seen.insert(p.clone()) {
                 break;
             }
-            let (who, mins) = own[id].clone();
+            let (who, n, starts) = own[id].clone();
             let e = blast.entry(p.clone()).or_default();
             e.0.extend(who);
-            e.1 += mins;
+            e.1 += n;
+            e.2 += starts;
             at = parent.get(&p).cloned().flatten();
         }
     }
     let roots: BTreeMap<String, String> = ids.iter().map(|id| (id.clone(), root_of(id))).collect();
     let root_clears: BTreeMap<String, Vec<Clear>> = out.iter().map(|(k, b)| (k.clone(), b.clears.clone())).collect();
     for (id, b) in out.iter_mut() {
-        let (who, mins) = &blast[id];
-        b.blast = Blast { residents: who.len() as u32, resident_minutes: *mins };
+        let (who, n, starts) = &blast[id];
+        let since = if *n > 0 { starts.div_euclid(*n) } else { b.since.unix_ms().div_euclid(1000) };
+        b.blast = Blast { residents: who.len() as u32, stopped: *n as u32, since };
         b.root = roots[id].clone();
         if b.root != *id {
             let mut clears = root_clears[&b.root].clone();
@@ -378,21 +381,23 @@ mod tests {
         .into_iter()
         .map(|b| (b.id.clone(), b))
         .collect();
-        chain(&mut out, now, &State::default());
+        chain(&mut out, &State::default());
         assert!(out.values().all(|b| b.root == "disk"), "disk → heavy lock → builder slots");
-        assert_eq!(out["disk"].blast, Blast { residents: 3, resident_minutes: 2 * 10 + 30 });
+        assert_eq!(out["disk"].blast.residents, 3);
+        assert_eq!(out["disk"].blast.resident_minutes(now), 2 * 10 + 30, "{:?}", out["disk"].blast);
+        let later = Ts::from_unix_ms(1_800_000_000_000 + 5 * 60_000);
+        assert_eq!(out["disk"].blast.resident_minutes(later), 2 * 15 + 35, "the page's count goes on without the core");
         assert_eq!(out["lock:heavy"].blast.residents, 3, "the lock's loss includes the slots it holds");
         assert_eq!(out["slot:builders"].clears[0].label, "disk", "the root's clear comes first");
     }
 
     #[test]
     fn a_cycle_of_causes_cannot_loop() {
-        let now = Ts::from_unix_ms(1_800_000_000_000);
         let mut out: BTreeMap<String, BlockView> = [block("a", Some("b"), &["x"], 1), block("b", Some("a"), &["y"], 1)]
             .into_iter()
             .map(|b| (b.id.clone(), b))
             .collect();
-        chain(&mut out, now, &State::default());
+        chain(&mut out, &State::default());
         assert_eq!(out.len(), 2);
     }
 

@@ -118,10 +118,7 @@ pub fn diff(old: &State, new: &State) -> Vec<Op> {
     if old.hall != new.hall {
         ops.push(Op::Hall { h: new.hall.clone() });
     }
-    let mut s = changed(&fields(&old.summary), &fields(&new.summary), &[]);
-    if old.clock != new.clock {
-        s.insert("clock".into(), Value::String(new.clock.clone()));
-    }
+    let s = changed(&fields(&old.summary), &fields(&new.summary), &[]);
     if !s.is_empty() {
         ops.push(Op::Sum { s });
     }
@@ -186,11 +183,7 @@ pub fn apply(state: &mut State, ops: &[Op]) {
             }
             Op::Hall { h } => state.hall = h.clone(),
             Op::Sum { s } => {
-                let mut s = s.clone();
-                if let Some(Value::String(c)) = s.remove("clock") {
-                    state.clock = c;
-                }
-                if let Some(sum) = patched(&state.summary, &s) {
+                if let Some(sum) = patched(&state.summary, s) {
                     state.summary = sum;
                 }
             }
@@ -231,7 +224,6 @@ mod tests {
 
     fn state(rs: Vec<ResidentView>, need_you: u32) -> State {
         State {
-            clock: "Thu 24 Dec · 10:30".into(),
             summary: Summary { homes: rs.len() as u32, need_you, ..Default::default() },
             residents: rs.into_iter().map(|r| (r.id.clone(), r)).collect(),
             ..Default::default()
@@ -282,5 +274,44 @@ mod tests {
         });
         assert_eq!(patch.unwrap().get("needs_you"), Some(&Value::Null), "the page lowers the hand to nothing");
         let _ = Ts::from_unix_ms(0);
+    }
+
+    fn block(holder: Option<&str>) -> BlockView {
+        BlockView {
+            id: "disk".into(),
+            kind: BlockKind::Disk,
+            title: "Disk is low".into(),
+            stops: vec!["kai".into()],
+            holder: holder.map(str::to_string),
+            caused_by: None,
+            root: "disk".into(),
+            since: Ts::from_unix_ms(0),
+            severity: Severity::Stops,
+            blast: Blast { residents: 1, stopped: 1, since: 0 },
+            district: None,
+            facts: vec![],
+            clears: vec![],
+        }
+    }
+
+    /// Every patch (`res~`, `blk~`, `sum`) sends a field its view dropped as null on the wire, and the page removes it.
+    #[test]
+    fn every_patch_sends_a_dropped_field_as_null() {
+        let mut a = state(vec![resident("kai", Status::Busy)], 2);
+        a.summary.disk_free_gb = Some(3.5);
+        a.blocks.insert("disk".into(), block(Some("kai")));
+        let mut b = a.clone();
+        b.residents.get_mut("kai").unwrap().action = None;
+        b.summary.disk_free_gb = None;
+        b.blocks.insert("disk".into(), block(None));
+        let ops = diff(&a, &b);
+        let wire: Vec<Value> = ops.iter().map(|o| serde_json::to_value(o).unwrap()).collect();
+        let find = |op: &str| wire.iter().find(|w| w["op"] == op).cloned().unwrap_or_else(|| panic!("{op}: {wire:?}"));
+        assert!(find("res~")["f"]["action"].is_null() && find("res~")["f"].get("action").is_some());
+        assert!(find("blk~")["f"].get("holder").is_some_and(Value::is_null), "{wire:?}");
+        assert!(find("sum")["s"].get("disk_free_gb").is_some_and(Value::is_null), "{wire:?}");
+        let mut page = a.clone();
+        apply(&mut page, &ops);
+        assert_eq!(page, b, "null removes the field");
     }
 }

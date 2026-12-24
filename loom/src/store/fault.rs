@@ -38,6 +38,13 @@ pub fn drop_table(path: &Path, table: &str) -> Result<()> {
     c.execute_batch(&format!("DROP TABLE {t};")).map_err(|e| Error::internal(e.to_string()))
 }
 
+/// Drops one column of `table`, as a table made before the column existed lacks it.
+pub fn drop_column(path: &Path, table: &str, column: &str) -> Result<()> {
+    let (t, c) = (table_ok(table)?, table_ok(column)?);
+    let conn = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    conn.execute_batch(&format!("ALTER TABLE {t} DROP COLUMN {c};")).map_err(|e| Error::internal(e.to_string()))
+}
+
 /// Sets the database's schema version, as another loom binary that migrated it would have.
 pub fn set_schema_version(path: &Path, version: i64) -> Result<()> {
     let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;

@@ -1429,10 +1429,15 @@ fn an_agents_config_change_under_a_law_goes_through_with_a_receipt() {
         list[0]["uses"].as_u64().unwrap()
     };
 
-    let out = run(true, &["config", "set", "guard.min_disk_gb", "3"]);
+    let out = run(true, &["config", "set", "guard.min_disk_gb", "12"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(std::fs::read_to_string(cli.config()).unwrap().contains("min_disk_gb = 3"));
+    assert!(std::fs::read_to_string(cli.config()).unwrap().contains("min_disk_gb = 12"));
     assert_eq!(uses(), 1, "the change left a receipt");
+    let lower = run(true, &["config", "set", "guard.min_disk_gb", "8"]);
+    assert_eq!(lower.status.code(), Some(3), "the law only raises the floor: lowering it asks");
+    let under = run(true, &["config", "set", "guard.min_disk_gb", "3"]);
+    assert_eq!(under.status.code(), Some(3), "and never under 5 GB");
+    assert!(std::fs::read_to_string(cli.config()).unwrap().contains("min_disk_gb = 12"));
 
     let refused = run(true, &["config", "set", "self.gh_login", "\"mallory\""]);
     assert_eq!(refused.status.code(), Some(3), "a critical key still asks");
@@ -1440,8 +1445,10 @@ fn an_agents_config_change_under_a_law_goes_through_with_a_receipt() {
     assert_eq!(refused.status.code(), Some(3), "no law names otherco");
     let mut db = Db::open(&cli.db()).unwrap();
     let asked = db.read(|r| r.events(&EventQuery { kinds: vec![ty::DECISION_ASKED.into()], ..Default::default() }));
-    let kinds: Vec<_> = asked.unwrap().iter().filter_map(|e| e.data.get("law_kind").cloned()).collect();
-    assert_eq!(kinds, vec![json!("config:gh.repos@otherco")], "the ask names the law it could become");
+    let mut kinds: Vec<_> = asked.unwrap().iter().filter_map(|e| e.data.get("law_kind").cloned()).collect();
+    kinds.dedup();
+    let want = [json!("config:guard.min_disk_gb"), json!("config:gh.repos@otherco")];
+    assert_eq!(kinds, want, "each ask names the law it could become");
     assert_eq!(uses(), 1, "nothing else used the law");
 }
 

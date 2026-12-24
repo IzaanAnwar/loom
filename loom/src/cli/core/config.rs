@@ -258,7 +258,7 @@ fn leaves(user: toml::Table) -> std::collections::BTreeMap<Vec<String>, String> 
 }
 
 /// The keys of an owner change as a law reads them: whether each is new, and a repo line's GitHub owner.
-fn law_touches(file: &Path, touched: &[(String, String)]) -> Result<Vec<crate::domain::ops::law::Touch>> {
+fn law_touches(file: &Path, touched: &[(String, String)], cfg: &Config) -> Result<Vec<crate::domain::ops::law::Touch>> {
     let now: std::collections::BTreeSet<String> = leaves(read_user(file)?).keys().map(|p| dotted(p)).collect();
     Ok(touched
         .iter()
@@ -268,7 +268,12 @@ fn law_touches(file: &Path, touched: &[(String, String)]) -> Result<Vec<crate::d
                 .starts_with("gh.repos.")
                 .then(|| value.trim_matches('"').split_once('/').map(|(o, _)| o.to_string()))
                 .flatten();
-            crate::domain::ops::law::Touch { key: key.clone(), added: !now.contains(key), repo_owner }
+            // The disk floor as a number: the one in force now, and the one asked for.
+            let number = key
+                .eq_ignore_ascii_case(crate::domain::ops::law::DISK_FLOOR)
+                .then(|| value.trim().parse::<f64>().ok().map(|to| (cfg.guard.min_disk_gb, to)))
+                .flatten();
+            crate::domain::ops::law::Touch { key: key.clone(), added: !now.contains(key), repo_owner, number }
         })
         .collect())
 }
@@ -426,7 +431,7 @@ fn write_checked_by(
             )));
         }
         // A standing law over this kind of change lets it through with a receipt: no listed kind has a critical key.
-        let touches = law_touches(file, &touched)?;
+        let touches = law_touches(file, &touched, cfg)?;
         let kind = crate::domain::ops::law::Kind::of_change(&touches);
         let law = app.read(|r, ctx| crate::domain::ops::law::covering(r, ctx.cfg, &touches))?;
         // The owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
