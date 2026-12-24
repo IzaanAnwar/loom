@@ -141,6 +141,8 @@ pub(crate) struct Runtime {
     config_file: Option<PathBuf>,
     /// A Connect GitHub sign-in waiting for its code; the device code never leaves this process.
     sign_in: Option<(Endpoints, DeviceCode)>,
+    /// The town the page reads, kept between its reads.
+    place: crate::town::Place,
 }
 
 impl Runtime {
@@ -169,7 +171,7 @@ impl Runtime {
         } else {
             Some(desktop::spawn(paths.database, app.cfg.clone(), config_file.clone())?)
         };
-        Ok(Self { app, poller, live_link, config_file, sign_in: None })
+        Ok(Self { app, poller, live_link, config_file, sign_in: None, place: Default::default() })
     }
 
     /// One call from the apps. Whatever names an item in its arguments is read as one where it is looked up; the
@@ -197,6 +199,9 @@ impl Runtime {
     }
 
     fn run(&mut self, operation: Operation, args: Value) -> Result<Value> {
+        if crate::town::handles(operation) {
+            return self.place.dispatch(&mut self.app, operation, args);
+        }
         if crate::pages::handles(operation) {
             return crate::pages::dispatch(&mut self.app, operation, args)
                 .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));

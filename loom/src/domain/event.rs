@@ -76,6 +76,27 @@ pub mod ty {
         ARTEFACT_ADDED = "artefact.added";
         SUPERVISOR_SET = "room.supervisor_set";
         SUPERVISOR_CLEARED = "room.supervisor_cleared";
+        /// Loom moved a session's room-map desk nearer its peers (subject the handle; data `{x, z}`).
+        ROOM_DESK_PLACED = "room.desk_placed";
+        /// The owner put a session's desk somewhere; loom never moves it (subject the handle; data `{x, z, swapped}`).
+        ROOM_DESK_PINNED = "room.desk_pinned";
+        /// The owner let loom place the desk again (subject the handle).
+        ROOM_DESK_UNPINNED = "room.desk_unpinned";
+
+        /// A session or subagent got its town name, once (subject the resident id; data `{kind, name, full_name,
+        /// handle, role?, agent_id?}`).
+        RESIDENT_NAMED = "resident.named";
+        /// The owner made a kind of ask a standing grant (subject `L-n`; data `{kind, label, answers}`).
+        LAW_MADE = "law.made";
+        /// An agent acted under a law: the receipt (subject `L-n`; data `{kind, what}`).
+        LAW_USED = "law.used";
+        LAW_REVOKED = "law.revoked";
+        /// A yard plot opened (subject `Y-n`; data `{repo, branch, by, agent_id, why}`).
+        YARD_OPENED = "yard.opened";
+        /// A yard plot closed (subject `Y-n`; data `{branch}`); its branch stays local, never deleted.
+        YARD_CLOSED = "yard.closed";
+        /// The owner took a plot's idea on as an item (subject `Y-n`, the item its work; data `{branch}`).
+        YARD_PROMOTED = "yard.promoted";
 
         AREA_CLAIMED = "area.claimed";
         AREA_RELEASED = "area.released";

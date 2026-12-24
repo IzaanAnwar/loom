@@ -111,3 +111,29 @@ fn pushes_and_api_writes_to_a_protected_base_are_denied() {
         assert!(!refused(&b, dir, cmd), "should go through: {cmd}");
     }
 }
+
+/// A yard branch stays on this machine: every push that would carry one is refused, to any remote.
+#[test]
+fn a_yard_branch_is_never_pushed() {
+    let b = Bench::new("push-yard");
+    let one = b.repo.branch("item-1-a", "main");
+    git(&one, &["branch", "yard/mika/faster-replay"]);
+    git(&one, &["remote", "add", "elsewhere", "https://example.com/other/repo.git"]);
+    let plot = b.repo.branch("plot", "main");
+    git(&plot, &["checkout", "-q", "-b", "yard/mika/try-it"]);
+    let refused_forms = [
+        (one.as_path(), "git push origin yard/mika/faster-replay"),
+        (one.as_path(), "git push origin HEAD:yard/mika/faster-replay"),
+        (one.as_path(), "git push elsewhere yard/mika/faster-replay"),
+        (one.as_path(), "git push elsewhere yard/mika/faster-replay:main-copy"),
+        (one.as_path(), "git push --all elsewhere"),
+        (plot.as_path(), "git push"),
+        (plot.as_path(), "git push -u elsewhere HEAD"),
+    ];
+    for (dir, cmd) in refused_forms {
+        assert!(refused(&b, dir, cmd), "should be refused: {cmd}");
+    }
+    for (dir, cmd) in [(one.as_path(), "git push -u origin item-1-a"), (plot.as_path(), "git push --tags origin")] {
+        assert!(!refused(&b, dir, cmd), "should go through: {cmd}");
+    }
+}

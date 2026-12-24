@@ -1,0 +1,275 @@
+//! The ops that take the page from one town state to the next, and `apply`, which plays them back: `apply(a,
+//! diff(a, b)) == b` is the feed's whole promise.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use super::view::*;
+
+type Fields = Map<String, Value>;
+
+fn fields<T: Serialize>(v: &T) -> Fields {
+    match serde_json::to_value(v) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    }
+}
+
+/// The fields of `new` that differ from `old`; a field `new` dropped is sent as null.
+fn changed(old: &Fields, new: &Fields, skip: &[&str]) -> Fields {
+    let mut out = Map::new();
+    for (k, v) in new {
+        if !skip.contains(&k.as_str()) && old.get(k) != Some(v) {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    for k in old.keys() {
+        if !skip.contains(&k.as_str()) && !new.contains_key(k) {
+            out.insert(k.clone(), Value::Null);
+        }
+    }
+    out
+}
+
+fn patched<T: Serialize + DeserializeOwned>(v: &T, f: &Fields) -> Option<T> {
+    let mut m = fields(v);
+    for (k, x) in f {
+        if x.is_null() {
+            m.remove(k);
+        } else {
+            m.insert(k.clone(), x.clone());
+        }
+    }
+    serde_json::from_value(Value::Object(m)).ok()
+}
+
+pub fn diff(old: &State, new: &State) -> Vec<Op> {
+    let mut ops = Vec::new();
+    for (id, d) in &new.districts {
+        if old.districts.get(id) != Some(d) {
+            ops.push(Op::Dist { d: d.clone() });
+        }
+    }
+    for id in old.districts.keys().filter(|id| !new.districts.contains_key(*id)) {
+        ops.push(Op::DistDel { id: id.clone() });
+    }
+    for (id, r) in &new.residents {
+        match old.residents.get(id) {
+            None => ops.push(Op::ResAdd { r: Box::new(r.clone()) }),
+            Some(was) if was != r => {
+                let f = changed(&fields(was), &fields(r), &["lot", "district"]);
+                if !f.is_empty() {
+                    ops.push(Op::ResPatch { id: id.clone(), f });
+                }
+                if was.lot != r.lot || was.district != r.district {
+                    let lot = r.lot.unwrap_or(Lot { x: 0.0, z: 0.0, pinned: false });
+                    ops.push(Op::Lot {
+                        id: id.clone(),
+                        district: r.district.clone(),
+                        x: lot.x,
+                        z: lot.z,
+                        pinned: lot.pinned,
+                    });
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for id in old.residents.keys().filter(|id| !new.residents.contains_key(*id)) {
+        let why = if new.plaques.contains_key(id) { Gone::Retired } else { Gone::Gone };
+        ops.push(Op::ResDel { id: id.clone(), why });
+    }
+    for (id, b) in &new.blocks {
+        match old.blocks.get(id) {
+            None => ops.push(Op::BlkAdd { b: Box::new(b.clone()) }),
+            Some(was) if was != b => {
+                ops.push(Op::BlkPatch { id: id.clone(), f: changed(&fields(was), &fields(b), &[]) });
+            }
+            Some(_) => {}
+        }
+    }
+    for id in old.blocks.keys().filter(|id| !new.blocks.contains_key(*id)) {
+        ops.push(Op::BlkDel { id: id.clone(), why: Ended::Resolved });
+    }
+    for (key, l) in &new.letters {
+        if old.letters.get(key) != Some(l) {
+            ops.push(Op::Mail { m: l.clone() });
+        }
+    }
+    for (id, p) in &new.plaques {
+        if old.plaques.get(id) != Some(p) {
+            ops.push(Op::Plaque { p: p.clone() });
+        }
+    }
+    for (id, p) in &new.yard {
+        if old.yard.get(id) != Some(p) {
+            ops.push(Op::Yard { p: p.clone() });
+        }
+    }
+    if old.hall != new.hall {
+        ops.push(Op::Hall { h: new.hall.clone() });
+    }
+    let mut s = changed(&fields(&old.summary), &fields(&new.summary), &[]);
+    if old.clock != new.clock {
+        s.insert("clock".into(), Value::String(new.clock.clone()));
+    }
+    if !s.is_empty() {
+        ops.push(Op::Sum { s });
+    }
+    ops
+}
+
+/// Plays `ops` onto `state`, as the page does. Letters and plaques the page keeps once seen are kept here too;
+/// what `diff` removed from them is not compared (`comparable`).
+pub fn apply(state: &mut State, ops: &[Op]) {
+    for op in ops {
+        match op {
+            Op::Dist { d } => {
+                state.districts.insert(d.id.clone(), d.clone());
+            }
+            Op::DistDel { id } => {
+                state.districts.remove(id);
+            }
+            Op::ResAdd { r } => {
+                state.residents.insert(r.id.clone(), (**r).clone());
+            }
+            Op::ResPatch { id, f } => {
+                if let Some(r) = state.residents.get(id).and_then(|r| patched(r, f)) {
+                    state.residents.insert(id.clone(), r);
+                }
+            }
+            Op::ResDel { id, .. } => {
+                state.residents.remove(id);
+            }
+            Op::Lot { id, district, x, z, pinned } => {
+                if let Some(r) = state.residents.get_mut(id) {
+                    r.district = district.clone();
+                    r.lot = Some(Lot { x: *x, z: *z, pinned: *pinned });
+                }
+            }
+            Op::BlkAdd { b } => {
+                state.blocks.insert(b.id.clone(), (**b).clone());
+            }
+            Op::BlkPatch { id, f } => {
+                if let Some(b) = state.blocks.get(id).and_then(|b| patched(b, f)) {
+                    state.blocks.insert(id.clone(), b);
+                }
+            }
+            Op::BlkDel { id, .. } => {
+                state.blocks.remove(id);
+            }
+            Op::Mail { m } => {
+                state.letters.insert((m.id.clone(), m.to.clone()), m.clone());
+            }
+            Op::Plaque { p } => {
+                state.plaques.insert(p.id.clone(), p.clone());
+            }
+            Op::Yard { p } => {
+                state.yard.insert(p.id.clone(), p.clone());
+            }
+            Op::Hall { h } => state.hall = h.clone(),
+            Op::Sum { s } => {
+                let mut s = s.clone();
+                if let Some(Value::String(c)) = s.remove("clock") {
+                    state.clock = c;
+                }
+                if let Some(sum) = patched(&state.summary, &s) {
+                    state.summary = sum;
+                }
+            }
+            Op::Cue { .. } => {}
+        }
+    }
+}
+
+/// The parts of a state the feed promises to carry exactly: letters and plaques the page saw stay with it, so
+/// they compare only on what the newer state still holds.
+pub fn comparable(page: &State, core: &State) -> State {
+    let keep = |m: &BTreeMap<(String, String), LetterView>| {
+        m.iter().filter(|(k, _)| core.letters.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    };
+    State {
+        letters: keep(&page.letters),
+        plaques: page
+            .plaques
+            .iter()
+            .filter(|(k, _)| core.plaques.contains_key(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        ..page.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::Ts;
+
+    fn resident(id: &str, status: Status) -> ResidentView {
+        ResidentView {
+            id: id.into(),
+            kind: ResidentKind::Session,
+            name: id.into(),
+            full_name: id.into(),
+            handle: id.into(),
+            role: None,
+            runtime: Some("claude".into()),
+            parent: None,
+            district: "loom".into(),
+            lot: Some(Lot { x: 1.0, z: 2.0, pinned: false }),
+            seat: None,
+            status,
+            since: None,
+            action: Some("editing a.rs".into()),
+            action_at: None,
+            work: None,
+            needs_you: Some(2),
+            letters: None,
+            block: None,
+            look_seed: 7,
+        }
+    }
+
+    fn state(rs: Vec<ResidentView>, need_you: u32) -> State {
+        State {
+            clock: "Thu 24 Dec · 10:30".into(),
+            summary: Summary { homes: rs.len() as u32, need_you, ..Default::default() },
+            residents: rs.into_iter().map(|r| (r.id.clone(), r)).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn applying_the_diff_gives_the_new_state() {
+        let a = state(vec![resident("kai", Status::Busy), resident("ren", Status::Idle)], 2);
+        let mut kai = resident("kai", Status::Idle);
+        kai.action = None;
+        kai.needs_you = None;
+        kai.lot = Some(Lot { x: 9.0, z: 2.0, pinned: true });
+        let b = state(vec![kai, resident("sora", Status::Busy)], 0);
+        let mut page = a.clone();
+        let ops = diff(&a, &b);
+        apply(&mut page, &ops);
+        assert_eq!(page, b, "{ops:?}");
+        assert!(ops.iter().any(|o| matches!(o, Op::Lot { pinned: true, .. })), "a moved home is a lot op");
+        assert!(diff(&b, &b).is_empty(), "no change, no ops");
+    }
+
+    #[test]
+    fn a_dropped_count_is_sent_as_null() {
+        let a = state(vec![resident("kai", Status::Busy)], 2);
+        let mut kai = resident("kai", Status::Busy);
+        kai.needs_you = None;
+        let b = state(vec![kai], 0);
+        let ops = diff(&a, &b);
+        let patch = ops.iter().find_map(|o| match o {
+            Op::ResPatch { f, .. } => Some(f.clone()),
+            _ => None,
+        });
+        assert_eq!(patch.unwrap().get("needs_you"), Some(&Value::Null), "the page lowers the hand to nothing");
+        let _ = Ts::from_unix_ms(0);
+    }
+}

@@ -9,7 +9,7 @@ use crate::contract::RoomNow;
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, room_now, team, team_chat};
+use crate::domain::ops::{artefact, cards, channel, desk, guest, near, pin, request, room, room_now, team, team_chat};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -59,11 +59,16 @@ pub enum RoomCmd {
   loom room ask --to Kaze \"Is ITEM-12 still yours? I would take its PR review.\"
   loom room ask --to Kaze --work ITEM-12 --wait 10m \"Which branch has the fix?\"
   loom room ask \"Done with the tests; shall I push?\"   (a subagent: reaches its parent)
+  loom room ask --near --wait 10m \"Who knows the sync's retry rule?\"   (the nearest desk, then the next)
   loom room reply --to M-41 \"yes, push\"   (the answer side)")]
     Ask {
-        /// As for `say`; a subagent without it asks its parent session.
+        /// As for `say`; a subagent without it asks its parent session. `near` is `--near`.
         #[arg(long, conflicts_with = "about")]
         to: Option<String>,
+        /// Ask the nearest live session on the room map (idle before busy); unanswered when the wait ends, it
+        /// moves on to the next nearest.
+        #[arg(long, conflicts_with_all = ["to", "about"])]
+        near: bool,
         /// Ask whoever knows about this item or decision (ITEM-n, D-n): the live session that holds it, else the last
         /// session that wrote its handoff, else the owner.
         #[arg(long)]
@@ -89,6 +94,12 @@ pub enum RoomCmd {
         #[arg(long)]
         covered_by: Option<String>,
     },
+    /// Who sits near whom on the room map: each desk and who it hears first, and the ties behind it (messages,
+    /// shared items, files, overlaps and repos of the last week).
+    Near,
+    /// The room map's desks: the spots the floor has, and the owner's pins.
+    #[command(subcommand)]
+    Desk(DeskCmd),
     /// Take on a request you got: its asker sees it accepted and is no longer reminded on your behalf.
     Accept { id: String, text: Option<String> },
     /// Say a request you accepted is being worked on now.
@@ -235,6 +246,28 @@ pub enum RoomCmd {
     /// Files between people, end-to-end encrypted (up to 10 MB): `send` one to a teammate, `list`, `get` one.
     #[command(subcommand)]
     File(FileCmd),
+}
+
+/// `loom room desk`: where sessions sit. Placing a desk is the owner's (or the app's, when he drags a roommate).
+#[derive(Debug, Subcommand)]
+pub enum DeskCmd {
+    /// The desk spots of the floor's lot grid, in metres, and who sits at each.
+    Spots,
+    /// Put a session's desk at a point on the floor and pin it there: loom never moves it. A desk already on that
+    /// spot takes this one's old place.
+    Pin {
+        session: String,
+        /// The point, in metres: `x,z` (`loom room desk spots` lists the spots).
+        #[arg(long, value_name = "X,Z", allow_hyphen_values = true)]
+        at: String,
+    },
+    /// Let loom place a session's desk again.
+    Unpin { session: String },
+    /// Hold the seating still (a drag on the map): loom moves no desk until then, at most 10 minutes.
+    Hold {
+        #[arg(long = "for", default_value = "2m")]
+        for_: String,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -664,17 +697,31 @@ fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Message> {
             return Ok(m);
         }
         if started.elapsed() >= timeout {
-            return Err(Error::new(
-                ErrorCode::Timeout,
-                format!(
-                    "no reply to {id} after {}s; `loom room wait {id}` waits again, and the reply also reaches you \
-                     after a tool call",
-                    timeout.as_secs()
-                ),
-            ));
+            return Err(timed_out(app, id, timeout));
         }
         heartbeat.beat(app)?;
         std::thread::sleep(POLL);
+    }
+}
+
+/// A wait that ended with no reply. A `--near` question moves on to the next nearest live session first.
+fn timed_out(app: &mut App, id: &str, timeout: Duration) -> Error {
+    let secs = timeout.as_secs();
+    match app.write(Source::Cli, |tx, ctx| near::route::outward(tx, ctx, id)) {
+        Ok(Some(r)) => Error::new(
+            ErrorCode::Timeout,
+            format!(
+                "no reply to {id} after {secs}s; asked the next nearest, {}, as {}: `loom room wait {}` waits for it",
+                r.asked.to, r.asked.id, r.asked.id
+            ),
+        ),
+        _ => Error::new(
+            ErrorCode::Timeout,
+            format!(
+                "no reply to {id} after {secs}s; `loom room wait {id}` waits again, and the reply also reaches you \
+                 after a tool call"
+            ),
+        ),
     }
 }
 
@@ -802,6 +849,78 @@ fn supervisor_line(s: &room::Supervisor) -> String {
     )
 }
 
+fn near_text(n: &near::view::Near) -> String {
+    if n.desks.is_empty() {
+        return "Nobody sits in the room.".into();
+    }
+    let mut lines: Vec<String> = n
+        .desks
+        .iter()
+        .map(|d| {
+            let pin = if d.desk.pinned { ", pinned" } else { "" };
+            let first: Vec<&str> = d.hears_first.iter().take(3).map(String::as_str).collect();
+            format!("{} at ({:.1}, {:.1}){pin}; hears first: {}", d.handle, d.desk.x, d.desk.z, first.join(", "))
+        })
+        .collect();
+    for p in &n.pairs {
+        let s = &p.sources;
+        let parts: Vec<String> = [
+            ("requests", s.requests),
+            ("messages", s.messages),
+            ("items", s.items),
+            ("files", s.files),
+            ("overlaps", s.overlaps),
+            ("repos", s.repos),
+        ]
+        .iter()
+        .filter(|(_, v)| *v > 0.0)
+        .map(|(k, v)| format!("{k} {v:.2}"))
+        .collect();
+        lines.push(format!("{}–{} w {:.2} ({})", p.a, p.b, p.w, parts.join(", ")));
+    }
+    lines.join("\n")
+}
+
+/// `x,z` in metres.
+fn point(at: &str) -> Result<(f64, f64)> {
+    let bad = || Error::usage(format!("--at takes x,z in metres, like 6.6,0 (`loom room desk spots`), not {at:?}"));
+    let (x, z) = at.split_once(',').ok_or_else(bad)?;
+    Ok((x.trim().parse().map_err(|_| bad())?, z.trim().parse().map_err(|_| bad())?))
+}
+
+fn desk_cmd(app: &mut App, cmd: DeskCmd) -> Result<Out> {
+    match cmd {
+        DeskCmd::Spots => {
+            let spots = app.read(near::view::spots)?;
+            let text = spots
+                .iter()
+                .map(|s| {
+                    let who = s.taken_by.as_deref().map(|h| format!(" {h}")).unwrap_or_default();
+                    format!("({:.1}, {:.1}){who}", s.x, s.z)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Out::new(&spots, text)
+        }
+        DeskCmd::Pin { session, at } => {
+            let (x, z) = point(&at)?;
+            let p = app.write(Source::Cli, |tx, ctx| near::pin(tx, ctx, &session, x, z))?;
+            let swap = p.swapped.as_ref().map(|s| format!("; {} moved to its old place", s.handle)).unwrap_or_default();
+            let text = format!("{}'s desk is pinned at ({:.1}, {:.1}){swap}", p.handle, p.desk.x, p.desk.z);
+            Out::new(&p, text)
+        }
+        DeskCmd::Unpin { session } => {
+            let d = app.write(Source::Cli, |tx, ctx| near::unpin(tx, ctx, &session))?;
+            Out::new(&d, format!("{session}'s desk is loom's to place again"))
+        }
+        DeskCmd::Hold { for_ } => {
+            let span = parse_duration(&for_)?;
+            let until = app.write(Source::Cli, |tx, ctx| near::hold(tx, ctx, span))?;
+            Out::new(&json!({"until": until}), format!("loom moves no desk until {until}"))
+        }
+    }
+}
+
 pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
     match cmd {
         RoomCmd::Now => {
@@ -810,7 +929,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&now, text)
         }
         RoomCmd::Who { all } => {
-            let (room, cards) = app.read(|r, ctx| Ok((room::who(r, ctx, false)?, cards::cards(r, ctx)?)))?;
+            let room = app.read(near::view::map)?;
             let now = app.clock.now();
             let gone = |m: &room::RoomMember| m.gone(now);
             let parent =
@@ -827,13 +946,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             if let Some(s) = &room.supervisor {
                 lines.push(supervisor_line(s));
             }
-            let words = |m: &room::RoomMember| -> Option<String> {
-                let card = cards.iter().find(|c| c.session_id == m.session_id)?;
-                match m.parent {
-                    None => Some(card.doing.clone()),
-                    Some(_) => card.subs.iter().find(|s| s.handle == m.handle).map(|s| s.doing.clone()),
-                }
-            };
+            let words = |m: &room::RoomMember| m.action.clone();
             let hidden: Vec<&room::RoomMember> = room.members.iter().filter(|m| !all && gone(m)).collect();
             lines.extend(
                 room.members
@@ -909,15 +1022,20 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 None => Out::new(&s, line),
             }
         }
-        RoomCmd::Ask { to, about, text, work, by: deadline, wait: wait_arg, timeout, covered_by, confirm_public: confirmed } => {
+        RoomCmd::Ask { to, near, about, text, work, by: deadline, wait: wait_arg, timeout, covered_by, confirm_public: confirmed } => {
             confirm_public(app, confirmed)?;
             let (text, block, timeout) = ask_wait(text, wait_arg, &timeout)?;
+            let near = near || to.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("near"));
             let (s, routed) = app.write(Source::Cli, |tx, ctx| {
                 let by = by(deadline.as_deref(), ctx.now)?;
                 let routed = about.as_deref().map(|id| msg::about(&*tx, ctx, id)).transpose()?;
-                let to = routed.as_ref().map(|a| a.to.clone()).or(to);
+                let (to, detail) = if near {
+                    (Some(near::route::nearest_for(&*tx, ctx)?.session_id), Some(json!({"near": true})))
+                } else {
+                    (routed.as_ref().map(|a| a.to.clone()).or(to), None)
+                };
                 let work = work.or_else(|| about.as_ref().filter(|id| !id.to_uppercase().starts_with("D-")).cloned());
-                let p = Post { kind: Kind::Request, to, text, work, by, covered_by, confirm_public: confirmed, ..Default::default() };
+                let p = Post { kind: Kind::Request, to, text, work, by, covered_by, detail, confirm_public: confirmed, ..Default::default() };
                 Ok((msg::post(tx, ctx, &p)?, routed))
             })?;
             sync_send(app, &s);
@@ -934,6 +1052,12 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let line = msg::line(&reply);
             Out::new(&json!({"asked": s, "reply": reply}), line)
         }
+        RoomCmd::Near => {
+            let n = app.read(near::view::near)?;
+            let text = near_text(&n);
+            Out::new(&n, text)
+        }
+        RoomCmd::Desk(cmd) => desk_cmd(app, cmd),
         RoomCmd::Accept { id, text } => advance(app, &id, request::Status::Accepted, text),
         RoomCmd::Running { id, text } => advance(app, &id, request::Status::Running, text),
         RoomCmd::Done { id, text } => advance(app, &id, request::Status::Done, text),
@@ -1010,7 +1134,8 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 let me = msg::me(&*tx, ctx)?.ok_or_else(|| Error::usage("read from inside a session"))?;
                 let list: Vec<Message> = if ids.is_empty() {
                     msg::deliver_pending(tx, ctx, &me.session)?;
-                    msg::list_for(&*tx, ctx.now, &me, false)?
+                    let unread = msg::list_for(&*tx, ctx.now, &me, false)?;
+                    near::route::in_order(&*tx, ctx, &me, unread)
                 } else {
                     let all = msg::list_for(&*tx, ctx.now, &me, true)?;
                     let mut picked: Vec<Message> = all.into_iter().filter(|m| ids.contains(&m.id)).collect();

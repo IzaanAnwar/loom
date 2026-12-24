@@ -124,7 +124,8 @@ fn page_operation_args_round_trip() {
         let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
         use Operation::*;
         match op {
-            NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | SecretWaiting | AgentsList
+            NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | RoomSnapshot
+            | SecretWaiting | AgentsList
             | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
             | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList => {
                 empty(name, value)
@@ -146,6 +147,10 @@ fn page_operation_args_round_trip() {
             RoomPost => args::<PostArgs>(name, value),
             RoomThreads | RoomDigest => args::<HoursArgs>(name, value),
             RoomSearch => args::<RoomSearchArgs>(name, value),
+            RoomEvents => args::<RoomEventsArgs>(name, value),
+            RoomDeskPin => args::<DeskPinArgs>(name, value),
+            RoomDeskUnpin => args::<DeskArgs>(name, value),
+            RoomDeskHold => args::<DeskHoldArgs>(name, value),
             SecretSend => args::<SecretSendArgs>(name, value),
             SessionMessage => args::<MessageArgs>(name, value),
             SessionName => args::<NameArgs>(name, value),
@@ -210,6 +215,10 @@ const REPLACED: &[(&str, &str)] = &[
     ("search.query", "full-text search arrives with the palette's search"),
 ];
 
+/// Town operations the core offers ahead of the page: letters, plaques, laws and the yard arrive in later steps.
+const NOT_YET: &[&str] =
+    &["town.route", "town.say", "town.receipts", "town.plaque", "town.laws", "town.law.make", "town.law.revoke", "town.yard"];
+
 /// Every operation the Mac app's Swift sources name, as a quoted string.
 fn named_in_swift(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -225,6 +234,39 @@ fn named_in_swift(dir: &std::path::Path, found: &mut std::collections::BTreeSet<
     }
 }
 
+/// Every town operation has an args fixture, and each round-trips through its args type.
+#[test]
+fn town_operation_args_round_trip() {
+    use loom::contract::*;
+    use serde_json::Map;
+
+    fn args<T: DeserializeOwned + Serialize>(name: &str, value: &Value) {
+        let parsed = serde_json::from_value::<T>(value.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(&serde_json::to_value(parsed).unwrap(), value, "{name} round-trips");
+    }
+    let all: Map<String, Value> = serde_json::from_str(include_str!("../fixtures/contract/town-args.json")).unwrap();
+    let town: Vec<Operation> = Operation::ALL.iter().copied().filter(|op| op.name().starts_with("town.")).collect();
+    assert_eq!(all.len(), town.len(), "one fixture per town operation");
+    for op in town {
+        let name = op.name();
+        let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
+        use Operation::*;
+        match op {
+            TownSnapshot | TownLaws | TownYard => assert_eq!(value, &Value::Object(Map::new()), "{name}"),
+            TownNext => args::<TownNextArgs>(name, value),
+            TownPin => args::<TownPinArgs>(name, value),
+            TownUnpin | TownPlaque => args::<TownResidentArgs>(name, value),
+            TownHold => args::<DeskHoldArgs>(name, value),
+            TownRoute => args::<TownRouteArgs>(name, value),
+            TownSay => args::<TownSayArgs>(name, value),
+            TownReceipts => args::<TownLetterArgs>(name, value),
+            TownLawMake => args::<TownLawMakeArgs>(name, value),
+            TownLawRevoke => args::<TownLawArgs>(name, value),
+            other => panic!("{} has no args type here", other.name()),
+        }
+    }
+}
+
 #[test]
 fn the_mac_app_calls_every_operation_loom_offers_it() {
     let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/macos/Sources/Loom");
@@ -235,7 +277,12 @@ fn the_mac_app_calls_every_operation_loom_offers_it() {
         assert!(names.contains(op), "{op} is listed as replaced but loom has no such operation");
         assert!(!named.contains(*op), "{op} is called by the app again: take it off the replaced list");
     }
+    for op in NOT_YET {
+        assert!(names.contains(op), "{op} is listed as not yet called but loom has no such operation");
+        assert!(!named.contains(*op), "{op} is called by the app now: take it off the not-yet list");
+    }
     let missing: Vec<&str> =
-        names.iter().copied().filter(|op| !named.contains(*op) && !REPLACED.iter().any(|(r, _)| r == op)).collect();
+        names.iter().copied().filter(|op| !named.contains(*op) && !REPLACED.iter().any(|(r, _)| r == op) && !NOT_YET.contains(op))
+            .collect();
     assert!(missing.is_empty(), "the Mac app no longer calls {missing:?}: restore each, or list what replaces it");
 }

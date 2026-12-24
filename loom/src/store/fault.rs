@@ -31,6 +31,13 @@ pub fn clear(path: &Path, table: &str) -> Result<()> {
     c.execute_batch(&format!("DROP TRIGGER IF EXISTS loom_fault_{t};")).map_err(|e| Error::internal(e.to_string()))
 }
 
+/// Drops `table`, as a database an older binary left behind would lack it.
+pub fn drop_table(path: &Path, table: &str) -> Result<()> {
+    let t = table_ok(table)?;
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch(&format!("DROP TABLE {t};")).map_err(|e| Error::internal(e.to_string()))
+}
+
 /// Sets the database's schema version, as another loom binary that migrated it would have.
 pub fn set_schema_version(path: &Path, version: i64) -> Result<()> {
     let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;

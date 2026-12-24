@@ -868,7 +868,8 @@ sql_enum!(
     ClassStatus,
     FindingSeverity,
     FindingOutcome,
-    FlakeStatus
+    FlakeStatus,
+    ResidentKind
 );
 
 impl FromSql for Ts {
@@ -1169,6 +1170,23 @@ const RUN_COLS: &str = "id, work_id, parent_run_id, resumes_run_id, session_id, 
      cc_version, cwd, branch, transcript_path, started_at, last_seen_at, exec_state, ended_at, end_reason, summary, \
      resumed_by, tokens_in, tokens_out, cache_read, cache_write, tokens_exact, \
      (SELECT json_group_array(domain) FROM (SELECT domain FROM run_domain d WHERE d.run_id = run.id ORDER BY domain))";
+
+const RESIDENT_COLS: &str = "id, kind, name, full_name, session_id, agent_id, role, handle, born_at, seq";
+
+fn resident_row(r: &Row) -> rusqlite::Result<Resident> {
+    Ok(Resident {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        name: r.get(2)?,
+        full_name: r.get(3)?,
+        session_id: r.get(4)?,
+        agent_id: r.get(5)?,
+        role: r.get(6)?,
+        handle: r.get(7)?,
+        born_at: r.get(8)?,
+        seq: r.get(9)?,
+    })
+}
 
 fn run_row(r: &Row) -> rusqlite::Result<Run> {
     Ok(Run {
@@ -1937,6 +1955,9 @@ impl Reader for SqliteTx<'_> {
                 if let Some(t) = q.seen_before {
                     f.raw("last_seen_at < ?", [SqlValue::Text(t.to_string())]);
                 }
+                if let Some(t) = q.seen_after {
+                    f.raw("last_seen_at >= ?", [SqlValue::Text(t.to_string())]);
+                }
                 if let Some(d) = &q.domain {
                     f.raw(
                         "EXISTS (SELECT 1 FROM run_domain d WHERE d.run_id = run.id AND d.domain = ?)",
@@ -2370,6 +2391,57 @@ impl Reader for SqliteTx<'_> {
         let sql =
             format!("SELECT work_id, ref, linked_by, linked_at, written FROM issue_link{} ORDER BY linked_at", f.sql());
         self.many(&sql, params_from_iter(f.args), issue_link_row)
+    }
+
+    fn resident(&self, id: &str) -> Result<Option<Resident>> {
+        self.one(&format!("SELECT {RESIDENT_COLS} FROM resident WHERE id = ?"), [id], resident_row)
+    }
+
+    fn resident_by_agent(&self, agent_id: &str) -> Result<Option<Resident>> {
+        self.one(&format!("SELECT {RESIDENT_COLS} FROM resident WHERE agent_id = ?"), [agent_id], resident_row)
+    }
+
+    fn resident_by_full_name(&self, full_name: &str) -> Result<Option<Resident>> {
+        self.one(&format!("SELECT {RESIDENT_COLS} FROM resident WHERE full_name = ?"), [full_name], resident_row)
+    }
+
+    fn residents_named(&self, name: &str) -> Result<Vec<Resident>> {
+        self.many(&format!("SELECT {RESIDENT_COLS} FROM resident WHERE name = ? ORDER BY seq"), [name], resident_row)
+    }
+
+    fn residents_of_session(&self, session_id: &str) -> Result<Vec<Resident>> {
+        self.many(
+            &format!("SELECT {RESIDENT_COLS} FROM resident WHERE session_id = ? ORDER BY seq"),
+            [session_id],
+            resident_row,
+        )
+    }
+
+    fn residents_newest(&self, limit: usize) -> Result<Vec<Resident>> {
+        self.many(
+            &format!("SELECT {RESIDENT_COLS} FROM resident ORDER BY seq DESC LIMIT ?"),
+            [limit as i64],
+            resident_row,
+        )
+    }
+
+    fn room_desks(&self) -> Result<Vec<RoomDesk>> {
+        self.many(
+            "SELECT handle, x, z, pinned, pinned_by, pinned_at, placed_at, seen_at FROM room_desks ORDER BY handle",
+            [],
+            |r| {
+                Ok(RoomDesk {
+                    handle: r.get(0)?,
+                    x: r.get(1)?,
+                    z: r.get(2)?,
+                    pinned: r.get(3)?,
+                    pinned_by: r.get(4)?,
+                    pinned_at: r.get(5)?,
+                    placed_at: r.get(6)?,
+                    seen_at: r.get(7)?,
+                })
+            },
+        )
     }
 
     fn area_claims(&self, session_id: Option<&str>) -> Result<Vec<AreaClaim>> {
@@ -3506,6 +3578,28 @@ impl Tx for SqliteTx<'_> {
         Ok(n > 0)
     }
 
+    fn put_resident(&mut self, r: &Resident) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO resident (id, kind, name, full_name, session_id, agent_id, role, handle, born_at, seq) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![r.id, r.kind, r.name, r.full_name, r.session_id, r.agent_id, r.role, r.handle, r.born_at, r.seq],
+        )?;
+        Ok(())
+    }
+
+    fn put_room_desk(&mut self, d: &RoomDesk) -> Result<()> {
+        self.c.execute(
+            "INSERT OR REPLACE INTO room_desks (handle, x, z, pinned, pinned_by, pinned_at, placed_at, seen_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![d.handle, d.x, d.z, d.pinned, d.pinned_by, d.pinned_at, d.placed_at, d.seen_at],
+        )?;
+        Ok(())
+    }
+
+    fn delete_room_desk(&mut self, handle: &str) -> Result<bool> {
+        Ok(self.c.execute("DELETE FROM room_desks WHERE handle = ?", [handle])? > 0)
+    }
+
     fn delete_area_claim(&mut self, repo: &str, glob: Option<&str>) -> Result<bool> {
         Ok(self.c.execute("DELETE FROM area_claim WHERE repo = ? AND glob = ?", params![repo, glob.unwrap_or("")])? > 0)
     }
@@ -3662,7 +3756,7 @@ impl Tx for SqliteTx<'_> {
                  resumed_by = NULL, tokens_in = 0, tokens_out = 0, cache_read = 0, cache_write = 0, tokens_exact = 0;
              UPDATE decision SET state = 'open', answer = NULL, answered_by = NULL, answered_grant = NULL, answered_at = NULL, \
                  closed_at = NULL, stage = NULL, reviewed_head = NULL, answer_from = NULL;
-             DELETE FROM work_label;",
+             DELETE FROM work_label; DELETE FROM resident;",
         )?;
         Ok(())
     }
@@ -3677,6 +3771,8 @@ impl Tx for SqliteTx<'_> {
              tokens_out, cache_read, cache_write, tokens_exact) FROM run ORDER BY id",
             "SELECT json_array('decision', id, state, answer, answered_by, answered_at, closed_at, stage, reviewed_head, \
              answer_from) FROM decision ORDER BY id",
+            "SELECT json_array('resident', id, kind, name, full_name, session_id, agent_id, role, handle, born_at, seq) \
+             FROM resident ORDER BY id",
         ];
         let mut out = Vec::new();
         for q in queries {
@@ -4130,7 +4226,7 @@ mod tests {
             conn.pragma_update(None, "user_version", from).unwrap();
             drop(conn);
             let store = SqliteStore::open(&path).unwrap();
-            assert_eq!(store.schema_version().unwrap(), 27);
+            assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
             let idx: i64 = store
                 .conn
                 .query_row(
@@ -4142,6 +4238,25 @@ mod tests {
             assert_eq!(idx, 1, "from v{from}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// v28: a v27 database opens with the room map's desks table, empty.
+    #[test]
+    fn v27_opens_as_v28_with_room_desks() {
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v28-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE room_desks;").unwrap();
+        conn.pragma_update(None, "user_version", 27).unwrap();
+        drop(conn);
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let n: i64 = store.conn.query_row("SELECT count(*) FROM room_desks", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn migrated_from(version: i64) -> SqliteStore {
