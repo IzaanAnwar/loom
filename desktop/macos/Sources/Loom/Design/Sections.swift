@@ -28,10 +28,10 @@ struct SectionLabel: View {
     }
 }
 
-/// A group's heading that folds it: a turning chevron, the title and its count.
+/// A group's heading that folds it: a turning chevron, the title and its count, once known.
 struct FoldHead: View {
     let title: String
-    let count: Int
+    let count: Int?
     let isOpen: Bool
     let toggle: () -> Void
 
@@ -43,8 +43,10 @@ struct FoldHead: View {
                     .foregroundStyle(Ink.tertiary)
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
                 Text(title).foregroundStyle(Ink.secondary)
-                Text("\(count)").fontWeight(.regular).foregroundStyle(Ink.tertiary).monospacedDigit()
-                    .contentTransition(.numericText())
+                if let count {
+                    Text("\(count)").fontWeight(.regular).foregroundStyle(Ink.tertiary).monospacedDigit()
+                        .contentTransition(.numericText())
+                }
                 Spacer(minLength: 0)
             }
             .font(TextStyle.rowTitle)
@@ -53,7 +55,7 @@ struct FoldHead: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.row())
-        .accessibilityLabel("\(title), \(count)")
+        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
         .accessibilityAddTraits(.isHeader)
         .accessibilityValue(isOpen ? "open" : "folded")
         .accessibilityHint(isOpen ? "Folds the group" : "Opens the group")

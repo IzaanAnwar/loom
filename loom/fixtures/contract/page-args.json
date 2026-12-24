@@ -3,7 +3,7 @@
   "home.get": {},
   "cards.list": {},
   "board.get": {},
-  "decision.list": {"state": "answered"},
+  "decision.list": {"state": "answered", "limit": 30},
   "decision.get": {"id": "D-12"},
   "decision.card": {"id": "D-12"},
   "decision.done": {"id": "D-12"},

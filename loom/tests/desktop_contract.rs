@@ -179,3 +179,63 @@ fn page_operation_args_round_trip() {
     let secret: SecretSendArgs = serde_json::from_value(all["secret.send"].clone()).unwrap();
     assert!(!format!("{secret:?}").contains(&secret.value), "a secret's value never reaches Debug");
 }
+
+/// Reads only the web board used; the Mac app never called them.
+const NEVER_CALLED: &str = "never called by the Mac app";
+
+/// Operations the Mac app no longer calls, each with what does its job now. Anything else loom offers the app must
+/// be called from it, so no owner act goes missing in a redesign.
+const REPLACED: &[(&str, &str)] = &[
+    ("now.get", "Today reads today.get"),
+    ("home.get", "Today reads today.get"),
+    ("overview.get", "Today and Insights read today.get and insights.get"),
+    ("board.get", "Work reads today.get cards and work.since"),
+    ("cards.list", NEVER_CALLED),
+    ("agent.list", "Work and the sessions list read today.get and sessions.list"),
+    ("feed.get", "Today shows the digest from digest.get"),
+    ("flow.get", "Insights reads its flow charts from insights.get"),
+    ("epics.list", NEVER_CALLED),
+    ("decision.get", "an ask reads its full card from today.get"),
+    ("decision.card", NEVER_CALLED),
+    ("work.get", "the item panel reads agent.get"),
+    ("work.why", NEVER_CALLED),
+    ("work.burnup", NEVER_CALLED),
+    ("work.plan", "lanes move with agent.order, which plans and ranks in one write"),
+    ("room.now", NEVER_CALLED),
+    ("room.threads", NEVER_CALLED),
+    ("room.search", NEVER_CALLED),
+    ("room.owner", NEVER_CALLED),
+    ("shared.jira", NEVER_CALLED),
+    ("changes.poll", NEVER_CALLED),
+    ("search.query", "full-text search arrives with the palette's search"),
+];
+
+/// Every operation the Mac app's Swift sources name, as a quoted string.
+fn named_in_swift(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            named_in_swift(&path, found);
+        } else if path.extension().is_some_and(|e| e == "swift") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            for quoted in text.split('"').skip(1).step_by(2) {
+                found.insert(quoted.to_string());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_mac_app_calls_every_operation_loom_offers_it() {
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/macos/Sources/Loom");
+    let mut named = std::collections::BTreeSet::new();
+    named_in_swift(&sources, &mut named);
+    let names: Vec<&str> = Operation::ALL.iter().map(|op| op.name()).collect();
+    for (op, _) in REPLACED {
+        assert!(names.contains(op), "{op} is listed as replaced but loom has no such operation");
+        assert!(!named.contains(*op), "{op} is called by the app again: take it off the replaced list");
+    }
+    let missing: Vec<&str> =
+        names.iter().copied().filter(|op| !named.contains(*op) && !REPLACED.iter().any(|(r, _)| r == op)).collect();
+    assert!(missing.is_empty(), "the Mac app no longer calls {missing:?}: restore each, or list what replaces it");
+}

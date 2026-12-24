@@ -229,6 +229,9 @@ struct AgentsCoord: View {
                         .help(files.joined(separator: "\n"))
                     }
                 }
+                if !SessionHolds(coord).isEmpty {
+                    HoldsSection(model: model, holds: SessionHolds(coord), namesHolder: true)
+                }
                 let processes = coord["processes"].array
                 if !processes.isEmpty {
                     SectionLabel("Long-lived processes")

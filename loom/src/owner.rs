@@ -77,6 +77,12 @@ pub fn mode() -> Mode {
     MODE.get().copied().unwrap_or(Mode::Off)
 }
 
+/// Whether this database asks for the owner's proof: one born without it (`BIRTH_VAR`) never does, so no act on
+/// it needs a dialog and no app marks one.
+pub fn proof_on(r: &dyn crate::store::Reader) -> Result<bool> {
+    Ok(r.meta(META_KEY)?.as_deref() != Some("off"))
+}
+
 /// This process takes itself as having no terminal, whatever it has: an owner act from it is refused, never
 /// asked. Only ever stricter (tests of the refusal; a daemon that must never show a dialog).
 pub fn without_terminal() {

@@ -44,7 +44,7 @@ struct ItemDetail: View {
                             }
                             ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
                         case .activity: ItemActivity(entries: activity)
-                        case .thread: ItemThread(model: model, item: item, card: shared)
+                        case .thread: ItemThread(model: model, item: item, card: shared, detail: detail)
                         }
                     }
                     .padding(.horizontal, isPanel ? 20 : 28)
@@ -116,6 +116,9 @@ struct ItemDetail: View {
             }
             Menu {
                 Button("Rename") { model.shell.renaming = selection }
+                if model.hasWaitingParts(item) {
+                    Button("Put on Now With Its Parts") { Task { await model.perform(.putOnNow(item.id, short: item.short)) } }
+                }
                 Button("Copy for an Agent") { Pasteboard.copy(model.agentBrief(for: item)) }
                 Button("Copy Link") { Pasteboard.copy(item.link) }
                 Button("Copy ID") { Pasteboard.copy(item.id) }

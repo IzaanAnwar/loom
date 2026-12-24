@@ -77,14 +77,17 @@ public sealed class SettingsPage : Page
         foreach (var box in new FrameworkElement[] { key, value, feedback }) if (box.Parent is Panel panel) panel.Children.Remove(box);
         var apply = Ui.Button("Apply", () => _ = ApplyAsync(), accent: true).Id("setting-apply");
         var column = Ui.Column(12, Today(), Advanced(), Ui.Heading("Loom settings"),
-            Ui.Caption("Owner settings ask Windows Hello first, showing loom's words for the exact change."),
+            Ui.Caption(settings.Any(s => s.Bool("needs_proof"))
+                ? "Owner settings ask Windows Hello first, showing loom's words for the exact change."
+                : "Changes apply at once."),
             Ui.Columns("*, *, auto", key, value, apply.Align(HorizontalAlignment.Left, VerticalAlignment.Bottom)), feedback);
         column.Children.Add(Ui.Heading("Runtime settings", settings.Count));
         foreach (var setting in settings)
         {
             var name = setting.Str("key") ?? "";
             var row = Ui.Subtle(Ui.Column(2,
-                Ui.Columns("*, auto", Ui.Text(name, 14, FontWeights.SemiBold), Ui.Mono(setting.Str("value") ?? "", Ui.TextPrimary)),
+                Ui.Columns("*, auto", Ui.Text(setting.Bool("needs_proof") ? $"{name} (asks for Windows Hello)" : name, 14, FontWeights.SemiBold),
+                    Ui.Mono(setting.Str("value") ?? "", Ui.TextPrimary)),
                 Ui.Prose(setting.Str("about") ?? "", Ui.TextSecondary, 12),
                 Ui.Caption(setting.Str("from") == "set" ? $"set by {setting.Str("set_by")} · default {setting.Str("default")}" : "default")),
                 () => { key.Text = name; value.Text = setting.Str("value") ?? ""; });

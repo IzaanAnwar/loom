@@ -731,6 +731,26 @@ mod tests {
     }
 }
 
+/// Which of a card's acts ask for the owner's system check, by loom's act rule (`owner::Act`); none on a database
+/// born without owner proof.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct NeedsProof {
+    /// Approving it: a release or prod gate, never a plan or an ordinary ask.
+    pub approve: bool,
+    /// Dropping it, which lets a gate through unapproved: a release or prod gate.
+    pub drop: bool,
+}
+
+impl NeedsProof {
+    fn of(r: &dyn Reader, d: &Decision, approving: Act) -> Result<NeedsProof> {
+        if !crate::owner::proof_on(r)? {
+            return Ok(NeedsProof::default());
+        }
+        let drop = d.gate_for.is_some() && Act::of_gate(d.gate_for).critical();
+        Ok(NeedsProof { approve: approving.critical(), drop })
+    }
+}
+
 /// One card on the Now page: the decision, what each option means, who waits, and the plain-words context. The same
 /// card shows the ask everywhere: Now, the room, the decision and item pages, Home.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -792,9 +812,9 @@ pub struct Card {
     /// Whether its asker is still there: "Its asker ended 30 Nov; the answer still reaches ITEM-525".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liveness: Option<String>,
-    /// Approving it asks for the owner's system check (Touch ID): a release or prod gate, never a plan or an ordinary
-    /// ask (`owner::Act`). The apps mark the approve button by it and never judge it themselves.
-    pub needs_proof: bool,
+    /// Which of its acts ask for the owner's system check (Touch ID). The apps mark each button by it and never judge
+    /// it themselves.
+    pub needs_proof: NeedsProof,
     /// Open past `ask_card::STILL_NEEDED_AFTER_SECS`: the card asks whether it is still needed (never a gate:
     /// only the owner's answer clears one).
     pub still_needed: bool,
@@ -928,7 +948,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         explain_asked,
         earlier: ac::earlier(r, &d)?,
         liveness: ac::liveness(r, ctx.now, &d)?,
-        needs_proof: approving.critical(),
+        needs_proof: NeedsProof::of(r, &d, approving)?,
         still_needed: d.state == DecisionState::Open
             && d.gate_for.is_none()
             && ctx.now.secs_since(d.opened_at) >= ac::STILL_NEEDED_AFTER_SECS,

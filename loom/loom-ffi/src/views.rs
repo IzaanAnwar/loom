@@ -66,7 +66,10 @@ pub(crate) fn today(app: &mut App, args: TodayArgs, link_refused: bool) -> Resul
         view["moved_today"] = json!(moved_today::read(r, ctx)?);
         // Full throttle's line while it is on, and the owner's asks loom answered for him in the last day.
         let throttle = ops::throttle::active(r, ctx.now)?;
-        view["throttle"] = json!(throttle.as_ref().map(|t| json!({"line": ops::throttle::line(t)})));
+        let line = |t: &loom::domain::model::Throttle| json!({"line": ops::throttle::owner_line(t), "until": t.until});
+        view["throttle"] = json!(throttle.as_ref().map(line));
+        let presence = ops::cockpit::presence(r)?;
+        view["presence"] = json!({"away": ops::cockpit::owner_away(r, ctx)?, "away_until": presence.away_until});
         view["decided_for_you"] = if owner { json!(ops::digest::decided_for_you(r, ctx.now)?) } else { json!([]) };
         view["me"] =
             json!({"id": ctx.cfg.me.id, "name": ctx.cfg.me.name.clone().unwrap_or_else(|| ctx.cfg.me.id.clone())});
@@ -244,6 +247,55 @@ mod tests {
             "an ask is named by what it is about: {asked}"
         );
         drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// While full throttle is on, Today says so in the owner's words with when it ends, and the owner's window lists
+    /// what loom decided for him; another person's window on the same database lists none of it.
+    #[test]
+    fn today_says_full_throttle_and_what_loom_decided_for_the_owner() {
+        use loom::domain::event::ty;
+        let dir = std::env::temp_dir().join(format!("loom-ffi-views-throttle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = loom::config::Config::layered("[self]\nid = \"sam\"\n", "test").unwrap();
+        let clock = || Box::new(FixedClock::new("2026-12-16T12:00:00Z".parse().unwrap()));
+        let caller = loom::cli::app::Caller::default();
+        let mut app = App::open_embedded(cfg.clone(), &dir.join("loom.db"), caller, clock()).unwrap();
+        let until: loom::clock::Ts = "2026-12-17T12:00:00Z".parse().unwrap();
+        let decided = app
+            .write(loom::domain::model::Source::Cli, |tx, ctx| {
+                let data = json!({"until": until, "owners": ["sam-gh"]});
+                ops::emit(tx, ctx, ctx.event(ty::THROTTLE_ON).subject("full").data(data))?;
+                let ask = loom::domain::input::DecisionAsk {
+                    kind: loom::domain::model::DecisionKind::Decision,
+                    what: "From Nami, the item cache: index by item id or by label?".into(),
+                    ask: "Index the cache by item id?".into(),
+                    unblocks: "The cache".into(),
+                    options: vec!["By item id".into(), "By label".into()],
+                    gate_for: None,
+                    work_id: None,
+                };
+                let d = ops::decide::ask(tx, ctx, &ask)?;
+                let data = json!({"option": "By item id", "kind": "design"});
+                ops::emit(tx, ctx, ctx.event(ty::DECISION_AUTO).decision(&d.id).data(data))?;
+                Ok(d.id)
+            })
+            .unwrap();
+        let view = today(&mut app, TodayArgs::default(), false).unwrap();
+        assert_eq!(view["throttle"]["until"], json!(until));
+        let line = view["throttle"]["line"].as_str().unwrap();
+        assert!(line.contains("without asking you") && line.contains("repos under sam-gh"), "{line}");
+        assert!(!line.contains("the owner") && !line.contains('`'), "it speaks to the owner: {line}");
+        assert_eq!(view["decided_for_you"][0]["id"], json!(decided));
+        drop(app);
+
+        let caller = loom::cli::app::Caller { actor_id: Some("kai".into()), ..Default::default() };
+        let mut other = App::open_embedded(cfg, &dir.join("loom.db"), caller, clock()).unwrap();
+        let view = today(&mut other, TodayArgs::default(), false).unwrap();
+        assert_eq!((&view["owner"], &view["decided_for_you"]), (&json!(false), &json!([])), "{view}");
+        assert!(view["throttle"]["line"].is_string(), "every window says full throttle is on");
+        drop(other);
         let _ = std::fs::remove_dir_all(dir);
     }
 

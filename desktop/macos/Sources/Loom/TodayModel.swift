@@ -198,20 +198,22 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
     let hidden: JSON?
     /// Who this laptop's loom belongs to.
     let me: Person
-    /// Full throttle's `{line}` while it is on.
+    /// Full throttle's `{line, until}` while it is on.
     let throttle: JSON?
+    /// Whether loom counts the owner away, and until when he said: `{away, away_until}`.
+    let presence: JSON?
     /// The owner's asks loom answered for him in the last day, as the digest lists them.
     let decidedForYou: [JSON]?
 
     enum CodingKeys: String, CodingKey {
-        case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden, me, throttle
+        case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden, me, throttle, presence
         case inProgress = "in_progress"
         case doneToday = "done_today"
         case decidedForYou = "decided_for_you"
     }
 
-    /// Full throttle's line, while it is on.
-    var throttleLine: String? { throttle?["line"].string }
+    /// Full throttle's line, while it is on, with when it ends.
+    var throttleLine: String? { throttle.flatMap { ThrottleWords.line($0) } }
 
     nonisolated struct Person: Decodable, Hashable, Sendable {
         let id: String
