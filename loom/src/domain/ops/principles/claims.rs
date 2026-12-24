@@ -210,13 +210,17 @@ const NEGATIONS: &[&str] = &["don't", "do not", "dont", "never", "not to", "must
 /// A negation of these asks for the work: "don't skip", "never forget".
 const NOT_LEAVING: &[&str] = &["skip", "forget", "miss", "omit", "leave"];
 
-/// Whether a sentence the owner or the lead wrote limits `claim`: it says not to do it, names at least half of the
-/// claim's subject words, and never says not to skip or forget it.
+/// Whether a sentence the owner or the lead wrote limits `claim`: one of its clauses (split at a colon, semicolon or
+/// bracket) says not to do it, names at least half of the claim's subject words, and never says not to skip or forget
+/// it. A negation reaches only its own clause: in "do not check out branches (build or test in a worktree)" the test
+/// is allowed.
 pub fn instructs(sentence: &str, claim: &str) -> bool {
-    let words = padded(sentence);
-    let has = |p: &&str| words.contains(&padded(p));
-    let asks = NEGATIONS.iter().any(|n| NOT_LEAVING.iter().any(|v| words.contains(&padded(&format!("{n} {v}")))));
-    !asks && (NEGATIONS.iter().any(has) || INSTRUCTIONS.iter().any(has)) && names(sentence, claim)
+    sentence.split([':', ';', '(', ')']).any(|clause| {
+        let words = padded(clause);
+        let has = |p: &&str| words.contains(&padded(p));
+        let asks = NEGATIONS.iter().any(|n| NOT_LEAVING.iter().any(|v| words.contains(&padded(&format!("{n} {v}")))));
+        !asks && (NEGATIONS.iter().any(has) || INSTRUCTIONS.iter().any(has)) && names(clause, claim)
+    })
 }
 
 /// Whether `text` names at least half of the claim's subject words, and at least one.
@@ -723,8 +727,13 @@ mod tests {
             "Run the e2e suite only after the unit tests pass.",
             "Don't skip the e2e suite.",
             "Never forget to run the e2e suite.",
+            "Do not check out branches there (use a worktree if you need to run the e2e suite).",
         ] {
             assert!(!instructs(asks, claim), "{asks}");
         }
+        let verify = "He said \"verify everything\": each claim comes from live data, never from tickets or memory.";
+        assert!(!instructs(verify, "I did not verify this."), "the negation is in another clause");
+        let brief = "You are a reviewer, read-only: no edits or pushes (file reads are fine; do not run Maven).";
+        assert!(instructs(brief, "I did not run Maven."), "its own clause");
     }
 }
