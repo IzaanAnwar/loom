@@ -51,6 +51,8 @@ export interface Logged {
   answeredAt?: number;
   /** For `town.next`: the kinds of op in its answer (`opKinds`), `resync` for a whole snapshot. */
   ops?: string[];
+  /** For `town.next`: the free disk figure its summary moved to, when it moved. */
+  disk?: number | null;
 }
 
 const READY_MS = 120_000;
@@ -183,7 +185,12 @@ export class RealCore {
       const a = await this.driver.ask({ call: call.op, args: call.args ?? {} });
       reply = a.error !== undefined ? { id: call.id, ok: false, error: message(a.error) } : { id: call.id, ok: true, value: a.ok };
     }
-    if (call.op === 'town.next' && reply.ok) entry.ops = opKinds(reply.value as TownDelta);
+    if (call.op === 'town.next' && reply.ok) {
+      const d = reply.value as TownDelta;
+      entry.ops = opKinds(d);
+      const sum = d.ops?.find((o) => o.op === 'sum');
+      if (sum && sum.op === 'sum' && 'disk_free_gb' in sum.s) entry.disk = sum.s.disk_free_gb ?? null;
+    }
     if (call.op === 'town.next' && this.holdNextMs) await new Promise((r) => setTimeout(r, this.holdNextMs));
     this.inFlight[call.op]--;
     entry.answeredAt = Date.now();

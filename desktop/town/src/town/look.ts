@@ -13,6 +13,7 @@ import type { DistrictView, PlaqueView, ResidentView, Summary } from './types';
 import { voxelLook } from './voxel/look';
 import { Weather } from './weather';
 import { buildWorld, disposeWorld, drawEveryone, drawOwnerBoard, setTank, type WorldParts } from './world';
+import { tankLevel } from './tank';
 
 export type LookName = 'blocks' | 'smooth';
 
@@ -27,8 +28,7 @@ export interface LookWorld {
 
 export type Shown = 'shape' | 'paint' | null;
 
-/** The water tower's level as drawn: whole sixteenths of its height, so a disk figure that moves a little draws nothing. */
-export const tankLevel = (freeGb: number) => Math.round(Math.max(0.04, Math.min(1, freeGb / 30)) * 16) / 16;
+export { tankLevel };
 
 export interface LookHomes {
   readonly group: THREE.Object3D;

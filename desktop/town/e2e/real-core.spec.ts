@@ -2,7 +2,8 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import type { TownDelta, TownSnapshot } from '../src/town/types';
 import { busiestWindow, cpuMeter, framesOver, gpuMeterScript, restCounter, shortestGap, untilQuiet } from '../test/idle';
-import { RealCore } from '../test/real-core';
+import { RealCore, type Logged } from '../test/real-core';
+import { tankLevel } from '../src/town/tank';
 
 // The app's page (`index.html`, `src/main.ts`) against loom's real town core, not the fake: loom-ffi's `town_core`
 // example on a stand-in loom home with 200 residents. The snapshot, each kind of delta after the app's wake, the
@@ -36,6 +37,22 @@ async function open(page: Page) {
   await expect(page.locator('.town[data-ready="true"]')).toBeVisible({ timeout: 60_000 });
   return errors;
 }
+
+/** The host's free disk is live: a reading that crosses a step of the water tower redraws it, once. Those steps,
+ *  from the page's figure at `from` through each read's new figure. */
+function tankSteps(reads: Logged[], from: number | null | undefined): number {
+  let level = from == null ? null : tankLevel(from),
+    steps = 0;
+  for (const r of reads) {
+    if (r.disk === undefined) continue;
+    const next = r.disk === null ? null : tankLevel(r.disk);
+    if (next !== null && next !== level) steps++;
+    level = next;
+  }
+  return steps;
+}
+
+const diskNow = (page: Page) => page.evaluate(() => (window as any).townPage.model.summary.disk_free_gb as number | undefined);
 
 const residentRow = (page: Page, id: string) => page.locator(`li[data-key="resident:${id}"]`);
 const districtRow = (page: Page, id: string) => page.locator(`li[data-key="district:${id}"]`);
@@ -136,6 +153,7 @@ test.describe('the page on the real town core', () => {
     const errors = await open(page);
     // the opening flight lands, then two seconds pass
     await untilQuiet(page);
+    const disk0 = await diskNow(page);
     const counter = await restCounter(page);
     const cpu = await cpuMeter(page, browserName);
     const from = Date.now();
@@ -153,6 +171,7 @@ test.describe('the page on the real town core', () => {
       next_shortest_gap_ms: reads.length > 1 ? shortestGap(reads) : null,
       next_ops: restReads.map((l) => ({ at_s: +((l.at - from) / 1000).toFixed(1), ops: l.ops })),
       raf_requests: asked.rafRequests,
+      tank_steps: tankSteps(restReads, disk0),
       raf_at_s: asked.rafAt.map((t) => +((t - from) / 1000).toFixed(1)),
       draw_calls: asked.drawCalls,
       frames_3s_after: frames,
@@ -165,8 +184,9 @@ test.describe('the page on the real town core', () => {
     expect(report.next_busiest_minute).toBeLessThanOrEqual(BUDGET.nextPerMinute);
     // the safety read, and nothing more
     expect(reads.length).toBeGreaterThanOrEqual(1);
-    expect(asked.rafRequests).toBe(BUDGET.restRafRequests);
-    expect(asked.drawCalls).toBe(BUDGET.restDrawCalls);
+    // nothing but a real change to what is drawn asks for a frame: the water tower stepping with the host's disk
+    expect(asked.rafRequests).toBe(BUDGET.restRafRequests + report.tank_steps);
+    if (!report.tank_steps) expect(asked.drawCalls).toBe(BUDGET.restDrawCalls);
     expect(frames).toBe(BUDGET.restFrames);
     expect(cpuPct).toBeLessThan(BUDGET.restCpuPct);
     expect(errors).toEqual([]);
@@ -175,7 +195,7 @@ test.describe('the page on the real town core', () => {
   test.describe('a quiet town', () => {
     test.use({ quietTown: true });
 
-    test('the minute turns: an empty delta, the top bar follows, no frame', async ({ page, core }) => {
+    test('the minute turns: nothing but the live disk figure, the top bar follows, no frame', async ({ page, core }) => {
       test.setTimeout(150_000);
       const errors = await open(page);
       await untilQuiet(page);
@@ -183,6 +203,7 @@ test.describe('the page on the real town core', () => {
       const toMinute = () => 60_000 - (Date.now() % 60_000);
       if (toMinute() < 5_000) await page.waitForTimeout(toMinute() + 1_000);
       await page.waitForTimeout(toMinute() - 3_000);
+      const disk0 = await diskNow(page);
       const counter = await restCounter(page);
       const from = Date.now();
       await page.waitForTimeout(toMinute() + 1_000);
@@ -191,12 +212,15 @@ test.describe('the page on the real town core', () => {
       await expect.poll(() => core.log.filter((l) => l.op === 'town.next' && l.at >= turned && l.answeredAt).length, { timeout: WOKEN_MS }).toBeGreaterThanOrEqual(1);
       await page.waitForTimeout(2_000);
       const asked = await counter.stop();
-      const ops = core.log.filter((l) => l.op === 'town.next' && l.at >= from).flatMap((l) => l.ops ?? []);
-      console.log(JSON.stringify({ minute_turn_ops: ops, raf_requests: asked.rafRequests, draw_calls: asked.drawCalls }));
-      expect(ops).toEqual([]);
+      const reads = core.log.filter((l) => l.op === 'town.next' && l.at >= from);
+      const ops = reads.flatMap((l) => l.ops ?? []);
+      const steps = tankSteps(reads, disk0);
+      console.log(JSON.stringify({ minute_turn_ops: ops, raf_requests: asked.rafRequests, draw_calls: asked.drawCalls, tank_steps: steps }));
+      // the host's free disk is the one live figure; the minute itself sends nothing
+      expect(ops.filter((o) => o !== 'sum:disk_free_gb')).toEqual([]);
       await topBarIsCore(page, core);
-      expect(asked.rafRequests).toBe(0);
-      expect(asked.drawCalls).toBe(0);
+      expect(asked.rafRequests).toBe(steps);
+      if (!steps) expect(asked.drawCalls).toBe(0);
       expect(errors).toEqual([]);
     });
   });

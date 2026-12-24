@@ -1,6 +1,6 @@
 {
   "cursor": {
-    "epoch": "01MAK0ZKWM135FYMSFG4SDDZXZ.1798082384900",
+    "epoch": "01MAKGQ09C1GBAA84GXH7CZRGZ.1798098879800",
     "seq": 1332,
     "tick": 2,
     "v": 1
@@ -105,7 +105,7 @@
         "action": null,
         "handle": "ann/builder-1",
         "seat": 8,
-        "since": "2026-12-24T03:19:44.947Z",
+        "since": "2026-12-24T07:54:39.844Z",
         "status": "parked",
         "work": null
       },
@@ -171,7 +171,7 @@
     {
       "f": {
         "action": "starting · 8 subagents",
-        "since": "2026-12-24T03:19:44.946Z",
+        "since": "2026-12-24T07:54:39.844Z",
         "status": "idle"
       },
       "id": "s_s00",
