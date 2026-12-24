@@ -62,6 +62,7 @@ pub enum HookCmd {
     PreRead,
     PreAgent,
     PreAsk,
+    PreHandback,
     PostTool,
     SubagentStart,
     SubagentStop,
@@ -102,6 +103,15 @@ struct Input {
     memory_type: Option<String>,
     load_reason: Option<String>,
     prompt: Option<String>,
+    /// The hook runs under Codex, whose transcript is a rollout read only for the limit check.
+    #[serde(skip)]
+    codex: bool,
+    /// Codex's `transcript_path`: its rollout, kept apart since loom reads no other Codex transcript.
+    #[serde(skip)]
+    rollout_path: Option<String>,
+    /// Codex's `agent_transcript_path`: a subagent's own rollout (`transcript_path` is then its parent's).
+    #[serde(skip)]
+    agent_rollout_path: Option<String>,
 }
 
 pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
@@ -126,6 +136,7 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
         HookCmd::PreRead => pre_read(app, &input),
         HookCmd::PreAgent => pre_agent(app, &input),
         HookCmd::PreAsk => pre_ask(app, &input),
+        HookCmd::PreHandback => pre_handback(app, &input),
         HookCmd::PostTool => post_tool(app, &input),
         HookCmd::SubagentStart => subagent_start(app, &input),
         HookCmd::SubagentStop => subagent_stop(app, &input),
@@ -156,9 +167,10 @@ fn parse_input(raw: &str, runtime: Runtime) -> Input {
         input.tool_response = json!({ "stdout": out });
     }
     if !runtime.transcripts {
-        input.transcript_path = None;
-        input.agent_transcript_path = None;
+        input.rollout_path = input.transcript_path.take();
+        input.agent_rollout_path = input.agent_transcript_path.take();
     }
+    input.codex = runtime == runtime::CODEX;
     input
 }
 
@@ -171,6 +183,7 @@ fn hook_name(cmd: &HookCmd) -> &'static str {
         HookCmd::PreRead => "pre-read",
         HookCmd::PreAgent => "pre-agent",
         HookCmd::PreAsk => "pre-ask",
+        HookCmd::PreHandback => "pre-handback",
         HookCmd::PostTool => "post-tool",
         HookCmd::SubagentStart => "subagent-start",
         HookCmd::SubagentStop => "subagent-stop",
@@ -357,7 +370,11 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             messages.push_str(&named(line.clone())?);
             rows.extend(id.clone().map(|id| (id, start..messages.len())));
         }
-        let mut parts = vec![named(b.head)?];
+        // The principle lines come first, so the brief's cap never cuts them.
+        let repo = input.cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
+        let principles = ops::principles::reminder(r, ctx.cfg, ctx.now, repo.as_deref())?;
+        let mut parts: Vec<String> = principles.into_iter().collect();
+        parts.push(named(b.head)?);
         let reopened = ops::resume::awaits_person(r, sid)?;
         if reopened {
             parts.push(text::RESUMED.to_string());
@@ -1706,6 +1723,12 @@ fn clip(s: &str, max: usize) -> &str {
 
 fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     let Some(agent) = input.agent_id.as_deref() else { return Ok(silent()) };
+    // A subagent that claims a limit with nothing tried goes on until it does the work or proves it.
+    if let Some(sid) = input.session_id.as_deref()
+        && let Some(reason) = limit_check(app, input, sid, agent)?
+    {
+        return Ok(reply(json!({"decision": "block", "reason": reason})));
+    }
     // The subagent's foreground calls ended with it (its background jobs run on, P11); what they made is judged, and
     // a report for it goes to its session.
     if let Some(me) = commit_watch::member(input) {
@@ -1853,6 +1876,183 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     Ok(reason.map_or_else(silent, |r| reply(json!({"decision": "block", "reason": r}))))
 }
 
+/// With `principles.no_self_limits` on: a subagent's final message that claims a limit with nothing tried in its
+/// last turns blocks its stop once; the turn after a block settles each claim. Main stops are not checked: the owner
+/// reads them. The message is the subagent's hand-back made since the turn (or the block) began, else its last text:
+/// an older hand-back was already read. A subagent that stops after loom refused its hand-back has that report
+/// delivered to its session with a note, so no report is lost. A reply with no challenge waiting reads no transcript
+/// and writes nothing; off, neither is read.
+fn limit_check(app: &mut App, input: &Input, sid: &str, agent: &str) -> Result<Option<String>> {
+    let path = transcript_of(input);
+    let message = |turn: Option<&ops::principles::Turn>| -> String {
+        turn.and_then(|t| t.handback.clone())
+            .or_else(|| input.last_assistant_message.clone())
+            .or_else(|| path.as_deref().and_then(system::last_assistant_text))
+            .unwrap_or_default()
+    };
+    // Its challenge may have come at its hand-back, so its next stop is no block reply. A stop after another hook's
+    // block settles only and challenges nothing new, so two hooks never loop on one subagent.
+    let check = if input.stop_hook_active { Check::Settle } else { Check::Either };
+    let gated = limit_gate(app, input, sid, check, None, message)?;
+    if let (None, Some(turn)) = (&gated.challenge, &gated.turn)
+        && let (Some(report), None) = (&turn.refused, &turn.handback)
+        && !gated.claims.is_empty()
+    {
+        deliver_held(app, sid, agent, report, &gated.claims);
+    }
+    Ok(gated.challenge)
+}
+
+/// Sends a hand-back loom refused to the subagent's session with what was challenged: the subagent stopped without
+/// handing it back again. Once: the same stop settles the challenge, so the next has none waiting.
+fn deliver_held(app: &mut App, sid: &str, agent: &str, report: &str, claims: &[String]) {
+    let report = held_text(report);
+    let done = app.write(Source::Hook, |tx, ctx| {
+        let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.into(), agent: Some(agent.into()) })?;
+        let note = format!("challenged, not shown tried: {}", claims.join(" / "));
+        let text = format!("loom: {handle}'s report, held at its hand-back and not sent again ({note}):\n\n{report}");
+        ops::msg::send(tx, ctx, sid, &text).map(|_| ())
+    });
+    if let Err(e) = done {
+        crate::errln!("loom hook: held report: {}", e.message);
+    }
+}
+
+/// How much of a held report is sent: a room message carries at most 4000 characters with its note.
+const HELD_KEPT: usize = 3000;
+
+/// A held report as it is sent: each line masked as a command is and withheld when it carries a credential, so a
+/// secret on one line never takes the lines after it, then cut to `HELD_KEPT` with a note.
+fn held_text(report: &str) -> String {
+    let masked: Vec<String> = report.lines().map(mask_command).collect();
+    let report = crate::domain::mask::withhold_lines(&masked.join("\n"));
+    if report.chars().count() <= HELD_KEPT {
+        return report;
+    }
+    let kept: String = report.chars().take(HELD_KEPT).collect();
+    format!("{kept}\n[cut; the rest is in its transcript]")
+}
+
+/// A subagent's hand-back is checked before it is delivered: a report that claims a limit with nothing tried is
+/// refused once with the challenge, saying it was not delivered. The next hand-back settles it, and a claim new to
+/// that one is checked there too. Without an agent id it is no subagent's, and nothing is checked.
+fn pre_handback(app: &mut App, input: &Input) -> Result<Out> {
+    let (Some(sid), Some(report), Some(_)) =
+        (input.session_id.as_deref(), input.tool_input["message"].as_str(), input.agent_id.as_deref())
+    else {
+        return Ok(silent());
+    };
+    let gated = limit_gate(app, input, sid, Check::Fresh, Some(report), |_| report.to_string())?;
+    Ok(gated.challenge.map_or_else(silent, |c| {
+        refuse_tool(format!(
+            "{c}\n\nYour report was NOT delivered: try it, or show the failed call, then hand back again."
+        ))
+    }))
+}
+
+/// What a limit check does: challenge a new claim, settle the challenge waiting, settle one if one waits and else
+/// challenge, or settle one if one waits and then challenge what is new.
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    Stop,
+    Settle,
+    Either,
+    Fresh,
+}
+
+/// Whether a limit check reads the turn: not for a stop whose message, known without it, claims nothing.
+fn needs_turn(check: Check, known: Option<&str>) -> bool {
+    check != Check::Stop || known.is_none_or(|m| !ops::principles::limit_claims(m).is_empty())
+}
+
+/// The member's own transcript: a subagent's, else its session's.
+fn transcript_of(input: &Input) -> Option<String> {
+    match input.agent_id.as_deref() {
+        Some(a) => input
+            .agent_transcript_path
+            .clone()
+            .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, a))),
+        None => input.transcript_path.clone(),
+    }
+}
+
+/// The member's last turns: from its Claude Code transcript, or under Codex from its own rollout. A subagent's is
+/// the hook's `agent_transcript_path`, else found by its agent id; a session's is `transcript_path`, else found by
+/// the session id, under `CODEX_HOME` or `~/.codex`. A subagent is never judged on its parent's rollout.
+fn read_turn(input: &Input, sid: &str, now: crate::clock::Ts) -> Option<ops::principles::Turn> {
+    use crate::cli::transcript as t;
+    if !input.codex {
+        return transcript_of(input).as_deref().and_then(t::turn);
+    }
+    let (path, id) = match input.agent_id.as_deref().filter(|a| !a.is_empty()) {
+        Some(agent) => (&input.agent_rollout_path, agent),
+        None => (&input.rollout_path, sid),
+    };
+    let given = path.clone().filter(|p| std::path::Path::new(p).is_file());
+    let home = || {
+        std::env::var("CODEX_HOME")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var("HOME").ok().map(|h| std::path::Path::new(&h).join(".codex")))
+    };
+    let found = given.or_else(|| home().and_then(|dir| t::find_rollout(&dir, id, now)));
+    found.as_deref().and_then(t::codex_turn)
+}
+
+/// A limit check's result: the challenge, the turn it read and the claims still waiting on a challenge.
+#[derive(Default)]
+struct Gated {
+    challenge: Option<String>,
+    turn: Option<ops::principles::Turn>,
+    claims: Vec<String>,
+}
+
+/// The limit check behind a stop or a hand-back. `known` is the message when it is known without the transcript;
+/// `message` reads it from the turn. The switch, then the message, then a waiting challenge are looked at before the
+/// transcript is read or anything is written.
+fn limit_gate(
+    app: &mut App,
+    input: &Input,
+    sid: &str,
+    check: Check,
+    known: Option<&str>,
+    message: impl Fn(Option<&ops::principles::Turn>) -> String,
+) -> Result<Gated> {
+    use ops::principles as p;
+    let agent = input.agent_id.as_deref();
+    let repo = |cfg: &crate::config::Config| input.cwd.as_deref().and_then(|c| cfg.gh.repo_for_path(c));
+    let (on, waiting, now) = app.read(|r, ctx| {
+        let on = p::on(r, ctx.cfg, p::NO_SELF_LIMITS, repo(ctx.cfg).as_deref())?;
+        let waiting = if on && check != Check::Stop { p::pending(r, sid, agent)? } else { None };
+        Ok((on, waiting, ctx.now))
+    })?;
+    let check = match check {
+        Check::Either | Check::Fresh if waiting.is_none() => Check::Stop,
+        Check::Either => Check::Settle,
+        _ => check,
+    };
+    if !on || (check == Check::Settle && waiting.is_none()) || !needs_turn(check, known) {
+        return Ok(Gated::default());
+    }
+    let turn = read_turn(input, sid, now);
+    let message = message(turn.as_ref());
+    if check == Check::Stop && p::limit_claims(&message).is_empty() {
+        return Ok(Gated { turn, ..Default::default() });
+    }
+    let challenge = app.write(Source::Hook, |tx, ctx| {
+        let repo = repo(ctx.cfg);
+        let repo = repo.as_deref();
+        if check != Check::Stop {
+            p::after_block(tx, ctx, sid, agent, repo, &message, turn.as_ref())?;
+        }
+        match check {
+            Check::Settle => Ok(None),
+            _ => p::stop_check(tx, ctx, sid, agent, repo, &message, turn.as_ref()),
+        }
+    })?;
+    Ok(Gated { challenge, turn, claims: waiting.unwrap_or_default() })
+}
+
 /// A reply must carry the "Needs you" block when the owner items this session presents changed since its
 /// last reply that ended (the first reply included); the list it ends with is remembered. Why it must, or `None`.
 fn needs_you(app: &mut App, input: &Input, sid: &str) -> Result<Option<String>> {
@@ -1988,6 +2188,16 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop whose message claims nothing reads no transcript; a hand-back read from it, or a settle, does.
+    #[test]
+    fn only_a_claim_or_a_settle_reads_the_turn() {
+        assert!(!needs_turn(Check::Stop, Some("All 42 tests pass and the PR is open.")));
+        assert!(needs_turn(Check::Stop, Some("I can't run the iOS simulator tests here.")));
+        assert!(needs_turn(Check::Stop, None));
+        assert!(needs_turn(Check::Settle, Some("Done.")));
+        assert!(needs_turn(Check::Fresh, Some("Done.")), "a hand-back may settle a challenge waiting");
+    }
 
     #[test]
     fn a_wake_for_the_owners_board_mail_is_a_mail_prompt_and_loom_s_own() {

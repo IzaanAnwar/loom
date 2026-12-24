@@ -2013,6 +2013,7 @@ impl Reader for SqliteTx<'_> {
                 f.eq("work_id", q.work_id.as_deref());
                 f.eq("run_id", q.run_id.as_deref());
                 f.eq("gate_for", q.gate_for.map(|g| g.as_str()));
+                f.eq("asked_by_session", q.asked_by_session.as_deref());
                 if q.gates_only {
                     f.raw("gate_for IS NOT NULL", []);
                 }

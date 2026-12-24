@@ -96,6 +96,8 @@ pub struct DecisionQuery {
     /// Only decisions whose `unblocks` ends naming this PR url (as `ops::gate::pr_of` reads it); a
     /// superset the caller still checks with `pr_of`.
     pub unblocks_pr: Option<String>,
+    /// Only decisions asked by this session.
+    pub asked_by_session: Option<String>,
 }
 
 /// What the sync's PR list compares a stored PR with (`Reader::pr_marks`): its columns, not its checks.
