@@ -3,7 +3,7 @@
 // `theme=dark|light`, `rm=1` (reduced motion), `nogl=1` (no WebGL), `old=1` (a loom without the town feed),
 // `hour=<0-24>` (10:30 by default, so every run draws the same light), and the app's settings `look`, `tier`,
 // `ambient`. A setting changed in ⌘K is kept in session storage, standing in for the app's preferences.
-// Office keys: `fixture=six|twenty`, `at=<secs>`, `live=1`.
+// Office keys: see `office-page.ts`.
 import '../src/office.css';
 import '../src/town/town.css';
 import { OfficePage } from '../src/page';
@@ -15,9 +15,9 @@ import { TownStage } from '../src/town/stage';
 import { paintAtlas, TILE } from '../src/town/voxel/atlas';
 import { townTransport } from '../src/town/transport';
 import { bridgeTransport } from '../src/transport';
-import { installFakeBridge } from './fake-bridge';
 import { installFakeTown } from './fake-town';
 import { fixtureNamed, playerOf } from './fixture';
+import { officeHarness } from './office-page';
 
 const q = new URLSearchParams(location.search);
 const night = q.get('theme') === 'dark';
@@ -26,23 +26,10 @@ const old = q.get('old') === '1';
 // a view without WebGL: every context request fails, as on a GPU the browser refuses
 if (q.get('nogl') === '1') HTMLCanvasElement.prototype.getContext = () => null;
 const target = document.getElementById('room')!;
-const w = window as unknown as { officePage?: OfficePage; townPage?: TownPage; opened?: string };
+const w = window as unknown as { officePage?: OfficePage; townPage?: TownPage; opened?: string; reopened?: number };
 
 if (q.get('page') === 'office') {
-  const fixture = fixtureNamed(q.get('fixture') ?? 'six')!;
-  installFakeBridge(window, fixture.snapshot, old);
-  const at = q.get('at');
-  w.officePage = new OfficePage(target, {
-    transport: bridgeTransport(),
-    player: q.get('live') === '1' ? undefined : playerOf(fixture),
-    // late afternoon, so every run draws the same light
-    hour: 16.8,
-    night,
-    reduced,
-    frozenAt: at === null ? undefined : Number(at),
-    capture: true,
-    onopen: (m) => (w.opened = m.handle),
-  });
+  officeHarness(q, target);
 } else {
   // `atlas=1`: the block look's atlas alone, to check that every cell holds its own tile
   if (q.get('atlas') === '1') {
@@ -59,19 +46,30 @@ if (q.get('page') === 'office') {
   installFakeTown(window, town, fixtureNamed('six')!.snapshot, { oldLoom: old });
   const bridge = bridgeTransport();
   const page = new TownPage(target, {
-    transport: townTransport(bridge.call, (id) => (w.opened = id)),
+    transport: townTransport(bridge.call, (id) => (w.opened = id), bridge.subscribe),
     night,
     reduced,
     capture: true,
     prefs,
     savePrefs: (p) => sessionStorage.setItem(PREFS, JSON.stringify(p)),
     hour: hourOf(q, 10.5),
-    stage: (host, hooks) => new TownStage(host, { ...hooks, capture: true }),
+    // a fixed day at the page's hour, so every shot shows the same clock
+    now: () => {
+      const hour = hourOf(q, 10.5);
+      return new Date(2026, 11, 24, Math.floor(hour), Math.round((hour % 1) * 60));
+    },
+    // `stopped=1`: the app's page after repeated crashes, the list with a Reopen
+    stage: (host, hooks) => (q.get('stopped') === '1' ? null : new TownStage(host, { ...hooks, capture: true })),
+    reopen: q.get('stopped') === '1' ? () => (w.reopened = (w.reopened ?? 0) + 1) : undefined,
     inside: (_r, host) => {
       // the office's six-roommate room, frozen at 8 s like the office's own screenshots
       const six = fixtureNamed('six')!;
-      const office = new OfficePage(host, { transport: bridge, player: playerOf(six), frozenAt: 8, night, reduced, hour: 16.8, capture: true });
-      return () => office.destroy();
+      const gl = page.stage?.lend(host);
+      const office = new OfficePage(host, { transport: bridge, player: playerOf(six), frozenAt: 8, night, reduced, hour: 16.8, capture: true, gl });
+      return () => {
+        office.destroy();
+        page.stage?.reclaim();
+      };
     },
   });
   w.townPage = page;

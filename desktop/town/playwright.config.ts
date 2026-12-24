@@ -4,6 +4,9 @@ import { defineConfig } from '@playwright/test';
 // and the frame-rate check (`office.perf.ts`). `OFFICE_BROWSER=webkit` runs them in WebKit, the engine the Mac
 // app's web view uses; the default is Chrome (`OFFICE_CHROME` picks its channel).
 const port = Number(process.env.OFFICE_PORT ?? 4179);
+// the built test pages; `OFFICE_DIST` keeps two runs in one checkout apart (with their own port, so vite's
+// one-preview-per-project lock is bypassed)
+const dist = process.env.OFFICE_DIST ?? 'dist-harness';
 const webkit = process.env.OFFICE_BROWSER === 'webkit';
 
 export default defineConfig({
@@ -11,7 +14,7 @@ export default defineConfig({
   testMatch: ['**/*.spec.ts', '**/*.perf.ts'],
   workers: 1,
   reporter: [['list']],
-  webServer: { command: `vite preview --mode harness --outDir dist-harness --host 127.0.0.1 --port ${port} --strictPort`, port, reuseExistingServer: false },
+  webServer: { command: `vite preview --mode harness --outDir ${dist} --host 127.0.0.1 --port ${port} --strictPort --bypass-lock`, port, reuseExistingServer: false },
   use: {
     baseURL: `http://127.0.0.1:${port}`,
     browserName: webkit ? 'webkit' : 'chromium',

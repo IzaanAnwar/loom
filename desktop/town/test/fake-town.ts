@@ -1,13 +1,12 @@
-// A stand-in for loom's town feed behind the app's `room` handler: `town.snapshot` from a fixed town, `town.next`
-// parked until the test pushes a delta (or a heartbeat), and `town.pin` answered as loom would, with the move
-// arriving on the feed. Office calls go to the office's fake.
+// A stand-in for loom's town feed behind the app's `room` handler, answering as the core does: `town.snapshot`
+// from a fixed town, `town.next` at once with the ops past the cursor's tick (empty when nothing changed), and
+// `town.pin` as loom would, with the move arriving on the feed. A pushed change wakes the page, as the app does when
+// loom's change counter moves. Office calls go to the office's fake.
 import type { BridgeReply } from '../src/transport';
 import type { Snapshot } from '../src/types';
 import { lotsOf } from '../src/town/layout';
 import type { TownCursor, TownDelta, TownOp, TownSnapshot } from '../src/town/types';
 import { answer as officeAnswer } from './fake-bridge';
-
-const HEARTBEAT_MS = 25_000;
 
 interface Call {
   id: number;
@@ -16,8 +15,10 @@ interface Call {
 }
 
 export interface FakeTown {
-  /** Queues ops for the next `town.next`, as loom would after a change. */
+  /** A change in loom: its ops wait for the next `town.next`, and the page is woken. */
   push(ops: TownOp[]): void;
+  /** Queues ops without waking the page, as a change the app missed. */
+  queue(ops: TownOp[]): void;
   /** The settings the page last asked the app to keep. */
   prefs?: Record<string, unknown>;
   /** Calls the page made, by op. */
@@ -25,31 +26,22 @@ export interface FakeTown {
 }
 
 export function installFakeTown(win: Window, town: TownSnapshot, office: Snapshot, opts: { oldLoom?: boolean } = {}): FakeTown {
-  const w = win as unknown as { webkit: unknown; bridgeCalls: number; loomRoom?: { reply(r: BridgeReply): void }; fakeTown?: FakeTown };
-  let seq = town.cursor.seq;
-  let queued: TownOp[] = [];
-  // every delta given out, so a page that dropped one (hidden) gets it again from its cursor
-  const log: { seq: number; ops: TownOp[] }[] = [];
-  let parked: { call: Call; timer: number } | null = null;
+  const w = win as unknown as { webkit: unknown; bridgeCalls: number; loomRoom?: { reply(r: BridgeReply): void; wake(): void }; fakeTown?: FakeTown };
+  let tick = town.cursor.tick;
+  // every change, by the tick it made, so a page that dropped a delta (hidden) gets it again from its cursor
+  const log: { tick: number; ops: TownOp[] }[] = [];
   const calls: Record<string, number> = {};
   const reply = (r: BridgeReply) => w.loomRoom?.reply(r);
-  const delta = (since = seq): TownDelta => {
-    if (queued.length) log.push({ seq: ++seq, ops: queued });
-    queued = [];
-    return { cursor: { ...town.cursor, seq }, ops: log.filter((d) => d.seq > since).flatMap((d) => d.ops) };
-  };
-  const flush = () => {
-    if (!parked || !queued.length) return;
-    const p = parked;
-    parked = null;
-    clearTimeout(p.timer);
-    reply({ id: p.call.id, ok: true, value: delta((p.call.args.cursor as TownCursor).seq) });
-  };
+  const cursor = (): TownCursor => ({ ...town.cursor, seq: town.cursor.seq + tick, tick });
+  const delta = (since: number): TownDelta => ({ cursor: cursor(), ops: log.filter((d) => d.tick > since).flatMap((d) => d.ops) });
   const fake: FakeTown = {
     calls,
+    queue(ops) {
+      log.push({ tick: ++tick, ops });
+    },
     push(ops) {
-      queued.push(...ops);
-      flush();
+      fake.queue(ops);
+      w.loomRoom?.wake();
     },
   };
   const handle = (call: Call) => {
@@ -59,22 +51,12 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
     try {
       switch (call.op) {
         case 'town.snapshot':
-          return reply({ id: call.id, ok: true, value: structuredClone({ ...town, cursor: { ...town.cursor, seq } }) });
-        case 'town.next': {
-          const at = (call.args.cursor as TownCursor).seq;
-          if (queued.length || at < seq) return reply({ id: call.id, ok: true, value: delta(at) });
-          // one call in flight: a second parks in place of the first, which answers empty
-          if (parked) {
-            clearTimeout(parked.timer);
-            reply({ id: parked.call.id, ok: true, value: { cursor: { ...town.cursor, seq }, ops: [] } });
-          }
-          const timer = window.setTimeout(() => {
-            parked = null;
-            reply({ id: call.id, ok: true, value: delta(at) });
-          }, HEARTBEAT_MS);
-          parked = { call, timer };
-          return;
-        }
+          return reply({ id: call.id, ok: true, value: structuredClone({ ...town, cursor: cursor() }) });
+        // the core never parks a call: the ops since the cursor's tick, or none
+        case 'town.next':
+          return reply({ id: call.id, ok: true, value: delta((call.args.cursor as TownCursor).tick) });
+        case 'town.hold':
+          return reply({ id: call.id, ok: true, value: 'held' });
         case 'town.pin':
           return reply({ id: call.id, ok: true, value: pin(call.args) });
         // the app keeps the owner's settings in its preferences

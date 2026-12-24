@@ -196,6 +196,54 @@ test('without WebGL the town is a list, with the same data', async ({ page }) =>
   expect(errors.filter((e) => !/Error creating WebGL context/.test(e))).toEqual([]);
 });
 
+test('a change updates its row in the list in place: open branches stay open and focus stays put', async ({ page }) => {
+  await open(page, 'town=small&theme=light&nogl=1');
+  const kai = page.locator('[data-key="resident:s-kai"]');
+  await kai.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(kai).toHaveAttribute('aria-expanded', 'true');
+  await page.evaluate(() => ((window as any).kaiRow = document.querySelector('[data-key="resident:s-kai"]')));
+  await page.evaluate(() => (window as any).fakeTown.push([{ op: 'res~', id: 's-kai', f: { status: 'idle', action: 'reading the diff' } }]));
+  await expect(kai).toHaveAttribute('aria-label', /^Kai, Claude, idle, reading the diff/);
+  expect(await page.evaluate(() => (window as any).kaiRow === document.querySelector('[data-key="resident:s-kai"]'))).toBe(true);
+  await expect(kai).toHaveAttribute('aria-expanded', 'true');
+  await expect(kai).toBeFocused();
+});
+
+test("20 visits inside a home and back share the town's one WebGL context, and none is lost", async ({ page }) => {
+  test.setTimeout(120_000);
+  // every WebGL context the page makes, and every loss
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.glMade = 0;
+    w.glLost = 0;
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...rest: unknown[]) {
+      const had = (this as any).__gl;
+      const ctx = (get as any).call(this, kind, ...rest);
+      if (/webgl/.test(kind) && ctx && !had) ((this as any).__gl = true), w.glMade++, this.addEventListener('webglcontextlost', () => w.glLost++);
+      return ctx;
+    } as typeof get;
+  });
+  await open(page, 'town=small&theme=light');
+  await settle(page);
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'resident', id: 's-haru' }, false));
+  for (let i = 0; i < 20; i++) {
+    await page.getByRole('button', { name: 'Inside' }).click();
+    await expect(page.locator('.inside [data-ready="true"]')).toBeAttached({ timeout: 30_000 });
+    await expect(page.locator('.inside canvas')).toHaveCount(1);
+    await page.getByRole('button', { name: '‹ Town' }).click();
+    await expect(page.locator('.inside')).toBeHidden();
+    await expect(page.locator('.town-host canvas.town-canvas, canvas.town-canvas')).toHaveCount(1);
+  }
+  expect(await page.evaluate(() => [(window as any).glMade, (window as any).glLost])).toEqual([1, 0]);
+  // and the town draws again on its own canvas
+  const drawn = await page.evaluate(() => (window as any).townPage.stage.drawn as number);
+  await page.evaluate(() => (window as any).townPage.stage.invalidate());
+  await expect.poll(() => page.evaluate(() => (window as any).townPage.stage.drawn as number)).toBeGreaterThan(drawn);
+  expect(await colours(page)).toBeGreaterThan(40);
+});
+
 test('the keyboard walks the tree and moves a home to another lot', async ({ page }) => {
   await open(page, 'town=small&theme=light');
   const tree = page.getByRole('tree');
@@ -216,9 +264,11 @@ test('the keyboard walks the tree and moves a home to another lot', async ({ pag
   })).toEqual([31, true, 20.5]);
 });
 
-test('a loom without the town feed says so instead of failing', async ({ page }) => {
+test('a loom without the town feed shows the list with the news, never an error', async ({ page }) => {
   await page.goto('/harness.html?town=small&theme=light&old=1');
-  await expect(page.getByRole('alert')).toHaveText("Town needs loom's town feed. Update loom to see the town.");
+  await expect(page.locator('.town-tree [role=status]')).toHaveText('The town arrives with the next loom update.');
+  await expect(page.locator('.town')).toHaveClass(/listing/);
+  await expect(page.locator('.error-slot')).toBeEmpty();
 });
 
 test('a hidden town stops drawing and reading, and catches up when shown', async ({ page }) => {
@@ -239,12 +289,44 @@ test('a hidden town stops drawing and reading, and catches up when shown', async
   await hide(false);
   await expect(page.locator('.top-bar .needpill')).toHaveText('11 need you');
   await expect.poll(async () => (await state()).drawn).toBeGreaterThan(before.drawn);
-  // hidden and shown again while a read is parked: the old reader ends, so only one reads on
+  // shown again: one read to catch up, then nothing until loom changes
   await hide(true);
   await hide(false);
   const shown = await state();
   await page.waitForTimeout(1000);
   expect((await state()).next - shown.next).toBeLessThanOrEqual(1);
+});
+
+test('a town that stopped after crashes is the list, with a Reopen', async ({ page }) => {
+  await page.goto('/harness.html?town=small&theme=light&stopped=1');
+  await expect(page.locator('.town')).toHaveClass(/listing/);
+  await expect(page.locator('.town canvas')).toHaveCount(0);
+  await expect(page.locator('.stopped')).toContainText('The town stopped.');
+  await page.getByRole('button', { name: 'Reopen' }).click();
+  expect(await page.evaluate(() => (window as any).reopened)).toBe(1);
+});
+
+test('the town reads loom only when woken, at most twice a second', async ({ page }) => {
+  await open(page, 'town=small&theme=light');
+  await settle(page);
+  const reads = () => page.evaluate(() => ((window as any).fakeTown.calls['town.next'] ?? 0) as number);
+  const a = await reads();
+  // the core answers at once; at rest nothing wakes the page, so it asks nothing
+  await page.waitForTimeout(3000);
+  expect(await reads()).toBe(a);
+  // a burst of 20 changes in a second is a few reads, and the last change shows
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        let n = 0;
+        const t = setInterval(() => {
+          (window as any).fakeTown.push([{ op: 'sum', s: { need_you: 20 + ++n } }]);
+          if (n === 20) clearInterval(t), done();
+        }, 50);
+      }),
+  );
+  await expect(page.locator('.top-bar .needpill')).toHaveText('40 need you');
+  expect(await reads() - a).toBeLessThanOrEqual(4);
 });
 
 test('at rest the town draws nothing', async ({ page }) => {

@@ -93,6 +93,61 @@ test('at rest no animation frame is even asked for', async ({ page }) => {
   expect(asked).toBe(0);
 });
 
+test('the minute tick draws nothing unless the light crosses into another phase', async ({ page }) => {
+  await ready(page, '/harness.html?town=small&theme=light&hour=10.5');
+  const rest = () => expect.poll(() => page.evaluate(() => (window as any).townPage.stage.mode), { timeout: 10_000 }).toBe('rest');
+  await rest();
+  // one tick, as the app sends each minute: the frames asked for and drawn in the next 1.5 s
+  const tick = (hour: number) =>
+    page.evaluate(async (hour) => {
+      const stage = (window as any).townPage.stage;
+      let asked = 0;
+      const raf = window.requestAnimationFrame;
+      window.requestAnimationFrame = (cb) => (asked++, raf(cb));
+      const drawn = stage.drawn as number;
+      (window as any).townPage.setClock(hour, { battery: false, lowPower: false });
+      await new Promise((r) => setTimeout(r, 1500));
+      window.requestAnimationFrame = raf;
+      return { asked, drawn: (stage.drawn as number) - drawn };
+    }, hour);
+  expect(await tick(10.5 + 1 / 60)).toEqual({ asked: 0, drawn: 0 });
+  expect(await tick(12)).toEqual({ asked: 0, drawn: 0 });
+  // into golden hour: the light eases once
+  expect((await tick(17.2)).drawn).toBeGreaterThan(2);
+  await rest();
+  expect(await tick(17.3)).toEqual({ asked: 0, drawn: 0 });
+});
+
+test('a delta draws a frame only when it changes something drawn', async ({ page }) => {
+  await ready(page, '/harness.html?town=small&theme=light&hour=10.5');
+  const rest = () => expect.poll(() => page.evaluate(() => (window as any).townPage.stage.mode), { timeout: 10_000 }).toBe('rest');
+  await rest();
+  // one delta from loom, as the app wakes the page for it: frames asked for and drawn until it is applied and 1 s on
+  const send = (ops: unknown[]) =>
+    page.evaluate(async (ops) => {
+      const w = window as any;
+      const stage = w.townPage.stage;
+      let asked = 0;
+      const raf = window.requestAnimationFrame;
+      window.requestAnimationFrame = (cb) => (asked++, raf(cb));
+      const drawn = stage.drawn as number,
+        version = w.townPage.model.version as number;
+      w.fakeTown.push(ops);
+      while (w.townPage.model.version === version) await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 1000));
+      window.requestAnimationFrame = raf;
+      return { asked, drawn: (stage.drawn as number) - drawn };
+    }, ops);
+  // figures only the bars show: nothing is drawn
+  expect(await send([{ op: 'sum', s: { homes: 9, helpers: 31, letters: 5 } }])).toEqual({ asked: 0, drawn: 0 });
+  // the water tower drops to 12 GB, then a disk figure inside the same step of the tower draws nothing
+  expect((await send([{ op: 'sum', s: { disk_free_gb: 12 } }])).drawn).toBeGreaterThan(0);
+  await rest();
+  expect(await send([{ op: 'sum', s: { disk_free_gb: 12.05 } }])).toEqual({ asked: 0, drawn: 0 });
+  // a helper who stops typing changes its pane in the home's window, so the town draws
+  expect((await send([{ op: 'res~', id: 's-kai/dara', f: { status: 'resting' } }])).drawn).toBeGreaterThan(0);
+});
+
 test('gentle life runs while the owner is here, then settles', async ({ page }) => {
   await ready(page, '/harness.html?town=small&theme=light&view=home:s-haru');
   await settle(page);
