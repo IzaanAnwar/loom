@@ -2350,3 +2350,41 @@ fn blocking_waits_ride_out_a_busy_database() {
         assert!(err.contains("the wait goes on"), "{kind} met the busy database: {err}");
     }
 }
+
+/// A blocking wait whose settle stays busy across its deadline ends as its probes showed it: a process that exited
+/// before the deadline fired, unrecorded, though a later look saw it only after the deadline; and no busy
+/// write runs the wait past its deadline.
+#[test]
+fn a_wait_busy_at_its_deadline_reports_what_its_probes_saw() {
+    let cli = Cli::new("cli-wait-busy-deadline");
+    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = child.id().to_string();
+    let mut wait = cli
+        .cmd(T0, &["--json", "wait", "pid", &pid, "--for", "8s"])
+        .env_remove("LOOM_NOW")
+        .env("LOOM_BUSY_BUDGET_MS", "3000")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let armed = || Db::open(&cli.db()).unwrap().read(|r| ops::wait::unsettled(r, None)).unwrap().len() == 1;
+    wait_until("the wait to arm", Duration::from_secs(10), armed);
+    let armed_at = Instant::now();
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let code = exited(&mut wait, Duration::from_secs(15));
+    let took = armed_at.elapsed();
+    drop(lock);
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut wait.stdout.take().unwrap(), &mut out).unwrap();
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut wait.stderr.take().unwrap(), &mut err).unwrap();
+    assert_eq!(code, 0, "{out}{err}");
+    let ended: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((ended["state"].as_str(), ended["recorded"].as_bool()), (Some("fired"), Some(false)), "{ended}");
+    assert_eq!(ended["found"]["outcome"], "exited", "{ended}");
+    // Unbounded, the last settle would wait one more 3 s budget past the deadline.
+    assert!(took < Duration::from_millis(9500), "a busy write ran the wait past its deadline: {took:?}");
+}

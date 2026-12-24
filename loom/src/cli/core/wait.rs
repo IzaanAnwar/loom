@@ -225,17 +225,20 @@ fn refuse_detached_subagent(app: &mut App) -> Result<()> {
 
 /// Looks again until the wait ends. Each sleep and each GitHub fetch is cut to the time left before the deadline,
 /// and the settle after it records the timeout. The database only records the wait: a beat, read or settle that
-/// finds it busy is tried again at the next look, and a wait past its deadline whose end can't be recorded ends
-/// unrecorded (false) rather than fail.
+/// finds it busy is tried again at the next look, and no write waits past the deadline. A wait past its deadline
+/// whose end can't be recorded ends unrecorded (false) as its probes showed it: fired when a process or port trigger
+/// happened by the deadline, otherwise timed out.
 fn block(app: &mut App, mut w: Wait) -> Result<(Wait, bool)> {
     let mut heartbeat = Heartbeat::start(app.clock.now());
     let mut asked_github = app.clock.now();
     let mut shown_hold = None;
     let mut said_busy = false;
+    let mut seen = None;
     let ends = Instant::now() + left_before(w.deadline, app.clock.now());
+    let by = ends + TIMER_END_GRACE;
     while w.state == WaitState::Armed {
         std::thread::sleep(LOOK_EVERY.min(left_before(w.deadline, app.clock.now())));
-        busy_ok(heartbeat.beat(app), &mut said_busy)?;
+        busy_ok(bounded(app, by, |app| heartbeat.beat(app)), &mut said_busy)?;
         let now = app.clock.now();
         let row = match w.trigger.pr() {
             Some(pr) => busy_ok(app.read(|r, _| r.pr(pr)), &mut said_busy)?.flatten(),
@@ -257,24 +260,31 @@ fn block(app: &mut App, mut w: Wait) -> Result<(Wait, bool)> {
             }
         }
         let probes = Probes::take([&w.trigger], &ThisMachine, app.clock.now());
-        let settled = app.write(Source::Cli, |tx, ctx| wait::settle(tx, ctx, &w.id, &probes));
+        let settled = bounded(app, by, |app| app.write(Source::Cli, |tx, ctx| wait::settle(tx, ctx, &w.id, &probes)));
         match busy_ok(settled, &mut said_busy)? {
             Some(settled) => w = settled,
-            None if Instant::now() >= ends => {
-                w.state = WaitState::TimedOut;
-                w.ended_at = Some(w.deadline);
-                return Ok((w, false));
+            None => {
+                seen = seen.or_else(|| wait::fired_unrecorded(&w, &probes));
+                if Instant::now() >= ends {
+                    return Ok((seen.unwrap_or_else(|| timed_out(w)), false));
+                }
             }
-            None => {}
         }
     }
     Ok((w, true))
 }
 
-/// A database step of a blocking wait: None when the database was busy (said once), to be tried at the next look.
+fn timed_out(mut w: Wait) -> Wait {
+    w.state = WaitState::TimedOut;
+    w.ended_at = Some(w.deadline);
+    w
+}
+
+/// A database step of a blocking wait: None when the database was busy (said once), or stayed busy up to the
+/// wait's deadline, to be tried at the next look.
 fn busy_ok<T>(step: Result<T>, said: &mut bool) -> Result<Option<T>> {
     match step {
-        Err(e) if e.code == ErrorCode::Busy => {
+        Err(e) if matches!(e.code, ErrorCode::Busy | ErrorCode::Timeout) => {
             if !*said {
                 crate::errln!("loom wait: {}; the wait goes on and records at its next look", e.message);
                 *said = true;
