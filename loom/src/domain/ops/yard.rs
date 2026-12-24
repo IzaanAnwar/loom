@@ -1,6 +1,6 @@
 //! The workshop yard: agents try their own ideas on `yard/<name>/<slug>` branches. A yard branch stays on this
-//! machine: the push, merge and release guards refuse it everywhere else. The yard holds at most one working
-//! builder at a time and five percent of a day's run time, and a plot closes on its own after 72 hours.
+//! machine: a plot is a clone with no remote, and the merge and release guards refuse it everywhere else. The yard
+//! holds at most one working builder at a time and 72 builder-minutes a day, and a plot closes after 72 hours.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -10,15 +10,15 @@ use serde_json::{Value, json};
 use super::{Ctx, emit};
 use crate::clock::Ts;
 use crate::domain::event::ty;
-use crate::domain::model::{Event, Run};
+use crate::domain::model::Event;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
 pub const PREFIX: &str = "yard/";
 /// Builders the yard may hold at once.
 pub const SLOTS: u32 = 1;
-/// The yard's share of a day's run time, in percent.
-pub const BUDGET_PCT: f64 = 5.0;
+/// The builder-minutes the yard may spend in a day: five percent of one builder's day.
+pub const BUDGET_MINUTES: i64 = 72;
 /// A plot's life before it is archived.
 pub const LIFE: Duration = Duration::from_secs(72 * 3600);
 const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -120,22 +120,43 @@ pub fn plots(r: &dyn Reader, now: Ts) -> Result<BTreeMap<String, Plot>> {
     Ok(out)
 }
 
-/// The yard's share of the last day's run time, in percent: the minutes plot agents ran while their plot was open,
-/// over all runs' minutes. A run's own branch is read once at its start, so a plot's window stands for its branch.
-pub fn spent_pct(r: &dyn Reader, now: Ts) -> Result<f64> {
+/// What the yard spent in the last day, as facts that move only when a plot agent runs or a spend ages out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spend {
+    /// Plot agents' minutes while their plot was open, for runs last seen in the last day.
+    pub minutes: i64,
+    /// When the oldest of those runs leaves the day, and `minutes` drops.
+    pub next_drop_at: Option<Ts>,
+}
+
+impl Spend {
+    pub fn over(&self) -> bool {
+        self.minutes >= BUDGET_MINUTES
+    }
+}
+
+/// The yard's spend over the last day. Each plot run counts whole at the moment it last ran, so the figure never
+/// slides with the clock: it changes when a plot agent runs, and at `next_drop_at`.
+pub fn spent(r: &dyn Reader, now: Ts) -> Result<Spend> {
     spent_of(r, &plots(r, now)?, now)
 }
 
-fn spent_of(r: &dyn Reader, plots: &BTreeMap<String, Plot>, now: Ts) -> Result<f64> {
+fn spent_of(r: &dyn Reader, plots: &BTreeMap<String, Plot>, now: Ts) -> Result<Spend> {
     let since = now.minus(DAY);
-    let (mut all, mut yard) = (0i64, 0i64);
+    let mut out = Spend::default();
     for run in r.runs(&RunQuery { started_after: Some(since.minus(WEEK)), ..Default::default() })? {
-        all += minutes(&run, since, now);
         for p in plots.values().filter(|p| p.agent_id.is_some() && p.agent_id == run.agent_id) {
-            yard += minutes(&run, since.max(p.opened_at), now.min(p.expires_at));
+            let from = run.started_at.max(p.opened_at);
+            let to = run.ended_at.unwrap_or(run.last_seen_at).min(p.expires_at);
+            let minutes = (to.unix_ms() - from.unix_ms()) / 60_000;
+            if minutes > 0 && to > since {
+                out.minutes += minutes;
+                let drop = to.plus(DAY);
+                out.next_drop_at = Some(out.next_drop_at.map_or(drop, |d| d.min(drop)));
+            }
         }
     }
-    Ok(if all == 0 { 0.0 } else { (yard.min(all) as f64 * 1000.0 / all as f64).round() / 10.0 })
+    Ok(out)
 }
 
 /// The open plots holding the yard's slot: opened, or their agent seen, in the last two hours.
@@ -155,20 +176,18 @@ pub fn active(r: &dyn Reader, plots: &BTreeMap<String, Plot>, now: Ts) -> Result
 
 /// Refused when the yard spent its share of the day: checked at every heavy run on a yard branch, not only at open.
 pub fn within_budget(r: &dyn Reader, now: Ts) -> Result<()> {
-    let spent = spent_pct(r, now)?;
-    if spent >= BUDGET_PCT {
-        return Err(Error::refused(format!(
-            "the yard used {spent}% of the last day's run time and may use {BUDGET_PCT}%: try again tomorrow"
-        )));
-    }
-    Ok(())
+    refuse_over(&spent(r, now)?)
 }
 
-/// A run's minutes between `since` and `until`.
-fn minutes(run: &Run, since: Ts, until: Ts) -> i64 {
-    let from = run.started_at.max(since);
-    let to = run.ended_at.unwrap_or(until).min(until);
-    ((to.unix_ms() - from.unix_ms()) / 60_000).max(0)
+fn refuse_over(spend: &Spend) -> Result<()> {
+    if !spend.over() {
+        return Ok(());
+    }
+    let again = spend.next_drop_at.map(|t| format!(" after {t}")).unwrap_or_default();
+    Err(Error::refused(format!(
+        "the yard used {} of its {BUDGET_MINUTES} builder-minutes in the last day: try again{again}",
+        spend.minutes
+    )))
 }
 
 /// Opens a plot for the calling agent: `yard/<its given name>/<slug>`, under the yard's caps.
@@ -199,12 +218,7 @@ pub fn open(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, slug: &str, why: &str) -> Re
             busy[0].by, busy[0].branch
         )));
     }
-    let spent = spent_of(&*tx, &all, ctx.now)?;
-    if spent >= BUDGET_PCT {
-        return Err(Error::refused(format!(
-            "the yard used {spent}% of the last day's run time and may use {BUDGET_PCT}%: try again tomorrow"
-        )));
-    }
+    refuse_over(&spent_of(&*tx, &all, ctx.now)?)?;
     let branch = format!("{PREFIX}{}/{slug}", name.to_ascii_lowercase());
     if all.values().any(|p| p.repo == repo && p.branch == branch) {
         return Err(Error::refused(format!("{branch} was a plot already: choose another slug")));

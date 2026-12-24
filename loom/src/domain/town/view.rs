@@ -302,8 +302,12 @@ pub struct Builders {
 pub struct YardBudget {
     pub slots: u32,
     pub used: u32,
-    pub budget_pct: f64,
-    pub spent_pct: f64,
+    /// Builder-minutes plot agents ran in the last day; the page draws the share.
+    pub spent: i64,
+    pub budget: i64,
+    /// When the oldest counted run leaves the day and `spent` drops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_drop_at: Option<Ts>,
     pub push: bool,
 }
 

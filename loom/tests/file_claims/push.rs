@@ -115,8 +115,8 @@ fn pushes_and_api_writes_to_a_protected_base_are_denied() {
     }
 }
 
-/// A yard branch stays on this machine. In a repo with yard branches an agent pushes in one plain shape only,
-/// naming a branch that isn't yard; every other form is refused before git runs, and nothing the agent wrote runs.
+/// The push guard's early warning: in a repo with yard branches an agent pushes in one plain shape only, naming a
+/// branch that isn't yard, and every other form is refused before git runs; nothing the agent wrote runs.
 #[test]
 fn a_yard_branch_is_never_pushed() {
     let b = Bench::new("push-yard");
@@ -138,6 +138,8 @@ fn a_yard_branch_is_never_pushed() {
         "git push --force-with-lease origin item-1-a:item-1-a",
         "git push --force-with-lease=item-1-a origin item-1-a",
         "git -C . push origin item-1-a",
+        "git push -u origin HEAD",
+        "cd ~/nowhere && git push elsewhere item-1-a",
     ];
     for cmd in allowed {
         assert!(!refused(&b, &one, cmd), "the plain shape goes through: {cmd}");
@@ -192,6 +194,17 @@ fn a_yard_branch_is_never_pushed() {
         (one.as_path(), "git push --tags origin".into()),
         (one.as_path(), "git -c 'remote.elsewhere.push=refs/heads/*:refs/heads/*' push elsewhere".into()),
         (one.as_path(), "git push elsewhere".into()),
+        // Compound commands, folders the guard expands, and repos it can't read with a yard ref named.
+        (one.as_path(), "{ git push elsewhere yard/mika/faster-replay; }".into()),
+        (one.as_path(), "if ! git push elsewhere item-1-a item-1-b; then :; fi".into()),
+        (one.as_path(), "f() { git push elsewhere; }; f".into()),
+        (one.as_path(), "for x in 1; do git push elsewhere; done".into()),
+        (one.as_path(), "git -C \"$PWD\" push elsewhere yard/mika/faster-replay".into()),
+        (b.dir.as_path(), format!("pushd {} && git push elsewhere", one.display())),
+        (b.dir.as_path(), format!("git --git-dir={}/.git push elsewhere item-1-a", plot.display())),
+        (b.dir.as_path(), format!("GIT_DIR={}; export GIT_DIR; git push elsewhere yard/x", repo_git.display())),
+        (b.dir.as_path(), "cd ~/nowhere && git push elsewhere yard/mika/x".into()),
+        (b.dir.as_path(), "cd $HOME/nowhere && git push elsewhere yard/mika/x".into()),
     ];
     for (dir, cmd) in &refused_forms {
         assert!(refused(&b, dir, cmd), "should be refused: {cmd}");

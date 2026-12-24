@@ -1986,24 +1986,33 @@ fn a_subagent_start_is_recorded_when_naming_fails() {
     assert!(named.unwrap().is_empty(), "no half a name");
 }
 
-/// A release is never cut from a yard branch, and a heavy run there waits once the yard spent its share of the day;
-/// both run on a normal branch.
+/// A release is never cut from a yard branch, and a heavy run there waits once the yard spent its minutes for the
+/// day; both run on a normal branch.
 #[test]
 fn a_release_is_never_cut_from_a_yard_branch() {
     let cli = Cli::new("cli-yard-release");
-    let repo = cli.dir.join("src/plot");
+    let src = cli.dir.join("src");
+    let config = std::fs::read_to_string(cli.config()).unwrap();
+    let config = config.replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", src.display()));
+    std::fs::write(cli.config(), config).unwrap();
+    let repo = src.join("acme-app");
     std::fs::create_dir_all(&repo).unwrap();
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
+    let git_in = |dir: &Path, args: &[&str]| {
+        Command::new("git")
             .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
             .args(args)
-            .current_dir(&repo)
+            .current_dir(dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
             .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}");
+            .unwrap()
     };
+    let git = |args: &[&str]| assert!(git_in(&repo, args).status.success(), "git {args:?}");
+    let bare = cli.dir.join("bare.git");
+    git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&["push", "-q", "origin", "main"]);
     git(&["switch", "-q", "-c", "yard/mika/try"]);
     let out = cli.cmd(T0, &["lock", "run", "release:app", "--", "true"]).current_dir(&repo).output().unwrap();
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
@@ -2012,27 +2021,98 @@ fn a_release_is_never_cut_from_a_yard_branch() {
     let out = cli.cmd(T0, &["lock", "run", "release:app", "--", "true"]).current_dir(&repo).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
-    // A named helper opens a plot and works in it for an hour: half the day's run time, so its heavy run waits.
-    let hook = |event: &str, input: Value| {
-        let mut child = cli.cmd(T0, &["hook", event]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    // A named helper opens a plot: a clone beside the checkout, with no remote.
+    let hook = |at: &str, event: &str, input: Value| {
+        let mut child = cli.cmd(at, &["hook", event]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
         assert!(child.wait_with_output().unwrap().status.success(), "{event}");
     };
-    hook("session-start", json!({"session_id": "s-a", "cwd": "/w", "source": "startup"}));
-    hook("subagent-start", json!({"session_id": "s-a", "agent_id": "a-1", "agent_type": "builder", "cwd": "/w"}));
-    let as_helper = |at: &str, args: &[&str]| {
-        cli.cmd(at, args).env("LOOM_SESSION", "s-a").env("LOOM_AGENT", "a-1").current_dir(&repo).output().unwrap()
+    hook(T0, "session-start", json!({"session_id": "s-a", "cwd": "/w", "source": "startup"}));
+    hook(T0, "subagent-start", json!({"session_id": "s-a", "agent_id": "a-1", "agent_type": "builder", "cwd": "/w"}));
+    let as_helper = |at: &str, dir: &Path, args: &[&str]| {
+        cli.cmd(at, args).env("LOOM_SESSION", "s-a").env("LOOM_AGENT", "a-1").current_dir(dir).output().unwrap()
     };
-    let opened = as_helper(T0, &["--json", "yard", "open", "try-it", "--why", "an idea", "--repo", "app"]);
+    let opened = as_helper(T0, &repo, &["--json", "yard", "open", "try-it", "--why", "an idea", "--repo", "app"]);
     assert!(opened.status.success(), "{}", String::from_utf8_lossy(&opened.stderr));
     let plot: Value = serde_json::from_slice(&opened.stdout).unwrap();
-    git(&["switch", "-q", "-c", plot["branch"].as_str().unwrap()]);
-    let hour = "2026-11-03T11:00:00Z";
-    let heavy = as_helper(hour, &["lock", "run", "heavy", "--", "true"]);
+    let (branch, dir) = (plot["branch"].as_str().unwrap(), PathBuf::from(plot["dir"].as_str().unwrap()));
+    assert!(dir.starts_with(src.canonicalize().unwrap().join("acme-app.yard")), "{}", dir.display());
+    let head = git_in(&dir, &["branch", "--show-current"]);
+    assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), branch);
+    assert_eq!(String::from_utf8_lossy(&git_in(&dir, &["remote"]).stdout).trim(), "", "a plot has no remote");
+    std::fs::write(dir.join("idea"), "idea").unwrap();
+    assert!(git_in(&dir, &["add", "."]).status.success());
+    assert!(git_in(&dir, &["commit", "-q", "-m", "idea"]).status.success());
+    let to = bare.to_str().unwrap();
+    let escape = ["-c", "alias.p=push", "-c", "core.hooksPath=/dev/null", "p", to, branch];
+    assert!(!git_in(&dir, &escape).status.success(), "an alias with hooks off still goes nowhere");
+    let refs = git_in(&bare, &["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(String::from_utf8_lossy(&refs.stdout).trim(), "refs/heads/main", "nothing of the yard left");
+
+    // The helper works in its plot for two hours: more than the yard's 72 minutes, so its heavy run there waits.
+    let later = "2026-11-03T12:00:00Z";
+    let call = json!({"session_id": "s-a", "cwd": dir, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_use_id": "t-1", "tool_input": {"command": "true"}, "tool_response": {"stdout": ""},
+        "agent_id": "a-1", "agent_type": "builder"});
+    hook(later, "post-tool", call);
+    let heavy = as_helper(later, &dir, &["lock", "run", "heavy", "--", "true"]);
     assert_eq!(heavy.status.code(), Some(3), "{}", String::from_utf8_lossy(&heavy.stderr));
     assert!(String::from_utf8_lossy(&heavy.stderr).contains("the yard used"), "the budget holds at every heavy run");
-    git(&["switch", "-q", "main"]);
-    assert!(as_helper(hour, &["lock", "run", "heavy", "--", "true"]).status.success(), "off the yard it runs");
+    assert!(as_helper(later, &repo, &["lock", "run", "heavy", "--", "true"]).status.success(), "off the yard it runs");
+}
+
+/// `loom yard setup` prints the yard's GitHub ruleset to anyone; applying it is the owner's, and applying it twice
+/// updates loom's ruleset rather than adding another.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn the_yard_ruleset_is_printed_to_anyone_and_applied_by_the_owner() {
+    let cli = Cli::new("cli-yard-setup");
+    let bin = cli.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let (calls, rulesets) = (cli.dir.join("calls"), cli.dir.join("rulesets.json"));
+    std::fs::write(&rulesets, "[]").unwrap();
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> {calls}\ncase \"$*\" in\n*--input*) cat >> {calls}; echo >> {calls}; \
+         echo '{{\"id\": 7}}' ;;\n*) cat {rulesets} ;;\nesac\n",
+        calls = calls.display(),
+        rulesets = rulesets.display()
+    );
+    std::fs::write(bin.join("gh"), script).unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let run = |agent: bool, args: &[&str]| {
+        let mut c = cli.cmd(T0, args);
+        c.env("PATH", &path);
+        if agent {
+            c.env("LOOM_SESSION", "s1");
+        }
+        c.output().unwrap()
+    };
+    let shown = run(true, &["--json", "yard", "setup", "app"]);
+    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
+    let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(shown["repo"], "acme/acme-app");
+    assert_eq!(shown["ruleset"]["conditions"]["ref_name"]["include"], json!(["refs/heads/yard/**"]));
+    assert_eq!(shown["ruleset"]["rules"], json!([{"type": "creation"}, {"type": "update"}]));
+    assert_eq!(shown["ruleset"]["bypass_actors"], json!([]), "nobody bypasses it");
+    assert!(!calls.exists(), "printing asks GitHub nothing");
+
+    let refused = run(true, &["yard", "setup", "app", "--apply"]);
+    assert_eq!(refused.status.code(), Some(3), "{}", String::from_utf8_lossy(&refused.stderr));
+    assert!(!calls.exists(), "an agent never reaches GitHub");
+
+    let made = run(false, &["--json", "yard", "setup", "app", "--apply"]);
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&made.stdout).unwrap()["id"], 7);
+    let log = std::fs::read_to_string(&calls).unwrap();
+    assert!(log.contains("api -X POST repos/acme/acme-app/rulesets --input -"), "{log}");
+    assert!(log.contains("\"refs/heads/yard/**\""), "the body went on stdin: {log}");
+
+    std::fs::write(&rulesets, json!([{"id": 7, "name": "loom: yard work stays local"}]).to_string()).unwrap();
+    assert!(run(false, &["yard", "setup", "app", "--apply"]).status.success());
+    let log = std::fs::read_to_string(&calls).unwrap();
+    assert!(log.contains("api -X PUT repos/acme/acme-app/rulesets/7 --input -"), "updated in place: {log}");
+    assert_eq!(log.matches("-X POST").count(), 1, "{log}");
 }
 
 /// A Codex session goes through the same hooks and commands as a Claude Code one. Its hook payloads are

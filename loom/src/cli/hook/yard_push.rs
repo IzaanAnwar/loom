@@ -1,6 +1,8 @@
-//! The yard's push fence. In a repo with yard branches an agent's push is allowed in one plain shape, read from
-//! the words alone, and everything else is refused. The fence never runs anything the command names: it reads
-//! refs and config files, and asks git only fixed questions (`for-each-ref`, `config --get`) about local state.
+//! The yard's push guard: an early warning, never the fence. The fences are a plot's clone, which has no remote and
+//! refuses every transport, and the repo's GitHub ruleset on `yard/**` (`loom yard setup`). Here, in a repo with yard
+//! branches an agent's push is allowed in one plain shape, read from the words alone, and everything else is refused;
+//! a push whose repo can't be read is refused only when it names a `yard/` ref. It never runs anything the command
+//! names: it reads refs and config files, and asks git only fixed questions (`for-each-ref`, `config --get`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -33,15 +35,27 @@ const BUILTINS: &[&str] = &[
 const OTHER_PUSHES: &[&str] = &["send-pack", "http-push"];
 
 /// Why an agent's `git` command may not run: a push in a repo with yard branches that isn't the plain shape, or a
-/// push anywhere that skips the repo's pre-push checks.
+/// push naming a `yard/` ref in a repo the guard can't read.
 pub fn deny(words: &[String], dir: &str) -> Option<String> {
     let pre = shell::prefix(words);
-    let cmd = Command::read(pre.program.get(1..)?, Path::new(dir), &pre.assigned)?;
-    let files = cmd.git_dir.as_deref().map(files_of_git_dir).unwrap_or_else(|| Files::of(&cmd.at));
-    let Some(files) = files.filter(has_yard) else {
-        let why = cmd.skips_checks().then(|| cmd.no_verify())?;
-        return Some(format!("{why} skips the repo's pre-push checks: push without it."));
+    let args = pre.program.get(1..)?;
+    let cmd = Command::read(args, Path::new(dir), &pre.assigned)?;
+    let files = match (&cmd.git_dir, cmd.unread) {
+        (_, true) => None,
+        (Some(d), _) => files_of_git_dir(d),
+        (None, _) => Files::of(&cmd.at),
     };
+    let Some(files) = files else {
+        let yard_ref = args.iter().any(|a| a.to_ascii_lowercase().contains(yard::PREFIX));
+        return (cmd.may_push() && yard_ref).then(|| {
+            "this push names a yard/ ref in a repo loom can't read: yard work stays on this machine. Name the repo \
+             by an absolute path if it isn't yard work."
+                .to_string()
+        });
+    };
+    if !has_yard(&files) {
+        return None;
+    }
     let why = match cmd.sub.as_str() {
         "push" => cmd.plain_push(&files),
         s if OTHER_PUSHES.contains(&s) => Some(format!("`git {s}` writes refs to a remote")),
@@ -67,6 +81,8 @@ struct Command<'a> {
     config: Vec<(String, String)>,
     /// `GIT_*` variables the command sets.
     env: Vec<String>,
+    /// A folder or git dir it names that the guard can't expand (`$VAR`, a backtick, an empty `GIT_DIR`).
+    unread: bool,
     sub: String,
     rest: &'a [String],
 }
@@ -75,13 +91,21 @@ impl<'a> Command<'a> {
     fn read(args: &'a [String], dir: &Path, assigned: &[(&str, Option<&str>)]) -> Option<Command<'a>> {
         let mut at = dir.to_path_buf();
         let (mut git_dir, mut options, mut config) = (None, Vec::new(), Vec::new());
+        let mut unread = false;
+        let mut path = |at: &Path, word: &str| match shell::expand_dir(word, &at.to_string_lossy()) {
+            Some(p) => at.join(p),
+            None => {
+                unread = true;
+                at.to_path_buf()
+            }
+        };
         let mut i = 0;
         while i < args.len() {
             let a = args[i].as_str();
             let value = |n: usize| args.get(i + n).cloned();
             match a {
                 "-C" => {
-                    at = at.join(value(1)?);
+                    at = path(&at, &value(1)?);
                     i += 2;
                     continue;
                 }
@@ -93,11 +117,11 @@ impl<'a> Command<'a> {
                     i += 2;
                     continue;
                 }
-                "--git-dir" => git_dir = Some(at.join(value(1)?)),
+                "--git-dir" => git_dir = Some(path(&at, &value(1)?)),
                 _ => {}
             }
             if let Some(d) = a.strip_prefix("--git-dir=") {
-                git_dir = Some(at.join(d));
+                git_dir = Some(path(&at, d));
             }
             if !a.starts_with('-') {
                 break;
@@ -112,26 +136,20 @@ impl<'a> Command<'a> {
         }
         let env: Vec<String> =
             assigned.iter().filter(|(n, _)| n.starts_with("GIT_")).map(|(n, _)| n.to_string()).collect();
-        if let Some((_, Some(d))) = assigned.iter().find(|(n, _)| *n == "GIT_DIR") {
-            git_dir = Some(at.join(d));
+        match assigned.iter().find(|(n, _)| *n == "GIT_DIR") {
+            Some((_, Some(d))) if !d.is_empty() => git_dir = Some(path(&at, d)),
+            Some(_) => unread = true,
+            None => {}
         }
-        Some(Command { at, git_dir, options, config, env, sub: args.get(i)?.clone(), rest: args.get(i + 1..)? })
+        let (sub, rest) = (args.get(i)?.clone(), args.get(i + 1..)?);
+        Some(Command { at, git_dir, options, config, env, unread, sub, rest })
     }
 
-    /// A push with an option git reads as `--no-verify` (any `--no-v` prefix) or a `core.hooksPath` of its own.
-    fn skips_checks(&self) -> bool {
-        self.sub == "push" && (self.rest.iter().any(|a| a.starts_with("--no-v")) || self.hooks_path())
-    }
-
-    fn hooks_path(&self) -> bool {
-        self.config.iter().any(|(k, _)| k == "core.hookspath")
-    }
-
-    fn no_verify(&self) -> String {
-        match self.rest.iter().find(|a| a.starts_with("--no-v")) {
-            Some(a) => format!("`git push {a}`"),
-            None => "`git -c core.hooksPath=… push`".into(),
-        }
+    /// Whether the command may write refs to a remote: a push, git's other pushes, or a command that isn't git's
+    /// own (an alias, an external tool).
+    fn may_push(&self) -> bool {
+        let sub = self.sub.as_str();
+        sub == "push" || OTHER_PUSHES.contains(&sub) || sub == "subtree" || !BUILTINS.contains(&sub)
     }
 
     /// Why this push isn't the plain shape; `None` when it is.
@@ -170,6 +188,13 @@ impl<'a> Command<'a> {
             return Some(format!("`{remote}` isn't a remote's name"));
         }
         let (src, dst) = spec.split_once(':').unwrap_or((spec, ""));
+        // An exact `HEAD` is the branch checked out, read from HEAD's file and checked like any branch.
+        let head = files.head().branch;
+        let src = match (src, head.as_deref()) {
+            ("HEAD", Some(branch)) => branch,
+            ("HEAD", None) => return Some("HEAD isn't on a branch".into()),
+            (src, _) => src,
+        };
         for name in [src].into_iter().chain((!dst.is_empty()).then_some(dst)) {
             if is_yard(name) {
                 return Some(yard::local_only(name, "be pushed"));
@@ -227,8 +252,13 @@ impl<'a> Command<'a> {
     }
 }
 
-/// The repo a `--git-dir` or `GIT_DIR` names.
+/// The repo a `--git-dir` or `GIT_DIR` names: a git dir, or a gitfile (`gitdir: …`) naming one.
 fn files_of_git_dir(dir: &Path) -> Option<Files> {
+    let named = std::fs::metadata(dir).ok()?.is_file().then(|| std::fs::read_to_string(dir).ok()).flatten();
+    let dir = match named.as_deref().map(str::trim) {
+        Some(text) => dir.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
+        None => dir.to_path_buf(),
+    };
     let gitdir = std::fs::canonicalize(dir).ok()?;
     let common = match std::fs::read_to_string(gitdir.join("commondir")) {
         Ok(c) => std::fs::canonicalize(gitdir.join(c.trim())).ok()?,
@@ -341,6 +371,53 @@ mod tests {
         assert!(deny(&words(&cmd), here).is_some());
         assert!(!mark.exists(), "nothing the command names ran");
         assert!(deny(&words("git push -u elsewhere item-1-a"), here).is_none());
+    }
+
+    /// A yard ref packed by `git gc`, or named through a linked worktree's git dir or gitfile, still marks a yard repo.
+    #[test]
+    fn a_yard_repo_is_known_however_its_refs_are_kept() {
+        let dir = yard_repo("kept").canonicalize().unwrap();
+        run(&dir, &["pack-refs", "--all"]);
+        assert!(!dir.join(".git/refs/heads/yard").exists(), "only packed-refs holds the yard ref");
+        assert!(deny(&words("git push elsewhere"), dir.to_str().unwrap()).is_some(), "a packed yard ref");
+        let wt = dir.with_file_name(format!("{}-wt", dir.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&wt);
+        run(&dir, &["worktree", "add", "-q", "-b", "wt-1", wt.to_str().unwrap()]);
+        let linked = dir.join(".git/worktrees").join(wt.file_name().unwrap());
+        let away = std::env::temp_dir();
+        for git_dir in [linked, wt.join(".git")] {
+            let cmd = format!("git --git-dir={} push elsewhere wt-1", git_dir.display());
+            assert!(deny(&words(&cmd), away.to_str().unwrap()).is_some(), "{cmd}");
+        }
+        let _ = std::fs::remove_dir_all(&wt);
+    }
+
+    /// Where the repo can't be read, only a push naming a `yard/` ref is refused.
+    #[test]
+    fn an_unread_repo_refuses_only_yard_refs() {
+        let dir = yard_repo("unread");
+        let here = dir.to_str().unwrap();
+        for cmd in ["git -C $NOWHERE push elsewhere yard/mika/try-it", "GIT_DIR= git push elsewhere yard/mika/x"] {
+            assert!(deny(&words(cmd), here).is_some(), "{cmd}");
+        }
+        for cmd in ["git -C $NOWHERE push elsewhere item-1-a", "git -C $NOWHERE log yard/mika/try-it"] {
+            assert!(deny(&words(cmd), here).is_none(), "{cmd}");
+        }
+        assert!(deny(&words("git -C $PWD push elsewhere yard/mika/try-it"), here).is_some(), "$PWD is read");
+    }
+
+    /// An exact `HEAD` is the branch checked out: allowed on a normal branch, refused on a yard one or detached.
+    #[test]
+    fn head_is_the_branch_checked_out() {
+        let dir = yard_repo("head");
+        let here = dir.to_str().unwrap();
+        run(&dir, &["switch", "-q", "item-1-a"]);
+        assert!(deny(&words("git push -u elsewhere HEAD"), here).is_none());
+        assert!(deny(&words("git push elsewhere HEAD:item-1-a"), here).is_none());
+        run(&dir, &["switch", "-q", "yard/mika/try-it"]);
+        assert!(deny(&words("git push -u elsewhere HEAD"), here).is_some());
+        run(&dir, &["switch", "-q", "--detach", "main"]);
+        assert!(deny(&words("git push -u elsewhere HEAD"), here).is_some());
     }
 
     #[test]

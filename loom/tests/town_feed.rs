@@ -45,6 +45,14 @@ fn helper(env: &mut Env, sid: &str, agent: &str) -> Resident {
     env.as_(&session(sid), |tx, ctx| resident::mint(tx, ctx, &run))
 }
 
+/// The agent's run is seen now, as its own tool call records it.
+fn work(env: &mut Env, sid: &str, agent: &str) {
+    env.as_(&session(sid), |tx, ctx| {
+        let run = tx.run_by_agent(agent)?.unwrap();
+        ops::run::heartbeat(tx, ctx, &run.id)
+    });
+}
+
 fn end(env: &mut Env, sid: &str, agent: &str) {
     env.as_(&session(sid), |tx, ctx| {
         let run = tx.run_by_agent(agent)?.unwrap();
@@ -419,7 +427,7 @@ fn a_repo_law_never_hands_agents_merges() {
     assert!(err.unwrap_err().message.contains("merge every repo"));
 }
 
-/// The yard holds one working builder at a time and 5% of the day's run time, names branches after the agent, lets
+/// The yard holds one working builder at a time and 72 builder-minutes a day, names branches after the agent, lets
 /// only its agent or the owner close a plot, and a plot closes on its own at 72h.
 #[test]
 fn the_yard_keeps_its_caps() {
@@ -450,23 +458,59 @@ fn the_yard_keeps_its_caps() {
     let stranger = stranger.unwrap_err().message;
     assert!(stranger.contains("(its agent) or the owner closes"), "another agent never closes it: {stranger}");
 
-    // ag-yard-2 works ten hours in its plot: the yard's share of the day is spent.
+    // ag-yard-2 works ten hours in its plot: the yard's minutes for the day are spent.
     env.advance(600);
+    work(&mut env, "sa", "ag-yard-2");
     let now = env.now();
-    let spent = env.db_read(|r| yard::spent_pct(r, now));
-    assert!(spent > yard::BUDGET_PCT, "{spent}");
+    let spend = env.db_read(|r| yard::spent(r, now));
+    assert!(spend.over() && spend.minutes == 600, "{spend:?}");
+    assert_eq!(spend.next_drop_at, Some(now.plus(std::time::Duration::from_secs(24 * 3600))));
     assert!(env.db_read(|r| Ok(yard::within_budget(r, now).is_err())), "a heavy run on a yard branch waits");
     env.as_(&human(), |tx, ctx| yard::close(tx, ctx, &id));
     let over = open(&mut env, "ag-yard-3", "z").unwrap_err();
-    assert!(over.message.contains("run time"), "{}", over.message);
+    assert!(over.message.contains("builder-minutes"), "{}", over.message);
 
-    // Only plot time counts: a day later, with the yard quiet, it may open again.
+    // The spend counts until a day after the run was last seen, then drops whole.
+    env.advance(24 * 60 - 1);
+    let now = env.now();
+    assert!(env.db_read(|r| yard::spent(r, now)).over(), "still within the day");
+    env.advance(1);
+    let now = env.now();
+    assert_eq!(env.db_read(|r| yard::spent(r, now)), yard::Spend::default(), "no plot ran in the last day");
+
     env.advance(73 * 60);
     let now = env.now();
     let plots = env.db_read(|r| yard::plots(r, now));
     assert_eq!(plots[&plot.id].state, yard::PlotState::Archived, "a plot is archived after 72h");
-    assert_eq!(env.db_read(|r| yard::spent_pct(r, now)), 0.0, "no plot ran today");
     assert_eq!(open(&mut env, "ag-yard-3", "z").unwrap().state, yard::PlotState::Open);
+}
+
+/// The hall carries the yard's spend as facts: over 26 quiet hours with a plot open, it moves only when the plot's
+/// agent runs and when that run leaves the day.
+#[test]
+fn a_quiet_yard_moves_the_hall_only_at_spends_and_drops() {
+    let (mut env, mut t) = town("town-feed-quiet-yard", 2);
+    helper(&mut env, "sa", "ag-quiet-1");
+    let me = Caller { actor_id: Some("agent:builder".into()), agent_id: Some("ag-quiet-1".into()), ..session("sa") };
+    env.try_as(&me, Source::Cli, |tx, ctx| yard::open(tx, ctx, "acme-app", "an-idea", "an idea")).unwrap();
+    env.advance(30);
+    work(&mut env, "sa", "ag-quiet-1");
+    let snap = snapshot(&mut env, &mut t);
+    assert_eq!((snap.hall.yard.spent, snap.hall.yard.budget), (30, yard::BUDGET_MINUTES));
+    assert!(snap.hall.yard.next_drop_at.is_some());
+    let (mut page, mut cursor) = (snap.state(), snap.cursor.clone());
+    let mut moved = Vec::new();
+    for minute in 1..=26 * 60 {
+        env.advance(1);
+        if minute == 60 {
+            work(&mut env, "sa", "ag-quiet-1");
+        }
+        let ops = follow(&mut env, &mut t, &mut page, &mut cursor);
+        if ops.iter().any(|o| matches!(o, Op::Hall { .. })) {
+            moved.push((minute, page.hall.yard.spent));
+        }
+    }
+    assert_eq!(moved, vec![(60, 90), (60 + 24 * 60, 0)], "a spend at minute 60, its drop a day later");
 }
 
 /// What the core drops leaves the page too: a settled letter after its quarter hour, a busy day past the window.
@@ -628,4 +672,36 @@ fn a_quiet_town_sends_nothing_as_minutes_pass() {
         assert!(ops.is_empty(), "minute {minute}: nothing was written, nothing is sent: {ops:?}");
     }
     assert!(ask.resident_minutes(env.now()) >= 5, "the loss still grows, counted where it is shown");
+}
+
+/// The light follows the owner's local hour at each instant, offset included, and is sent when it changes.
+#[test]
+fn the_light_follows_the_owners_hour() {
+    use loom::domain::town::view::Light;
+    let (mut env, mut t) = town("town-feed-light", 1);
+    env.cfg.today.utc_offset_minutes = Some(0);
+    let minute_of_day = |env: &Env| env.now().unix_ms().div_euclid(60_000).rem_euclid(1440) as u64;
+    env.advance((4 * 60 + 59 + 1440 - minute_of_day(&env)) % 1440);
+    let snap = snapshot(&mut env, &mut t);
+    assert_eq!(snap.summary.light, Light::Night, "04:59");
+    let (mut page, mut cursor) = (snap.state(), snap.cursor.clone());
+    let sent = |ops: &[Op]| ops.iter().any(|o| matches!(o, Op::Sum { s } if s.contains_key("light")));
+    for (minutes, light, at) in [
+        (1, Light::Dawn, "05:00"),
+        (180, Light::Day, "08:00"),
+        (540, Light::Dusk, "17:00"),
+        (180, Light::Night, "20:00"),
+    ] {
+        env.advance(minutes - 1);
+        assert!(!sent(&follow(&mut env, &mut t, &mut page, &mut cursor)), "nothing yet before {at}");
+        env.advance(1);
+        let ops = follow(&mut env, &mut t, &mut page, &mut cursor);
+        assert!(sent(&ops) && page.summary.light == light, "{at}: {:?}", page.summary.light);
+    }
+    // 21:00 UTC is 02:30 at +5:30, still night, and 16:00 at -5:00, day.
+    env.advance(60);
+    env.cfg.today.utc_offset_minutes = Some(330);
+    assert!(!sent(&follow(&mut env, &mut t, &mut page, &mut cursor)));
+    env.cfg.today.utc_offset_minutes = Some(-300);
+    assert!(sent(&follow(&mut env, &mut t, &mut page, &mut cursor)) && page.summary.light == Light::Day);
 }

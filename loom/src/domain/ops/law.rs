@@ -21,6 +21,8 @@ const SECRET_WORDS: [&str; 6] = ["secret", "token", "password", "vault", "creden
 pub const DISK_FLOOR: &str = "guard.min_disk_gb";
 /// A disk-floor law never sets the floor under this many GB.
 pub const LOWEST_FLOOR: f64 = 5.0;
+/// Nor over this many: a floor no disk meets would stop every build.
+pub const HIGHEST_FLOOR: f64 = 500.0;
 const REPOS: &str = "gh.repos";
 
 /// The only kinds of ask a law may cover; every other kind is refused (`refusal`).
@@ -160,12 +162,15 @@ impl Kind {
             })
     }
 
-    /// Whether a law of this kind lets a change through: a disk floor only goes up, and never under the lowest.
+    /// Whether a law of this kind lets a change through: a disk floor only goes up, to a finite value between the
+    /// lowest and the highest.
     pub fn covers(&self, touches: &[Touch]) -> bool {
         self.matches(touches)
             && touches.iter().all(|t| match self {
                 Kind::Repos(_) => true,
-                Kind::DiskFloor => t.number.is_some_and(|(now, to)| to > now && to >= LOWEST_FLOOR),
+                Kind::DiskFloor => {
+                    t.number.is_some_and(|(now, to)| to > now && (LOWEST_FLOOR..=HIGHEST_FLOOR).contains(&to))
+                }
             })
     }
 
@@ -178,7 +183,7 @@ impl Kind {
             ),
             Kind::DiskFloor => format!(
                 "Agents may raise the free-disk floor builds wait for ({DISK_FLOOR}), raise only: never lower it, and \
-                 never under {LOWEST_FLOOR} GB"
+                 never under {LOWEST_FLOOR} GB or over {HIGHEST_FLOOR} GB"
             ),
         }
     }
@@ -376,6 +381,10 @@ mod tests {
         assert!(!Kind::DiskFloor.covers(&[to(10.0, 3.0)]), "never lower, nor under the lowest");
         assert!(!Kind::DiskFloor.covers(&[to(10.0, 10.0)]), "the same is no raise");
         assert!(!Kind::DiskFloor.covers(&[to(2.0, 4.0)]), "never under the lowest floor");
+        assert!(Kind::DiskFloor.covers(&[to(10.0, HIGHEST_FLOOR)]), "up to the highest floor");
+        for wild in [HIGHEST_FLOOR + 1.0, 1e308, f64::INFINITY, f64::NAN] {
+            assert!(!Kind::DiskFloor.covers(&[to(10.0, wild)]), "never a floor no disk meets: {wild}");
+        }
         assert!(!Kind::DiskFloor.covers(&[touch(DISK_FLOOR, false, None)]), "a value that isn't a number");
         assert_eq!(Kind::of_change(&[to(10.0, 3.0)]), Some(Kind::DiskFloor), "a lowering is still that kind of ask");
     }

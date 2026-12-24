@@ -9,9 +9,14 @@ use crate::domain::model::Source;
 use crate::domain::ops::{law, yard};
 use crate::error::{Error, Result};
 
+mod plot;
+mod ruleset;
+
+use plot::fence;
+
 #[derive(Debug, Subcommand)]
 pub enum YardCmd {
-    /// Open a plot for this agent's idea: a `yard/<your name>/<slug>` branch that never leaves this machine.
+    /// Open a plot for this agent's idea: a clone with no remote, on a `yard/<your name>/<slug>` branch.
     Open {
         slug: String,
         /// What the idea is, in a line.
@@ -31,58 +36,112 @@ pub enum YardCmd {
     },
     /// The yard's plots and what it may still spend.
     List,
+    /// The GitHub ruleset that refuses `yard/**` branches on a repo: printed, or applied with `--apply` (owner).
+    Setup {
+        /// The repo (a `[gh.repos]` name or owner/name).
+        repo: String,
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 pub fn run(app: &mut App, cmd: Option<YardCmd>) -> Result<Out> {
     let plot = match cmd.unwrap_or(YardCmd::List) {
-        YardCmd::Open { slug, why, repo } => {
-            let here = std::env::current_dir().ok().map(|d| d.to_string_lossy().to_string());
-            let repo = repo
-                .or_else(|| here.as_deref().and_then(|h| app.cfg.gh.repo_for_path(h)))
-                .ok_or_else(|| Error::usage("which repo? `--repo <name>` (a [gh.repos] name)"))?;
-            let plot = app.write(Source::Cli, |tx, ctx| yard::open(tx, ctx, &repo, &slug, &why))?;
-            // The hook goes in the plot's repo: this checkout when it is that repo's, else the repo's clone.
-            let in_here = here.as_deref().and_then(|h| app.cfg.gh.repo_for_path(h)).is_some_and(|r| r == plot.repo);
-            let checkout = match here.filter(|_| in_here) {
-                Some(h) => Ok(std::path::PathBuf::from(h)),
-                None => app.cfg.gh.clone_dir(&plot.repo).map_err(|e| e.message),
-            };
-            let fence = match checkout.and_then(|d| fence(&d)) {
-                Ok(path) => format!("A pre-push hook at {} refuses yard refs too.", path.display()),
-                Err(why) => format!("No pre-push hook was added ({why}); loom's push guard still refuses yard refs."),
-            };
-            let text = format!(
-                "{}: plot open on {} in {}. `git switch -c {}` there; it stays on this machine and closes after \
-                 72h. {fence}",
-                plot.id, plot.branch, plot.repo, plot.branch
-            );
-            return Out::new(&plot_json(&plot), text);
-        }
+        YardCmd::Open { slug, why, repo } => return open(app, &slug, &why, repo),
         YardCmd::Close { plot } => app.write(Source::Cli, |tx, ctx| yard::close(tx, ctx, &plot))?,
         YardCmd::Promote { plot, work } => app.write(Source::Cli, |tx, ctx| yard::promote(tx, ctx, &plot, &work))?,
-        YardCmd::List => {
-            let (plots, spent) = app.read(|r, ctx| Ok((yard::plots(r, ctx.now)?, yard::spent_pct(r, ctx.now)?)))?;
-            let mut lines = vec![format!(
-                "The yard: {} of {} builder slot, {spent}% of {}% of the day's run time; plots close after 72h.",
-                plots.values().filter(|p| p.state == yard::PlotState::Open).count(),
-                yard::SLOTS,
-                yard::BUDGET_PCT
-            )];
-            for p in plots.values() {
-                lines.push(format!("{}  {}  {}  {}  {}", p.id, p.state.as_str(), p.branch, p.by, p.why));
-            }
-            let rows: Vec<_> = plots.values().map(plot_json).collect();
-            return Out::new(&json!({"plots": rows, "spent_pct": spent}), lines.join("\n"));
-        }
+        YardCmd::List => return list(app),
+        YardCmd::Setup { repo, apply } => return setup(app, &repo, apply),
     };
     let text = match plot.state {
-        yard::PlotState::Open => format!(
-            "{}: plot open on {} in {}. `git switch -c {}` there; it stays on this machine and closes after 72h.",
-            plot.id, plot.branch, plot.repo, plot.branch
-        ),
+        yard::PlotState::Open => format!("{}: plot open on {} in {}.", plot.id, plot.branch, plot.repo),
         state => format!("{}: {} ({})", plot.id, state.as_str(), plot.branch),
     };
     Out::new(&plot_json(&plot), text)
+}
+
+/// Opens a plot and makes its clone; a plot whose clone can't be made is closed at once.
+fn open(app: &mut App, slug: &str, why: &str, repo: Option<String>) -> Result<Out> {
+    let here = std::env::current_dir().ok().map(|d| d.to_string_lossy().to_string());
+    let repo = repo
+        .or_else(|| here.as_deref().and_then(|h| app.cfg.gh.repo_for_path(h)))
+        .ok_or_else(|| Error::usage("which repo? `--repo <name>` (a [gh.repos] name)"))?;
+    // The plot is cloned from this checkout when it is the repo's, else from the repo's clone.
+    let in_here = here.as_deref().and_then(|h| app.cfg.gh.repo_for_path(h)).is_some_and(|r| same(app, &r, &repo));
+    let checkout = match here.filter(|_| in_here) {
+        Some(h) => std::path::PathBuf::from(h),
+        None => app.cfg.gh.clone_dir(&repo)?,
+    };
+    let src = plot::Source::of(&checkout).map_err(|why| Error::refused(format!("no plot: {why}")))?;
+    let plot = app.write(Source::Cli, |tx, ctx| yard::open(tx, ctx, &repo, slug, why))?;
+    let dir = src.plot_dir(&plot.branch);
+    if let Err(why) = plot::make(&src, &dir, &plot.branch) {
+        app.write(Source::Cli, |tx, ctx| yard::close(tx, ctx, &plot.id))?;
+        return Err(Error::refused(format!("{}'s clone couldn't be made ({why}), so it is closed", plot.id)));
+    }
+    let hook = match fence(&dir) {
+        Ok(_) => "A pre-push hook refuses yard refs too.".to_string(),
+        Err(why) => format!("No pre-push hook was added ({why})."),
+    };
+    let text = format!(
+        "{}: plot open on {} at {}. Work there: it is a clone with no remote, so its work stays on this machine; it \
+         closes after 72h. {hook}",
+        plot.id,
+        plot.branch,
+        dir.display()
+    );
+    let mut out = plot_json(&plot);
+    out["dir"] = json!(dir);
+    Out::new(&out, text)
+}
+
+/// Whether two names (a `[gh.repos]` key, a repo name) are the same repo.
+fn same(app: &App, a: &str, b: &str) -> bool {
+    let name = |n: &str| app.cfg.gh.resolve(n).map_or_else(|| n.to_string(), |(_, name)| name);
+    a == b || name(a) == name(b)
+}
+
+fn list(app: &mut App) -> Result<Out> {
+    let (plots, spend) = app.read(|r, ctx| Ok((yard::plots(r, ctx.now)?, yard::spent(r, ctx.now)?)))?;
+    let mut lines = vec![format!(
+        "The yard: {} of {} builder slot, {} of {} builder-minutes spent in the last day; plots close after 72h.",
+        plots.values().filter(|p| p.state == yard::PlotState::Open).count(),
+        yard::SLOTS,
+        spend.minutes,
+        yard::BUDGET_MINUTES
+    )];
+    for p in plots.values() {
+        lines.push(format!("{}  {}  {}  {}  {}", p.id, p.state.as_str(), p.branch, p.by, p.why));
+    }
+    let rows: Vec<_> = plots.values().map(plot_json).collect();
+    let body = json!({"plots": rows, "spent": spend.minutes, "budget": yard::BUDGET_MINUTES,
+        "next_drop_at": spend.next_drop_at});
+    Out::new(&body, lines.join("\n"))
+}
+
+/// Prints the ruleset; with `apply`, the owner's proof and then GitHub.
+fn setup(app: &mut App, repo: &str, apply: bool) -> Result<Out> {
+    let gh = &app.cfg.gh;
+    let full = match gh.resolve(repo) {
+        Some((key, _)) => gh.repo_full(&gh.repos[&key])?,
+        None => gh.repo_full(repo)?,
+    };
+    let body = ruleset::body();
+    if !apply {
+        let text = format!(
+            "The ruleset for {full}: it refuses creating or updating any yard/** branch, for everyone.\n{}\n\
+             The owner applies it once with `loom yard setup {repo} --apply`.",
+            serde_json::to_string_pretty(&body).unwrap_or_default()
+        );
+        return Out::new(&json!({"repo": full, "ruleset": body, "applied": false}), text);
+    }
+    let words = format!("add a GitHub ruleset to {full} that refuses yard/** branches");
+    let refusal = "only the owner changes a repo's rulesets";
+    app.read(|_, ctx| ctx.as_owner_for(crate::owner::Act::Merge, &words, refusal).map(|_| ()))?;
+    let host = crate::gh::api::Endpoints::for_host(&app.cfg.gh.host).map_err(Error::usage)?.host;
+    let id = ruleset::apply(&host, &full).map_err(Error::refused)?;
+    let text = format!("{full}: ruleset {id} refuses creating or updating yard/** branches.");
+    Out::new(&json!({"repo": full, "ruleset": body, "applied": true, "id": id}), text)
 }
 
 fn plot_json(p: &yard::Plot) -> serde_json::Value {
@@ -131,146 +190,4 @@ fn line(l: &law::Law) -> String {
 fn law_json(l: &law::Law) -> serde_json::Value {
     json!({"id": l.id, "kind": l.kind.as_string(), "label": l.label, "made_at": l.made_at, "uses": l.uses,
         "last_used": l.last_used, "revoked_at": l.revoked_at})
-}
-
-/// The first line of loom's pre-push hook, so it is known again and never written over someone else's.
-const FENCE_MARK: &str = "# loom: yard work stays on this machine.";
-
-/// The pre-push hook: git hands it every ref it will write, however the push was spelled.
-const FENCE: &str = r#"#!/bin/sh
-# loom: yard work stays on this machine.
-while read local_ref local_sha remote_ref remote_sha; do
-  case "$local_ref $remote_ref" in
-    *refs/heads/yard/*)
-      echo "loom: $local_ref is yard work: it stays on this machine (loom yard promote takes an idea on)" >&2
-      exit 1 ;;
-  esac
-  case "$local_sha" in *[!0]*) ;; *) continue ;; esac
-  commit=$(git rev-parse --verify --quiet "$local_sha^{commit}") || continue
-  holders=$(git for-each-ref --contains "$commit" --format='%(refname)' refs/heads refs/remotes)
-  if [ -n "$holders" ] && ! printf '%s\n' "$holders" | grep -qv '^refs/heads/yard/'; then
-    echo "loom: $remote_ref would carry commits only yard branches hold: they stay on this machine" >&2
-    exit 1
-  fi
-done
-exit 0
-"#;
-
-/// Installs loom's pre-push hook where git reads the hooks of the checkout at `dir`. It writes only where nothing
-/// is: never over a file, a link or anything it can't read, and never when `core.hooksPath` names the hooks.
-pub fn fence(dir: &std::path::Path) -> std::result::Result<std::path::PathBuf, String> {
-    let io = crate::gh::cmd::GitIo { isolated: true, ..Default::default() };
-    let git = |args: &[&str]| crate::gh::cmd::git_with(dir, args, &io).map_err(|e| e.to_string());
-    let set = git(&["config", "--get", "core.hooksPath"])?;
-    if set.status.success() {
-        let to = String::from_utf8_lossy(&set.stdout).trim().to_string();
-        return Err(format!("core.hooksPath is set ({to}), so the repo's hooks are its own"));
-    }
-    let out = git(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"])?;
-    if !out.status.success() {
-        return Err("not a git checkout".into());
-    }
-    let hooks = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    let path = hooks.join("pre-push");
-    match std::fs::symlink_metadata(&path) {
-        Ok(m) if m.is_file() && std::fs::read_to_string(&path).is_ok_and(|t| t.contains(FENCE_MARK)) => {
-            return Ok(path);
-        }
-        Ok(_) => return Err(format!("{} is already there", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{} can't be read ({e})", path.display())),
-    }
-    std::fs::create_dir_all(&hooks).map_err(|e| e.to_string())?;
-    // `create_new` never follows a link or replaces what appeared since the check.
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
-    std::io::Write::write_all(&mut file, FENCE.as_bytes()).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    }
-    Ok(path)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-    use std::process::Command;
-
-    fn git(dir: &Path, args: &[&str]) -> std::process::Output {
-        Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
-            .args(args)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_INDEX_FILE")
-            .output()
-            .unwrap()
-    }
-
-    #[test]
-    fn the_pre_push_hook_refuses_yard_refs_however_they_are_pushed() {
-        let root = std::env::temp_dir().join(format!("loom-yard-fence-{:?}", std::thread::current().id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (repo, bare) = (root.join("repo"), root.join("bare.git"));
-        std::fs::create_dir_all(&repo).unwrap();
-        assert!(git(&root, &["init", "-q", "--bare", bare.to_str().unwrap()]).status.success());
-        git(&repo, &["init", "-q", "-b", "main"]);
-        std::fs::write(repo.join("a"), "a").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-q", "-m", "base"]);
-        git(&repo, &["remote", "add", "elsewhere", bare.to_str().unwrap()]);
-        git(&repo, &["switch", "-q", "-c", "yard/mika/try"]);
-        std::fs::write(repo.join("b"), "b").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-q", "-m", "idea"]);
-        git(&repo, &["tag", "v9.9.9"]);
-        git(&repo, &["switch", "-q", "main"]);
-        assert!(super::fence(&repo).is_ok());
-        assert!(super::fence(&repo).is_ok(), "loom's own hook is kept");
-        for args in [
-            &["push", "elsewhere", "heads/yard/mika/try"][..],
-            &["push", "elsewhere", "refs/heads/*:refs/heads/*"],
-            &["-c", "remote.elsewhere.push=refs/heads/*:refs/heads/*", "push", "elsewhere"],
-            &["push", "--tags", "elsewhere"],
-            &["push", "--mirror", "elsewhere"],
-            &["push", "elsewhere", "yard/mika/try~0:refs/heads/copy"],
-            &["push", "elsewhere", "v9.9.9^{commit}:refs/heads/copy"],
-        ] {
-            let out = git(&repo, args);
-            assert!(!out.status.success(), "{args:?} went through");
-            assert!(String::from_utf8_lossy(&out.stderr).contains("loom:"), "{args:?}");
-        }
-        assert!(git(&repo, &["push", "elsewhere", "main"]).status.success(), "a normal branch goes");
-        let listed = git(&bare, &["for-each-ref", "--format=%(refname)"]);
-        assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), "refs/heads/main", "nothing of the yard left");
-        let hook = repo.join(".git/hooks/pre-push");
-        let target = root.join("tool");
-        std::fs::write(&target, [0xffu8, 0xfe, 0]).unwrap();
-        type Case<'a> = (&'a str, Box<dyn Fn() + 'a>);
-        let mut cases: Vec<Case> = vec![
-            ("a hook of the repo's own", Box::new(|| std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap())),
-            ("a hook that isn't text", Box::new(|| std::fs::write(&hook, [0xffu8, 0xfe]).unwrap())),
-        ];
-        #[cfg(unix)]
-        {
-            cases.push(("a link to a program", Box::new(|| std::os::unix::fs::symlink(&target, &hook).unwrap())));
-            cases.push(("a dangling link", Box::new(|| std::os::unix::fs::symlink(root.join("gone"), &hook).unwrap())));
-        }
-        for (what, make) in &cases {
-            let _ = std::fs::remove_file(&hook);
-            make();
-            let why = super::fence(&repo).unwrap_err();
-            assert!(why.contains("is already there"), "{what} is never written over: {why}");
-        }
-        assert_eq!(std::fs::read(&target).unwrap(), [0xffu8, 0xfe, 0], "a link's target is untouched");
-        assert!(!root.join("gone").exists(), "a dangling link's target is never made");
-        let _ = std::fs::remove_file(&hook);
-        git(&repo, &["config", "core.hooksPath", ".husky"]);
-        let why = super::fence(&repo).unwrap_err();
-        assert!(why.contains("core.hooksPath"), "{why}");
-        assert!(!repo.join(".husky/pre-push").exists() && !hook.exists(), "nothing written under a hooks path");
-        let _ = std::fs::remove_dir_all(&root);
-    }
 }
