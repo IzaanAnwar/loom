@@ -348,7 +348,7 @@ final class TodayModel {
         return id
     }
     /// ⌘K's search, one per window, so its recents and its answer outlive each redraw.
-    @ObservationIgnored private(set) lazy var paletteSearch = PaletteSearch { [weak self] in self?.client }
+    @ObservationIgnored private(set) lazy var paletteSearch = PaletteSearch { [weak self] in self?.client as? any SearchClient }
     /// An item to open in its own window; the window shell picks it up.
     var windowRequest: Selection?
     var create = false
