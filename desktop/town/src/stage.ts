@@ -3,9 +3,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RigCache, disposeRig, makeRig, setOutline } from './characters';
 import { Effects } from './effects';
+import { fitView } from './framing';
+import { bakeEnvironment, borrowGl, ownGl, setupRenderer, type Gl, type LentGl } from './gl';
 import { lookOf } from './look';
 import { makeGeometries, makeMaterials, disposeKit, type Kit } from './materials';
 import { makeTextures } from './textures';
@@ -14,7 +15,7 @@ import {
   teammateEnd, visitDoorEnd, visitEnd, DOOR_QUEUE, type End, type Floor, type Point,
 } from './layout';
 import { FADE_HALF, SEATED, ease, eyeOpen, fadeAt, follow, poseTargets, walkSpeed, type Pose } from './motion';
-import { YOU, helperIn, mateOf, needsYouTotal, poseOf, wantsCoffee, wantsDoor, type Cue, type Mate, type Room } from './roster';
+import { WAVE_MS, YOU, helperIn, mateOf, needsYouTotal, poseOf, wantsCoffee, wantsDoor, type Cue, type Mate, type Room } from './roster';
 import { World, type LotState } from './world';
 import type { Actor } from './actor';
 import { Tags, type TagView } from './tags';
@@ -24,6 +25,8 @@ export const MAX_WALKERS = 4;
 const BUBBLE_SECS = 3.4;
 const VISIT_SECS = 3.4;
 const LIFT = 1.9;
+/** After a cue the shadows follow the poses this long, in stage seconds. */
+const SHADOW_SETTLE = 1;
 // scratch values reused every frame, so the frame loop makes no garbage
 const UP = new THREE.Vector3(0, 1, 0);
 const SIDE = new THREE.Vector3();
@@ -45,6 +48,8 @@ export interface StageOptions {
   clock: () => number;
   /** Keep the drawn frame readable (screenshots and pixel checks); off in the app, where it costs memory. */
   capture?: boolean;
+  /** Draw with this renderer (the town's) instead of making one. */
+  gl?: LentGl;
 }
 
 export class Stage {
@@ -66,9 +71,13 @@ export class Stage {
   private actors = new Map<string, Actor>();
   private you: Actor | null = null;
   private room: Room | null = null;
+  private readonly gl: Gl;
   private camAnim: { p0: THREE.Vector3; t0: THREE.Vector3; p1: THREE.Vector3; t1: THREE.Vector3; u: number; dur: number } | null = null;
-  private pmrem: THREE.PMREMGenerator;
-  private envMap: THREE.Texture;
+  private env: THREE.WebGLRenderTarget;
+  private shadowDirty = true;
+  private shadowUntil = 0;
+  /** Shadow maps drawn, for tests. */
+  shadowUpdates = 0;
   private blobs: THREE.InstancedMesh;
   private tags = new Tags();
   private walks: { pts: Point[]; d: number; color: THREE.Color }[] = [];
@@ -81,12 +90,9 @@ export class Stage {
     readonly host: HTMLElement,
     public opts: StageOptions,
   ) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: !!opts.capture, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.domElement.className = 'office-canvas';
+    this.gl = opts.gl ? borrowGl(opts.gl) : ownGl(!!opts.capture);
+    this.renderer = this.gl.renderer;
+    setupRenderer(this.renderer, this.gl.pixelRatio);
     host.appendChild(this.renderer.domElement);
     this.labels.domElement.className = 'office-labels';
     host.appendChild(this.labels.domElement);
@@ -94,9 +100,8 @@ export class Stage {
     Object.assign(this.controls, { enableDamping: true, dampingFactor: 0.08, minPolarAngle: 0.45, maxPolarAngle: 1.18, screenSpacePanning: false });
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
     this.controls.addEventListener('change', () => this.onChange());
-    this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envMap = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = this.envMap;
+    this.env = bakeEnvironment(this.renderer);
+    this.scene.environment = this.env.texture;
     const T = makeTextures();
     this.kit = { T, M: makeMaterials(T), G: makeGeometries() };
     this.fx = new Effects(this.kit, this.scene);
@@ -130,7 +135,11 @@ export class Stage {
     this.ranked.length = 0;
     for (const a of this.actors.values()) this.ranked.push(a);
     if (this.ranked.length > MAX_CASTERS) this.ranked.sort((a, b) => d(a) - d(b));
-    this.ranked.forEach((a, i) => (a.rig.mesh.castShadow = i < MAX_CASTERS));
+    this.ranked.forEach((a, i) => {
+      const cast = i < MAX_CASTERS;
+      if (a.rig.mesh.castShadow !== cast) this.shadowDirty = true;
+      a.rig.mesh.castShadow = cast;
+    });
   }
 
   /** Draw calls in the last frame, for the fps readout. */
@@ -149,6 +158,7 @@ export class Stage {
   resize() {
     const w = this.host.clientWidth || 1,
       h = this.host.clientHeight || 1;
+    this.renderer.setPixelRatio(this.gl.pixelRatio);
     this.renderer.setSize(w, h);
     this.labels.setSize(w, h);
     this.camera.aspect = w / h;
@@ -165,6 +175,7 @@ export class Stage {
     const same = !!this.world && floor.lots.length === this.floor.lots.length && floor.lots.every((l, i) => dist(l, this.floor.lots[i]) < 0.01);
     if (!same) this.rebuild(floor);
     this.sync(same);
+    this.shadowDirty = true;
   }
 
   private rebuild(floor: Floor) {
@@ -403,6 +414,7 @@ export class Stage {
   /** Acts out what the feed said happened. */
   cue(cues: Cue[]) {
     for (const c of cues) this.cueOne(c);
+    if (cues.length) this.shadowUntil = this.t + SHADOW_SETTLE;
   }
 
   private cueOne(c: Cue) {
@@ -630,58 +642,8 @@ export class Stage {
   }
 
   private fitView() {
-    const f = this.floor,
-      b = f.bounds,
-      polar = 0.86,
-      az = 0.42;
-    let x0 = Infinity,
-      x1 = -Infinity,
-      z0 = Infinity,
-      z1 = -Infinity;
     const taken = this.room ? new Set(this.takenLots(this.room)) : new Set<number>();
-    for (const i of this.pods) {
-      if (!taken.has(i)) continue;
-      const l = f.lots[i];
-      x0 = Math.min(x0, l.x - 2.7);
-      x1 = Math.max(x1, l.x + 2.7);
-      z0 = Math.min(z0, l.z - 3.2);
-      z1 = Math.max(z1, l.z + 2.3);
-    }
-    // the occupied area: the pods in use, wherever someone stands (the door, the coffee corner), and the owner's board
-    for (const a of this.actors.values()) {
-      x0 = Math.min(x0, a.pos.x - 1);
-      x1 = Math.max(x1, a.pos.x + 1);
-      z0 = Math.min(z0, a.pos.z - 1);
-      z1 = Math.max(z1, a.pos.z + 1);
-    }
-    if (!Number.isFinite(x0)) ({ x0, x1, z0, z1 } = b);
-    x1 = Math.max(x1, f.boardRight);
-    z0 = Math.min(z0, b.z0 + 0.4);
-    const target = new THREE.Vector3((x0 + x1) / 2, 0.8, (z0 + z1) / 2);
-    const cam = this.camera.clone();
-    const place = (d: number) => {
-      cam.position.set(target.x + d * Math.sin(polar) * Math.sin(az), target.y + d * Math.cos(polar), target.z + d * Math.sin(polar) * Math.cos(az));
-      cam.lookAt(target);
-      cam.updateMatrixWorld();
-    };
-    const corners: THREE.Vector3[] = [];
-    for (const x of [x0, x1]) for (const z of [z0, z1]) for (const y of [0, 2.2]) corners.push(new THREE.Vector3(x, y, z));
-    const fits = (d: number) => {
-      place(d);
-      return corners.every((c) => {
-        const p = c.clone().project(cam);
-        return Math.abs(p.x) < 0.98 && p.y < 0.9 && p.y > -0.86;
-      });
-    };
-    let lo = 5,
-      hi = 200;
-    for (let i = 0; i < 30; i++) {
-      const mid = (lo + hi) / 2;
-      if (fits(mid)) hi = mid;
-      else lo = mid;
-    }
-    place(hi);
-    return { pos: cam.position.clone(), target };
+    return fitView(this.camera, this.floor, this.pods, taken, this.actors.values());
   }
 
   private jump(pos: THREE.Vector3, target: THREE.Vector3) {
@@ -727,6 +689,7 @@ export class Stage {
     this.opts.night = night;
     this.opts.hour = hour;
     this.world?.setTheme({ night, hour }, this.scene, this.renderer);
+    this.shadowDirty = true;
   }
 
   // ---- the frame ----
@@ -772,6 +735,7 @@ export class Stage {
     for (const a of this.actors.values()) if (a.walk && a.trail) this.walks.push({ pts: a.walk.pts, d: a.walk.d, color: a.trailColor });
     this.fx.trails(this.walks, this.t, this.opts.reduced);
     this.world.life(dt, this.t, this.opts.reduced);
+    if (this.t < this.shadowUntil || this.moving) this.shadowDirty = true;
     this.paint(room);
     if (this.camAnim) {
       const c = this.camAnim;
@@ -829,7 +793,7 @@ export class Stage {
     const m = this.mate(a);
     if (!m) return 'lean';
     const now = this.opts.clock();
-    if (a.isLead) return now - m.askedAt < 1500 ? 'wave' : poseOf(m.status, m.since, now);
+    if (a.isLead) return now - m.askedAt < WAVE_MS ? 'wave' : poseOf(m.status, m.since, now);
     const h = m.helpers.find((x) => x.handle === a.handle);
     return h?.status === 'busy' ? 'type' : 'lean';
   }
@@ -917,6 +881,12 @@ export class Stage {
   render() {
     this.placeBlobs();
     this.pickCasters();
+    if (this.shadowDirty) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.shadowDirty = false;
+      this.shadowUpdates++;
+    }
+    this.renderer.info.reset();
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
     this.tags.layout(this.everyone(), this.camera, this.renderer.domElement, this.tagView());
@@ -945,11 +915,31 @@ export class Stage {
     return v;
   }
 
-  /** Whether anything moves: the app can skip frames at rest under reduced motion. */
+  /** Whether anything moves: frames run at the display's rate while it does, and stop when it ends. */
   get busy(): boolean {
-    if (this.camAnim || this.carrying) return true;
+    return !!this.camAnim || this.moving;
+  }
+
+  /** Whether a character or an effect moves (not the camera): the shadows follow. */
+  private get moving(): boolean {
+    if (this.carrying) return true;
     for (const a of this.actors.values()) if (a.walk || a.fade || a.appear || a.vanish || a.hop > 0 || a.drop > 0) return true;
-    return this.fx.envelopes.length + this.fx.rings.length > 0;
+    return this.fx.moving;
+  }
+
+  /** Stage seconds until a timed change at rest (a bubble or a visit ends, a goodbye wave, a walk to coffee). */
+  dueIn(): number {
+    let next = Infinity;
+    const at = (until: number) => {
+      if (until > this.t) next = Math.min(next, until - this.t);
+    };
+    for (const a of this.actors.values()) {
+      at(a.bubbleUntil);
+      at(a.waveUntil);
+      at(a.pendingCoffee);
+      if (a.place === 'visit') at(a.visitUntil);
+    }
+    return next;
   }
 
   /** A compact state line per character, for tests and the frozen-frame harness. */
@@ -968,11 +958,11 @@ export class Stage {
     this.fx.dispose();
     this.cache.dispose();
     disposeKit(this.kit);
-    this.envMap.dispose();
-    this.pmrem.dispose();
+    this.env.dispose();
+    this.scene.environment = null;
     this.controls.dispose();
-    this.renderer.dispose();
-    this.renderer.domElement.remove();
     this.labels.domElement.remove();
+    // an own renderer loses its context; a lent one goes back as it came
+    this.gl.release();
   }
 }

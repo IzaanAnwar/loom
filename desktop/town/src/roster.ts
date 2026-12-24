@@ -6,6 +6,8 @@ import type { AwayDesk, Desk, Feed, MapMember, Pair, RoomEvent, Snapshot, Spot }
 
 /** A roommate that asked the owner something waits at the owner's door this long, even while busy. */
 export const ASK_HOLD_MS = 8_000;
+/** A roommate who just asked the owner waves this long. */
+export const WAVE_MS = 1_500;
 /** Idle this long, a roommate dozes at its desk. */
 export const RESTING_MS = 30 * 60_000;
 /** Quiet this long, a session is away: it has no character, only a count. */
@@ -286,6 +288,21 @@ export function applyFeed(room: Room, feed: Feed, now: number): Cue[] {
 /** A roommate goes to the owner's door while it waits on the owner with nothing to do, or just after it asked. */
 export function wantsDoor(m: Mate, now: number): boolean {
   return (m.status === 'idle' && m.needsYou > 0) || now - m.askedAt < ASK_HOLD_MS;
+}
+
+/** When the room's look next changes by the clock alone: an ask's wave and its wait at the door end, or an idle
+ *  roommate dozes off. Infinity when nothing is due. */
+export function nextWallChange(room: Room, now: number): number {
+  let next = Infinity;
+  const at = (t: number) => {
+    if (t > now && t < next) next = t;
+  };
+  for (const m of room.mates) {
+    at(m.askedAt + WAVE_MS);
+    at(m.askedAt + ASK_HOLD_MS);
+    if (m.status === 'idle') at(ms(m.since) + RESTING_MS);
+  }
+  return next;
 }
 
 export type DeskPose = 'type' | 'lean' | 'sleep';

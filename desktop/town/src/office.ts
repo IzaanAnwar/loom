@@ -1,17 +1,16 @@
-// The office controller: reads the room through a transport, keeps the room model, feeds cues to the stage and
-// runs the frame loop. The owner's drops pin desks through the same transport. The page around it gets one plain
-// view object on every change.
+// The office controller: reads the room through a transport when the app wakes it, keeps the room model, feeds
+// cues to the stage and draws on demand. The owner's drops pin desks through the same transport. The page around
+// it gets one plain view object on every change.
 import { dropHint, dropOn, hearsFirst, nearestPod, stepPod, type Arrow } from './drag';
+import { Frames, type FrameKind } from './frames';
+import type { LentGl } from './gl';
 import { lotAt, type Point } from './layout';
-import { applyEvent, applyFeed, diff, fromSnapshot, mateOf, moveDesk, type Cue, type Room } from './roster';
+import { ReadPacer } from './pacer';
+import { applyEvent, applyFeed, diff, fromSnapshot, mateOf, moveDesk, nextWallChange, type Cue, type Room } from './roster';
 import { Stage } from './stage';
 import { explain, type RoomTransport } from './transport';
 import type { Presence, RoomEvent } from './types';
 
-/** The feed is read this often when nothing woke it. */
-const POLL_MS = 2_000;
-/** Wake-ups within this window are one read. */
-const WAKE_MS = 150;
 /** A roster change re-reads the snapshot after this pause, so a burst of events is one read. */
 const RELOAD_MS = 300;
 /** A drag holds loom's own desk moves this long; the hold is renewed while it lasts, up to CARRY_MAX_MS. */
@@ -19,15 +18,7 @@ const HOLD_SECS = 60;
 const CARRY_MAX_MS = 10 * 60_000;
 /** A keyboard pick-up with no key pressed for this long is put back. */
 const KEY_CARRY_IDLE_MS = 30_000;
-/** The snapshot is read again this often, so counts and actions loom changed off the feed show. */
-const SNAPSHOT_MS = 30_000;
-/** At rest (nothing walking, no camera move, no drag) the ambient loops are drawn this often. */
-const REST_FRAME_MS = 1000 / 15;
-/** Under reduced motion a still room is drawn this often (labels, the clock). */
-const STILL_FRAME_MS = 500;
-const MAX_DT = 0.05;
 const FEED_PAGE = 500;
-/** What the office says when the app's loom has no room map yet. */
 
 /** One thing that happens in a played room: an event (seq and time are filled in) or a session's turn state. */
 export interface Played {
@@ -73,6 +64,8 @@ export interface OfficeOptions {
   frozenAt?: number;
   /** Keep drawn frames readable, for screenshots and pixel checks. */
   capture?: boolean;
+  /** Draw with this renderer (the town's) instead of making one; it is handed back as it came. */
+  gl?: LentGl;
   onView(view: OfficeView): void;
 }
 
@@ -85,27 +78,18 @@ export class Office {
   readonly stage: Stage;
   private room: Room | null = null;
   private view: OfficeView = { room: null, selected: null, hint: null, notice: null, error: null, stats: null };
-  private raf = 0;
-  private last = 0;
-  private lastDrawn = 0;
-  private poll = 0;
-  private wakeTimer = 0;
+  readonly frames: Frames;
+  private readonly pacer = new ReadPacer(() => this.read());
   private reloadTimer = 0;
   private holdTimer = 0;
   private keyTimer = 0;
-  private snapTimer = 0;
   private carriedAt = 0;
-  private dirty = true;
   private hidden = false;
   private readonly onVisibility = () => this.setHidden(document.visibilityState === 'hidden');
-  /** Frames drawn, for tests. */
-  drawn = 0;
-  private reading = false;
-  private again = false;
   private unsubscribe: () => void = () => {};
   private carry: { who: string; lot: number } | null = null;
-  private frames = 0;
-  private frameTime = 0;
+  private statsFrom = 0;
+  private counted = 0;
   private worst = 0;
   private showStats = false;
   private closed = false;
@@ -114,7 +98,22 @@ export class Office {
     readonly host: HTMLElement,
     private readonly opts: OfficeOptions,
   ) {
-    this.stage = new Stage(host, { reduced: opts.reduced, night: opts.night, hour: this.hour(), clock: () => this.clock(), capture: opts.capture });
+    this.stage = new Stage(host, { reduced: opts.reduced, night: opts.night, hour: this.hour(), clock: () => this.clock(), capture: opts.capture, gl: opts.gl });
+    // a frozen frame has no life to show: it draws on change only
+    this.frames = new Frames(
+      { moving: () => this.moving(), step: (dt) => this.step(dt), draw: (k) => this.draw(k), dueIn: () => this.dueIn(), rest: () => this.setLife(false) },
+      opts.reduced || opts.frozenAt !== undefined,
+    );
+  }
+
+  /** Frames drawn, for tests. */
+  get drawn() {
+    return this.frames.drawn;
+  }
+
+  /** Feed reads started, for tests. */
+  get reads() {
+    return this.pacer.reads;
   }
 
   private hour() {
@@ -134,46 +133,36 @@ export class Office {
       this.fail(e);
     }
     if (this.closed) return;
-    if (this.opts.frozenAt !== undefined) return this.freeze(this.opts.frozenAt);
-    this.stage.intro();
-    this.unsubscribe = this.opts.transport.subscribe(() => this.wake());
     this.stage.onChange = () => this.invalidate();
+    if (this.opts.frozenAt !== undefined) return this.freeze(this.opts.frozenAt);
+    // a failed first read leaves no floor to fly over
+    if (this.room) this.stage.intro();
+    // the feed is read when the app says the room changed, never on a timer of its own but the safety read
+    this.unsubscribe = this.opts.transport.subscribe(() => this.pacer.wake());
     document.addEventListener('visibilitychange', this.onVisibility);
-    this.run();
+    if (!this.opts.player) this.pacer.start();
+    this.frames.start();
+    this.setHidden(document.visibilityState === 'hidden');
     this.host.dataset.ready = 'true';
   }
 
-  /** Reading and drawing go on while the page is shown, and stop while it is hidden. */
-  private run() {
-    if (this.closed || this.hidden) return;
-    this.poll = window.setInterval(() => void this.read(), POLL_MS);
-    if (!this.opts.player) this.snapTimer = window.setInterval(() => this.reload(), SNAPSHOT_MS);
-    this.last = performance.now();
-    this.dirty = true;
-    this.raf = requestAnimationFrame((t) => this.frame(t));
-  }
-
-  private pause() {
-    cancelAnimationFrame(this.raf);
-    clearInterval(this.poll);
-    clearInterval(this.snapTimer);
-    clearTimeout(this.reloadTimer);
-    clearTimeout(this.wakeTimer);
-  }
-
+  /** Hidden, nothing is read or drawn; shown again, the feed is read at once and one frame catches up. */
   setHidden(hidden: boolean) {
     if (hidden === this.hidden || this.opts.frozenAt !== undefined) return;
     this.hidden = hidden;
-    if (hidden) return this.pause();
-    this.run();
-    // what happened while hidden is read at once
-    void this.read();
-    this.reload();
+    this.frames.pause(hidden);
+    this.pacer.setHidden(hidden);
+    if (hidden) clearTimeout(this.reloadTimer);
   }
 
-  /** Something on screen changed: the next frame draws. */
+  /** Something on screen changed: one frame draws. */
   invalidate() {
-    this.dirty = true;
+    this.frames.invalidate();
+  }
+
+  /** Before a cue or a room change: a stage at rest steps over the time it stood still. */
+  private changed() {
+    this.frames.catchUp();
   }
 
   /** The page gets a copy: the room here is mutated in place, and a copy is what lets the page see a change. */
@@ -190,13 +179,14 @@ export class Office {
   private async load() {
     const snap = await this.opts.transport.snapshot();
     if (this.closed) return;
+    this.changed();
     const before = this.room;
     const next = fromSnapshot(snap, this.clock(), before ?? undefined);
     if (before) next.seq = Math.max(next.seq, before.seq);
     this.room = next;
     this.stage.setRoom(next);
     if (before) this.stage.cue(diff(before, next).filter((c) => c.kind === 'desk' || c.kind === 'status'));
-    this.invalidate();
+    this.frames.settle();
     this.emit({ error: null });
   }
 
@@ -210,41 +200,28 @@ export class Office {
     }, RELOAD_MS);
   }
 
-  private wake() {
-    clearTimeout(this.wakeTimer);
-    this.wakeTimer = window.setTimeout(() => void this.read(), WAKE_MS);
-  }
-
-  /** Reads the feed from the room's seq, page after page, and acts it out. */
+  /** Reads the feed from the room's seq, page after page, and acts it out. The pacer runs one at a time. */
   private async read() {
     if (!this.room || this.opts.player || this.hidden) return;
-    if (this.reading) {
-      this.again = true;
-      return;
-    }
-    this.reading = true;
     try {
       for (;;) {
         const feed = await this.opts.transport.events(this.room.seq, FEED_PAGE);
         if (this.closed) return;
         this.play(applyFeed(this.room, feed, this.clock()));
-        const more = feed.events.length >= FEED_PAGE || this.again;
-        this.again = false;
-        if (!more || feed.reset) break;
+        if (feed.events.length < FEED_PAGE || feed.reset) break;
       }
       if (this.view.error) this.emit({ error: null });
     } catch (e) {
       this.fail(e);
-    } finally {
-      this.reading = false;
     }
   }
 
   private play(cues: Cue[]) {
     if (!cues.length) return;
+    this.changed();
     this.stage.cue(cues);
     if (cues.some((c) => c.kind === 'reload')) this.reload();
-    this.invalidate();
+    this.frames.settle();
     this.emit();
   }
 
@@ -266,36 +243,50 @@ export class Office {
     if (s.presence) this.play(applyFeed(room, { events: [], next_seq: room.seq, presence: [s.presence] }, now));
   }
 
-  private frame(t: number) {
-    if (this.closed) return;
-    const dt = Math.min(MAX_DT, Math.max(0, (t - this.last) / 1000));
-    this.last = t;
-    const t0 = performance.now();
-    this.replay(dt);
-    this.stage.step(dt);
-    // at rest the room is drawn on change and its ambient loops at a low rate; under reduced motion it is still
-    const every = this.opts.reduced ? STILL_FRAME_MS : REST_FRAME_MS;
-    const rest = !this.dirty && !this.stage.busy && !this.carry && t - this.lastDrawn < every;
-    if (!rest) {
-      this.stage.render();
-      this.lastDrawn = t;
-      this.dirty = false;
-      this.drawn++;
-    }
-    this.measure(dt, performance.now() - t0);
-    this.raf = requestAnimationFrame((n) => this.frame(n));
+  /** Whether something moves: a walk, a fade, a camera flight, a carry, or a played room's clock. */
+  private moving(): boolean {
+    return !!this.opts.player || this.stage.busy || !!this.carry;
   }
 
-  private measure(dt: number, ms: number) {
-    this.frames++;
-    this.frameTime += dt;
+  private step(dt: number) {
+    if (this.opts.frozenAt !== undefined || this.closed) return;
+    this.replay(dt);
+    this.stage.step(dt);
+  }
+
+  private draw(kind: FrameKind) {
+    if (this.closed) return;
+    const t0 = performance.now();
+    this.stage.render();
+    if (kind !== 'change') this.setLife(true);
+    this.measure(performance.now() - t0);
+  }
+
+  /** The labels' CSS loops (a raised hand, Zzz) run while frames do and stop at rest. */
+  private setLife(on: boolean) {
+    this.host.dataset.life = on ? 'on' : 'off';
+  }
+
+  /** Ms until the room changes by the clock alone. */
+  private dueIn(): number {
+    if (!this.room || this.opts.frozenAt !== undefined) return Infinity;
+    const now = this.clock();
+    return Math.min(this.stage.dueIn() * 1000, nextWallChange(this.room, now) - now);
+  }
+
+  /** Drawn frames a second and the worst frame's cost, over each second that draws. */
+  private measure(ms: number) {
+    const now = performance.now();
+    if (!this.statsFrom) this.statsFrom = now;
+    this.counted++;
     this.worst = Math.max(this.worst, ms);
-    if (this.frameTime < 1) return;
-    const stats: OfficeStats = { fps: Math.round(this.frames / this.frameTime), worst: Math.round(this.worst * 10) / 10, calls: this.stage.calls, characters: this.stage.characters };
+    const secs = (now - this.statsFrom) / 1000;
+    if (secs < 1) return;
+    const stats: OfficeStats = { fps: Math.round(this.counted / secs), worst: Math.round(this.worst * 10) / 10, calls: this.stage.calls, characters: this.stage.characters };
     (window as unknown as { __officeStats?: OfficeStats }).__officeStats = stats;
     if (this.showStats) this.emit({ stats });
-    this.frames = 0;
-    this.frameTime = 0;
+    this.statsFrom = now;
+    this.counted = 0;
     this.worst = 0;
   }
 
@@ -316,12 +307,7 @@ export class Office {
       this.stage.step(1 / 60);
     }
     this.stage.step(0);
-    const still = () => {
-      if (this.closed) return;
-      this.stage.render();
-      this.raf = requestAnimationFrame(still);
-    };
-    still();
+    this.frames.start();
     this.host.dataset.ready = 'true';
   }
 
@@ -341,10 +327,13 @@ export class Office {
   setReduced(reduced: boolean) {
     this.opts.reduced = reduced;
     this.stage.opts.reduced = reduced;
+    this.frames.reduced = reduced || this.opts.frozenAt !== undefined;
+    this.invalidate();
   }
 
   fit() {
     this.stage.fit(true);
+    this.invalidate();
   }
 
   select(handle: string | null) {
@@ -361,6 +350,7 @@ export class Office {
 
   focus(handle: string) {
     this.stage.focus(this.stage.leadHandle(handle));
+    this.invalidate();
   }
 
   /** Who `handle` hears first, nearest desk first. */
@@ -386,7 +376,9 @@ export class Office {
     if (!m || this.carry || !this.stage.canCarry(who)) return false;
     this.carry = { who, lot: lotAt(this.stage.floor, m.desk) };
     this.carriedAt = Date.now();
+    this.changed();
     this.stage.beginCarry(who);
+    this.invalidate();
     this.aimAt(this.carry.lot);
     this.hold();
     return true;
@@ -413,6 +405,7 @@ export class Office {
   carryOver(p: Point) {
     if (!this.carry) return;
     this.stage.carryOver(p);
+    this.invalidate();
     const lot = nearestPod(this.stage.floor, this.stage.pods, p);
     if (lot >= 0 && lot !== this.carry.lot) this.aimAt(lot);
   }
@@ -442,6 +435,7 @@ export class Office {
     const plan = dropOn(room, this.stage.floor, c.who, c.lot);
     if (!plan) {
       this.stage.endCarry(null);
+      this.frames.settle();
       this.emit({ hint: null });
       return;
     }
@@ -449,6 +443,7 @@ export class Office {
     const fromDesk = { ...mateOf(room, c.who)!.desk };
     moveDesk(room, c.who, plan.to);
     this.stage.endCarry({ who: c.who, swap: plan.swap, fromDesk });
+    this.frames.settle();
     const after = hearsFirst(room, c.who, null);
     const then = after[1] ? `, then ${after[1]}` : '';
     const was = before && before !== after[0] ? ` (was ${before})` : '';
@@ -485,6 +480,7 @@ export class Office {
     clearTimeout(this.holdTimer);
     clearTimeout(this.keyTimer);
     this.stage.endCarry(null);
+    this.frames.settle();
     this.emit({ hint: null });
   }
 
@@ -506,10 +502,10 @@ export class Office {
 
   destroy() {
     this.closed = true;
-    this.pause();
+    this.frames.stop();
+    this.pacer.stop();
     document.removeEventListener('visibilitychange', this.onVisibility);
     clearTimeout(this.keyTimer);
-    clearTimeout(this.wakeTimer);
     clearTimeout(this.reloadTimer);
     clearTimeout(this.holdTimer);
     this.unsubscribe();

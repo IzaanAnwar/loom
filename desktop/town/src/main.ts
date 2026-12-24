@@ -25,13 +25,15 @@ const target = document.getElementById('room')!;
 const night = q.has('theme') ? q.get('theme') === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
 const reduced = q.get('rm') === '1' || matchMedia('(prefers-reduced-motion: reduce)').matches;
 const power = { battery: q.get('power') === 'battery', lowPower: q.get('lp') === '1' };
+// the app loads the page stopped after its process died three times in ten minutes: the list, no WebGL
+const stopped = q.get('stopped') === '1';
 
 try {
   const bridge = bridgeTransport();
   let inside: OfficePage | null = null;
   const page = new TownPage(target, {
     // "Talk to" asks the app to show the resident's conversation
-    transport: townTransport(bridge.call, (id) => bridge.open(id)),
+    transport: townTransport(bridge.call, (id) => bridge.open(id), bridge.subscribe),
     night,
     reduced,
     prefs: prefsOf(q),
@@ -39,13 +41,16 @@ try {
     savePrefs: (p) => void bridge.call('town.prefs.set', { ...p }).catch(() => {}),
     hour: hourOf(q),
     power,
-    stage: (host, hooks) => new TownStage(host, hooks),
-    // a home's inside is the office
+    stage: (host, hooks) => (stopped ? null : new TownStage(host, hooks)),
+    reopen: stopped ? () => void bridge.call('town.reopen', {}).catch(() => {}) : undefined,
+    // a home's inside is the office, drawn with the town's own WebGL context
     inside: (_r, host) => {
-      inside = new OfficePage(host, { transport: bridge, night: page.night, reduced: page.calm, onopen: (m) => bridge.open(m.session) });
+      const gl = page.stage?.lend(host);
+      inside = new OfficePage(host, { transport: bridge, night: page.night, reduced: page.calm, gl, onopen: (m) => bridge.open(m.session) });
       return () => {
         inside?.destroy();
         inside = null;
+        page.stage?.reclaim();
       };
     },
   });

@@ -4,7 +4,9 @@ import { h, cls } from './dom';
 import { dropOn } from './drag';
 import { floorOf } from './layout';
 import { OfficeList } from './list';
+import type { LentGl } from './gl';
 import type { Office, OfficeView, Player } from './office';
+import { followVisibility, ReadPacer } from './pacer';
 import { matePanel } from './panel';
 import { fromSnapshot, mateOf, needsYouTotal, type Mate, type Room, type TickerLine } from './roster';
 import { explain, type RoomTransport } from './transport';
@@ -19,11 +21,11 @@ export interface PageOptions {
   frozenAt?: number;
   /** Keep frames readable for screenshots. */
   capture?: boolean;
+  /** Draw with this renderer (the town's, while it is inside a home) instead of making one. */
+  gl?: LentGl;
   onopen?: (mate: Mate) => void;
 }
 
-/** The list-only reader: the snapshot on every wake and every few seconds. */
-const LIST_POLL_MS = 2_000;
 
 export class OfficePage {
   readonly el: HTMLDivElement;
@@ -39,6 +41,8 @@ export class OfficePage {
   private dark: boolean;
   private calm: boolean;
   private stop: () => void = () => {};
+  /** The list-only reader's pacer, for tests. */
+  listPacer: ReadPacer | null = null;
   private gone = false;
   private shown = { ticker: '', panel: '' };
   private readonly listView: OfficeList;
@@ -98,6 +102,7 @@ export class OfficePage {
         hour: this.opts.hour,
         frozenAt: this.opts.frozenAt,
         capture: this.opts.capture,
+        gl: this.opts.gl,
         onView: (v) => {
           this.view = v;
           this.draw();
@@ -139,13 +144,18 @@ export class OfficePage {
           this.view = { ...(this.view ?? { room: null, selected: null, hint: null, notice: null, stats: null }), error: explain(e) };
           this.draw();
         });
-    const unsubscribe = t.subscribe(() => void read());
-    const poll = window.setInterval(() => void read(), LIST_POLL_MS);
+    // read like the 3D office: on the app's wakes, one at a time, and a safety read while shown
+    const pacer = new ReadPacer(read);
+    const unsubscribe = t.subscribe(() => pacer.wake());
+    pacer.start();
+    const unwatch = followVisibility(pacer);
+    this.listPacer = pacer;
     this.stop = () => {
       unsubscribe();
-      clearInterval(poll);
+      unwatch();
+      pacer.stop();
     };
-    void read();
+    pacer.wake();
   }
 
   setLook(night: boolean, reduced: boolean) {

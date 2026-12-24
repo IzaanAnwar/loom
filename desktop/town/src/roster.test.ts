@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FIXTURE_EPOCH, sixRoom } from '../test/fixture';
-import { ASK_HOLD_MS, YOU, applyEvent, applyFeed, diff, fromSnapshot, mateOf, moveDesk, needsYouTotal, poseOf, wantsCoffee, wantsDoor, type Room } from './roster';
+import { ASK_HOLD_MS, RESTING_MS, WAVE_MS, YOU, applyEvent, applyFeed, diff, fromSnapshot, mateOf, moveDesk, needsYouTotal, nextWallChange, poseOf, wantsCoffee, wantsDoor, type Room } from './roster';
 import type { RoomEvent, Snapshot } from './types';
 
 const NOW = FIXTURE_EPOCH;
@@ -244,5 +244,25 @@ describe('desks', () => {
     const kinds = diff(a, b).map((c) => c.kind);
     expect(kinds).toContain('desk');
     expect(kinds).toContain('leave');
+  });
+});
+
+describe('nextWallChange', () => {
+  it('is when an ask stops waving, then when its wait at the door ends', () => {
+    const r = room();
+    for (const m of r.mates) m.status = 'busy';
+    mateOf(r, 'Kai')!.askedAt = NOW;
+    expect(nextWallChange(r, NOW)).toBe(NOW + WAVE_MS);
+    expect(nextWallChange(r, NOW + WAVE_MS)).toBe(NOW + ASK_HOLD_MS);
+    expect(nextWallChange(r, NOW + ASK_HOLD_MS)).toBe(Infinity);
+  });
+
+  it('is when an idle roommate dozes off', () => {
+    const r = room();
+    for (const m of r.mates) m.status = 'busy';
+    const kaze = mateOf(r, 'Kaze')!;
+    kaze.status = 'idle';
+    kaze.since = new Date(NOW).toISOString();
+    expect(nextWallChange(r, NOW)).toBe(NOW + RESTING_MS);
   });
 });

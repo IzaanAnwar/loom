@@ -204,6 +204,11 @@
 .office .zzz.still span {
   animation: none;
 }
+/* at rest nothing moves, the labels' loops included */
+.office[data-life='off'] .bang span,
+.office[data-life='off'] .zzz span {
+  animation-play-state: paused;
+}
 @media (prefers-reduced-motion: reduce) {
   .office .bang span,
   .office .zzz span,

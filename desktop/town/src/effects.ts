@@ -220,11 +220,27 @@ export class Effects {
     return this.envelopes.length + this.rings.length + this.dust.length > 0;
   }
 
+  /** Whether an envelope, a ring or dust is still moving. */
+  get moving(): boolean {
+    return this.envelopes.length + this.rings.length + this.dust.length > 0;
+  }
+
   dispose() {
     this.showPods(null);
     this.clearAim();
     for (const e of this.envelopes) this.scene.remove(e.mesh);
-    for (const r of this.rings) this.scene.remove(r.mesh);
+    for (const r of this.rings) {
+      this.scene.remove(r.mesh);
+      r.mesh.geometry.dispose();
+      r.mat.dispose();
+    }
+    for (const d of this.dust) {
+      for (const m of d.parts) this.scene.remove(m);
+      d.mat.dispose();
+    }
+    this.envelopes = [];
+    this.rings = [];
+    this.dust = [];
     this.trail.dispose();
   }
 }

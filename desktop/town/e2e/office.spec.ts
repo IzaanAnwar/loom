@@ -176,3 +176,26 @@ test('200 helpers come and go and the GPU memory returns to where it was', async
   }
   expect(await memory()).toEqual(base);
 });
+
+test('the feed is read on a wake from the app, once for a burst, and the office comes to rest after', async ({ page }) => {
+  await page.goto('/harness.html?page=office&fixture=six&theme=light&live=1');
+  await expect(page.locator('.office[data-ready="true"]')).toBeVisible({ timeout: 30_000 });
+  const reads = () => page.evaluate(() => ((window as any).bridgeLog as { op: string }[]).filter((c) => c.op === 'room.events').length);
+  // nothing reads the feed on a timer of its own
+  const quiet = await reads();
+  await page.waitForTimeout(3_000);
+  expect(await reads()).toBe(quiet);
+  // a burst of wakes is one read, and the message plays out
+  await page.evaluate(() => {
+    const room = (window as any).fakeRoom;
+    room.push({ kind: 'msg.sent', who: 'Kai', to: 'Ren', msg_kind: 'fyi', text: 'the build is green' });
+    for (let i = 0; i < 5; i++) room.wake();
+  });
+  await expect.poll(reads).toBe(quiet + 1);
+  await expect(page.locator('.office-labels .bubble.on')).toContainText('the build is green');
+  await page.waitForTimeout(1_000);
+  expect(await reads()).toBeLessThanOrEqual(quiet + 2);
+  // under reduced motion the room comes to rest once the cue has played: no frame is asked for
+  await page.evaluate(() => (window as any).officePage.setLook(false, true));
+  await expect.poll(() => page.evaluate(() => (window as any).officePage.scene3d.frames.waiting as boolean), { timeout: 15_000 }).toBe(false);
+});
