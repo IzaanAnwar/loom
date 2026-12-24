@@ -2023,7 +2023,8 @@ fn a_release_is_never_cut_from_a_yard_branch() {
     let cli = Cli::new("cli-yard-release");
     let src = cli.dir.join("src");
     let config = std::fs::read_to_string(cli.config()).unwrap();
-    let config = config.replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", src.display()));
+    // A literal string, so a Windows path's backslashes stay as they are.
+    let config = config.replace("clones = \"~/Work/acme\"", &format!("clones = '{}'", src.display()));
     std::fs::write(cli.config(), config).unwrap();
     let repo = src.join("acme-app");
     std::fs::create_dir_all(&repo).unwrap();
