@@ -140,3 +140,21 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, processes: Vec<ProcessView>) -> Result<Co
         external: external(r, ctx)?,
     })
 }
+
+/// A claim on a PR, an item or a branch, with the name of the session that holds it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HeldClaim {
+    #[serde(flatten)]
+    pub claim: Claim,
+    pub session_name: String,
+}
+
+/// Every session's claims, each with who holds it, so the owner can free one a stopped session left.
+pub fn held_claims(r: &dyn Reader) -> Result<Vec<HeldClaim>> {
+    let mut out = Vec::new();
+    for claim in r.claims(None)? {
+        let session_name = super::msg::handle(r, &super::msg::Member::main(&claim.session_id))?;
+        out.push(HeldClaim { claim, session_name });
+    }
+    Ok(out)
+}

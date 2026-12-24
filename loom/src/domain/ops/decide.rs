@@ -1485,6 +1485,14 @@ pub fn list(r: &dyn Reader, q: &DecisionQuery) -> Result<Vec<Decision>> {
     r.decisions(q)
 }
 
+/// With a limit, the decisions last answered or closed, latest first; else all of them in loom's order.
+pub fn latest(mut decisions: Vec<Decision>, limit: Option<usize>) -> Vec<Decision> {
+    let Some(limit) = limit else { return decisions };
+    decisions.sort_by_key(|d| std::cmp::Reverse(d.closed_at.or(d.answered_at).unwrap_or(d.opened_at)));
+    decisions.truncate(limit);
+    decisions
+}
+
 #[cfg(test)]
 mod tests {
     /// Only a yes passes a gate.

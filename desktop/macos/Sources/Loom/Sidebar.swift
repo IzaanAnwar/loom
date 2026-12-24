@@ -110,7 +110,7 @@ private struct AgentRow: View {
         }
         .buttonStyle(.row(selected: isCurrent))
         .onHover { inside in
-            if inside { Task { await PageData.readAhead(model, "session.get", args: AgentPage.args(session.id)) } }
+            if inside { Task { await PageData.readAhead(model, .sessionGet, args: AgentPage.args(session.id)) } }
         }
         .help("\(session.name): \(line.spoken)")
         .accessibilityLabel("\(session.name), \(line.spoken)")

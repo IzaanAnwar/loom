@@ -19,11 +19,10 @@ struct ItemMenu: View {
                     .disabled(lane == item.lane)
                     .help(lane == item.lane ? "It is planned for \(lane.title) already" : "")
             }
-            if model.hasWaitingParts(item) {
-                Divider()
-                Button("Now, With Its Parts") { Task { await model.perform(.putOnNow(item.id, short: item.short)) } }
-                    .help("It and its parts still waiting go on Now")
-            }
+        }
+        if model.hasWaitingParts(item) {
+            Button("Put on Now With Its Parts") { Task { await model.perform(.putOnNow(item.id, short: item.short)) } }
+                .help("It and its parts still waiting go on Now")
         }
         if item.kind == .shared {
             let labels = model.allLabels
@@ -52,7 +51,7 @@ struct ItemMenu: View {
             Menu("Link to a Shared Item") {
                 ForEach(model.sharedItems.filter { $0.ended == nil && !$0.isArchived }) { shared in
                     Button(shared.short) {
-                        Task { await model.act("agent.link", ["id": .string(item.id), "shared": .string(shared.id)], done: "Linked to “\(shared.short)”") }
+                        Task { await model.act(.agentLink, ["id": .string(item.id), "shared": .string(shared.id)], done: "Linked to “\(shared.short)”") }
                     }
                 }
             }

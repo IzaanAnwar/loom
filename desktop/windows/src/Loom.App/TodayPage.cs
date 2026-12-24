@@ -368,8 +368,9 @@ public static class AskCard
         if (card.Field("gate")?.Str("pr_url") is { } url) quiet.Children.Add(Plain("Open PR", () => Ui.Open(url)).Tip(url));
         var more = new DropDownButton { Content = Ui.Icon("", 14), Background = Ui.Transparent, BorderBrush = Ui.Transparent }
             .Id($"more-{id}", $"More actions for {id}");
+        // A gate is answered or let through, never marked done: done would let it through without saying so.
         more.Flyout = Ui.Menu(
-            Ui.Item($"Done, nothing to answer (loom decide done {id})", () => _ = model.ActAsync("decision.done", new { id }, $"{id} done"), null, $"done-{id}"),
+            gate is null ? Ui.Item($"Done, nothing to answer (loom decide done {id})", () => _ = model.ActAsync("decision.done", new { id }, $"{id} done"), null, $"done-{id}") : null,
             Ui.Item(DropTitle(gate, id, dropNeedsProof), () => _ = model.ActAsync("decision.drop", new { id }, gate is null ? $"{id} dropped" : $"{id} let through without approval"), null, $"drop-{id}"),
             Ui.Item("Copy ID", () => BoardPage.Copy(id), ""));
         quiet.Children.Add(more);

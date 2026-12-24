@@ -14,7 +14,7 @@ struct AgentPage: View {
     init(model: TodayModel, id: String) {
         self.model = model
         self.id = id
-        _data = State(initialValue: PageData("session.get", args: Self.args(id), answered: model))
+        _data = State(initialValue: PageData(.sessionGet, args: Self.args(id), answered: model))
     }
 
     /// The page's question to loom, which the sidebar also asks ahead while the pointer rests on an agent, so the page
@@ -56,7 +56,7 @@ struct AgentPage: View {
                 // An inset, not an overlay: the scroll view would sit above an overlay and take its clicks.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     Composer(placeholder: "Message \(session.name)", draft: $draft, hint: Self.readsIt(session)) {
-                        await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(session.name)")
+                        await data.act(model, .sessionMessage, ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(session.name)")
                     } extra: {
                         EmptyView()
                     }
@@ -89,7 +89,7 @@ struct AgentPage: View {
                     TitleField(title: who.name, font: TextStyle.callout) { name in
                         renaming = false
                         guard let name = name?.trimmed, !name.isEmpty, name != who.name else { return }
-                        Task { await model.perform(.rename(session: id, to: name)) }
+                        Task { await data.perform(.rename(session: id, to: name), model) }
                     }
                     .padding(.bottom, 8)
                 } else {
@@ -122,7 +122,7 @@ struct AgentPage: View {
                             showsAgent: false)
             }
             if let held = data.value, !SessionHolds(held).isEmpty {
-                HoldsSection(model: model, holds: SessionHolds(held))
+                HoldsSection(model: model, data: data, holds: SessionHolds(held))
             }
             if who.isRecord, let last = lastWords(of: who) {
                 SectionLabel("Its last message")
@@ -218,12 +218,12 @@ struct SessionHolds {
 
     var isEmpty: Bool { claims.isEmpty && areas.isEmpty }
 
-    /// A claim as the owner reads it: the PR's number, the item's id, the branch's name.
-    static func claimTitle(_ claim: JSON) -> String {
+    /// A claim as the owner reads it: the PR's number, the item's short name, the branch's name.
+    static func claimTitle(_ claim: JSON, named: (String) -> String = { $0 }) -> String {
         let target = claim["target"].text
         switch claim["kind"].string {
         case "pr": return URL(string: target).map { "Pull request #\($0.lastPathComponent)" } ?? target
-        case "work": return "Item \(target)"
+        case "work": return named(target)
         default: return "Branch \(target)"
         }
     }
@@ -240,6 +240,8 @@ struct SessionHolds {
 /// A session's holds, each with Release: freeing one lets another session take it up.
 struct HoldsSection: View {
     let model: TodayModel
+    /// The page the holds come from, read again once one is released.
+    let data: PageData
     let holds: SessionHolds
     /// Coordination names who holds each; a session's own page does not need to.
     var namesHolder = false
@@ -248,15 +250,15 @@ struct HoldsSection: View {
         VStack(alignment: .leading, spacing: 0) {
             SectionLabel("Holds", count: holds.claims.count + holds.areas.count)
             ForEach(Array(holds.claims.enumerated()), id: \.offset) { _, claim in
-                ReportRow(title: SessionHolds.claimTitle(claim), detail: detail(claim, since: claim["claimed_at"])) {
-                    release { await model.perform(SessionHolds.releaseClaim(claim)) }
+                ReportRow(title: SessionHolds.claimTitle(claim) { id in model.agents.first { $0.id == id }?.short ?? id }, detail: detail(claim, since: claim["claimed_at"])) {
+                    release { await data.perform(SessionHolds.releaseClaim(claim), model) }
                 }
             }
             ForEach(Array(holds.areas.enumerated()), id: \.offset) { _, area in
                 let lapses = area["live"].bool ? nil : "lapses soon"
                 ReportRow(title: SessionHolds.areaTitle(area), detail: [detail(area, since: area["claimed_at"]), lapses]
                     .compactMap { $0 }.joined(separator: " · ")) {
-                    release { await model.perform(SessionHolds.releaseArea(area)) }
+                    release { await data.perform(SessionHolds.releaseArea(area), model) }
                 }
             }
         }

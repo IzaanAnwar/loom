@@ -576,9 +576,12 @@ mod tests {
     }
 
     static DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    /// The words the last system check showed.
+    static SHOWN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
-    fn counted(_: &str) -> bool {
+    fn counted(words: &str) -> bool {
         DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *SHOWN.lock().unwrap() = words.to_string();
         true
     }
 
@@ -642,6 +645,8 @@ mod tests {
         let dropped = gate(&mut app, GateFor::Release);
         crate::pages::dispatch(&mut app, Operation::DecisionDrop, json!({"id": dropped})).unwrap().unwrap();
         assert_eq!(dialogs(), 2, "dropping a release gate lets it through");
+        let shown = SHOWN.lock().unwrap().clone();
+        assert!(shown.contains(&format!("Let gate {dropped} through without approval: The release gate")), "{shown}");
         set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
         assert_eq!(dialogs(), 3, "how the owner is proven");
         let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: String::new() });

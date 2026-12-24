@@ -205,7 +205,7 @@ public sealed class WorkPage : RemotePage
             return (UIElement)Ui.Columns("*, auto", link, Ui.Button("Not this item's", () => _ = Then(Act.Run(Shell, "work.pr.dismiss", new { id, pr = url }))));
         }).ToList();
         parts.Add(Section("Pull requests", prs));
-        parts.Add(Section("Decisions", data.List("decisions").Select(d => (UIElement)Line(d.Str("what") ?? "", d.Str("id"), d.Str("state"), d.Str("answer"))).ToList()));
+        parts.Add(Section("Decisions", data.List("decisions").Select(d => (UIElement)Line(d.Str("what") ?? "", d.Str("id"), d.Str("state"), d.Str("answer") is null ? null : AnswerCredit.Words(d))).ToList()));
         parts.Add(Section("Evidence", data.List("evidence").Select(e => (UIElement)Line(e.First("summary", "kind") ?? "", e.Str("kind"), Ui.Ago(e.Str("at")))).ToList()));
         parts.Add(Section("Comments", data.List("comments").Select(c => (UIElement)Ui.Column(2, Ui.Columns("*, auto", Ui.BodyStrong(c.First("author", "actor_id") ?? ""), Ui.Caption(Ui.Ago(c.Str("at")))),
             Ui.Prose(c.Str("body_md") ?? c.Str("body") ?? "")).Margin(8, 4, 8, 4)).ToList()));

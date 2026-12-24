@@ -761,6 +761,9 @@ pub struct ProposedLink {
     pub author: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The PR's title, once the sync has read the PR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub at: Ts,
 }
 
@@ -787,6 +790,7 @@ pub fn proposed_links(r: &dyn Reader, work_id: Option<&str>) -> Result<Vec<Propo
                         number: e.data.get("number").and_then(|v| v.as_i64()).unwrap_or(0),
                         author: text("author"),
                         branch: text("branch"),
+                        title: None,
                         at: e.ts,
                     },
                 );
@@ -798,6 +802,9 @@ pub fn proposed_links(r: &dyn Reader, work_id: Option<&str>) -> Result<Vec<Propo
         }
     }
     let mut out: Vec<ProposedLink> = open.into_values().collect();
+    for link in &mut out {
+        link.title = r.pr(&link.url)?.and_then(|p| p.title);
+    }
     out.sort_by_key(|l| std::cmp::Reverse(l.at));
     Ok(out)
 }

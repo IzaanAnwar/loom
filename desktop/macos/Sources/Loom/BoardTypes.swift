@@ -24,13 +24,13 @@ nonisolated struct OwnerAsk: Decodable, Identifiable, Equatable, Sendable {
     let context: Context
     let gateFor: String?
     let work: WorkRef?
-    let sessionName: String?
+    let asker: String?
     let openedAt: String
 
     enum CodingKeys: String, CodingKey {
         case id, what, ask, unblocks, options, context, work
         case gateFor = "gate_for"
-        case sessionName = "session_name"
+        case asker = "session_name"
         case openedAt = "opened_at"
     }
 }
@@ -307,6 +307,7 @@ nonisolated struct AgentDetail: Decodable, Sendable {
             let repo: String
             let number: Int
             let author: String?
+            let title: String?
             var id: String { url }
         }
         let work: Item

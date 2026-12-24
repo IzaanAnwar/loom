@@ -5,8 +5,8 @@ import SwiftUI
 /// Touch ID (`needs_proof`), and only those carry the mark.
 struct RuntimeSettingsPage: View {
     let model: TodayModel
-    @State private var info = PageData("settings.get")
-    @State private var settings = PageData("settings.list")
+    @State private var info = PageData(.settingsGet)
+    @State private var settings = PageData(.settingsList)
     @State private var builders = 0
     @State private var heavy = 0
     @State private var why = ""
@@ -64,7 +64,7 @@ struct RuntimeSettingsPage: View {
                             "heavy": heavy == now["heavy"].int ? nil : .number(Double(heavy)),
                             "why": Optional(why).json,
                         ])
-                        if await info.act(model, "capacity.set", args, done: "Capacity set") { why = "" }
+                        if await info.act(model, .capacitySet, args, done: "Capacity set") { why = "" }
                     }
                     .buttonStyle(.primary)
                 }
@@ -138,7 +138,7 @@ private struct SettingRow: View {
 
     private func save(_ value: String) {
         let value = isList ? value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ",") : value
-        Task { await data.act(model, "settings.set", ["key": setting["key"], "value": .string(value)], done: "Setting saved") }
+        Task { await data.act(model, .settingsSet, ["key": setting["key"], "value": .string(value)], done: "Setting saved") }
     }
 }
 

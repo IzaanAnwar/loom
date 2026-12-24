@@ -884,3 +884,34 @@ public class InstallationTests
         Remove(installation);
     }
 }
+
+public class AnswerCreditTests
+{
+    private static string Words(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return AnswerCredit.Words(document.RootElement);
+    }
+
+    [Fact]
+    public void Only_the_owners_own_answer_says_you_said()
+    {
+        Assert.Equal("You said “By item id”", Words("""{"answer":"By item id","answered_by":"owner","answer_from":{"via":"board","actor":"owner"}}"""));
+        Assert.Equal("You said “Yes”", Words("""{"answer":"Yes","answered_by":"owner","answer_from":{"via":"terminal","actor":"owner"}}"""));
+    }
+
+    [Fact]
+    public void Loom_a_rule_or_an_agent_is_named_as_the_one_who_answered()
+    {
+        Assert.Equal("loom answered (full throttle) “By item id”",
+            Words("""{"answer":"By item id","answered_by":"service:loom","answer_from":{"via":"session","actor":"service:loom"}}"""));
+        Assert.Equal("Answered by rule R-3 “Keep them”",
+            Words("""{"answer":"Keep them","answered_by":"service:rules","answer_from":{"via":"rule","actor":"service:rules","context":"R-3: keep export columns"}}"""));
+        Assert.Equal("Kaze answered under your grant “Merge”",
+            Words("""{"answer":"Merge","answered_by":"agent:main","answered_grant":"G-2","answer_from":{"via":"session","actor":"agent:main","handle":"Kaze"}}"""));
+        Assert.Equal("Kaze passed on your answer “Later”",
+            Words("""{"answer":"Later","answered_by":"agent:main","answer_from":{"via":"session","actor":"agent:main","handle":"Kaze","relayed":true}}"""));
+        Assert.Equal("A session answered “Ship it”", Words("""{"answer":"Ship it","answered_by":"agent:main"}"""));
+        Assert.Equal("Closed without an answer", Words("""{"state":"done"}"""));
+    }
+}

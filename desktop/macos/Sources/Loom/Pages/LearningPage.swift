@@ -6,7 +6,7 @@ struct LearningRules: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static let reading = PageRead("rules.list")
+    static let reading = PageRead(.rulesList)
 
     init(model: TodayModel) {
         self.model = model
@@ -78,7 +78,7 @@ private struct RuleRow: View {
                 Text(rule["text"].text).font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 Spacer(minLength: 8)
                 if status == "proposed" {
-                    ActionButton("Accept") { await data.act(model, "rule.confirm", ["id": rule["id"]], done: "Rule accepted") }
+                    ActionButton("Accept") { await data.act(model, .ruleConfirm, ["id": rule["id"]], done: "Rule accepted") }
                         .buttonStyle(.quietLink)
                         .font(TextStyle.label)
                 }
@@ -161,7 +161,7 @@ private struct RetireSheet: View {
                 Spacer()
                 Button("Cancel", action: close).buttonStyle(.secondary).keyboardShortcut(.cancelAction)
                 ActionButton(proposed ? "Reject Rule" : "Retire Rule") {
-                    if await data.act(model, "rule.retire", ["id": rule["id"], "why": .string(why)], done: proposed ? "Rule rejected" : "Rule retired") { close() }
+                    if await data.act(model, .ruleRetire, ["id": rule["id"], "why": .string(why)], done: proposed ? "Rule rejected" : "Rule retired") { close() }
                 }
                 .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)
@@ -178,7 +178,7 @@ private struct RetireSheet: View {
 struct LearningMistakes: View {
     let model: TodayModel
     let days: Int
-    @State private var data = PageData("mistakes.list")
+    @State private var data = PageData(.mistakesList)
     @State private var noting: JSON?
 
     var body: some View {
@@ -254,7 +254,7 @@ private struct MistakeNote: View {
                 Button("Cancel", action: close).buttonStyle(.secondary).keyboardShortcut(.cancelAction)
                 ActionButton("Save Note") {
                     let args = JSON.args(["id": mistake["id"], "text": Optional(note).json, "detected_by": Optional(detectedBy).json, "fix": Optional(fix).json])
-                    if await data.act(model, "mistake.note", args, done: "Note saved") { close() }
+                    if await data.act(model, .mistakeNote, args, done: "Note saved") { close() }
                 }
                 .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)
@@ -274,7 +274,7 @@ struct LearningLoop: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static func reading(days: Int) -> PageRead { PageRead("learning.get") }
+    static func reading(days: Int) -> PageRead { PageRead(.learningGet) }
 
     init(model: TodayModel, days: Int) {
         self.model = model

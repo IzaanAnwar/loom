@@ -187,7 +187,7 @@ struct SinceYouLooked {
 extension TodayModel {
     /// The Since You Looked report the page shows (`SinceYouLooked.current`).
     var sinceReport: WorkSince? {
-        SinceYouLooked.current(workSince, failure: workSinceFailure, lookedAt: shell.lookedAt)
+        SinceYouLooked.current(sinceLooked, failure: workSinceFailure, lookedAt: shell.lookedAt)
     }
 
     /// Whether nothing moved since the owner's look, by the report the page shows: one rule for the subtitle and Mark

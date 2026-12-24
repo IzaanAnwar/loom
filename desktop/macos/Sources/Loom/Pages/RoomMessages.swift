@@ -34,7 +34,7 @@ struct RoomConversation: View {
         self.target = target
         self.title = title
         self.work = work
-        let data = PageData("room.stream", args: Self.streamArgs(target) ?? [:], answered: model)
+        let data = PageData(.roomStream, args: Self.streamArgs(target) ?? [:], answered: model)
         _data = State(initialValue: data)
         _lines = State(initialValue: Self.lines(target, older: [], page: data.value))
     }
@@ -134,7 +134,7 @@ struct RoomConversation: View {
     /// Marks the channel read up to its newest message.
     private func markRead() async {
         guard case .channel(let id) = target, data.value != nil else { return }
-        _ = await data.fetch(model, "room.read", ["channel": .string(id)])
+        _ = await data.fetch(model, .roomRead, ["channel": .string(id)])
     }
 
     /// Who a message on this item's thread reaches.
@@ -145,7 +145,7 @@ struct RoomConversation: View {
             return
         }
         do {
-            let thread: JSON = try await client.call("room.thread", arguments: ["id": JSON.string(work)])
+            let thread: JSON = try await client.call(.roomThread, arguments: ["id": JSON.string(work)])
             reaches = thread["reaches"]
             reachError = nil
         } catch {
@@ -208,7 +208,7 @@ struct RoomConversation: View {
         picked = id
         guard let id else { return close() }
         Task {
-            await PageData.readAhead(model, "room.message", args: ["id": .string(id)])
+            await PageData.readAhead(model, .roomMessage, args: ["id": .string(id)])
             guard picked == id else { return }
             thread = id
             guard !isColumnOpen else { return }
@@ -259,7 +259,7 @@ struct RoomConversation: View {
     private func loadEarlier(_ page: JSON) async {
         guard let from = more(page) else { return }
         let args: JSON = ["channel": .string(Self.channel(of: target)), "notices": .bool(notes), "before": from]
-        guard let earlier = await data.fetch(model, "room.stream", args) else { return }
+        guard let earlier = await data.fetch(model, .roomStream, args) else { return }
         // The newest page moves on while this is read, so the pages are joined by message, each once.
         let shown = Set((older + page["posts"].array).compactMap { $0["id"].string })
         older = earlier["posts"].array.filter { !shown.contains($0["id"].text) } + older
@@ -275,7 +275,7 @@ struct RoomConversation: View {
             "kind": asRequest ? "request" : nil,
             "by": asRequest ? "1h" : nil,
         ])
-        guard await data.act(model, "room.post", args) else { return false }
+        guard await data.act(model, .roomPost, args) else { return false }
         asRequest = false
         return true
     }
@@ -515,7 +515,7 @@ private struct RoomThread: View {
         self.id = id
         self.back = back
         self.close = close
-        _data = State(initialValue: PageData("room.message", args: ["id": .string(id)], answered: model))
+        _data = State(initialValue: PageData(.roomMessage, args: ["id": .string(id)], answered: model))
     }
 
     var body: some View {
@@ -549,7 +549,7 @@ private struct RoomThread: View {
             .defaultScrollAnchor(.top)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Composer(placeholder: "Reply", draft: $reply, hint: "Everyone who got the message gets the reply.") {
-                    await data.act(model, "room.post", ["text": .string(reply.trimmed), "reply_to": .string(id)])
+                    await data.act(model, .roomPost, ["text": .string(reply.trimmed), "reply_to": .string(id)])
                 } extra: {
                     EmptyView()
                 }

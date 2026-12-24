@@ -75,31 +75,31 @@ final class GitHubModel {
         return text.isEmpty ? repos : repos.filter { $0.fullName.localizedCaseInsensitiveContains(text) }
     }
 
-    func load(_ client: DesktopClient?) async {
+    func load(_ client: (any LoomCalls)?) async {
         guard let client else { return }
         do {
-            status = try await client.call("github.status")
+            status = try await client.call(.githubStatus)
             if connected { await loadRepos(client) }
         } catch {
             message = error.localizedDescription
         }
     }
 
-    func loadRepos(_ client: DesktopClient) async {
+    func loadRepos(_ client: any LoomCalls) async {
         do {
-            repos = try await client.call("github.repos")
+            repos = try await client.call(.githubRepos)
         } catch {
             message = error.localizedDescription
         }
     }
 
-    func connect(_ client: DesktopClient?) async {
+    func connect(_ client: (any LoomCalls)?) async {
         guard let client, !busy else { return }
         busy = true
         message = nil
         defer { busy = false }
         do {
-            let code: GitHubSignIn = try await client.call("github.connect.start")
+            let code: GitHubSignIn = try await client.call(.githubConnectStart)
             signIn = code
             LinkPolicy.openWeb(code.verificationURI)
             waiting = Task { await self.wait(client, every: code.interval) }
@@ -108,13 +108,13 @@ final class GitHubModel {
         }
     }
 
-    private func wait(_ client: DesktopClient, every seconds: Int) async {
+    private func wait(_ client: any LoomCalls, every seconds: Int) async {
         var interval = max(seconds, 1)
         while !Task.isCancelled, signIn != nil {
             try? await Task.sleep(for: .seconds(interval))
             if Task.isCancelled { return }
             do {
-                let poll: GitHubPoll = try await client.call("github.connect.poll")
+                let poll: GitHubPoll = try await client.call(.githubConnectPoll)
                 if poll.state == "connected" {
                     signIn = nil
                     message = poll.login.map { "Signed in as \($0)." }
@@ -135,12 +135,12 @@ final class GitHubModel {
         signIn = nil
     }
 
-    func disconnect(_ client: DesktopClient?) async {
+    func disconnect(_ client: (any LoomCalls)?) async {
         guard let client, !busy else { return }
         busy = true
         defer { busy = false }
         do {
-            let _: Removed = try await client.call("github.disconnect")
+            let _: Removed = try await client.call(.githubDisconnect)
             repos = []
             picked = []
             await load(client)
@@ -149,13 +149,13 @@ final class GitHubModel {
         }
     }
 
-    func addPicked(_ client: DesktopClient?) async {
+    func addPicked(_ client: (any LoomCalls)?) async {
         guard let client, !busy, !picked.isEmpty else { return }
         busy = true
         defer { busy = false }
         do {
             let result: PickResult = try await client.call(
-                "github.repos.pick", arguments: RepoPick(repos: picked.sorted())
+                .githubReposPick, arguments: RepoPick(repos: picked.sorted())
             )
             picked = []
             message = result.added.isEmpty

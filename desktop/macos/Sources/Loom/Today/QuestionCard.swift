@@ -32,7 +32,7 @@ struct QuestionCard: View {
         let text = reply.trimmed
         guard !text.isEmpty else { return }
         Task {
-            if await model.act("room.post", ["text": .string(text), "reply_to": .string(message.id)], done: "Reply sent") {
+            if await model.act(.roomPost, ["text": .string(text), "reply_to": .string(message.id)], done: "Reply sent") {
                 reply = ""
             }
         }
