@@ -2,6 +2,7 @@
 //! The traits hold no domain rules: projections and derivations live in `domain`, so a second backend
 //! (libSQL) implements rows and queries only.
 
+pub mod busy;
 #[cfg(feature = "test-fault")]
 #[doc(hidden)]
 pub mod fault;
@@ -28,7 +29,8 @@ pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
     /// One write transaction (`BEGIN IMMEDIATE`): commits on `Ok`, rolls back on `Err`.
-    /// Busy waits up to the busy timeout and retries, so a caller never sees a busy error.
+    /// A busy database is retried with jittered backoff for up to `busy::BUDGET`; past it the write fails with
+    /// `ErrorCode::Busy` (exit 75), naming the holder when its marker does.
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T>;
 
     /// A consistent read snapshot.
