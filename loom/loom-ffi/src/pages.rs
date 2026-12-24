@@ -68,6 +68,9 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             })
         }),
 
+        NeedsYouGet => empty(args).and_then(|()| needs_you(app)),
+        NeedsYouMerge => arguments::<NeedsYouMergeArgs>(args).and_then(|a| needs_you_merge(app, &a)),
+
         // Room.
         RoomWho => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room::who(r, ctx, true)?))),
         RoomNow => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room_now::now(r, ctx)?))),
@@ -333,6 +336,62 @@ fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Result<()> {
 fn line(text: &str) -> String {
     let first = text.lines().next().unwrap_or_default().trim();
     if first.chars().count() > 120 { format!("{}…", first.chars().take(119).collect::<String>()) } else { first.into() }
+}
+
+/// Needs you: stale rows closed first, then every row the owner can act on, most blocking first.
+fn needs_you(app: &mut App) -> Result<Value> {
+    owner_write(app, |tx, ctx| {
+        ops::needs_you::sweep(tx, ctx)?;
+        value(ops::needs_you::list(&*tx, ctx.cfg, ctx.now)?)
+    })
+}
+
+/// The Merge button of a ready PR's row: only a PR Needs you shows ready, at the head it showed, after the owner's
+/// system check with loom's words. It runs the merge `loom pr merge` runs.
+fn needs_you_merge(app: &mut App, args: &NeedsYouMergeArgs) -> Result<Value> {
+    let words = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        merge_words(r, ctx, args)
+    })?;
+    confirm(app, loom::owner::Act::Merge, &words)?;
+    let (owner, name, number) = loom::gh::parse_pr_url(&args.pr)?;
+    let output = loom::cli::pr::merge_command(&format!("{owner}/{name}"), number, &[])
+        .env("PATH", merge_path())
+        .output()
+        .map_err(|e| Error::internal(format!("cannot run the merge: {e}")))?;
+    let said = String::from_utf8_lossy(&output.stderr).lines().rev().take(3).collect::<Vec<_>>().join("\n");
+    if !output.status.success() {
+        return Err(Error::refused(format!("the merge stopped: {said}")));
+    }
+    Ok(json!({"merged": args.pr, "said": said}))
+}
+
+/// What the owner's system check says for a merge from Needs you, once the row is found ready at the head it showed.
+fn merge_words(r: &dyn Reader, ctx: &Ctx, args: &NeedsYouMergeArgs) -> Result<String> {
+    let pr = r.pr(&args.pr)?.ok_or_else(|| Error::not_found("PR", &args.pr))?;
+    let label = ops::proof::label(ctx.cfg, &pr);
+    let list = ops::needs_you::list(r, ctx.cfg, ctx.now)?;
+    let row = list.flat().find(|row| row.kind == ops::needs_you::RowKind::Merge && row.pr_url.as_deref() == Some(&args.pr));
+    let Some(row) = row else {
+        return Err(Error::refused(format!("{label} isn't ready to merge: Needs you has no Merge row for it")));
+    };
+    if let Some(why) = &row.hold {
+        return Err(Error::refused(format!("{label} is on hold: {why}")));
+    }
+    let head = pr.head_sha.as_deref().unwrap_or_default();
+    if args.head.as_deref().is_some_and(|shown| !ops::gate::same_sha(shown, head)) {
+        return Err(Error::refused(format!("{label} moved since Needs you showed it: look at it again")));
+    }
+    let title = line(pr.title.as_deref().unwrap_or_default());
+    let base = pr.base.as_deref().unwrap_or("its base");
+    Ok(format!("Merge {label} ({title}) at {} into {base}", ops::gate::short(head)))
+}
+
+/// The PATH the merge runs with: the app starts with a short one, so loom's and gh's usual homes come first.
+fn merge_path() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let rest = std::env::var("PATH").unwrap_or_default();
+    format!("{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{rest}")
 }
 
 fn home(app: &mut App) -> Result<Value> {

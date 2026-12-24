@@ -12,6 +12,8 @@
   "decision.supersede": {"id": "D-12", "answer": "no", "reason": "the release moved"},
   "plan.approve": {"id": "ACME-7", "decision": "D-13"},
   "presence.set": {"away_for": "12h"},
+  "needs_you.get": {},
+  "needs_you.merge": {"pr": "https://github.com/acme/app/pull/41", "head": "abc1234"},
   "room.who": {},
   "room.now": {},
   "room.channels": {},

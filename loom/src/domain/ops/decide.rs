@@ -144,6 +144,12 @@ pub struct AskContext {
     pub routine: Option<String>,
     /// The text of the ask's body file, scanned with the rest.
     pub body: Option<String>,
+    /// About how many minutes the owner needs for it (`--minutes`), shown on Needs you.
+    pub minutes: Option<u32>,
+    /// What happens while it waits (`--if-waits`), shown on Needs you.
+    pub if_waits: Option<String>,
+    /// When it stops mattering (`--until`): past this, Needs you closes it as stale.
+    pub until: Option<Ts>,
 }
 
 const FIELDS_MAX: usize = 12;
@@ -382,6 +388,10 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
         if !gaps.is_empty() {
             return Err(Error::usage(super::question::missing_text(&gaps)));
         }
+        // A Needs-you row says what acting on it unblocks; ids and links alone say nothing.
+        if !super::needs_you::has_effect(&input.unblocks) {
+            return Err(Error::usage(super::needs_you::no_effect_refusal(&input.unblocks)));
+        }
     }
     let follows = existing(&*tx, &extra.follows)?;
     if follows.len() < extra.follows.len() {
@@ -446,6 +456,15 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     }
     if !follows.is_empty() {
         data["follows"] = json!(follows);
+    }
+    if let Some(m) = extra.minutes {
+        data["minutes"] = m.into();
+    }
+    if let Some(w) = extra.if_waits.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        data["if_waits"] = w.into();
+    }
+    if let Some(u) = extra.until {
+        data["until"] = u.to_string().into();
     }
     // An agent's routine question is decided now instead of waiting for the owner.
     let decides = sorts && critical_why(input, extra).is_none();

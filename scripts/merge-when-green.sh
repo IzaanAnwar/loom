@@ -16,9 +16,9 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     owner releases the claim with `loom session release pr URL`.
   - Runs `loom sync gh --pr` and `loom gate check --before merge` first and again just before merging, and merges
     only the head loom synced for that check (--match-head-commit); a head or base that moved is read again. Nobody
-    approves a merge: while the PR is not ready (its review, checks or council checks on the head) it waits, printing
-    what is missing and the command that clears each whenever that changes; exits 5 when it is still not ready at the
-    timeout, when the PR has no loom work item, or at once when the caller may not merge it (an agent on a PR the
+    approves a merge: while only its checks still run on the head it waits, printing what is missing whenever that
+    changes; anything else missing (a review, evidence, the owner's check) never clears by waiting, so it exits 5 at
+    once naming each with who clears it. It also exits 5 when it is still not ready at the timeout, or at once when the caller may not merge it (an agent on a PR the
     owner merges: `merge.agent_repos`, or `loom pr merge --relayed --context` with the owner's words). After the
     merge, `loom sync gh --pr` records it (`pr.merged`, once: the minute sync reuses its dedupe key).
   - GITHUB_ISSUE_URL (work still tracked in a GitHub issue): after the merge,
@@ -239,6 +239,13 @@ gate() {
       claims_reason="$(jq -r '.claims.reason // empty' <<<"$checked" 2>/dev/null || true)"
       if [[ -n "$claims" && "$claims_reason" != "busy" ]]; then
         echo "$claims" >&2
+        exit 5
+      fi
+      # What only a person or an agent clears (evidence, a review, the owner's check) never clears by waiting: say it
+      # now and stop. Only checks still running on the head are waited for.
+      stuck="$(jq -r '.ready.stuck // [] | map("  " + .) | join("\n")' <<<"$checked" 2>/dev/null || true)"
+      if [[ -n "$stuck" ]]; then
+        printf '%s#%s is not ready to merge, and waiting will not clear it:\n%s\n' "$repo" "$pr" "$stuck" >&2
         exit 5
       fi
       gate_open=true

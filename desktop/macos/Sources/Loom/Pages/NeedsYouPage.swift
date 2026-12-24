@@ -2,8 +2,8 @@
 // OpenBoard (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
-/// What waits on the owner and what is theirs: the Now queue with every ask in full (gates first, Approve and Reject
-/// with Touch ID in loom's core), every decision by state with its answers, the owner's own items, and Home.
+/// What waits on the owner and what is theirs: the Now queue (Needs you's rows, most blocking first, then every ask
+/// in full), every decision by state with its answers, the owner's own items, and Home.
 struct NeedsYouPage: View {
     let model: TodayModel
     @State private var tab = Tab.now
@@ -42,13 +42,13 @@ struct NeedsYouPage: View {
 private struct NowQueue: View {
     let model: TodayModel
     @State private var data = PageData("now.get")
+    @State private var inFull = false
 
     var body: some View {
         PageBody(data: data, title: "Now") { now in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        PageHeading(title: "Needs you", count: now["cards"].count)
                         Spacer()
                         if now["away"].bool {
                             Label("Away until \(now["presence"]["away_until"].date?.formatted(date: .abbreviated, time: .shortened) ?? "later")",
@@ -69,11 +69,15 @@ private struct NowQueue: View {
                     if let stalled = now["sync_stalled"].string {
                         Label(stalled, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
+                    NeedsYouRows(model: model)
                     let cards = now["cards"].array
                     let gates = cards.filter { !$0["gate_for"].isNull } + cards.filter { $0["gate_for"].isNull }
-                    if gates.isEmpty { EmptyLine("Nothing needs you.") }
-                    ForEach(Array(gates.enumerated()), id: \.offset) { _, card in
-                        AskCard(card: card, data: data, model: model)
+                    if !gates.isEmpty {
+                        DisclosureGroup("Each question in full (\(gates.count))", isExpanded: $inFull) {
+                            ForEach(Array(gates.enumerated()), id: \.offset) { _, card in
+                                AskCard(card: card, data: data, model: model)
+                            }
+                        }
                     }
                     let reviews = now["needs"]["reviews"].array
                     if !reviews.isEmpty {

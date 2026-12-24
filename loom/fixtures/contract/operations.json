@@ -36,6 +36,8 @@
   "decision.supersede",
   "plan.approve",
   "presence.set",
+  "needs_you.get",
+  "needs_you.merge",
   "room.who",
   "room.now",
   "room.channels",

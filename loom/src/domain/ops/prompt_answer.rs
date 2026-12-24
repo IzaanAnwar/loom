@@ -35,6 +35,8 @@ pub struct Attempt {
 pub enum Answered {
     Recorded { decision: String, answer: String, what: String, created: Vec<String> },
     Refused { decision: String, why: String },
+    /// A gate's answer typed in chat: kept, and it waits for the owner's confirmation on Needs you.
+    Confirm { decision: String, answer: String, what: String },
 }
 
 /// Lines that mark a prompt as a program's, wherever they stand:
@@ -305,14 +307,12 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, session: &str, a: &Attempt) -> Result<
             _ => refused("no such decision".into()),
         };
     };
-    // A gate, and the question to merge before CI finishes, pass only on the board or in a terminal,
-    // where the owner proves who they are; typing in a session is not that proof.
-    if let Some(g) = d.gate_for {
-        return refused(format!(
-            "it is a {g} gate: the owner passes it on the board's Needs you, or in a terminal (`loom decide answer \
-             {} Approve`)",
-            d.id
-        ));
+    let owner =
+        Ctx { actor: self_actor(ctx.cfg), on_behalf_of: None, grant: None, source: Source::Hook, ..ctx.clone() };
+    // A gate passes only where the owner proves who he is; typing in a session is not that proof. His typed answer
+    // is kept, and Needs you shows it as answered, waiting for his confirmation.
+    if d.gate_for.is_some() {
+        return gate_answer(tx, &owner, session, &d, &a.said);
     }
     let Some(answer) = answer_for(&d, &a.said) else {
         if matches!(a.said, Said::Words(_)) && d.options.is_empty() {
@@ -321,8 +321,6 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, session: &str, a: &Attempt) -> Result<
         let opts = d.options.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join(", ");
         return refused(format!("the words match none of its options ({opts})"));
     };
-    let owner =
-        Ctx { actor: self_actor(ctx.cfg), on_behalf_of: None, grant: None, source: Source::Hook, ..ctx.clone() };
     let how = decide::How {
         relayed: false,
         context: Some(format!("the owner's prompt in session {session}")),
@@ -352,6 +350,21 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, session: &str, a: &Attempt) -> Result<
     }
 }
 
+/// The owner typed an answer to gate `d`: kept as his answer in chat, which he confirms on Needs you.
+fn gate_answer(tx: &mut dyn Tx, owner: &Ctx, session: &str, d: &Decision, said: &Said) -> Result<Option<Answered>> {
+    let refused = |why: String| Ok(Some(Answered::Refused { decision: d.id.clone(), why }));
+    if d.state != DecisionState::Open {
+        return refused(format!("already {}", d.state));
+    }
+    let Some(answer) = answer_for(d, said) else {
+        let opts = d.options.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join(", ");
+        return refused(format!("the words match none of its options ({opts})"));
+    };
+    let ev = owner.event(super::needs_you::CHAT_ANSWER_EVENT).decision(&d.id).work(d.work_id.as_deref());
+    super::emit(tx, owner, ev.data(serde_json::json!({"answer": answer, "session": session})))?;
+    Ok(Some(Answered::Confirm { decision: d.id.clone(), answer, what: short(&d.what) }))
+}
+
 /// The hook's note to the agent: what the owner's prompt answered and what it couldn't.
 pub fn note(results: &[Answered]) -> String {
     if results.is_empty() {
@@ -367,6 +380,10 @@ pub fn note(results: &[Answered]) -> String {
                 format!("- {decision} ({what}): \"{answer}\"; created {}", created.join(", "))
             }
             Answered::Refused { decision, why } => format!("- {decision}: not recorded, {why}"),
+            Answered::Confirm { decision, answer, what } => format!(
+                "- {decision} ({what}): \"{answer}\" is a gate's answer: kept as answered in chat, and it passes once \
+                 the owner confirms it on Needs you"
+            ),
         });
     }
     lines.join("\n")

@@ -73,6 +73,7 @@ fn page_operation_args_round_trip() {
         match op {
             NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | SecretWaiting | AgentsList
             | CoordGet | TeamGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
+            | NeedsYouGet
             | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList => {
                 empty(name, value)
             }
@@ -88,6 +89,7 @@ fn page_operation_args_round_trip() {
             DecisionSupersede => args::<SupersedeArgs>(name, value),
             PlanApprove => args::<PlanApproveArgs>(name, value),
             PresenceSet => args::<AwayArgs>(name, value),
+            NeedsYouMerge => args::<NeedsYouMergeArgs>(name, value),
             RoomStream => args::<StreamArgs>(name, value),
             RoomRead => args::<ReadArgs>(name, value),
             RoomPost => args::<PostArgs>(name, value),
