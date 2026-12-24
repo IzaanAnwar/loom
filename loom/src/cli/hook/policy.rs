@@ -1108,6 +1108,7 @@ mod tests {
 
     /// A loom built from source may work in a temporary folder: `LOOM_DB` there, and `LOOM_CONFIG` beside it,
     /// set before that one command. Anything else that moves loom stays refused.
+    #[cfg(unix)] // its scratch paths are Unix ones
     #[test]
     fn loom_development_on_a_scratch_database_is_allowed() {
         // Where a path lands is looked up on disk, so the names have to be free; nothing is made there.

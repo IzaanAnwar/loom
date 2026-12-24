@@ -20,6 +20,9 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableCoreMrtTooling>false</EnableCoreMrtTooling>
+    <!-- CsWinRT1032 asks for concrete collection types so trimming and AOT stay safe; the app is neither trimmed nor
+         AOT-compiled. -->
+    <NoWarn>$(NoWarn);CsWinRT1032</NoWarn>
     <!-- Where loom-ffi's loom_ffi.dll was built (cargo build -p loom-ffi \-\-release). -->
     <CoreLibraryDir Condition="'$(CoreLibraryDir)' == ''">$(MSBuildThisFileDirectory)../../../../loom/target/release/</CoreLibraryDir>
   </PropertyGroup>

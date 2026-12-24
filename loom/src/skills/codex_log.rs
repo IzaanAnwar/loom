@@ -213,6 +213,7 @@ mod tests {
         let cmd = "sed -n 1,200p /h/.codex/skills/alpha/SKILL.md && cat '/h/.agents/skills/beta/SKILL.md'";
         let got: Vec<&str> = skill_paths(cmd).collect();
         assert_eq!(got, ["/h/.codex/skills/alpha/SKILL.md", "/h/.agents/skills/beta/SKILL.md"]);
-        assert_eq!(absolute("skills/alpha/SKILL.md", Some(Path::new("/h/proj"))), "/h/proj/skills/alpha/SKILL.md");
+        let joined = absolute("skills/alpha/SKILL.md", Some(Path::new("/h/proj")));
+        assert_eq!(Path::new(&joined), Path::new("/h/proj/skills/alpha/SKILL.md"), "{joined}");
     }
 }

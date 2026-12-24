@@ -82,7 +82,9 @@ impl LocalCheck {
             return Some(format!("{program:?} is no full path: name each check's program by its full path"));
         }
         let dir = std::path::Path::new(&self.dir);
-        if dir.is_absolute() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        // `\tmp` and `C:tmp` aren't absolute on Windows, but joined to the repo they still leave it.
+        let leaves = |c: std::path::Component| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_));
+        if dir.has_root() || dir.components().any(leaves) {
             return Some(format!("{:?} is no folder inside the repo", self.dir));
         }
         if self.pass_env.iter().any(|n| n.eq_ignore_ascii_case("PATH")) {
@@ -757,25 +759,32 @@ mod tests {
             argv: argv.iter().map(|a| a.to_string()).collect(),
             ..Default::default()
         };
-        assert_eq!(check("loom", &["/bin/cargo", "test"]).problem(), None);
-        let refused = [
+        // A full path on this platform.
+        let (bin, cargo) =
+            if cfg!(windows) { (r"C:\rust\bin", r"C:\rust\bin\cargo.exe") } else { ("/opt/rust/bin", "/opt/rust/bin/cargo") };
+        assert_eq!(check("loom", &[cargo, "test"]).problem(), None);
+        let mut refused = vec![
             ("relative program", check("", &["cargo", "test"])),
             ("empty argv", check("", &[])),
-            ("absolute dir", check("/tmp", &["/bin/cargo"])),
-            ("dir outside the repo", check("loom/../..", &["/bin/cargo"])),
+            ("absolute dir", check("/tmp", &[cargo])),
+            ("dir outside the repo", check("loom/../..", &[cargo])),
         ];
+        if cfg!(windows) {
+            refused.push(("drive dir", check(r"C:\tmp", &[cargo])));
+            refused.push(("drive-relative dir", check("C:tmp", &[cargo])));
+        }
         for (case, c) in refused {
             assert!(c.problem().is_some(), "{case}");
         }
         for name in ["PATH", "Path", "path"] {
-            let loom_path = LocalCheck { pass_env: vec![name.into()], ..check("loom", &["/bin/cargo"]) };
+            let loom_path = LocalCheck { pass_env: vec![name.into()], ..check("loom", &[cargo]) };
             let problem = loom_path.problem().unwrap_or_default();
             assert!(problem.contains("pin PATH in env"), "{name} is the check's own, never loom's: {problem:?}");
         }
         let c = LocalCheck {
             env: BTreeMap::from([("RUST_TEST_THREADS".into(), "2".into())]),
             pass_env: vec!["CARGO_TARGET_DIR".into()],
-            ..check("loom", &["/opt/rust/bin/cargo", "test"])
+            ..check("loom", &[cargo, "test"])
         };
         let mine = BTreeMap::from([
             ("PATH", "/agent/bin"),
@@ -786,7 +795,7 @@ mod tests {
         ]);
         let inherited = |k: &str| mine.get(k).map(|v| v.to_string());
         let sep = if cfg!(windows) { ";" } else { ":" };
-        let path = format!("/opt/rust/bin{sep}{}", SYSTEM_PATH.join(sep));
+        let path = format!("{bin}{sep}{}", SYSTEM_PATH.join(sep));
         let want = BTreeMap::from([
             ("CARGO_TARGET_DIR".to_string(), "/t".to_string()),
             ("HOME".into(), "/h".into()),
