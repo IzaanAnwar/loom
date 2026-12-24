@@ -152,10 +152,16 @@ fn a_check_reads_only_a_finalized_snapshot_and_leaves_it_as_it_was() {
         )
     };
 
-    let alias = env.dir.join("alias.db");
-    std::os::unix::fs::symlink(&live, &alias).unwrap();
+    let mut names = vec![live.clone()];
+    // Making a symlink needs admin rights on Windows.
+    #[cfg(unix)]
+    {
+        let alias = env.dir.join("alias.db");
+        std::os::unix::fs::symlink(&live, &alias).unwrap();
+        names.push(alias);
+    }
     let before = files_beside(&live);
-    for db in [&live, &alias] {
+    for db in &names {
         let out = check(db);
         assert!(!out.status.success(), "the live database is refused: {}", db.display());
         assert!(

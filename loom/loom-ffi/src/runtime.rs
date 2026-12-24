@@ -610,18 +610,18 @@ mod tests {
         dir
     }
 
-    static DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-    fn counted(_: &str) -> bool {
-        DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        true
-    }
-
     /// The app shows a system check only for critical acts.
+    // Not on plain Linux: polkit can't show an act's words, so loom refuses critical acts there instead of asking.
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn only_critical_desktop_acts_ask_for_touch_id() {
         use loom::domain::model::{DecisionKind, GateFor};
-        use std::sync::atomic::Ordering;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static DIALOGS: AtomicUsize = AtomicUsize::new(0);
+        fn counted(_: &str) -> bool {
+            DIALOGS.fetch_add(1, Ordering::SeqCst);
+            true
+        }
         let dir = scratch("critical-only");
         let mut app = App::open_embedded(
             Config::layered("", "test").unwrap(),
