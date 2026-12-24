@@ -17,7 +17,8 @@ concurrency:
 jobs:
   app:
     name: Loom.app (macOS)
-    runs-on: macos-26
+    # macos-latest is the macOS 26 arm64 image (Xcode 26, SDK 26); jobs on the macos-26 label never got a runner.
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
