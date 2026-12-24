@@ -108,11 +108,18 @@ pub fn local_embed(e: Arc<Embedder>) -> Embed {
 pub struct KeeperState {
     keeping: AtomicBool,
     stop: AtomicBool,
+    scrub_noted: AtomicBool,
 }
 
 impl KeeperState {
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Whether to say a scrub is still pending: once per pending scrub, not every pass.
+    pub fn note_scrub(&self, pending: bool) -> bool {
+        let noted = self.scrub_noted.swap(pending, Ordering::Relaxed);
+        pending && !noted
     }
 }
 

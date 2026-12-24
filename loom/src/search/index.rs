@@ -601,6 +601,8 @@ const EMBED_BATCH: usize = 8;
 /// Between backfill batches, so the backfill stays near one core at a low priority.
 const EMBED_PAUSE: Duration = Duration::from_millis(30);
 const INDEX_EVERY: Duration = Duration::from_secs(5);
+/// How often the keeper counts the vectors again, for a loom from before the counts were kept.
+const RECOUNT_EVERY: Duration = Duration::from_secs(3600);
 /// The keeper's slice while it builds an index never built: longer than a reader's, as nobody can search it yet.
 pub const BUILD_SLICE: Duration = Duration::from_secs(1);
 
@@ -674,9 +676,11 @@ fn keeper_pass(ix: &mut Indexer<'_>, path: &Path, files: bool, now: Ts, state: &
     }
     if ix.db.meta(SCRUB_PENDING)?.is_some()
         && let Some(_turn) = super::fresh::Writer::take(path, super::fresh::WAIT)?
-        && ix.db.scrub()? == Scrub::Pending
     {
-        crate::errln!("loom: search forget: open readers still hold the WAL; the scrub is tried again next pass");
+        let pending = ix.db.scrub(false)? == Scrub::Pending;
+        if state.note_scrub(pending) {
+            crate::errln!("loom: search forget: open readers still hold the WAL; the scrub is tried again each pass");
+        }
     }
     ix.mark(now)
 }
@@ -743,6 +747,7 @@ pub fn run(
     let mut tick: u64 = 0;
     let mut last: Option<Instant> = None;
     let mut embed_error: Option<String> = None;
+    let mut counted: Option<Instant> = None;
     while !state.stopping() {
         if last.is_none_or(|t| t.elapsed() >= INDEX_EVERY) {
             last = Some(Instant::now());
@@ -767,9 +772,13 @@ pub fn run(
                 Err(_) => {}
             }
         }
-        // Every answer's footer reads these, so they are counted here once a write dropped them.
-        if let Err(e) = ix.db.keep_embed_counts() {
-            crate::errln!("loom: search index: {}", e.message);
+        // Every answer's footer reads these: counted once a write dropped them, and again hourly, as a loom from
+        // before they were kept writes vectors without moving them.
+        let recount = counted.is_none_or(|t| t.elapsed() >= RECOUNT_EVERY);
+        match ix.db.keep_embed_counts(recount) {
+            Ok(()) if recount => counted = Some(Instant::now()),
+            Ok(()) => {}
+            Err(e) => crate::errln!("loom: search index: {}", e.message),
         }
         if embedded > 0 {
             std::thread::sleep(EMBED_PAUSE);

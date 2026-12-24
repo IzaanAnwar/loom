@@ -90,8 +90,8 @@ impl SearchDb {
 
     /// Counts the chunks when none are kept (a new index, a model change, another version of loom); inside the write
     /// transaction, so no write can land between the count and its store. Every write after shifts them.
-    pub fn keep_embed_counts(&mut self) -> Result<()> {
-        if self.kept_counts()?.is_some() {
+    pub fn keep_embed_counts(&mut self, recount: bool) -> Result<()> {
+        if !recount && self.kept_counts()?.is_some() {
             return Ok(());
         }
         self.tx(|c| {

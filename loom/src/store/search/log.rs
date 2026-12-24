@@ -60,10 +60,11 @@ impl SearchDb {
         clicked_rank: Option<i64>,
         ms_to_click: Option<i64>,
     ) -> Result<bool> {
-        let query: String = q.trim().chars().take(200).collect();
-        if query.is_empty() || holds_secret(&query) {
+        // The whole query is checked, so a key cut at the limit is never stored in part.
+        if q.trim().is_empty() || holds_secret(q) {
             return Ok(false);
         }
+        let query: String = q.trim().chars().take(200).collect();
         let window = now.minus(std::time::Duration::from_secs(REPHRASE_S as u64)).to_string();
         let cutoff = now.minus(std::time::Duration::from_secs(KEEP_DAYS as u64 * 86_400)).to_string();
         let entry = LogEntry { at: now.to_string(), query, results, clicked_rank, ms_to_click };

@@ -1312,7 +1312,7 @@ fn catching_up_a_backlog_measured() {
         let mut w: Vec<f64> = (0..500)
             .map(|_| {
                 let start = std::time::Instant::now();
-                c.execute_batch("BEGIN IMMEDIATE; COMMIT;").unwrap();
+                hook_write(&c);
                 std::thread::sleep(Duration::from_millis(2));
                 start.elapsed().as_secs_f64() * 1000.0 - 2.0
             })
@@ -1326,11 +1326,10 @@ fn catching_up_a_backlog_measured() {
         let (path, stop) = (path.clone(), stop.clone());
         std::thread::spawn(move || {
             let c = rusqlite::Connection::open(&path).unwrap();
-            c.busy_timeout(Duration::from_secs(5)).unwrap();
             let mut waits = Vec::new();
             while !stop.load(Ordering::Relaxed) {
                 let start = std::time::Instant::now();
-                c.execute_batch("BEGIN IMMEDIATE; COMMIT;").unwrap();
+                hook_write(&c);
                 let w = start.elapsed().as_secs_f64() * 1000.0;
                 if w > 5.0 {
                     eprintln!("MEASURE slow hook write {w:.2} ms at {:.0} ms", (start - epoch).as_secs_f64() * 1000.0);
@@ -1436,7 +1435,9 @@ fn a_forgotten_doc_leaves_the_files() {
     assert!(!held(&fx), "the token's bytes are gone from loom.db and its WAL");
 }
 
-/// The search log never stores a query loom's masking would change: a token, a key, an assignment.
+/// The search log never stores a query that may hold a secret: one the masker would change (a token, a key, an
+/// assignment), one holding a generated-looking word, or one whose key the length limit would cut; and the first log
+/// of this version drops such rows an earlier one kept.
 #[test]
 fn the_search_log_never_keeps_a_secret() {
     let fx = fixture("search-log-secret");
@@ -1468,6 +1469,9 @@ fn the_search_log_never_keeps_a_secret() {
     ] {
         assert!(!db.log_palette(now, q, 0, None, None).unwrap(), "{q}");
     }
+    // Cut at 200 characters, this would keep only the key's head, which looks like no key.
+    let long = format!("{}sk-AbCdEf1234567890GhIjKl1234567890MnOp", "release notes ".repeat(13));
+    assert!(!db.log_palette(now, &long, 0, None, None).unwrap(), "a key past the limit");
     for q in ["session resume", "sk-learn pipeline", "hf_hub download"] {
         assert!(db.log_palette(now, q, 3, Some(1), Some(900)).unwrap(), "{q}");
     }
@@ -1532,7 +1536,7 @@ fn the_embedding_counts_move_with_every_chunk_write() {
         let (e, w) = counts.split_once(' ').unwrap();
         (e.parse::<i64>().unwrap(), w.parse::<i64>().unwrap())
     };
-    db.keep_embed_counts().unwrap();
+    db.keep_embed_counts(false).unwrap();
     assert_eq!(kept(&db), counted());
     db.put(&[doc("doc:/a.md#a", Kind::Doc, "A", None, "A section long enough to be embedded later on, surely.")])
         .unwrap();
@@ -1549,9 +1553,30 @@ fn the_embedding_counts_move_with_every_chunk_write() {
     db.remove(&["doc:/a.md#a".to_string()]).unwrap();
     assert_eq!(kept(&db), counted(), "a removed doc's chunks go");
     assert_eq!(db.embed_counts().unwrap(), counted());
+    // A chunk too short to embed gets an empty blob: it stops waiting but is no vector.
+    db.put(&[doc("doc:/b.md#a", Kind::Doc, "B", None, "Short.")]).unwrap();
+    let short: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT id FROM search_chunk WHERE emb IS NULL LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    db.set_embeddings(&[(short, Vec::new())]).unwrap();
+    assert_eq!(kept(&db), counted(), "an empty blob is no vector");
+    assert!(!db.has_embeddings().unwrap(), "only empty blobs: nothing to search by meaning");
+    db.remove(&["doc:/b.md#a".to_string()]).unwrap();
+    assert_eq!(kept(&db), counted(), "a removed empty blob was no vector");
+    // A loom from before the counts were kept writes vectors without moving them; the keeper's recount heals it.
+    db.put(&[doc("doc:/c.md#a", Kind::Doc, "C", None, "A section long enough to be embedded later on, surely.")])
+        .unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE search_chunk SET emb = ? WHERE emb IS NULL", [to_blob(&concept_vector("c"))])
+        .unwrap();
+    assert_ne!(kept(&db), counted());
+    db.keep_embed_counts(true).unwrap();
+    assert_eq!(kept(&db), counted(), "a recount puts them right");
     db.set_meta("search.embed_counts", "1 0.0.0|999 999").unwrap();
     assert_eq!(db.embed_counts().unwrap(), counted(), "another version's counts are not trusted");
-    db.keep_embed_counts().unwrap();
+    db.keep_embed_counts(false).unwrap();
     assert_eq!(kept(&db), counted(), "they are counted again");
 }
 
@@ -1605,10 +1630,91 @@ fn a_pending_scrub_takes_removed_words_out_of_the_index() {
     drop(db);
     assert!(in_files(&fx, b"secretxyz"), "the index still holds the removed word");
     let mut keeper = SearchDb::open(&path, false).unwrap();
-    assert_eq!(keeper.scrub().unwrap(), Scrub::Done);
+    assert_eq!(keeper.scrub(false).unwrap(), Scrub::Done);
     drop(keeper);
     assert!(!in_files(&fx, b"secretxyz"), "the scrub took the word out of the index and zeroed its pages");
     assert_eq!(reader_meta(&path, SCRUB_PENDING), None);
+}
+
+/// A forget whose scrub takes many slices still takes the text out of the files: each slice rewrites a few pages.
+#[test]
+fn a_forget_over_many_scrub_slices_leaves_no_text() {
+    use loom::search::model::Kind;
+    use loom::store::search::TEST_SCRUB_PAGES;
+    let fx = fixture("search-forget-slices");
+    index(&fx, fx.env.now());
+    let path = db_path(&fx);
+    let mut db = SearchDb::open(&path, false).unwrap();
+    let filler: Vec<_> = (0..2000)
+        .map(|n| doc(&format!("doc:/notes/{n}.md#a"), Kind::Doc, "Notes", None, &format!("Release note {n}.")))
+        .collect();
+    for part in filler.chunks(200) {
+        db.put(part).unwrap();
+    }
+    let key = "doc:/notes/pasted.md#a";
+    db.put(&[doc(key, Kind::Doc, "Pasted", None, "The vault code is zebrasecretxyz for now.")]).unwrap();
+    drop(db);
+    assert!(in_files(&fx, b"secretxyz"));
+    TEST_SCRUB_PAGES.store(2, std::sync::atomic::Ordering::Relaxed);
+    let f = loom::search::index::forget(&path, key);
+    TEST_SCRUB_PAGES.store(0, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(f.unwrap().scrub, loom::store::search::Scrub::Done);
+    assert!(!in_files(&fx, b"secretxyz"), "every slice ran: the word is gone from loom.db and its WAL");
+}
+
+/// The first keeper of this version marks a scrub pending for what earlier versions forgot, once.
+#[test]
+fn an_upgrade_scrubs_what_earlier_versions_forgot_once() {
+    use loom::search::model::Kind;
+    use loom::store::search::{SCRUB_PENDING, Scrub};
+    let fx = fixture("search-upgrade-scrub");
+    index(&fx, fx.env.now());
+    let path = db_path(&fx);
+    let key = "doc:/notes/pasted.md#a";
+    let mut db = SearchDb::open(&path, false).unwrap();
+    db.put(&[doc(key, Kind::Doc, "Pasted", None, "Something to forget.")]).unwrap();
+    drop(db);
+    loom::search::index::forget(&path, key).unwrap();
+    let mut db = SearchDb::open(&path, false).unwrap();
+    assert_eq!(db.meta(SCRUB_PENDING).unwrap(), None);
+    loom::search::index::upgrade(&mut db).unwrap();
+    assert_eq!(db.meta(SCRUB_PENDING).unwrap().as_deref(), Some("merge"), "an old deny list is scrubbed");
+    assert_eq!(db.scrub(false).unwrap(), Scrub::Done);
+    loom::search::index::upgrade(&mut db).unwrap();
+    assert_eq!(db.meta(SCRUB_PENDING).unwrap(), None, "only once");
+}
+
+/// A scrub held up by open readers never holds the write lock waiting for them, so hooks keep their usual waits:
+/// a reader pinning frames from before the forget, then one reading the latest frames.
+#[test]
+fn a_scrub_waiting_on_readers_never_stalls_hooks() {
+    use loom::search::model::Kind;
+    use loom::store::search::Scrub;
+    let fx = fixture("search-scrub-hooks");
+    index(&fx, fx.env.now());
+    let path = db_path(&fx);
+    let key = "doc:/notes/pasted.md#a";
+    let mut db = SearchDb::open(&path, false).unwrap();
+    db.put(&[doc(key, Kind::Doc, "Pasted", None, "The vault code is okapisecretxyz for now.")]).unwrap();
+    drop(db);
+    let (stop, hook) = hook_beside(&path);
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch("BEGIN; SELECT count(*) FROM search_doc;").unwrap();
+    assert_eq!(loom::search::index::forget(&path, key).unwrap().scrub, Scrub::Pending);
+    old.execute_batch("COMMIT").unwrap();
+    let new = rusqlite::Connection::open(&path).unwrap();
+    new.execute_batch("BEGIN; SELECT count(*) FROM search_doc;").unwrap();
+    let mut keeper = SearchDb::open(&path, false).unwrap();
+    for _ in 0..3 {
+        assert_eq!(keeper.scrub(false).unwrap(), Scrub::Pending, "a reader is still on the WAL");
+    }
+    new.execute_batch("COMMIT").unwrap();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let waits = hook.join().unwrap();
+    assert_eq!(keeper.scrub(false).unwrap(), Scrub::Done);
+    let worst = waits.last().copied().unwrap_or(0.0);
+    // A checkpoint that waited for readers with the lock held kept hooks out 50 to 450 ms a try.
+    assert!(worst < 200.0, "{}", hook_line(&waits));
 }
 
 /// A forget while another connection holds a read transaction removes the doc at once and says its bytes wait;
@@ -1654,11 +1760,10 @@ fn hook_beside(path: &Path) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, s
     let (path, flag) = (path.to_path_buf(), stop.clone());
     let hook = std::thread::spawn(move || {
         let c = rusqlite::Connection::open(&path).unwrap();
-        c.busy_timeout(Duration::from_secs(5)).unwrap();
         let mut waits = Vec::new();
         while !flag.load(Ordering::Relaxed) {
             let start = std::time::Instant::now();
-            c.execute_batch("BEGIN IMMEDIATE; COMMIT;").unwrap();
+            hook_write(&c);
             waits.push(start.elapsed().as_secs_f64() * 1000.0);
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1666,6 +1771,14 @@ fn hook_beside(path: &Path) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, s
         waits
     });
     (stop, hook)
+}
+
+/// One write the way loom's store takes the lock: no SQLite busy wait, its own jittered retries.
+fn hook_write(c: &rusqlite::Connection) {
+    c.busy_timeout(Duration::ZERO).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    loom::store::busy::retry(end, || c.execute_batch("BEGIN IMMEDIATE")).unwrap().expect("the lock within 5 s");
+    c.execute_batch("COMMIT").unwrap();
 }
 
 fn hook_line(waits: &[f64]) -> String {
