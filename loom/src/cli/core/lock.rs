@@ -298,8 +298,7 @@ pub(crate) fn hold(
         }
         // The machine can fill up again while a run waits in the queue: a slot is only kept when it can start now.
         // A busy database leaves the machine as it was measured before the queue.
-        let room = busy_poll(machine_has_room(app, pid, &host), &mut false)?.unwrap_or(true);
-        if domain != HEAVY || room {
+        if domain != HEAVY || busy_poll(machine_has_room(app, pid, &host), &mut false)?.unwrap_or(true) {
             break 'admitted;
         }
         crate::errln!(

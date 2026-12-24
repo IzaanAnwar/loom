@@ -224,8 +224,8 @@ fn refuse_detached_subagent(app: &mut App) -> Result<()> {
 }
 
 /// Looks again until the wait ends. Each sleep and each GitHub fetch is cut to the time left before the deadline,
-/// and the settle after it records the timeout. The database only records the wait: a beat, read or settle that
-/// finds it busy is tried again at the next look, and no write waits past the deadline. A wait past its deadline
+/// and the settle after it records the timeout. The database only records the wait: a beat, read, refresh or settle
+/// that finds it busy is tried again at the next look, and no write waits past the deadline. A wait past its deadline
 /// whose end can't be recorded ends unrecorded (false) as its probes showed it: fired when a process or port trigger
 /// happened by the deadline, otherwise timed out.
 fn block(app: &mut App, mut w: Wait) -> Result<(Wait, bool)> {
@@ -254,7 +254,7 @@ fn block(app: &mut App, mut w: Wait) -> Result<(Wait, bool)> {
             asked_github = now;
             let left = left_before(w.deadline, app.clock.now());
             if !left.is_zero()
-                && let Err(e) = refresh(app, &pr, Some(left))
+                && let Err(e) = bounded(app, by, |app| refresh(app, &pr, Some(left)))
             {
                 crate::errln!("loom wait: GitHub: {}", e.message);
             }
@@ -306,8 +306,10 @@ fn ended_out(w: &Wait, recorded: bool) -> Result<Out> {
 }
 
 /// A blocking timer keeps time on the monotonic clock; the database only records it. Its arm, beats and end are
-/// written best-effort, each bounded by the time it has, so a busy database never fails it or makes it late.
+/// written best-effort, each bounded by the time it has, so a busy database never fails it or makes it late. Any
+/// other error, such as a bad `--for`, fails it as it fails every wait.
 fn timer(app: &mut App, span: Duration, opts: ArmOpts) -> Result<Out> {
+    wait::check_deadline(opts.deadline.0)?;
     let due = Instant::now() + span.min(opts.deadline.0);
     let fires = span <= opts.deadline.0;
     let trigger = Trigger::Timer { at: app.clock.now().plus(span) };
@@ -316,17 +318,18 @@ fn timer(app: &mut App, span: Duration, opts: ArmOpts) -> Result<Out> {
         trigger: trigger.clone(),
         deadline: opts.deadline.0,
         detached: false,
-        then: opts.then,
+        then: opts.then.clone(),
         fetched_at: None,
         pinned_by: None,
     };
     let armed = bounded(app, due, |app| app.write(Source::Cli, |tx, ctx| wait::arm(tx, ctx, a, &probes)));
     let mut w = match armed {
         Ok(w) => Some(w),
-        Err(e) => {
+        Err(e) if matches!(e.code, ErrorCode::Busy | ErrorCode::Timeout) => {
             crate::errln!("loom wait: the timer runs unrecorded: {}", e.message);
             None
         }
+        Err(e) => return Err(e),
     };
     let mut heartbeat = Heartbeat::start(app.clock.now());
     while w.as_ref().is_none_or(|w| w.state == WaitState::Armed)
@@ -350,7 +353,10 @@ fn timer(app: &mut App, span: Duration, opts: ArmOpts) -> Result<Out> {
         Some(w) => ended_out(&timer_end(w, fires), false),
         None => {
             let state = if fires { "fired" } else { "timed_out" };
-            let text = format!("the timer ended ({state}); loom's database was busy, so it is not recorded");
+            let mut text = format!("the timer ended ({state}); loom's database was busy, so it is not recorded");
+            if let Some(then) = &opts.then {
+                text.push_str(&format!("\nNext, as you said: {then}"));
+            }
             Out::new(&serde_json::json!({"trigger": trigger, "state": state, "recorded": false}), text)
         }
     }
@@ -382,7 +388,16 @@ fn bounded<T>(app: &mut App, by: Instant, f: impl FnOnce(&mut App) -> Result<T>)
 /// another wait, the sync), so every waiter on a PR shares one read.
 fn asks_github(asked: Ts, synced: Option<Ts>, now: Ts) -> bool {
     let last = synced.map_or(asked, |s| s.max(asked));
-    now.secs_since(last) >= GITHUB_EVERY.as_secs() as i64
+    now.unix_ms() - last.unix_ms() >= github_every().as_millis() as i64
+}
+
+/// `GITHUB_EVERY`, or `LOOM_GITHUB_EVERY_MS` in a test build.
+fn github_every() -> Duration {
+    #[cfg(feature = "test-fault")]
+    if let Some(ms) = std::env::var("LOOM_GITHUB_EVERY_MS").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    GITHUB_EVERY
 }
 
 fn left_before(deadline: Ts, now: Ts) -> Duration {

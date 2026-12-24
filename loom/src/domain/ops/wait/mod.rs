@@ -233,9 +233,7 @@ pub struct Arm {
 
 /// Arms a wait and settles it at once against `probes`, so a trigger that already happened fires now (Weft WT2).
 pub fn arm(tx: &mut dyn Tx, ctx: &Ctx, a: Arm, probes: &Probes) -> Result<Wait> {
-    if a.deadline.is_zero() || a.deadline > DEADLINE_MAX {
-        return Err(Error::usage(format!("a wait ends within {} days", DEADLINE_MAX.as_secs() / 86_400)));
-    }
+    check_deadline(a.deadline)?;
     if a.detached && ctx.session_id.is_none() {
         return Err(Error::usage("a detached wait wakes its session, and this caller has none"));
     }
@@ -256,6 +254,14 @@ pub fn arm(tx: &mut dyn Tx, ctx: &Ctx, a: Arm, probes: &Probes) -> Result<Wait> 
     let event = ctx.event(ty::WAIT_ARM).subject(trigger.describe()).data(data);
     let armed = emit(tx, ctx, event)?.ok_or_else(|| Error::internal("wait.arm was not written"))?;
     settle(tx, ctx, &format!("W-{}", armed.seq), probes)
+}
+
+/// A wait's `--for`: more than nothing, and at most `DEADLINE_MAX`.
+pub fn check_deadline(deadline: Duration) -> Result<()> {
+    if deadline.is_zero() || deadline > DEADLINE_MAX {
+        return Err(Error::usage(format!("a wait ends within {} days", DEADLINE_MAX.as_secs() / 86_400)));
+    }
+    Ok(())
 }
 
 /// The trigger with its ask or message named as loom names it, once the caller may read it: a reply wait on a
