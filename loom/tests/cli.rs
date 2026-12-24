@@ -1409,6 +1409,42 @@ fn a_fresh_machine_gets_its_config_from_discovery_and_agents_cant_change_the_own
     assert_eq!(fresh(&["config", "init"], true).status.code(), Some(2), "init never overwrites without --force");
 }
 
+/// An agent's config change under the owner's law goes through with a receipt and no proof; a critical key still
+/// asks, and so does a repo of a GitHub owner no law names, its ask carrying the law it could become.
+#[test]
+fn an_agents_config_change_under_a_law_goes_through_with_a_receipt() {
+    let cli = Cli::new("cli-config-law");
+    let run = |agent: bool, args: &[&str]| {
+        let mut c = cli.cmd(T0, args);
+        if agent {
+            c.env("LOOM_SESSION", "s-agent");
+        }
+        c.output().unwrap()
+    };
+    assert!(run(false, &["status"]).status.success(), "the database is made");
+    let made = run(false, &["law", "make", "config:guard.min_disk_gb"]);
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let uses = || {
+        let list: Value = serde_json::from_slice(&run(false, &["--json", "law", "list"]).stdout).unwrap();
+        list[0]["uses"].as_u64().unwrap()
+    };
+
+    let out = run(true, &["config", "set", "guard.min_disk_gb", "3"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(std::fs::read_to_string(cli.config()).unwrap().contains("min_disk_gb = 3"));
+    assert_eq!(uses(), 1, "the change left a receipt");
+
+    let refused = run(true, &["config", "set", "self.gh_login", "\"mallory\""]);
+    assert_eq!(refused.status.code(), Some(3), "a critical key still asks");
+    let refused = run(true, &["config", "set", "gh.repos.x", "\"otherco/x\""]);
+    assert_eq!(refused.status.code(), Some(3), "no law names otherco");
+    let mut db = Db::open(&cli.db()).unwrap();
+    let asked = db.read(|r| r.events(&EventQuery { kinds: vec![ty::DECISION_ASKED.into()], ..Default::default() }));
+    let kinds: Vec<_> = asked.unwrap().iter().filter_map(|e| e.data.get("law_kind").cloned()).collect();
+    assert_eq!(kinds, vec![json!("config:gh.repos@otherco")], "the ask names the law it could become");
+    assert_eq!(uses(), 1, "nothing else used the law");
+}
+
 /// LOOM-306 through the binary (`PROOF_BIN` runs the same proof against another build, to show it fails there):
 /// an agent's owner question carries its context or is refused naming what is missing; a copy from another session
 /// is refused naming the open decision; that session improves the original with `decide reword` instead, and may not
@@ -1921,6 +1957,75 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
         assert_eq!(present(name), name.ends_with("-live"), "{name}: {err}");
     }
     assert!(present("a-live"), "the folder the run builds into");
+}
+
+/// A subagent's start is recorded even when naming it fails: nothing of the name is kept, and it keeps its handle.
+#[test]
+fn a_subagent_start_is_recorded_when_naming_fails() {
+    let cli = Cli::new("cli-name-fails");
+    assert!(cli.cmd(T0, &["status"]).output().unwrap().status.success(), "the database is made");
+    let hook = |event: &str, input: Value| {
+        let mut child = cli.cmd(T0, &["hook", event]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
+        assert!(child.wait_with_output().unwrap().status.success(), "{event}");
+    };
+    hook("session-start", json!({"session_id": "s-a", "cwd": "/w", "source": "startup"}));
+    loom::store::fault::fail_inserts(&cli.db(), "resident").unwrap();
+    hook("subagent-start", json!({"session_id": "s-a", "agent_id": "a-1", "agent_type": "Explore", "cwd": "/w"}));
+    let mut db = Db::open(&cli.db()).unwrap();
+    assert!(db.read(|r| r.run_by_agent("a-1")).unwrap().is_some(), "the run is recorded");
+    assert!(db.read(|r| r.resident_by_agent("a-1")).unwrap().is_none());
+    let named = db.read(|r| r.events(&EventQuery { kinds: vec![ty::RESIDENT_NAMED.into()], ..Default::default() }));
+    assert!(named.unwrap().is_empty(), "no half a name");
+}
+
+/// A release is never cut from a yard branch, and a heavy run there waits once the yard spent its share of the day;
+/// both run on a normal branch.
+#[test]
+fn a_release_is_never_cut_from_a_yard_branch() {
+    let cli = Cli::new("cli-yard-release");
+    let repo = cli.dir.join("src/plot");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&["switch", "-q", "-c", "yard/mika/try"]);
+    let out = cli.cmd(T0, &["lock", "run", "release:app", "--", "true"]).current_dir(&repo).output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("yard branch"));
+    git(&["switch", "-q", "main"]);
+    let out = cli.cmd(T0, &["lock", "run", "release:app", "--", "true"]).current_dir(&repo).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // A named helper opens a plot and works in it for an hour: half the day's run time, so its heavy run waits.
+    let hook = |event: &str, input: Value| {
+        let mut child = cli.cmd(T0, &["hook", event]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
+        assert!(child.wait_with_output().unwrap().status.success(), "{event}");
+    };
+    hook("session-start", json!({"session_id": "s-a", "cwd": "/w", "source": "startup"}));
+    hook("subagent-start", json!({"session_id": "s-a", "agent_id": "a-1", "agent_type": "builder", "cwd": "/w"}));
+    let as_helper = |at: &str, args: &[&str]| {
+        cli.cmd(at, args).env("LOOM_SESSION", "s-a").env("LOOM_AGENT", "a-1").current_dir(&repo).output().unwrap()
+    };
+    let opened = as_helper(T0, &["--json", "yard", "open", "try-it", "--why", "an idea", "--repo", "app"]);
+    assert!(opened.status.success(), "{}", String::from_utf8_lossy(&opened.stderr));
+    let plot: Value = serde_json::from_slice(&opened.stdout).unwrap();
+    git(&["switch", "-q", "-c", plot["branch"].as_str().unwrap()]);
+    let hour = "2026-11-03T11:00:00Z";
+    let heavy = as_helper(hour, &["lock", "run", "heavy", "--", "true"]);
+    assert_eq!(heavy.status.code(), Some(3), "{}", String::from_utf8_lossy(&heavy.stderr));
+    assert!(String::from_utf8_lossy(&heavy.stderr).contains("the yard used"), "the budget holds at every heavy run");
+    git(&["switch", "-q", "main"]);
+    assert!(as_helper(hour, &["lock", "run", "heavy", "--", "true"]).status.success(), "off the yard it runs");
 }
 
 /// A Codex session goes through the same hooks and commands as a Claude Code one. Its hook payloads are

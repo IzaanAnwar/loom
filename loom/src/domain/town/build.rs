@@ -42,6 +42,8 @@ pub struct Cache {
     pub anchors: BTreeMap<String, (f64, f64)>,
     /// How far each transcript was read for delivered letters.
     pub transcripts: letters::Transcripts,
+    /// When free disk fell under the start floor, while it stays under.
+    pub disk_low_since: Option<crate::clock::Ts>,
 }
 
 impl Cache {
@@ -150,7 +152,9 @@ pub fn state(r: &dyn Reader, ctx: &Ctx, cache: &mut Cache, facts: Option<&Facts>
     }
     st.hall = hall(r, ctx)?;
     st.yard = super::yard::plots(r, ctx)?;
-    st.blocks = blocks::derive(r, ctx, &room, &st, facts)?;
+    let low = facts.and_then(|f| f.disk_free_bytes).is_some_and(|b| (b as f64 / 1e9) < ctx.cfg.guard.min_disk_gb);
+    cache.disk_low_since = if low { Some(cache.disk_low_since.unwrap_or(ctx.now)) } else { None };
+    st.blocks = blocks::derive(r, ctx, &room, &st, facts, cache.disk_low_since.unwrap_or(ctx.now))?;
     for b in st.blocks.values() {
         for id in &b.stops {
             if let Some(v) = st.residents.get_mut(id) {

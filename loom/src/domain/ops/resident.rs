@@ -114,6 +114,17 @@ fn choose(r: &dyn Reader, agent_id: &str, now: Ts) -> Result<(String, String)> {
     Err(Error::internal("every name in the pool is in use"))
 }
 
+/// A name when the pool has none free: `Helper<n>`, the first number no resident has had.
+fn numbered(r: &dyn Reader) -> Result<(String, String)> {
+    for n in 1..=100_000u32 {
+        let given = format!("Helper{n}");
+        if r.residents_named(&given)?.is_empty() {
+            return Ok((given.clone(), given));
+        }
+    }
+    Err(Error::internal("no numbered name is free"))
+}
+
 fn full_name(given: &str, family: &str, generation: u32) -> String {
     const NUMERALS: [&str; 9] = ["", " II", " III", " IV", " V", " VI", " VII", " VIII", " IX"];
     format!("{given} {family}{}", NUMERALS[(generation as usize - 1).min(8)])
@@ -126,7 +137,10 @@ pub fn mint(tx: &mut dyn Tx, ctx: &Ctx, run: &Run) -> Result<Resident> {
         return Ok(res);
     }
     let session = run.session_id.clone().ok_or_else(|| Error::internal("a subagent's run has a session"))?;
-    let (name, full) = choose(&*tx, agent, ctx.now)?;
+    let (name, full) = match choose(&*tx, agent, ctx.now) {
+        Ok(chosen) => chosen,
+        Err(_) => numbered(&*tx)?,
+    };
     let id = helper_id(agent);
     let handle = names::legacy_handle(&*tx, run)?;
     let ev = ctx.event(ty::RESIDENT_NAMED).subject(id.as_str()).dedupe(format!("resident.named:{agent}")).data(json!({

@@ -163,3 +163,19 @@ fn a_live_sessions_name_is_never_a_helpers() {
     let res = named(&mut env, "sa", &probe);
     assert!(!res.name.eq_ignore_ascii_case(pool::pool().given[0]), "{} is the session's", res.name);
 }
+
+/// A living helper's given name is its address: a session can't take it, and may once the helper retired.
+#[test]
+fn a_session_never_takes_a_living_helpers_name() {
+    let mut env = Env::new("town-names-shadow");
+    env.start_session("sa");
+    env.start_session("sb");
+    let res = named(&mut env, "sa", "ag-shadow-1");
+    let name = res.name.clone();
+    let taken = env.try_as(&session("sb"), Source::Cli, |tx, ctx| ops::claim::name_session(tx, ctx, Some("sb"), &name));
+    assert!(taken.unwrap_err().message.contains("a helper living in the room"));
+    end(&mut env, &res);
+    env.advance(25 * 60);
+    let name = res.name.clone();
+    env.as_(&session("sb"), |tx, ctx| ops::claim::name_session(tx, ctx, Some("sb"), &name));
+}

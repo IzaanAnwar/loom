@@ -1,8 +1,6 @@
 //! The ops that take the page from one town state to the next, and `apply`, which plays them back: `apply(a,
 //! diff(a, b)) == b` is the feed's whole promise.
 
-use std::collections::BTreeMap;
-
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -65,13 +63,12 @@ pub fn diff(old: &State, new: &State) -> Vec<Op> {
                     ops.push(Op::ResPatch { id: id.clone(), f });
                 }
                 if was.lot != r.lot || was.district != r.district {
-                    let lot = r.lot.unwrap_or(Lot { x: 0.0, z: 0.0, pinned: false });
                     ops.push(Op::Lot {
                         id: id.clone(),
                         district: r.district.clone(),
-                        x: lot.x,
-                        z: lot.z,
-                        pinned: lot.pinned,
+                        x: r.lot.map(|l| l.x),
+                        z: r.lot.map(|l| l.z),
+                        pinned: r.lot.is_some_and(|l| l.pinned),
                     });
                 }
             }
@@ -99,15 +96,24 @@ pub fn diff(old: &State, new: &State) -> Vec<Op> {
             ops.push(Op::Mail { m: l.clone() });
         }
     }
+    for (id, to) in old.letters.keys().filter(|k| !new.letters.contains_key(*k)) {
+        ops.push(Op::MailDel { id: id.clone(), to: to.clone() });
+    }
     for (id, p) in &new.plaques {
         if old.plaques.get(id) != Some(p) {
             ops.push(Op::Plaque { p: p.clone() });
         }
     }
+    for id in old.plaques.keys().filter(|id| !new.plaques.contains_key(*id)) {
+        ops.push(Op::PlaqueDel { id: id.clone() });
+    }
     for (id, p) in &new.yard {
         if old.yard.get(id) != Some(p) {
             ops.push(Op::Yard { p: p.clone() });
         }
+    }
+    for id in old.yard.keys().filter(|id| !new.yard.contains_key(*id)) {
+        ops.push(Op::YardDel { id: id.clone() });
     }
     if old.hall != new.hall {
         ops.push(Op::Hall { h: new.hall.clone() });
@@ -122,8 +128,7 @@ pub fn diff(old: &State, new: &State) -> Vec<Op> {
     ops
 }
 
-/// Plays `ops` onto `state`, as the page does. Letters and plaques the page keeps once seen are kept here too;
-/// what `diff` removed from them is not compared (`comparable`).
+/// Plays `ops` onto `state`, as the page does.
 pub fn apply(state: &mut State, ops: &[Op]) {
     for op in ops {
         match op {
@@ -147,7 +152,7 @@ pub fn apply(state: &mut State, ops: &[Op]) {
             Op::Lot { id, district, x, z, pinned } => {
                 if let Some(r) = state.residents.get_mut(id) {
                     r.district = district.clone();
-                    r.lot = Some(Lot { x: *x, z: *z, pinned: *pinned });
+                    r.lot = x.zip(*z).map(|(x, z)| Lot { x, z, pinned: *pinned });
                 }
             }
             Op::BlkAdd { b } => {
@@ -164,11 +169,20 @@ pub fn apply(state: &mut State, ops: &[Op]) {
             Op::Mail { m } => {
                 state.letters.insert((m.id.clone(), m.to.clone()), m.clone());
             }
+            Op::MailDel { id, to } => {
+                state.letters.remove(&(id.clone(), to.clone()));
+            }
             Op::Plaque { p } => {
                 state.plaques.insert(p.id.clone(), p.clone());
             }
+            Op::PlaqueDel { id } => {
+                state.plaques.remove(id);
+            }
             Op::Yard { p } => {
                 state.yard.insert(p.id.clone(), p.clone());
+            }
+            Op::YardDel { id } => {
+                state.yard.remove(id);
             }
             Op::Hall { h } => state.hall = h.clone(),
             Op::Sum { s } => {
@@ -182,24 +196,6 @@ pub fn apply(state: &mut State, ops: &[Op]) {
             }
             Op::Cue { .. } => {}
         }
-    }
-}
-
-/// The parts of a state the feed promises to carry exactly: letters and plaques the page saw stay with it, so
-/// they compare only on what the newer state still holds.
-pub fn comparable(page: &State, core: &State) -> State {
-    let keep = |m: &BTreeMap<(String, String), LetterView>| {
-        m.iter().filter(|(k, _)| core.letters.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
-    };
-    State {
-        letters: keep(&page.letters),
-        plaques: page
-            .plaques
-            .iter()
-            .filter(|(k, _)| core.plaques.contains_key(*k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        ..page.clone()
     }
 }
 
@@ -256,6 +252,21 @@ mod tests {
         assert_eq!(page, b, "{ops:?}");
         assert!(ops.iter().any(|o| matches!(o, Op::Lot { pinned: true, .. })), "a moved home is a lot op");
         assert!(diff(&b, &b).is_empty(), "no change, no ops");
+    }
+
+    #[test]
+    fn a_home_that_loses_its_lot_has_none_on_the_page() {
+        let a = state(vec![resident("kai", Status::Busy)], 0);
+        let mut kai = resident("kai", Status::Busy);
+        kai.lot = None;
+        let b = state(vec![kai], 0);
+        let ops = diff(&a, &b);
+        let lot = ops.iter().find(|o| matches!(o, Op::Lot { .. })).expect("a lot op");
+        let wire = serde_json::to_value(lot).unwrap();
+        assert!(wire["x"].is_null() && wire["z"].is_null(), "no lot is null on the wire, never (0,0): {wire}");
+        let mut page = a.clone();
+        apply(&mut page, &ops);
+        assert_eq!(page, b);
     }
 
     #[test]

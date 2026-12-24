@@ -1,6 +1,6 @@
 //! The workshop yard: agents try their own ideas on `yard/<name>/<slug>` branches. A yard branch stays on this
-//! machine: the push, merge and release guards refuse it everywhere else. The yard holds at most one builder at a
-//! time and five percent of a day's run time, and a plot closes on its own after 72 hours.
+//! machine: the push, merge and release guards refuse it everywhere else. The yard holds at most one working
+//! builder at a time and five percent of a day's run time, and a plot closes on its own after 72 hours.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -22,6 +22,8 @@ pub const BUDGET_PCT: f64 = 5.0;
 /// A plot's life before it is archived.
 pub const LIFE: Duration = Duration::from_secs(72 * 3600);
 const DAY: Duration = Duration::from_secs(24 * 3600);
+/// A plot whose agent ran this recently holds the yard's slot.
+const ACTIVE: Duration = Duration::from_secs(2 * 3600);
 /// Runs that started this long ago may still have run in the last day.
 const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -117,25 +119,54 @@ pub fn plots(r: &dyn Reader, now: Ts) -> Result<BTreeMap<String, Plot>> {
     Ok(out)
 }
 
-/// The yard's share of the last day's run time, in percent: minutes its agents ran over all runs' minutes.
+/// The yard's share of the last day's run time, in percent: the minutes plot agents ran while their plot was open,
+/// over all runs' minutes. A run's own branch is read once at its start, so a plot's window stands for its branch.
 pub fn spent_pct(r: &dyn Reader, now: Ts) -> Result<f64> {
-    let since = now.minus(DAY);
-    let plots = plots(r, now)?;
-    let yard_agents: Vec<&str> = plots.values().filter_map(|p| p.agent_id.as_deref()).collect();
-    let (mut all, mut yard) = (0i64, 0i64);
-    for run in r.runs(&RunQuery { started_after: Some(since.minus(WEEK)), ..Default::default() })? {
-        let mins = minutes(&run, since, now);
-        all += mins;
-        if run.agent_id.as_deref().is_some_and(|a| yard_agents.contains(&a)) {
-            yard += mins;
-        }
-    }
-    Ok(if all == 0 { 0.0 } else { (yard as f64 * 1000.0 / all as f64).round() / 10.0 })
+    spent_of(r, &plots(r, now)?, now)
 }
 
-fn minutes(run: &Run, since: Ts, now: Ts) -> i64 {
+fn spent_of(r: &dyn Reader, plots: &BTreeMap<String, Plot>, now: Ts) -> Result<f64> {
+    let since = now.minus(DAY);
+    let (mut all, mut yard) = (0i64, 0i64);
+    for run in r.runs(&RunQuery { started_after: Some(since.minus(WEEK)), ..Default::default() })? {
+        all += minutes(&run, since, now);
+        for p in plots.values().filter(|p| p.agent_id.is_some() && p.agent_id == run.agent_id) {
+            yard += minutes(&run, since.max(p.opened_at), now.min(p.expires_at));
+        }
+    }
+    Ok(if all == 0 { 0.0 } else { (yard.min(all) as f64 * 1000.0 / all as f64).round() / 10.0 })
+}
+
+/// The open plots holding the yard's slot: opened, or their agent seen, in the last two hours.
+pub fn active(r: &dyn Reader, plots: &BTreeMap<String, Plot>, now: Ts) -> Result<Vec<Plot>> {
+    let mut out = Vec::new();
+    for p in plots.values().filter(|p| p.state == PlotState::Open) {
+        let seen = match &p.agent_id {
+            Some(a) => r.run_by_agent(a)?.map(|run| run.last_seen_at),
+            None => None,
+        };
+        if p.opened_at.max(seen.unwrap_or(p.opened_at)) >= now.minus(ACTIVE) {
+            out.push(p.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Refused when the yard spent its share of the day: checked at every heavy run on a yard branch, not only at open.
+pub fn within_budget(r: &dyn Reader, now: Ts) -> Result<()> {
+    let spent = spent_pct(r, now)?;
+    if spent >= BUDGET_PCT {
+        return Err(Error::refused(format!(
+            "the yard used {spent}% of the last day's run time and may use {BUDGET_PCT}%: try again tomorrow"
+        )));
+    }
+    Ok(())
+}
+
+/// A run's minutes between `since` and `until`.
+fn minutes(run: &Run, since: Ts, until: Ts) -> i64 {
     let from = run.started_at.max(since);
-    let to = run.ended_at.unwrap_or(now).min(now);
+    let to = run.ended_at.unwrap_or(until).min(until);
     ((to.unix_ms() - from.unix_ms()) / 60_000).max(0)
 }
 
@@ -159,14 +190,15 @@ pub fn open(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, slug: &str, why: &str) -> Re
         Error::refused("this agent has no town name yet, so it has no plot name: open it from a subagent loom named")
     })?;
     let all = plots(&*tx, ctx.now)?;
-    let open: Vec<&Plot> = all.values().filter(|p| p.state == PlotState::Open).collect();
-    if open.len() as u32 >= SLOTS {
+    let busy = active(&*tx, &all, ctx.now)?;
+    if busy.len() as u32 >= SLOTS {
         return Err(Error::refused(format!(
-            "the yard holds {SLOTS} builder at a time and {} works there now ({}): try again when it closes",
-            open[0].by, open[0].branch
+            "the yard holds {SLOTS} working builder at a time and {} works there now ({}): try again when it closes \
+             or rests for two hours",
+            busy[0].by, busy[0].branch
         )));
     }
-    let spent = spent_pct(&*tx, ctx.now)?;
+    let spent = spent_of(&*tx, &all, ctx.now)?;
     if spent >= BUDGET_PCT {
         return Err(Error::refused(format!(
             "the yard used {spent}% of the last day's run time and may use {BUDGET_PCT}%: try again tomorrow"
@@ -185,6 +217,11 @@ pub fn open(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, slug: &str, why: &str) -> Re
 /// Closes a plot: its agent or the owner; its branch is kept, archived, never pushed.
 pub fn close(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Plot> {
     let p = plots(&*tx, ctx.now)?.remove(id).ok_or_else(|| Error::not_found("plot", id))?;
+    let caller = super::names::caller_agent(&*tx, ctx)?.and_then(|run| run.agent_id);
+    let its_agent = caller.is_some() && caller == p.agent_id;
+    if !its_agent && !ctx.is_human() {
+        return Err(Error::refused(format!("only {} (its agent) or the owner closes {id}", p.by)));
+    }
     if p.state == PlotState::Open {
         emit(tx, ctx, ctx.event(ty::YARD_CLOSED).subject(id).data(json!({"branch": p.branch})))?;
     }

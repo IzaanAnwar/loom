@@ -2605,6 +2605,12 @@ impl Reader for SqliteTx<'_> {
         )
     }
 
+    fn data_mark(&self) -> Result<(i64, i64)> {
+        let others: i64 = self.c.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        let own: i64 = self.c.query_row("SELECT total_changes()", [], |r| r.get(0))?;
+        Ok((others, own))
+    }
+
     fn run_activity(&self, run_ids: &[String]) -> Result<Vec<RunActivity>> {
         let mut out = Vec::new();
         for id in run_ids {

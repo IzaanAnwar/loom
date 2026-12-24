@@ -17,17 +17,17 @@ const LEGAL_WORDS: [&str; 9] =
     ["legal", "license", "licence", "terms", "privacy", "gdpr", "contract", "copyright", "tos"];
 /// Words in a key that make it about secrets.
 const SECRET_WORDS: [&str; 6] = ["secret", "token", "password", "vault", "credential", "key_file"];
+/// The free-disk floor builds wait for.
+pub const DISK_FLOOR: &str = "guard.min_disk_gb";
+const REPOS: &str = "gh.repos";
 
-/// The kind of ask a law grants, as an ask records it (`law_kind`): `config:<key prefix>` for an agent's change of
-/// loom config keys under that prefix, `setting:<key>` for one runtime setting, `gate:<gate>`, `secret:<what>` and
-/// `delete:<what>` only so that they can be refused by name.
+/// The only kinds of ask a law may cover; every other kind is refused (`refusal`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Config(String),
-    Setting(String),
-    Gate(String),
-    Secret(String),
-    Delete(String),
+    /// Adding `[gh.repos]` lines for repos of one GitHub owner (lowercased): never changing or removing one.
+    Repos(String),
+    /// Setting the free-disk floor (`guard.min_disk_gb`).
+    DiskFloor,
 }
 
 /// Why a kind can never be a law.
@@ -42,6 +42,10 @@ pub enum Never {
     Gate,
     /// Another critical act: who merges, who the owner is, grants.
     Critical(Act),
+    /// A runtime setting: nothing acts on a setting law.
+    Setting,
+    /// Not one of the kinds a law may cover.
+    Unlisted,
 }
 
 impl Never {
@@ -54,92 +58,130 @@ impl Never {
             Never::Legal => "a legal matter".into(),
             Never::Gate => "a gate, which the owner passes each time".into(),
             Never::Critical(act) => format!("a critical act ({})", act.as_str()),
+            Never::Setting => "a runtime setting, which nothing acts on as a law".into(),
+            Never::Unlisted => format!(
+                "not a kind a law may cover: only config:{REPOS}@<github owner> (adding that owner's repos) and \
+                 config:{DISK_FLOOR}"
+            ),
         }
     }
 }
 
+/// Why `kind` (as an ask or the owner names it) can never be a law; `None` for the kinds on the list.
+pub fn refusal(kind: &str) -> Option<Never> {
+    if Kind::parse(kind).is_ok() {
+        return None;
+    }
+    let Some((class, what)) = kind.trim().split_once(':') else { return Some(Never::Unlisted) };
+    let key = what.trim().to_ascii_lowercase();
+    Some(match class {
+        "gate" if matches!(key.as_str(), "prod" | "release") => Never::Prod,
+        "gate" => Never::Gate,
+        "secret" => Never::Secret,
+        "delete" => Never::Delete,
+        "setting" => never_key(&key).unwrap_or(Never::Setting),
+        "config" => never_key(&key).unwrap_or(Never::Unlisted),
+        _ => Never::Unlisted,
+    })
+}
+
+/// Why a config key may never be under a law, by its own name.
+fn never_key(key: &str) -> Option<Never> {
+    if LEGAL_WORDS.iter().any(|w| key.split(['.', '_', '-']).any(|part| part == *w)) {
+        return Some(Never::Legal);
+    }
+    if SECRET_WORDS.iter().any(|w| key.contains(w)) {
+        return Some(Never::Secret);
+    }
+    match Act::of_key(key) {
+        Act::Ordinary => None,
+        Act::Money => Some(Never::Money),
+        Act::Secret => Some(Never::Secret),
+        Act::Prod => Some(Never::Prod),
+        Act::Delete => Some(Never::Delete),
+        act => Some(Never::Critical(act)),
+    }
+}
+
+/// One key an agent's config change touches, as a law reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Touch {
+    pub key: String,
+    /// The key is new: the change adds it, changing and removing nothing.
+    pub added: bool,
+    /// For a `[gh.repos]` line, the GitHub owner of the repo it names.
+    pub repo_owner: Option<String>,
+}
+
 impl Kind {
+    /// One of the listed kinds, exactly: `config:gh.repos@<owner>` or `config:guard.min_disk_gb`.
     pub fn parse(s: &str) -> Result<Kind> {
-        let (class, what) = s.trim().split_once(':').ok_or_else(|| Error::usage(bad(s)))?;
-        let what = what.trim().to_ascii_lowercase();
-        if what.is_empty() || !what.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
-            return Err(Error::usage(bad(s)));
+        let what = s.trim().strip_prefix("config:").ok_or_else(|| Error::usage(bad(s)))?.to_ascii_lowercase();
+        if what == DISK_FLOOR {
+            return Ok(Kind::DiskFloor);
         }
-        Ok(match class {
-            "config" => Kind::Config(what),
-            "setting" => Kind::Setting(what),
-            "gate" => Kind::Gate(what),
-            "secret" => Kind::Secret(what),
-            "delete" => Kind::Delete(what),
-            _ => return Err(Error::usage(bad(s))),
-        })
+        match what.strip_prefix(REPOS).and_then(|r| r.strip_prefix('@')) {
+            Some(owner) if github_owner(owner) => Ok(Kind::Repos(owner.to_string())),
+            _ => Err(Error::usage(bad(s))),
+        }
     }
 
     pub fn as_string(&self) -> String {
         match self {
-            Kind::Config(k) => format!("config:{k}"),
-            Kind::Setting(k) => format!("setting:{k}"),
-            Kind::Gate(g) => format!("gate:{g}"),
-            Kind::Secret(w) => format!("secret:{w}"),
-            Kind::Delete(w) => format!("delete:{w}"),
+            Kind::Repos(owner) => format!("config:{REPOS}@{owner}"),
+            Kind::DiskFloor => format!("config:{DISK_FLOOR}"),
         }
     }
 
-    /// Why this kind can never be a law, if it can't.
-    pub fn never(&self) -> Option<Never> {
-        let key = match self {
-            Kind::Gate(g) if matches!(g.as_str(), "prod" | "release") => return Some(Never::Prod),
-            Kind::Gate(_) => return Some(Never::Gate),
-            Kind::Secret(_) => return Some(Never::Secret),
-            Kind::Delete(_) => return Some(Never::Delete),
-            Kind::Config(k) | Kind::Setting(k) => k,
+    /// The one listed kind a change is, if it is one: every key a new repo line of one owner, or the disk floor.
+    pub fn of_change(touches: &[Touch]) -> Option<Kind> {
+        let first = touches.first()?;
+        let kind = match &first.repo_owner {
+            Some(owner) => Kind::Repos(owner.to_ascii_lowercase()),
+            None => Kind::DiskFloor,
         };
-        if LEGAL_WORDS.iter().any(|w| key.split(['.', '_', '-']).any(|part| part == *w)) {
-            return Some(Never::Legal);
-        }
-        if SECRET_WORDS.iter().any(|w| key.contains(w)) {
-            return Some(Never::Secret);
-        }
-        match Act::of_key(key) {
-            Act::Ordinary => None,
-            Act::Money => Some(Never::Money),
-            Act::Secret => Some(Never::Secret),
-            Act::Prod => Some(Never::Prod),
-            Act::Delete => Some(Never::Delete),
-            act => Some(Never::Critical(act)),
-        }
+        kind.covers(touches).then_some(kind)
     }
 
-    /// Whether this law's kind covers config key `key`: the key itself or under its prefix.
-    pub fn covers_key(&self, key: &str) -> bool {
-        let key = key.to_ascii_lowercase();
-        match self {
-            Kind::Config(p) => key == *p || key.starts_with(&format!("{p}.")),
-            _ => false,
-        }
+    /// Whether this kind covers every key of a change.
+    pub fn covers(&self, touches: &[Touch]) -> bool {
+        !touches.is_empty()
+            && touches.iter().all(|t| match self {
+                Kind::Repos(owner) => {
+                    t.added
+                        && t.key.to_ascii_lowercase().starts_with(&format!("{REPOS}."))
+                        && t.repo_owner.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(owner))
+                }
+                Kind::DiskFloor => t.key.eq_ignore_ascii_case(DISK_FLOOR),
+            })
     }
 
+    /// What the law lets agents do, in the owner's words.
     pub fn label(&self) -> String {
         match self {
-            Kind::Config(k) => format!("Agents may add or change loom config under [{k}]"),
-            Kind::Setting(k) => format!("Agents may change the setting {k}"),
-            other => other.as_string(),
+            Kind::Repos(owner) => format!(
+                "Agents may add repos of {owner} to what loom syncs, a new [gh.repos] line each; they never change or \
+                 remove one"
+            ),
+            Kind::DiskFloor => format!("Agents may set the free-disk floor builds wait for ({DISK_FLOOR})"),
         }
     }
+}
+
+/// A GitHub owner's name: letters, digits and dashes.
+fn github_owner(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 39 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 fn bad(s: &str) -> String {
-    format!("{s:?} is not a kind of ask: use config:<key prefix> or setting:<key>")
+    format!("{s:?} is not a kind a law may cover: {}", Never::Unlisted.words())
 }
 
-/// The kind of an agent's config change: every touched key under one `<table>.<name>` prefix (`gh.repos`).
-pub fn config_kind(keys: &[&str]) -> Option<Kind> {
-    let prefix = |k: &str| {
-        let mut parts = k.split('.');
-        Some(format!("{}.{}", parts.next()?, parts.next()?).to_ascii_lowercase())
-    };
-    let first = prefix(keys.first()?)?;
-    keys.iter().all(|k| prefix(k).as_deref() == Some(first.as_str())).then_some(Kind::Config(first))
+/// Whether every repo agents merge is theirs to merge (`merge.agent_repos = "*"`): a repo added then gets its
+/// merges to agents too, more than a repo law grants.
+fn agents_merge_all(r: &dyn Reader, cfg: &crate::config::Config) -> Result<bool> {
+    let grant = super::settings::get(r, cfg, super::merge::AGENT_REPOS)?;
+    Ok(grant.trim() == "*")
 }
 
 /// A law as the hall lists it.
@@ -163,7 +205,7 @@ pub fn all(r: &dyn Reader) -> Result<Vec<Law>> {
     let mut laws = Vec::new();
     for e in events(r, &[ty::LAW_MADE])? {
         let (Some(id), Some(kind)) = (e.subject.clone(), e.data.get("kind").and_then(Value::as_str)) else { continue };
-        let kind = Kind::parse(kind)?;
+        let Ok(kind) = Kind::parse(kind) else { continue };
         laws.push(Law { id, label: kind.label(), kind, made_at: e.ts, revoked_at: None, uses: 0, last_used: None });
     }
     for e in events(r, &[ty::LAW_REVOKED, ty::LAW_USED])? {
@@ -179,19 +221,22 @@ pub fn all(r: &dyn Reader) -> Result<Vec<Law>> {
     Ok(laws)
 }
 
-/// The standing law covering every one of `keys`, if one does.
-pub fn covering(r: &dyn Reader, keys: &[&str]) -> Result<Option<Law>> {
-    Ok(all(r)?
-        .into_iter()
-        .find(|l| l.revoked_at.is_none() && !keys.is_empty() && keys.iter().all(|k| l.kind.covers_key(k))))
+/// The standing law covering every key of an agent's change, if one does. A repo law covers nothing while agents
+/// merge every repo: the new repo's merges would go to them too.
+pub fn covering(r: &dyn Reader, cfg: &crate::config::Config, touches: &[Touch]) -> Result<Option<Law>> {
+    let Some(kind) = Kind::of_change(touches) else { return Ok(None) };
+    if matches!(kind, Kind::Repos(_)) && agents_merge_all(r, cfg)? {
+        return Ok(None);
+    }
+    Ok(all(r)?.into_iter().find(|l| l.revoked_at.is_none() && l.kind == kind))
 }
 
-/// A kind the owner may make a law, with the words his proof shows: refused for what can never be one.
+/// A kind the owner may make a law, with the words his proof shows: refused for every kind not on the list.
 pub fn proposal(kind: &str) -> Result<(Kind, String)> {
-    let kind = Kind::parse(kind)?;
-    if let Some(never) = kind.never() {
-        return Err(Error::refused(format!("{} can't be a law: it is {}", kind.as_string(), never.words())));
+    if let Some(never) = refusal(kind) {
+        return Err(Error::refused(format!("{} can't be a law: it is {}", kind.trim(), never.words())));
     }
+    let kind = Kind::parse(kind)?;
     let words =
         format!("Make it a law: {}. Agents act on it without asking; you get a receipt each time.", kind.label());
     Ok((kind, words))
@@ -203,6 +248,13 @@ pub fn make(tx: &mut dyn Tx, ctx: &Ctx, kind: &str, answers: &[String]) -> Resul
     let (kind, words) = proposal(kind)?;
     if all(&*tx)?.iter().any(|l| l.revoked_at.is_none() && l.kind == kind) {
         return Err(Error::refused(format!("{} is a law already", kind.as_string())));
+    }
+    if matches!(kind, Kind::Repos(_)) && agents_merge_all(&*tx, ctx.cfg)? {
+        return Err(Error::refused(format!(
+            "agents merge every repo ({} = \"*\"), so a repo they add would be theirs to merge too: a repo law \
+             would grant more than syncing, so it isn't offered while that holds",
+            super::merge::AGENT_REPOS
+        )));
     }
     let owner = ctx.as_owner_for(Act::Grant, &words, "only the owner makes a law")?;
     let n = events(&*tx, &[ty::LAW_MADE])?.len() + 1;
@@ -233,7 +285,7 @@ pub fn revoke(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Law> {
 /// The receipt for one use: an agent acted under `law`; `what` says exactly what it did. It is no inbox item (that
 /// would wake a session): the hall lists every receipt.
 pub fn used(tx: &mut dyn Tx, ctx: &Ctx, law: &Law, what: &str) -> Result<()> {
-    let data = json!({"kind": law.kind.as_string(), "what": what});
+    let data = json!({"kind": law.kind.as_string(), "what": crate::domain::mask::withhold_lines(what)});
     emit(tx, ctx, ctx.event(ty::LAW_USED).subject(law.id.as_str()).data(data))?;
     Ok(())
 }
@@ -255,43 +307,63 @@ pub fn kind_of(r: &dyn Reader, decision: &str) -> Result<Option<Kind>> {
 mod tests {
     use super::*;
 
+    fn touch(key: &str, added: bool, owner: Option<&str>) -> Touch {
+        Touch { key: key.into(), added, repo_owner: owner.map(str::to_string) }
+    }
+
     #[test]
-    fn a_kind_is_read_and_written_the_same() {
-        for s in ["config:gh.repos", "setting:decide.critical_only", "gate:prod", "secret:vault", "delete:search"] {
+    fn only_the_listed_kinds_parse() {
+        for s in ["config:gh.repos@weft-co", "config:guard.min_disk_gb"] {
             assert_eq!(Kind::parse(s).unwrap().as_string(), s);
         }
-        assert!(Kind::parse("add the gh repos line").is_err(), "a kind is a key, never words");
-        assert!(Kind::parse("config:gh repos").is_err());
+        assert_eq!(Kind::parse("config:GH.REPOS@Acme").unwrap(), Kind::Repos("acme".into()));
+        for s in ["config:gh.repos", "config:gh", "config:gh.repos@", "config:gh.repos@a/b", "add the gh repos line"] {
+            assert!(Kind::parse(s).is_err(), "{s}");
+        }
     }
 
     #[test]
     fn each_never_class_is_refused() {
-        let never = |s: &str| Kind::parse(s).unwrap().never();
-        assert_eq!(never("gate:prod"), Some(Never::Prod));
-        assert_eq!(never("gate:release"), Some(Never::Prod));
-        assert_eq!(never("gate:done"), Some(Never::Gate));
-        assert_eq!(never("config:billing.plan"), Some(Never::Money));
-        assert_eq!(never("setting:stripe.mode"), Some(Never::Money));
-        assert_eq!(never("secret:vault"), Some(Never::Secret));
-        assert_eq!(never("config:link.private"), Some(Never::Secret));
-        assert_eq!(never("config:hub.token"), Some(Never::Secret));
-        assert_eq!(never("delete:search"), Some(Never::Delete));
-        assert_eq!(never("config:legal.terms"), Some(Never::Legal));
-        assert_eq!(never("config:app.license"), Some(Never::Legal));
-        assert_eq!(never("config:merge.agent_repos"), Some(Never::Critical(Act::Merge)));
-        assert_eq!(never("config:self.name"), Some(Never::Critical(Act::OwnerIdentity)));
-        assert_eq!(never("config:gh.repos"), None);
-        assert_eq!(never("config:guard.min_disk_gb"), None);
+        assert_eq!(refusal("gate:prod"), Some(Never::Prod));
+        assert_eq!(refusal("gate:release"), Some(Never::Prod));
+        assert_eq!(refusal("gate:done"), Some(Never::Gate));
+        assert_eq!(refusal("config:billing.plan"), Some(Never::Money));
+        assert_eq!(refusal("secret:vault"), Some(Never::Secret));
+        assert_eq!(refusal("config:hub.token"), Some(Never::Secret));
+        assert_eq!(refusal("config:link.private"), Some(Never::Secret));
+        assert_eq!(refusal("delete:search"), Some(Never::Delete));
+        assert_eq!(refusal("config:legal.terms"), Some(Never::Legal));
+        assert_eq!(refusal("config:merge.agent_repos"), Some(Never::Critical(Act::Merge)));
+        assert_eq!(refusal("config:self.name"), Some(Never::Critical(Act::OwnerIdentity)));
+        assert_eq!(refusal("setting:decide.critical_only"), Some(Never::Setting));
+        for s in ["config:gh", "config:gh.owner", "config:team.share", "config:decide.critical_only", "config:gh.repos"]
+        {
+            assert_eq!(refusal(s), Some(Never::Unlisted), "{s}");
+        }
+        assert_eq!(refusal("config:gh.repos@acme"), None);
+        assert_eq!(refusal("config:guard.min_disk_gb"), None);
     }
 
     #[test]
-    fn a_config_law_covers_its_prefix_only() {
-        let k = Kind::parse("config:gh.repos").unwrap();
-        assert!(k.covers_key("gh.repos.weft"));
-        assert!(k.covers_key("GH.REPOS.weft"));
-        assert!(!k.covers_key("gh.reposx.weft"));
-        assert!(!k.covers_key("gh.owner"));
-        assert_eq!(config_kind(&["gh.repos.a", "gh.repos.b"]), Some(k));
-        assert_eq!(config_kind(&["gh.repos.a", "merge.agent_repos"]), None, "two kinds at once are no one kind");
+    fn no_listed_kind_covers_a_critical_key() {
+        for key in ["gh.repos.weft", DISK_FLOOR] {
+            assert!(!Act::of_key(key).critical(), "{key}");
+            assert_eq!(never_key(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_repo_law_covers_new_lines_of_its_owner_only() {
+        let acme = Kind::Repos("acme".into());
+        assert!(acme.covers(&[touch("gh.repos.weft", true, Some("Acme"))]));
+        assert!(!acme.covers(&[touch("gh.repos.weft", true, Some("other"))]), "another owner's repo");
+        assert!(!acme.covers(&[touch("gh.repos.weft", false, Some("acme"))]), "a changed line is no addition");
+        assert!(!acme.covers(&[touch("gh.owner", false, None)]));
+        assert!(!acme.covers(&[]));
+        assert_eq!(Kind::of_change(&[touch("gh.repos.a", true, Some("acme"))]), Some(acme.clone()));
+        let mixed = [touch("gh.repos.a", true, Some("acme")), touch("gh.repos.b", true, Some("other"))];
+        assert_eq!(Kind::of_change(&mixed), None, "two owners at once are no one kind");
+        assert_eq!(Kind::of_change(&[touch(DISK_FLOOR, false, None)]), Some(Kind::DiskFloor));
+        assert_eq!(Kind::of_change(&[touch("gh.owner", false, None)]), None);
     }
 }

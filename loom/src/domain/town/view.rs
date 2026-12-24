@@ -448,8 +448,9 @@ pub enum Op {
     ResPatch { id: String, f: serde_json::Map<String, Value> },
     #[serde(rename = "res-")]
     ResDel { id: String, why: Gone },
+    /// A home moved, or (`x` and `z` null) has no lot now.
     #[serde(rename = "lot")]
-    Lot { id: String, district: String, x: f64, z: f64, pinned: bool },
+    Lot { id: String, district: String, x: Option<f64>, z: Option<f64>, pinned: bool },
     #[serde(rename = "dist")]
     Dist { d: DistrictView },
     #[serde(rename = "dist-")]
@@ -462,14 +463,23 @@ pub enum Op {
     BlkDel { id: String, why: Ended },
     #[serde(rename = "mail")]
     Mail { m: LetterView },
+    /// A letter that left the town: settled long enough, or past the week a waiting letter stays.
+    #[serde(rename = "mail-")]
+    MailDel { id: String, to: String },
     #[serde(rename = "sum")]
     Sum { s: serde_json::Map<String, Value> },
     #[serde(rename = "plaque")]
     Plaque { p: PlaqueView },
+    /// A plaque past the newest the lane shows.
+    #[serde(rename = "plaque-")]
+    PlaqueDel { id: String },
     #[serde(rename = "hall")]
     Hall { h: HallView },
     #[serde(rename = "yard")]
     Yard { p: PlotView },
+    /// A plot closed more than a day ago.
+    #[serde(rename = "yard-")]
+    YardDel { id: String },
     #[serde(rename = "cue")]
     Cue { c: Cue },
 }

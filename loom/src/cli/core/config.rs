@@ -248,15 +248,33 @@ fn flatten(at: &mut Vec<String>, t: &toml::Table, out: &mut Vec<(Vec<String>, St
     }
 }
 
+/// Every key in force under the user's table `user`, with its value.
+fn leaves(user: toml::Table) -> std::collections::BTreeMap<Vec<String>, String> {
+    let mut t = built_in();
+    merge(&mut t, user);
+    let mut rows = Vec::new();
+    flatten(&mut Vec::new(), &t, &mut rows);
+    rows.into_iter().collect()
+}
+
+/// The keys of an owner change as a law reads them: whether each is new, and a repo line's GitHub owner.
+fn law_touches(file: &Path, touched: &[(String, String)]) -> Result<Vec<crate::domain::ops::law::Touch>> {
+    let now: std::collections::BTreeSet<String> = leaves(read_user(file)?).keys().map(|p| dotted(p)).collect();
+    Ok(touched
+        .iter()
+        .map(|(key, value)| {
+            let repo_owner = key
+                .to_ascii_lowercase()
+                .starts_with("gh.repos.")
+                .then(|| value.trim_matches('"').split_once('/').map(|(o, _)| o.to_string()))
+                .flatten();
+            crate::domain::ops::law::Touch { key: key.clone(), added: !now.contains(key), repo_owner }
+        })
+        .collect())
+}
+
 /// The keys `next` changes from what is in force now that aren't an agent's to change, with their new values.
 fn owner_changes(next: &toml::Table, file: &Path) -> Result<Vec<(String, String)>> {
-    let leaves = |user: toml::Table| {
-        let mut t = built_in();
-        merge(&mut t, user);
-        let mut rows = Vec::new();
-        flatten(&mut Vec::new(), &t, &mut rows);
-        rows.into_iter().collect::<std::collections::BTreeMap<Vec<String>, String>>()
-    };
     let (now, after) = (leaves(read_user(file)?), leaves(next.clone()));
     let agents =
         |p: &[String]| AGENT_KEYS.iter().any(|k| p.len() >= k.len() && p.iter().zip(k.iter()).all(|(a, b)| a == b));
@@ -407,14 +425,10 @@ fn write_checked_by(
                  agent's, so it would only ask you again. Run this in a separate terminal: `{command}`"
             )));
         }
-        // A standing law over this kind of change lets it through with a receipt, never past a critical key.
-        let kind = crate::domain::ops::law::config_kind(&keys);
-        let law = match &kind {
-            Some(_) if !crate::owner::Act::of_keys(keys.iter().copied()).critical() => {
-                app.read(|r, _| crate::domain::ops::law::covering(r, &keys))?
-            }
-            _ => None,
-        };
+        // A standing law over this kind of change lets it through with a receipt: no listed kind has a critical key.
+        let touches = law_touches(file, &touched)?;
+        let kind = crate::domain::ops::law::Kind::of_change(&touches);
+        let law = app.read(|r, ctx| crate::domain::ops::law::covering(r, ctx.cfg, &touches))?;
         // The owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
         let proof = match (&law, proven::config_prompt(&touched)) {
             (Some(_), _) => Ok(crate::owner::Pass::Window),
@@ -431,7 +445,7 @@ fn write_checked_by(
         } else {
             let why = proof.err().unwrap_or_default();
             let mut extra = json!({"command": command});
-            if let Some(k) = kind.filter(|k| k.never().is_none()) {
+            if let Some(k) = kind {
                 extra["law_kind"] = json!(k.as_string());
             }
             let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask_with(tx, ctx, &ask, extra))?;

@@ -173,6 +173,13 @@ pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &st
         return Err(Error::refused(format!("{name:?} is a guest's name in the room; pick another")));
     }
     check_session_name(name)?;
+    // A living helper's given name is its address: a session never takes it.
+    if let Some(res) = super::resident::living_named(&*tx, name, ctx.now)?.first() {
+        return Err(Error::refused(format!(
+            "{name:?} is {}, a helper living in the room: messages to {name} reach it, so pick another name",
+            res.full_name
+        )));
+    }
     tx.set_session_name(id, Some(name))?;
     emit(tx, ctx, ctx.event(ty::SESSION_NAMED).session(Some(id)).subject(name))?;
     super::msg::deliver_held(tx, ctx, name, id)?;

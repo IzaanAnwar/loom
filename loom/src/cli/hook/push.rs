@@ -121,7 +121,8 @@ fn protected(cfg: &Config, repo: &Repo, authors: &dyn Authors) -> impl Fn(&str) 
 /// `git [-C dir] [-c k=v]... push [options] [remote [refspec...]]`.
 fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) -> Option<String> {
     let args = shell::program(words).get(1..)?;
-    let mut dir = PathBuf::from(dir);
+    let start = PathBuf::from(dir);
+    let mut dir = start.clone();
     let mut overrides: BTreeMap<String, String> = BTreeMap::new();
     let mut i = 0;
     while i < args.len() {
@@ -165,7 +166,14 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
     }
     // A yard branch stays here whatever the remote, so this comes before the remote is read.
     let branch = files.head().branch;
-    if let Some(why) = yard_push(&files.common, branch.as_deref(), &flags, positional.get(1..).unwrap_or_default()) {
+    let push = Push {
+        dir: &start,
+        global: &args[..i],
+        rest,
+        flags: &flags,
+        refspecs: positional.get(1..).unwrap_or_default(),
+    };
+    if let Some(why) = yard_push(&files.top, branch.as_deref(), &push) {
         return Some(why);
     }
     let remote = match positional.first() {
@@ -256,18 +264,57 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
     None
 }
 
-/// A push that would carry a yard branch anywhere, to any remote: yard work stays on this machine.
-fn yard_push(common: &Path, branch: Option<&str>, flags: &BTreeSet<&str>, refspecs: &[&str]) -> Option<String> {
+/// One `git push` as typed: where it runs, git's own options before `push`, and what follows it.
+struct Push<'a> {
+    dir: &'a Path,
+    global: &'a [String],
+    rest: &'a [String],
+    flags: &'a BTreeSet<&'a str>,
+    refspecs: &'a [&'a str],
+}
+
+/// A push that would carry yard work anywhere, to any remote: yard work stays on this machine. The words give the
+/// early answer; the refs git itself would write (`push --dry-run --porcelain`) decide, so no spelling, pattern or
+/// configured refspec gets past it.
+fn yard_push(top: &Path, branch: Option<&str>, push: &Push) -> Option<String> {
+    if push.flags.contains("--no-verify") {
+        return Some(
+            "`git push --no-verify` skips the repo's pre-push checks, loom's yard fence among them: push without it."
+                .into(),
+        );
+    }
+    if !has_yard(top) {
+        return None;
+    }
+    if let Some(why) = yard_words(branch, push) {
+        return Some(why);
+    }
+    match dry_run(push) {
+        Ok(refs) => refs.iter().find_map(|(from, to)| yard_ref(top, from, to)),
+        Err(why) => Some(format!(
+            "this repo has yard branches, and loom can't tell which refs this push writes ({why}). Push one named \
+             branch: `git push <remote> <branch>`."
+        )),
+    }
+}
+
+/// Whether the repo has any yard branch.
+fn has_yard(top: &Path) -> bool {
+    let io = crate::gh::cmd::GitIo { isolated: true, ..Default::default() };
+    let args = ["for-each-ref", "--count=1", "--format=%(refname)", "refs/heads/yard/"];
+    crate::gh::cmd::git_with(top, &args, &io).is_ok_and(|o| !o.stdout.trim_ascii().is_empty())
+}
+
+/// The early answer from the words alone: a yard branch named, pushed as the current branch, or every branch.
+fn yard_words(branch: Option<&str>, push: &Push) -> Option<String> {
     let current = branch.filter(|b| yard::is_yard(b));
-    if ["--all", "--branches", "--mirror"].iter().any(|f| flags.contains(f)) {
-        let has_yard = common.join("refs/heads/yard").exists()
-            || std::fs::read_to_string(common.join("packed-refs")).is_ok_and(|t| t.contains(" refs/heads/yard/"));
-        return has_yard.then(|| yard::local_only("this repo's yard branches", "be pushed"));
+    if ["--all", "--branches", "--mirror"].iter().any(|f| push.flags.contains(f)) {
+        return Some(yard::local_only("this repo's yard branches", "be pushed"));
     }
-    if refspecs.is_empty() {
-        return current.filter(|_| !flags.contains("--tags")).map(|b| yard::local_only(b, "be pushed"));
+    if push.refspecs.is_empty() {
+        return current.filter(|_| !push.flags.contains("--tags")).map(|b| yard::local_only(b, "be pushed"));
     }
-    for spec in refspecs {
+    for spec in push.refspecs {
         let spec = spec.trim_start_matches('+');
         let (src, dst) = spec.split_once(':').unwrap_or((spec, ""));
         let src = match src {
@@ -279,6 +326,58 @@ fn yard_push(common: &Path, branch: Option<&str>, flags: &BTreeSet<&str>, refspe
         }
     }
     None
+}
+
+/// The `(local ref, remote ref)` pairs the push would write, as git resolves them.
+fn dry_run(push: &Push) -> std::result::Result<Vec<(String, String)>, String> {
+    let mut args: Vec<&str> = push.global.iter().map(String::as_str).collect();
+    // The pre-push hook is skipped here: this run only asks git which refs it would write.
+    args.extend(["push", "--dry-run", "--porcelain", "--no-verify"]);
+    args.extend(push.rest.iter().map(String::as_str).filter(|a| !matches!(*a, "--dry-run" | "-n" | "--porcelain" | "--no-verify")));
+    let io = crate::gh::cmd::GitIo { isolated: true, ..Default::default() };
+    let out = crate::gh::cmd::git_with(push.dir, &args, &io).map_err(|e| e.to_string())?;
+    let refs: Vec<(String, String)> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.split('\t');
+            let flag = parts.next()?;
+            let (from, to) = parts.next()?.split_once(':')?;
+            (flag.chars().count() == 1).then(|| (from.to_string(), to.to_string()))
+        })
+        .collect();
+    if refs.is_empty() && !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("git push --dry-run failed").to_string());
+    }
+    Ok(refs)
+}
+
+/// Why one ref the push writes is yard work: a yard branch on either side, or a tag on commits only yard
+/// branches hold.
+fn yard_ref(top: &Path, from: &str, to: &str) -> Option<String> {
+    if let Some(b) = [from, to].into_iter().find(|r| r.starts_with("refs/heads/yard/")) {
+        return Some(yard::local_only(b.trim_start_matches("refs/heads/"), "be pushed"));
+    }
+    let tag = to.strip_prefix("refs/tags/")?;
+    let io = crate::gh::cmd::GitIo { isolated: true, ..Default::default() };
+    let peel = format!("{from}^{{commit}}");
+    let commit = crate::gh::cmd::git_with(top, &["rev-parse", "--verify", "--quiet", &peel], &io).ok()?;
+    let commit = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+    if commit.is_empty() {
+        return None;
+    }
+    let args = ["for-each-ref", "--contains", &commit, "--format=%(refname)", "refs/heads", "refs/remotes"];
+    let holders = crate::gh::cmd::git_with(top, &args, &io).ok()?;
+    let holders = String::from_utf8_lossy(&holders.stdout).to_string();
+    let mut holders = holders.lines().filter(|l| !l.is_empty()).peekable();
+    holders.peek()?;
+    holders.all(|h| h.starts_with("refs/heads/yard/")).then(|| {
+        format!(
+            "tag {tag} points at commits only yard branches hold: yard work stays on this machine, so loom never \
+                 lets it be pushed, tagged or released. To keep the idea, an owner's item takes it on (`loom yard \
+                 promote <plot> --work <item>`) on a normal branch."
+        )
+    })
 }
 
 /// A bare `git push` or `git push <remote>`, decided from config (R10, P5).

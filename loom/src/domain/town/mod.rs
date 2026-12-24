@@ -40,6 +40,14 @@ const RINGS: usize = 3;
 const CUE_READ: usize = 500;
 /// A bubble's length in characters.
 const BUBBLE: usize = 80;
+/// The town's clock and ages move once a minute, so with nothing else moving it is read again this often.
+const MINUTE_MS: i64 = 60_000;
+/// Free disk as the town shows it, in bytes per step.
+const DISK_STEP: u64 = 100_000_000;
+
+/// What the town was last read from: the newest event, the database's commits, the free disk as shown, and the
+/// minute. While none of them moves, a pull reads nothing.
+type Mark = (i64, (i64, i64), Option<u64>, i64);
 
 /// The town as the core keeps it between reads.
 pub struct Town {
@@ -50,6 +58,7 @@ pub struct Town {
     cache: build::Cache,
     ring: VecDeque<(u64, Vec<Op>)>,
     dropped: BTreeMap<u64, u32>,
+    mark: Option<Mark>,
 }
 
 impl Town {
@@ -65,6 +74,7 @@ impl Town {
             cache: build::Cache::default(),
             ring: VecDeque::new(),
             dropped: BTreeMap::new(),
+            mark: None,
         })
     }
 
@@ -75,6 +85,12 @@ impl Town {
     /// Reads the town again and keeps what changed as the next tick's ops.
     fn refresh(&mut self, r: &dyn Reader, ctx: &Ctx, facts: Option<&Facts>) -> Result<()> {
         let last = r.last_seq()?;
+        let disk = facts.and_then(|f| f.disk_free_bytes).map(|b| b / DISK_STEP);
+        let mark = (last, r.data_mark()?, disk, ctx.now.unix_ms() / MINUTE_MS);
+        if self.mark == Some(mark) {
+            return Ok(());
+        }
+        self.mark = Some(mark);
         if last != self.seq {
             self.cache.stats_fresh = false;
             self.cache.note(r, self.seq)?;

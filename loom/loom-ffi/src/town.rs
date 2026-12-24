@@ -160,3 +160,53 @@ fn law_view(app: &mut App, id: &str) -> Result<Value> {
     let laws = app.read(|r, ctx| town::law_views(r, ctx))?;
     value(laws.into_iter().find(|l| l.id == id))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loom::cli::app::Caller;
+    use loom::clock::SystemClock;
+    use loom::config::Config;
+
+    fn app(name: &str, caller: Caller) -> App {
+        let dir = std::env::temp_dir().join(format!("loom-ffi-town-{name}-{:?}", std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config::layered("", "test config").unwrap();
+        App::open_embedded(cfg, &dir.join("loom.db"), caller, Box::new(SystemClock)).unwrap()
+    }
+
+    fn laws(app: &mut App) -> usize {
+        app.read(|r, _| law::all(r)).unwrap().len()
+    }
+
+    /// A law is refused before any dialog when it can never be one, and only the owner reaches the dialog and the
+    /// write after it.
+    #[test]
+    fn a_law_is_made_only_through_the_owners_confirm() {
+        let mut place = Place::default();
+        let mut owner = app("law-owner", Caller::default());
+        let refused = place.dispatch(&mut owner, Operation::TownLawMake, json!({"kind": "config:team.share"}));
+        assert!(refused.unwrap_err().message.contains("can't be a law"));
+        assert_eq!(laws(&mut owner), 0);
+        let made = place.dispatch(&mut owner, Operation::TownLawMake, json!({"kind": "config:guard.min_disk_gb"}));
+        assert_eq!(made.unwrap()["kind"], "config:guard.min_disk_gb");
+        assert_eq!(laws(&mut owner), 1);
+
+        let mut agent = app("law-agent", Caller { session_id: Some("s1".into()), ..Default::default() });
+        let refused = place.dispatch(&mut agent, Operation::TownLawMake, json!({"kind": "config:guard.min_disk_gb"}));
+        assert!(refused.unwrap_err().message.contains("desktop owner"), "refused at the confirm, before the write");
+        assert_eq!(laws(&mut agent), 0);
+    }
+
+    /// The owner's letter is sent as his; nobody else sends one from the town.
+    #[test]
+    fn only_the_owner_sends_a_letter_from_the_town() {
+        let mut place = Place::default();
+        let mut agent = app("say-agent", Caller { session_id: Some("s1".into()), ..Default::default() });
+        let refused = place.dispatch(&mut agent, Operation::TownSay, json!({"to": "all", "text": "hello"}));
+        assert!(refused.unwrap_err().message.contains("desktop owner"));
+        let sent = agent.read(|r, _| r.last_seq()).unwrap();
+        assert_eq!(sent, 0, "nothing was written");
+    }
+}

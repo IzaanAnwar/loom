@@ -9,7 +9,7 @@
   "town.receipts": {"letter": "M-141"},
   "town.plaque": {"resident": "a_ag-1234"},
   "town.laws": {},
-  "town.law.make": {"kind": "config:gh.repos", "from": ["D-12", "D-13"]},
+  "town.law.make": {"kind": "config:gh.repos@acme", "from": ["D-12", "D-13"]},
   "town.law.revoke": {"law": "L-1"},
   "town.yard": {}
 }

@@ -1649,7 +1649,16 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(pid) = input.agent_pid.or_else(host_pid) {
             ops::run::track_agent_process(tx, &run, pid)?;
         }
-        ops::resident::mint(tx, ctx, &run)?;
+        // A name is never worth losing the run: on any failure nothing of it is kept and the helper keeps its handle.
+        tx.savepoint("mint_name")?;
+        match ops::resident::mint(tx, ctx, &run) {
+            Ok(_) => tx.release_savepoint("mint_name")?,
+            Err(e) => {
+                tx.rollback_to("mint_name")?;
+                tx.release_savepoint("mint_name")?;
+                crate::errln!("loom hook: naming the subagent: {}", e.message);
+            }
+        }
         if let Some(topic) = spawn.and_then(|s| s.headline) {
             let ctx = Ctx { session_id: input.session_id.clone(), run_id: Some(run.id.clone()), ..ctx.clone() };
             if let Err(e) = ops::topic::claim(tx, &ctx, &topic, run.work_id.as_deref(), Some(&run.id), &|_, _| None) {
