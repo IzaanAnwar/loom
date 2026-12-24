@@ -309,11 +309,12 @@ test('hidden past the release, the town lets go of its context and keeps its mod
       Object.defineProperty(document, 'visibilityState', { value: hidden ? 'hidden' : 'visible', configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
     }, hidden);
-  // hidden briefly: nothing is let go
+  // hidden briefly: nothing is let go, the same stage draws on
+  await page.evaluate(() => ((window as any).townPage.stage.kept = true));
   await hide(true);
   await hide(false);
   await page.waitForTimeout(500);
-  expect(await page.evaluate(() => !!(window as any).townPage.stage)).toBe(true);
+  expect(await page.evaluate(() => (window as any).townPage.stage?.kept)).toBe(true);
   await hide(true);
   await expect.poll(() => page.evaluate(() => !!(window as any).townPage.stage)).toBe(false);
   await expect(page.locator('canvas.town-canvas')).toHaveCount(0);

@@ -442,6 +442,8 @@ fresh('memory: the list view against the 3D town, 20 residents', async ({ playwr
       for (let i = 0; i < 300; i++) n += new Array(100_000).fill(i).length;
       return n;
     });
+    // the collection and WebKit's return of the freed pages take about half a minute
+    await page.waitForTimeout(25_000);
   }, async (page) => {
     rebuild_ms = await shownToFirstFrame(page);
   });
