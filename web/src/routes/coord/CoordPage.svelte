@@ -74,13 +74,13 @@
   const sessions = $derived(data ? data.overlaps.filter((o) => o.a.session_id || o.b.session_id) : []);
   const people = $derived(data ? data.overlaps.filter((o) => !o.a.session_id && !o.b.session_id) : []);
 
+  /** Builders against their limit, or alone while nothing limits them. */
+  const limited = (n: number, limit: number | null) => (limit === null ? `${n}` : `${n}/${limit}`);
   const sub = $derived(
     data
       ? `builders ${limited(data.builders, data.builders_limit)} · ${data.queue.length} queued · ${data.overlaps.length} overlaps · ${data.topics.length} topics`
       : undefined,
   );
-  /** Builders against their limit, or alone while nothing limits them. */
-  const limited = (n: number, limit: number | null) => (limit === null ? `${n}` : `${n}/${limit}`);
   /** LOOM-582: live runs for the table, and processes grouped by the session that holds them. */
   const runs = $derived(live.agents.filter((r) => ['running', 'awaiting_owner', 'queued', 'validating', 'stalled'].includes(r.exec_state)));
   const groups = $derived.by(() => {

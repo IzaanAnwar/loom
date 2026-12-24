@@ -23,19 +23,18 @@ pub struct Shim {
 impl Shim {
     /// Makes this run's folder: `cargo` in it links to this loom.
     pub fn install() -> std::io::Result<Shim> {
-        let dir = std::env::temp_dir().join(format!("loom-cargo-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
-        let shim = Shim { dir };
-        let me = std::fs::canonicalize(std::env::current_exe()?)?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(me, shim.dir.join(NAME))?;
         #[cfg(not(unix))]
+        return Err(std::io::Error::other("a Cargo shim needs Unix"));
+        #[cfg(unix)]
         {
-            let _ = me;
-            return Err(std::io::Error::other("a Cargo shim needs Unix"));
+            let dir = std::env::temp_dir().join(format!("loom-cargo-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)?;
+            let shim = Shim { dir };
+            let me = std::fs::canonicalize(std::env::current_exe()?)?;
+            std::os::unix::fs::symlink(me, shim.dir.join(NAME))?;
+            Ok(shim)
         }
-        Ok(shim)
     }
 
     /// PATH for the command: this folder, then loom's own PATH.

@@ -309,6 +309,7 @@ pub(in crate::cli::core) fn record(app: &mut App, scans: &[TargetScan]) -> crate
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::domain::ops::lock;
 
     /// One of loom's shared folders goes whole when its toolchain is no longer installed or nothing used it for two
