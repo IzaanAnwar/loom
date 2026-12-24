@@ -19,12 +19,12 @@ pub use log::{KEEP_DAYS, LogEntry, LogStats, REPHRASE_S};
 pub use vectors::{Near, Pending, Spread};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the write lock stays free once index commits have held it `HOLD_BUDGET`: a waiting writer's busy handler
-/// retries at 1, 3, 8 and 18 ms, so one of those retries lands in the gap and back-to-back index writes never starve
-/// it. The gap is slept at the default QoS class, as a low-priority thread on a busy Mac wakes late.
+/// How long the write lock stays free once index commits have held it `HOLD_BUDGET`. loom's writers try again 5 to
+/// 10 ms after finding it taken (`store::busy`), so a hold ends before that retry and the gap outlasts it. The gap is
+/// slept at the default QoS class, as a low-priority thread on a busy Mac wakes late.
 pub const WRITE_GAP: Duration = Duration::from_millis(12);
-/// How long index commits may hold the write lock between gaps, so a hook waits at most about this plus one retry.
-pub const HOLD_BUDGET: Duration = Duration::from_millis(5);
+/// How long index commits may hold the write lock between gaps: under a waiting writer's first pause.
+pub const HOLD_BUDGET: Duration = Duration::from_millis(3);
 /// Event types that change nothing search shows.
 const UNINDEXED: &str = "('tool.bash', 'run.usage', 'msg.received', 'test.ran', 'lock.acquired', 'lock.released', \
                          'file.changed', 'job.started', 'job.ended')";
@@ -52,9 +52,22 @@ pub const SCRUB_PENDING: &str = "search.scrub_pending";
 const SCRUB_CHECKPOINT: &str = "checkpoint";
 /// FTS pages one slice of the scrub rewrites, so each of its transactions holds the write lock briefly.
 const SCRUB_PAGES: i64 = 64;
-/// How often a forget retries a checkpoint that open readers block, and how long it waits on each try.
+/// How long a forget waits before each later try at a checkpoint that open readers block; no lock is held meanwhile.
 const CHECKPOINT_TRIES: [Duration; 3] =
     [Duration::from_millis(50), Duration::from_millis(150), Duration::from_millis(450)];
+/// How long emptying the WAL may hold the write lock waiting for readers, once every frame is copied back.
+const TRUNCATE_WAIT: Duration = Duration::from_millis(5);
+/// A test build can make the scrub's slices smaller, so a small index needs several.
+#[cfg(feature = "test-fault")]
+pub static TEST_SCRUB_PAGES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn scrub_pages() -> i64 {
+    #[cfg(feature = "test-fault")]
+    if let n @ 1.. = TEST_SCRUB_PAGES.load(std::sync::atomic::Ordering::Relaxed) {
+        return n;
+    }
+    SCRUB_PAGES
+}
 
 impl SearchDb {
     /// The database file this index lives in.
@@ -469,19 +482,22 @@ impl SearchDb {
             shift_counts(c, shift)?;
             Ok(n)
         })?;
-        Ok((removed, self.scrub()?))
+        Ok((removed, self.scrub(true)?))
     }
 
     /// Rewrites the FTS index into one segment a slice at a time, each its own short transaction with freed pages
     /// zeroed, so deleted rows' words leave the older segments; then empties the WAL. Open readers can hold the
-    /// WAL past a few tries: the scrub is then left pending for the keeper, and says so.
-    pub fn scrub(&mut self) -> Result<Scrub> {
+    /// WAL: the scrub is then left pending for the keeper, and says so. `patient` (the owner's forget) tries the WAL
+    /// a few times; the keeper tries once a pass.
+    pub fn scrub(&mut self, patient: bool) -> Result<Scrub> {
         self.conn.pragma_update(None, "secure_delete", "ON")?;
         if self.meta(SCRUB_PENDING)?.as_deref() != Some(SCRUB_CHECKPOINT) {
             // Bounded however the index grows: each slice rewrites up to SCRUB_PAGES pages.
             for _ in 0..1_000_000 {
                 let before = self.conn.total_changes();
-                self.tx(|c| c.execute("INSERT INTO search_fts(search_fts, rank) VALUES('merge', ?)", [-SCRUB_PAGES]))?;
+                self.tx(|c| {
+                    c.execute("INSERT INTO search_fts(search_fts, rank) VALUES('merge', ?)", [-scrub_pages()])
+                })?;
                 // The command alone counts one change; more means it rewrote pages.
                 if self.conn.total_changes() - before < 2 {
                     break;
@@ -489,25 +505,37 @@ impl SearchDb {
             }
             self.tx(|c| c.execute("UPDATE meta SET value = ? WHERE key = ?", [SCRUB_CHECKPOINT, SCRUB_PENDING]))?;
         }
-        let mut done = false;
-        for wait in CHECKPOINT_TRIES {
-            self.conn.busy_timeout(wait)?;
-            let busy: i64 = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            if busy == 0 {
-                done = true;
+        let mut done = self.empty_wal()?;
+        for wait in if patient { &CHECKPOINT_TRIES[..] } else { &[] } {
+            if done {
                 break;
             }
-            std::thread::sleep(wait);
+            std::thread::sleep(*wait);
+            done = self.empty_wal()?;
         }
-        self.conn.busy_timeout(BUSY_TIMEOUT)?;
         self.conn.pragma_update(None, "secure_delete", "OFF")?;
         if !done {
             return Ok(Scrub::Pending);
         }
         self.tx(|c| c.execute("DELETE FROM meta WHERE key = ?", [SCRUB_PENDING]))?;
         // That delete's own frame leaves the WAL too.
-        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.empty_wal()?;
         Ok(Scrub::Done)
+    }
+
+    /// Copies the WAL back without any lock a writer needs, and only once every frame is copied empties it, waiting
+    /// `TRUNCATE_WAIT` at most for readers still on it; true once it is empty. A reader pinning old frames costs
+    /// hooks nothing.
+    fn empty_wal(&mut self) -> Result<bool> {
+        let (busy, log, copied): (i64, i64, i64) =
+            self.conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        if busy != 0 || copied != log {
+            return Ok(false);
+        }
+        self.conn.busy_timeout(TRUNCATE_WAIT)?;
+        let busy: rusqlite::Result<i64> = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0));
+        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(busy? == 0)
     }
 
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
