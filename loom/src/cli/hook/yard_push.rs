@@ -1,5 +1,5 @@
 //! The yard's push guard: an early warning, never the fence. The fences are a plot's clone, which has no remote and
-//! refuses every transport, and the repo's GitHub ruleset on `yard/**` (`loom yard setup`). Here, in a repo with yard
+//! refuses every transport, and loom's merge and release guards. Here, in a repo with yard
 //! branches an agent's push is allowed in one plain shape, read from the words alone, and everything else is refused;
 //! anywhere, a push naming a `yard/` ref is refused. It never runs anything the command
 //! names: it reads refs and config files, and asks git only fixed questions (`for-each-ref`, `config --get`).
