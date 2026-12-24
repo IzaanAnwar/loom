@@ -2007,7 +2007,7 @@ fn limit_gate(
     }
     let turn = read_turn(input, sid, now);
     let message = message(turn.as_ref());
-    if check == Check::Stop && p::limit_claims(&message).is_empty() {
+    if check == Check::Stop && p::checked_claims(&message, agent).is_empty() {
         return Ok(Gated { turn, ..Default::default() });
     }
     let challenge = app.write(Source::Hook, |tx, ctx| {

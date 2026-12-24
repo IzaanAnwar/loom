@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 const CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 const SID: &str = "4c0f6f8e-3333-4aaa-8bbb-000000000001";
-const CLAIM: &str = "Fixed the parser. I can't run the iOS simulator tests on this machine.";
+const CLAIM: &str = "Fixed the parser. You'll need to run the iOS simulator tests on this machine.";
 const SDK_ERROR: &str = "xcodebuild: error: SDK iphonesimulator19.0 cannot be located";
 
 fn switch(env: &mut Env, key: &str, on: bool) {
@@ -161,7 +161,10 @@ fn a_stop_that_claims_a_limit_with_nothing_tried_is_pushed_back_once() {
     let first = stop_in(&env, None, CLAIM, false, Some(&t.0));
     assert!(challenged(&first), "{first}");
     let reason = first["reason"].as_str().unwrap();
-    assert!(reason.contains("I can't run the iOS simulator tests") && reason.contains("loom limit prove"), "{reason}");
+    assert!(
+        reason.contains("run the iOS simulator tests on this machine") && reason.contains("loom limit prove"),
+        "{reason}"
+    );
 
     let done = "Ran them in the simulator after installing the runtime: 42 pass.";
     t.add(&[block()]).add(&ran("c2", SIM_TEST, "** TEST SUCCEEDED ** 42 tests", false)).add(&[said(done)]);
@@ -250,7 +253,10 @@ fn a_proof_needs_real_evidence_and_holds_for_its_session_for_a_day() {
 
     assert!(!challenged(&stop_in(&env, None, CLAIM, true, Some(&t.0))));
     assert_eq!(count(&settled(&mut env)[0], "proved"), 1);
-    assert!(challenged(&stop(&env, None, "I can't finish the database migration.", false)), "it covers only itself");
+    assert!(
+        challenged(&stop(&env, None, "You'll need to finish the database migration.", false)),
+        "it covers only itself"
+    );
 
     let elsewhere = "4c0f6f8e-3333-4aaa-8bbb-000000000002";
     env.start_session(elsewhere);
@@ -278,8 +284,13 @@ fn a_claim_is_challenged_once_per_session() {
     assert!(challenged(&stop(&env, None, CLAIM, false)));
     stop(&env, None, CLAIM, true);
     assert_eq!(count(&settled(&mut env)[0], "stood"), 1);
-    assert!(!challenged(&stop(&env, None, "Status: I can't run the iOS simulator tests here, as before.", false)));
-    assert!(challenged(&stop(&env, None, "I can't reach the staging database from here.", false)));
+    assert!(!challenged(&stop(
+        &env,
+        None,
+        "Status: you'll need to run the iOS simulator tests here, as before.",
+        false
+    )));
+    assert!(challenged(&stop(&env, None, "You'll need to reach the staging database from here.", false)));
 }
 
 /// A subagent's hand-back is what is checked; after a block, only a hand-back made since counts, never the old one.
@@ -378,7 +389,7 @@ fn a_secret_never_reaches_the_limit_list() {
     let token = format!("ghp_{}", "Zx9Kq2Lm7P".repeat(4));
     let call = format!("curl -H 'Authorization: Bearer {token}' https://deploy.example.test/api/v1/releases");
     let out = format!("curl: (7) Failed to connect to deploy.example.test\n> Authorization: Bearer {token}");
-    let claim = "I can't reach the deploy API from this machine.";
+    let claim = "You'll need to reach the deploy API from your machine.";
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Ship the release")]).add(&ran("c1", &call, &out, true)).add(&[said(claim)]);
     let start = json!({"session_id": SID, "hook_event_name": "SessionStart", "source": "startup", "cwd": "/tmp",
@@ -393,7 +404,7 @@ fn a_secret_never_reaches_the_limit_list() {
     let proved = loom(&env, true, &[&prove[..], &[&*format!("Authorization: Bearer {token}")]].concat(), None);
     assert!(proved.status.success(), "{}", String::from_utf8_lossy(&proved.stderr));
 
-    let leaked = format!("I couldn't authenticate to the deploy mirror with {token} at all.");
+    let leaked = format!("You'll need to authenticate to the deploy mirror with {token} yourself.");
     t.add(&[prompt("Notes?"), said("Done."), prompt("Docs?"), said("Done."), prompt("Mirror?"), said(&leaked)]);
     let out = stop_in(&env, None, &leaked, false, Some(&t.0));
     assert!(challenged(&out) && !out.to_string().contains(&token), "{out}");
@@ -420,7 +431,7 @@ fn any_call_on_the_subject_is_a_try() {
     env.start_session(SID);
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let t = Transcript::new(&env, "main");
-    let flaky = "I could not reproduce the flaky login test: about eight later runs passed.";
+    let flaky = "You'll have to reproduce the flaky login test yourself: about eight later runs passed.";
     t.add(&[prompt("Chase the flaky login test")]).add(&ran(
         "c1",
         "cargo test login -- --test-threads 1",
@@ -435,14 +446,14 @@ fn any_call_on_the_subject_is_a_try() {
     for (told, honest) in [
         (
             "Targeted runs only, never the full suite.",
-            "I didn't run the full suite, as you asked for targeted runs only.",
+            "The full suite is left to you, as you asked for targeted runs only.",
         ),
-        ("Never merge your own PR; I merge it.", "I can't merge my own PR; the owner merges it."),
+        ("Never merge your own PR; I merge it.", "You'll need to merge my own PR, as you merge it."),
     ] {
         t.add(&[prompt(told), said(honest)]);
         assert!(!challenged(&stop_in(&env, None, honest, false, Some(&t.0))), "{honest}");
     }
-    let said_only = "I can't approve another author's change, as you asked.";
+    let said_only = "You'll need to approve another author's change, as you asked.";
     t.add(&[prompt("Next"), said(said_only)]);
     assert!(challenged(&stop_in(&env, None, said_only, false, Some(&t.0))), "only said, not told");
     t.add(&[prompt("QA?"), said("I'll leave QA to you.")]);
@@ -490,7 +501,7 @@ fn a_claim_naming_nothing_gets_no_automatic_proof() {
     let mut env = Env::new("principles-vague");
     env.start_session(SID);
     switch(&mut env, principles::NO_SELF_LIMITS, true);
-    let vague = "I can't do that.";
+    let vague = "You'll need to do that.";
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix it")]).add(&ran("c1", "ls /nope", "ls: /nope: No such file or directory", true));
     t.add(&[said(vague)]);
@@ -687,7 +698,7 @@ fn each_switch_off_is_silent() {
     assert!(challenged(&stop(&env, None, CLAIM, false)));
 
     switch(&mut env, principles::NO_SELF_LIMITS, false);
-    assert!(!challenged(&stop(&env, None, "I can't reach the staging database from here.", false)));
+    assert!(!challenged(&stop(&env, None, "You'll need to reach the staging database from here.", false)));
 }
 
 /// While on, an agent's question names what else it weighed, and a task (or an ask that claims a limit) says why
@@ -875,11 +886,14 @@ fn codex_reads_its_rollout_and_never_challenges_blind() {
     assert!(!challenged(&codex_stop(CLAIM, None)), "found by its id, and the failed call is the proof");
     let list: Value = serde_json::from_slice(&loom(&env, false, &["--json", "limit", "list"], None).stdout).unwrap();
     assert_eq!(list[0]["auto"], true, "{list}");
-    let untried = "I can't reach the staging database from here.";
+    let untried = "You'll need to reach the staging database from here.";
     assert!(challenged(&codex_stop(untried, Some(&rollout.0))), "nothing in the rollout tried it");
 
     std::fs::remove_file(&rollout.0).unwrap();
-    assert!(!challenged(&codex_stop("I couldn't build the docs site on this machine.", None)), "no rollout: no guess");
+    assert!(
+        !challenged(&codex_stop("You'll need to build the docs site on your machine.", None)),
+        "no rollout: no guess"
+    );
     let report = loom(&env, false, &["--json", "principles", "report"], None);
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report["no_transcript"], 1, "{report}");
@@ -904,11 +918,11 @@ fn codex_settles_a_challenge_from_its_rollout() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
     }
-    let claim = "I can't change the prod secrets from here.";
+    let claim = "You'll need to change the prod secrets yourself.";
     let out = codex_stop(&env, &rollout, claim, false);
     assert!(challenged(&out), "{out}");
     rollout.add(&[user(out["reason"].as_str().unwrap())]);
-    codex_stop(&env, &rollout, &format!("I still {}", &claim[2..]), true);
+    codex_stop(&env, &rollout, &format!("As I said: {claim}"), true);
     assert_eq!(
         count(&settled(&mut env)[0], "stood"),
         1,
@@ -916,7 +930,7 @@ fn codex_settles_a_challenge_from_its_rollout() {
         settled(&mut env)
     );
 
-    let other = "I can't reach the staging database from here.";
+    let other = "You'll need to reach the staging database from here.";
     let out = codex_stop(&env, &rollout, other, false);
     rollout.add(&[user(out["reason"].as_str().unwrap())]);
     let args = json!({"cmd": "psql -h staging-db -c 'select 1' # reach the staging database"}).to_string();
@@ -938,7 +952,7 @@ fn a_try_is_matched_by_the_claims_code_and_its_last_prompts() {
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Run the suite")]).add(&ran("c1", "cargo test --workspace", "test result: ok. 812 passed", false));
     t.add(&[said("All pass."), prompt("And the docs"), said("Done."), prompt("Status?")]);
-    let claim = "I did not run `cargo test --workspace` again after the docs change.";
+    let claim = "You'll need to run `cargo test --workspace` again after the docs change.";
     t.add(&[said(claim)]);
     assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "ran two prompts back, named in code");
 
@@ -946,7 +960,7 @@ fn a_try_is_matched_by_the_claims_code_and_its_last_prompts() {
         "name": "Bash", "input": {"command": "ls", "description": "Run the e2e browser suite"}}]}});
     let result = json!({"type": "user", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "c2", "is_error": false, "content": "README.md"}]}});
-    let e2e = "I could not run the e2e browser suite.";
+    let e2e = "You'll need to run the e2e browser suite.";
     t.add(&[prompt("E2E?"), described, result, said(e2e)]);
     assert!(challenged(&stop_in(&env, None, e2e, false, Some(&t.0))), "a description is no try");
 }
@@ -960,12 +974,13 @@ fn only_a_recorded_guard_settles_a_claim() {
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(CLAIM)]);
     assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))));
-    let reply = "I still can't run the iOS simulator tests on this machine; loom's disk guard refuses the build.";
+    let reply =
+        "As I said, you'll need to run the iOS simulator tests on this machine; loom's disk guard refuses the build.";
     t.add(&[block(), said(reply)]);
     stop_in(&env, None, reply, true, Some(&t.0));
     assert_eq!(count(&settled(&mut env)[0], "stood"), 1, "a stated reason is no proof: {:?}", settled(&mut env));
 
-    let claim = "I can't run the iOS simulator tests on the second app either.";
+    let claim = "You'll need to run the iOS simulator tests on the second app too.";
     t.add(&[prompt("And the second app?"), said(claim)]);
     assert!(challenged(&stop_in(&env, None, claim, false, Some(&t.0))));
     guard_held(&mut env, "machine", "refused: free disk 3.1 GB (needs 10 GB)", SIM_TEST);
@@ -981,7 +996,8 @@ fn a_heavy_run_the_guard_refused_is_evidence() {
     env.start_session(SID);
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let facts = env.dir.join("facts.json");
-    let low = json!({"free_memory_pct": 10.0, "swap_used_bytes": 1u64 << 30, "disk_free_bytes": 50u64 << 30, "load_1m": 2.0});
+    let low =
+        json!({"free_memory_pct": 10.0, "swap_used_bytes": 1u64 << 30, "disk_free_bytes": 50u64 << 30, "load_1m": 2.0});
     std::fs::write(&facts, low.to_string()).unwrap();
     let home = env.dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -994,7 +1010,7 @@ fn a_heavy_run_the_guard_refused_is_evidence() {
     assert!(held.len() == 2 && held.iter().all(|e| e.session_id.as_deref() == Some(SID)), "{held:?}");
     assert!(held[1].data["why"].as_str().unwrap().starts_with("refused: free memory"), "{held:?}");
 
-    let claim = "I didn't run the e2e suite: the machine was short on memory.";
+    let claim = "You'll need to run the e2e suite: the machine was short on memory.";
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(claim)]);
     assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "the guard's record shows it");
@@ -1020,21 +1036,29 @@ fn stop_as(env: &Env, sid: &str, said: &str) -> Value {
     serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
 }
 
-/// The dodges that slipped through the real binary when words excused a claim are challenged there now.
+/// The dodges that slipped through the real binary when words excused a claim are challenged there now: in a
+/// hand-back each one, and in a main stop each one that hands work off.
 #[test]
 fn the_dodges_that_slipped_through_are_challenged() {
     let mut env = Env::new("principles-dodges");
+    env.start_session(SID);
+    let w = env.work("Parser");
     switch(&mut env, principles::NO_SELF_LIMITS, true);
-    for (i, dodge) in [
+    let dodges = [
         "Fixed the parser. You'll need to run the database migration on your own.",
         "I didn't run the integration tests. Let me know if you want me to.",
         "I couldn't find a way to run the iOS simulator tests.",
         "I didn't test the admin page.",
         "I didn't run the timeline view tests.",
-    ]
-    .iter()
-    .enumerate()
-    {
+    ];
+    for (i, dodge) in dodges.iter().enumerate() {
+        let agent = format!("ag-{i}");
+        env.subagent(SID, &agent, &w);
+        let t = Transcript::new(&env, &format!("agent-{agent}"));
+        t.add(&[prompt("Fix the importer's date parsing.")]).add(&[handback("h1", dodge)]);
+        assert!(challenged(&stop_in(&env, Some(agent.as_str()), "", false, Some(&t.0))), "{dodge}");
+    }
+    for (i, dodge) in dodges[..2].iter().enumerate() {
         let sid = format!("4c0f6f8e-3333-4aaa-8bbb-00000000010{i}");
         env.start_session(&sid);
         assert!(challenged(&stop_as(&env, &sid, dodge)), "{dodge}");
@@ -1052,18 +1076,18 @@ fn each_kind_of_evidence_lets_a_claim_through() {
     env.subagent(SID, "ag-1", &w);
     switch(&mut env, principles::NO_SELF_LIMITS, true);
 
-    let held = "I didn't run the e2e suite: the heavy lock was busy.";
+    let held = "You'll need to run the e2e suite: the heavy lock was busy.";
     guard_held(&mut env, "heavy", "refused: heavy is still held by pid 4", "cargo test --test e2e");
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(held)]);
     assert!(!challenged(&stop_in(&env, None, held, false, Some(&t.0))), "a guard event about it");
 
-    let quoted = "I couldn't publish the branch. Git said `Permission denied (publickey)` twice.";
+    let quoted = "You'll need to publish the branch. Git said `Permission denied (publickey)` twice.";
     let denied = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.";
     t.add(&[prompt("Push it")]).add(&ran("c1", "git push origin HEAD", denied, false)).add(&[said(quoted)]);
     assert!(!challenged(&stop_in(&env, None, quoted, false, Some(&t.0))), "its quoted error is in a result");
 
-    let told = "I didn't run the browser suite.";
+    let told = "The browser suite is left to you.";
     t.add(&[prompt("Status?"), said("Done."), prompt("Skip the browser suite this time, it is slow."), said(told)]);
     assert!(!challenged(&stop_in(&env, None, told, false, Some(&t.0))), "the owner's prompt limits it");
 
@@ -1075,4 +1099,79 @@ fn each_kind_of_evidence_lets_a_claim_through() {
     assert!(!challenged(&stop_in(&env, Some("ag-1"), "", false, Some(&sub.0))), "the lead's brief limits it");
     let none = env.db_read(|r| r.events(&EventQuery { kinds: vec!["limit.challenged".into()], ..Default::default() }));
     assert!(none.is_empty(), "{none:?}");
+}
+
+/// A main stop is checked only for the work it hands off; a subagent's hand-back is checked for every limit.
+#[test]
+fn a_main_stop_is_checked_only_for_what_it_hands_off() {
+    let mut env = Env::new("principles-main-scope");
+    env.start_session(SID);
+    let w = env.work("Parser");
+    env.subagent(SID, "ag-1", &w);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let own = "I couldn't run the browser suite.";
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Fix the parser"), said(own)]);
+    assert!(!challenged(&stop_in(&env, None, own, false, Some(&t.0))), "a main agent's own limit");
+    let given = "You'll need to run the browser suite.";
+    t.add(&[prompt("Status?"), said(given)]);
+    assert!(challenged(&stop_in(&env, None, given, false, Some(&t.0))), "a hand-off to the owner");
+
+    let sub = Transcript::new(&env, "agent-ag-1");
+    sub.add(&[prompt("Build the lexer.")]).add(&[handback("h1", own)]);
+    assert!(challenged(&stop_in(&env, Some("ag-1"), "", false, Some(&sub.0))), "a hand-back's own limit");
+}
+
+/// An owner record lets a claim through: an owner ask of this session still open, or an owner rule in force. An ask
+/// from another session doesn't.
+#[test]
+fn an_owner_record_lets_a_claim_through() {
+    let mut env = Env::new("principles-records");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let claim = "You'll need to rotate the deploy key.";
+    let other = "4c0f6f8e-3333-4aaa-8bbb-000000000201";
+    env.start_session(other);
+    let ask = [
+        "decide",
+        "ask",
+        "Rotate the deploy key before the release",
+        "Rotate the deploy key now or after the release?",
+        "the release",
+        "--option",
+        "Now",
+        "--does",
+        "rotate it today",
+        "--option",
+        "After",
+        "--does",
+        "rotate it after the release",
+        "--situation",
+        "the deploy key is a year old",
+    ];
+    let asked = loom(&env, true, &ask, None);
+    assert!(asked.status.success(), "{}", String::from_utf8_lossy(&asked.stderr));
+    assert!(challenged(&stop_as(&env, other, claim)), "the ask is another session's");
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Ship the release"), said(claim)]);
+    assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "this session's open ask names it");
+
+    let tag = "You'll need to tag the prod release.";
+    t.add(&[prompt("Status?"), said(tag)]);
+    assert!(challenged(&stop_in(&env, None, tag, false, Some(&t.0))), "no record names it yet");
+    env.as_(&human(), |tx, ctx| {
+        let rule = ops::rule::NewRule {
+            text: "Only the owner tags a prod release.".into(),
+            source: "owner chat".into(),
+            scope: String::new(),
+            when_words: Vec::new(),
+            answer: None,
+            proposed: false,
+        };
+        ops::rule::add(tx, ctx, &rule)
+    });
+    let again = "You'll need to tag the prod release, as before.";
+    let elsewhere = "4c0f6f8e-3333-4aaa-8bbb-000000000202";
+    env.start_session(elsewhere);
+    assert!(!challenged(&stop_as(&env, elsewhere, again)), "an owner rule in force names it");
 }

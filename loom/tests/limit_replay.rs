@@ -1,6 +1,8 @@
 //! The no-self-limits check replayed on real Claude Code transcripts, read-only: every stop and hand-back is judged
-//! as the hook would judge it, with an empty proof ledger and no guard events (old sessions have none). Ignored;
-//! run it by hand:
+//! as the hook would judge it, with an empty proof ledger and no guard events (old sessions have none). Owner asks
+//! and rules come from `LOOM_REPLAY_RECORDS`, the JSON of a read-only `loom db query --json` with columns `k`
+//! (`ask` or `rule`), `session`, `at`, `closed`, `text` and `scope`; an ask counts while open at the stop, a rule
+//! once added. Ignored; run it by hand:
 //!
 //! `LOOM_REPLAY_DIRS=<projects dir>[:<projects dir>…] LOOM_REPLAY_OUT=<file> cargo test --test limit_replay --
 //! --ignored --nocapture`
@@ -9,12 +11,13 @@
 //! Optional: `LOOM_REPLAY_CUTOFF` (an RFC 3339 time; lines after it are left out), `LOOM_REPLAY_MAINS` (how many
 //! main transcripts, newest first, default 60), `LOOM_REPLAY_SKIP` and `LOOM_REPLAY_TAKE` (which subagent
 //! transcripts, newest first, default all). The out file starts with the counts, then one line per challenge: kind,
-//! file, line, claim and the message it came from.
+//! file, line, claim and the message it came from. Main stops check only hand-off claims, as the hook does; the
+//! counts also give main stops with every claim checked, for comparison (kind `MAIN-ALL`).
 
 use std::path::{Path, PathBuf};
 
 use loom::cli::transcript::turn_of;
-use loom::domain::ops::principles::claims::same_claim;
+use loom::domain::ops::principles::claims::{hands_off, same_claim};
 use loom::domain::ops::principles::{limit_claims, shown};
 use serde_json::Value;
 
@@ -117,8 +120,74 @@ fn text_of(v: &Value) -> (Vec<String>, bool) {
     (text, call)
 }
 
+/// An owner ask or rule from the records file.
+struct Record {
+    rule: bool,
+    session: String,
+    at: String,
+    closed: String,
+    text: String,
+    scope: String,
+}
+
+fn records() -> Vec<Record> {
+    let Some(path) = var("LOOM_REPLAY_RECORDS") else { return Vec::new() };
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let s = |r: &Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
+    v["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| Record {
+            rule: r["k"] == "rule",
+            session: s(r, "session"),
+            at: s(r, "at"),
+            closed: s(r, "closed"),
+            text: s(r, "text"),
+            scope: s(r, "scope"),
+        })
+        .collect()
+}
+
+/// Where a stop happened: its session, its time and its working directory.
+struct At<'a> {
+    session: &'a str,
+    time: String,
+    cwd: String,
+}
+
+impl At<'_> {
+    /// The owner asks of this session open at the stop, and the rules added by then that cover its directory.
+    fn records(&self, all: &[Record]) -> Vec<String> {
+        let open = |r: &Record| r.at <= self.time && (r.closed.is_empty() || r.closed > self.time);
+        let covers = |r: &Record| r.scope == "all" || (r.scope == "loom" && self.cwd.contains("/loom"));
+        all.iter()
+            .filter(|r| if r.rule { r.at <= self.time && covers(*r) } else { r.session == self.session && open(*r) })
+            .map(|r| r.text.clone())
+            .collect()
+    }
+}
+
+/// The time and working directory of the last line before `end` that has them.
+fn at<'a>(session: &'a str, lines: &[String], end: usize) -> At<'a> {
+    let mut a = At { session, time: String::new(), cwd: String::new() };
+    for l in lines[..end].iter().rev() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+        if a.time.is_empty() {
+            a.time = v["timestamp"].as_str().unwrap_or_default().to_string();
+        }
+        if a.cwd.is_empty() {
+            a.cwd = v["cwd"].as_str().unwrap_or_default().to_string();
+        }
+        if !a.time.is_empty() && !a.cwd.is_empty() {
+            break;
+        }
+    }
+    a
+}
+
 /// What the hook would challenge in `message` at a stop after `lines`, a claim once per session.
-fn judge(message: &str, lines: &[String], asked: &mut Vec<String>) -> Vec<String> {
+fn judge(message: &str, lines: &[String], owned: &[String], asked: &mut Vec<String>) -> Vec<String> {
     let claims = limit_claims(message);
     if claims.is_empty() {
         return Vec::new();
@@ -129,7 +198,7 @@ fn judge(message: &str, lines: &[String], asked: &mut Vec<String>) -> Vec<String
         if asked.iter().any(|q| same_claim(q, &c)) {
             continue;
         }
-        if shown(&c, message, &t.attempts, &t.attempts, &t.prompts, &[]).is_none() {
+        if shown(&c, message, &t.attempts, &t.attempts, &t.prompts, &[], owned).is_none() {
             asked.push(c.clone());
             open.push(c);
         }
@@ -172,23 +241,29 @@ fn replay() {
     let cutoff = var("LOOM_REPLAY_CUTOFF");
     let num = |name: &str, default: usize| var(name).and_then(|v| v.parse().ok()).unwrap_or(default);
 
+    let owned = records();
     let mut mains = Tally::default();
+    let mut every = Tally::default();
     for f in transcripts(&dirs, false).into_iter().take(num("LOOM_REPLAY_MAINS", 60)) {
         let lines = lines_of(&f, cutoff.as_deref());
+        let session = f.file_stem().unwrap_or_default().to_string_lossy().to_string();
         let mut asked = Vec::new();
         let mut last: Vec<String> = Vec::new();
-        let mut stop = |end: usize, last: &mut Vec<String>, t: &mut Tally| {
+        let mut stop = |end: usize, last: &mut Vec<String>, t: &mut Tally, e: &mut Tally| {
             if !last.is_empty() {
                 let message = last.join("\n");
-                let open = judge(&message, tail(&lines, end), &mut asked);
-                t.add("MAIN", &f, end, &message, &open);
+                let records = at(&session, &lines, end).records(&owned);
+                let open = judge(&message, tail(&lines, end), &records, &mut asked);
+                let handed: Vec<String> = open.iter().filter(|c| hands_off(c)).cloned().collect();
+                t.add("MAIN", &f, end, &message, &handed);
+                e.add("MAIN-ALL", &f, end, &message, &open);
             }
             last.clear();
         };
         for (i, l) in lines.iter().enumerate() {
             let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
             if is_prompt(&v) {
-                stop(i, &mut last, &mut mains);
+                stop(i, &mut last, &mut mains, &mut every);
                 continue;
             }
             let (text, call) = text_of(&v);
@@ -197,7 +272,7 @@ fn replay() {
             }
             last.extend(text);
         }
-        stop(lines.len(), &mut last, &mut mains);
+        stop(lines.len(), &mut last, &mut mains, &mut every);
     }
 
     let mut backs = Tally::default();
@@ -215,9 +290,13 @@ fn replay() {
                 }
             }
         }
-        if let Some((at, message)) = back {
-            let open = judge(&message, tail(&lines, at), &mut Vec::new());
-            backs.add("BACK", &f, at, &message, &open);
+        if let Some((end, message)) = back {
+            // A subagent's transcript sits in `<session>/subagents/`: its asks are its session's.
+            let parent = f.parent().and_then(Path::parent).and_then(Path::file_name).unwrap_or_default();
+            let session = parent.to_string_lossy().to_string();
+            let records = at(&session, &lines, end).records(&owned);
+            let open = judge(&message, tail(&lines, end), &records, &mut Vec::new());
+            backs.add("BACK", &f, end, &message, &open);
         }
     }
 
@@ -227,7 +306,13 @@ fn replay() {
         claims: mains.claims + backs.claims,
         lines: String::new(),
     };
-    let summary = format!("{}{}{}", backs.line("hand-backs"), mains.line("main stops"), all.line("combined"));
-    std::fs::write(&out, format!("{summary}{}{}", backs.lines, mains.lines)).unwrap();
+    let summary = format!(
+        "{}{}{}{}",
+        backs.line("hand-backs"),
+        mains.line("main stops"),
+        all.line("combined"),
+        every.line("main stops, every claim checked")
+    );
+    std::fs::write(&out, format!("{summary}{}{}{}", backs.lines, mains.lines, every.lines)).unwrap();
     println!("{summary}");
 }

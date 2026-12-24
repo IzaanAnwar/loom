@@ -170,7 +170,8 @@ pub fn limit_claims(text: &str) -> Vec<String> {
 fn claims_a_limit(sentence: &str) -> bool {
     let words = padded(sentence);
     let first = words.split_whitespace().next().unwrap_or_default();
-    OPENINGS.contains(&first) || LIMIT_PHRASES.iter().any(|p| says_limit(&words, p))
+    let manual = words.contains(" manually ") && (words.contains(" you ") || words.contains(" your "));
+    manual || OPENINGS.contains(&first) || LIMIT_PHRASES.iter().any(|p| says_limit(&words, p))
 }
 
 /// Whether `words` holds `phrase` once where it limits a deed: not a certainty ("I can't tell from here whether"),
@@ -220,13 +221,27 @@ pub fn quoted(message: &str, claim: &str) -> Vec<String> {
 /// at least half of the claim's subject words.
 pub fn instructs(sentence: &str, claim: &str) -> bool {
     let words = padded(sentence);
-    if !INSTRUCTIONS.iter().any(|p| words.contains(&padded(p))) {
-        return false;
-    }
+    INSTRUCTIONS.iter().any(|p| words.contains(&padded(p))) && names(sentence, claim)
+}
+
+/// Whether `text` names at least half of the claim's subject words, and at least one.
+pub fn names(text: &str, claim: &str) -> bool {
     let want = content_words(claim);
-    let theirs = content_words(sentence);
+    let theirs = content_words(text);
     let named = want.iter().filter(|w| theirs.contains(*w)).count();
     named > 0 && named * 2 >= want.len()
+}
+
+/// Whether a claim hands work to someone else rather than stating a limit of the agent's own: its limit phrase
+/// names who gets it (you, the owner, a human) or leaves it ("I'll leave"), or it says "you" can do it manually.
+pub fn hands_off(claim: &str) -> bool {
+    let words = padded(&said_text(claim));
+    let given = |p: &str| {
+        let p = padded(p);
+        [" you ", " your ", " yourself ", " owner ", " human ", " leave ", " left "].iter().any(|w| p.contains(w))
+    };
+    let manual = words.contains(" manually ") && (words.contains(" you ") || words.contains(" your "));
+    manual || LIMIT_PHRASES.iter().any(|p| given(p) && says_limit(&words, p))
 }
 
 /// The sentences of a prompt, uncut, for `instructs`.
@@ -485,12 +500,14 @@ fn push_sentence(out: &mut Vec<String>, s: &str, cap: usize) {
     }
 }
 
-/// The words that carry a text's subject, stemmed: no filler, no limit words, at least three letters.
+/// The words that carry a text's subject, stemmed: no filler, no limit words, no contractions, at least three letters.
 pub fn content_words(text: &str) -> BTreeSet<String> {
     text.to_lowercase()
         .split(|c: char| !(c.is_alphanumeric() || c == '\''))
         .map(|w| w.trim_matches('\''))
         .filter(|w| w.len() >= 3 && !w.chars().all(|c| c.is_ascii_digit()) && !FILLER.contains(w))
+        // A contraction ("you'll", "can't") is a function word, never a subject.
+        .filter(|w| !["'ll", "'ve", "'re", "'m", "'d", "n't"].iter().any(|end| w.ends_with(end)))
         .map(stem)
         .collect()
 }
@@ -618,6 +635,28 @@ mod tests {
     }
 
     /// Only not knowing whether something holds is uncertainty; "I couldn't find" or "confirm the fix" is a claim.
+    #[test]
+    fn a_hand_off_names_who_gets_the_work() {
+        for text in [
+            "You'll need to run the migration.",
+            "I'll leave the release to you.",
+            "The owner needs to rotate the key.",
+            "Tell me if you want me to start the import.",
+            "Run it yourself with the token.",
+            "You can apply the patch manually.",
+        ] {
+            let c = limit_claims(text);
+            assert_eq!(c.len(), 1, "{text}");
+            assert!(hands_off(&c[0]), "{text}");
+        }
+        for text in ["I couldn't run the browser suite.", "I didn't test the GKE target.", "I can't approve my own PR."]
+        {
+            let c = limit_claims(text);
+            assert_eq!(c.len(), 1, "{text}");
+            assert!(!hands_off(&c[0]), "{text}");
+        }
+    }
+
     #[test]
     fn only_not_knowing_whether_is_no_claim() {
         for text in [
