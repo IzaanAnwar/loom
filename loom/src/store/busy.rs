@@ -25,17 +25,21 @@ const LOG_MAX: u64 = 1 << 20;
 /// The holder marker's fixed length, so each mark overwrites the last in place.
 const MARK_LEN: usize = 240;
 
-/// The wait budget: `BUDGET`, or `LOOM_BUSY_BUDGET_MS` in a test build.
+/// A hook's budget: its runtime gives up on it after 10 s, so even its open-time writes wait less.
+const HOOK_BUDGET: Duration = Duration::from_secs(5);
+
+/// The wait budget: `BUDGET` (`HOOK_BUDGET` in a hook), or `LOOM_BUSY_BUDGET_MS` in a test build.
 pub fn budget() -> Duration {
     #[cfg(feature = "test-fault")]
     if let Some(ms) = std::env::var("LOOM_BUSY_BUDGET_MS").ok().and_then(|v| v.parse().ok()) {
         return Duration::from_millis(ms);
     }
-    BUDGET
+    if command().starts_with("loom hook") { HOOK_BUDGET } else { BUDGET }
 }
 
+/// Another connection holds the lock. `SQLITE_LOCKED` is a conflict within one connection, which waiting won't end.
 pub fn is_busy(e: &rusqlite::Error) -> bool {
-    matches!(e.sqlite_error_code(), Some(SqlCode::DatabaseBusy | SqlCode::DatabaseLocked))
+    e.sqlite_error_code() == Some(SqlCode::DatabaseBusy)
 }
 
 /// The pause after try `attempt` (from 0): `FIRST_PAUSE` doubled per try up to `MAX_PAUSE`, then cut by `roll` to
@@ -79,6 +83,11 @@ pub fn stayed_busy(waited: Duration, holder: Option<String>) -> Error {
     Error::new(ErrorCode::Busy, format!("loom's database stayed busy for {}{held}: retry", span(waited)))
 }
 
+/// The error a single statement gives once SQLite's own wait for the lock ran out.
+pub fn statement_busy() -> Error {
+    Error::new(ErrorCode::Busy, "loom's database stayed busy: retry")
+}
+
 fn span(d: Duration) -> String {
     match d.subsec_millis() {
         0 => format!("{}s", d.as_secs()),
@@ -109,6 +118,32 @@ fn beside(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)
+}
+
+/// Clears the holder mark when dropped, so a panic inside a write doesn't leave this process named.
+pub struct Marked<'a> {
+    holder: &'a mut Holder,
+    cleared: bool,
+}
+
+impl<'a> Marked<'a> {
+    pub fn new(holder: &'a mut Holder, op: &str) -> Marked<'a> {
+        holder.mark(Some(op));
+        Marked { holder, cleared: false }
+    }
+
+    pub fn clear(&mut self) {
+        if !self.cleared {
+            self.holder.mark(None);
+            self.cleared = true;
+        }
+    }
+}
+
+impl Drop for Marked<'_> {
+    fn drop(&mut self) {
+        self.clear();
+    }
 }
 
 /// The marker beside the database naming the loom process that holds its write lock. Each writer marks it once it

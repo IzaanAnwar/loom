@@ -62,7 +62,7 @@ impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Error {
         // A statement busy past SQLite's own wait is the same retryable failure as a write that gave up.
         if busy::is_busy(&e) {
-            return busy::stayed_busy(BUSY_TIMEOUT, None);
+            return busy::statement_busy();
         }
         Error::internal(format!("sqlite: {e}"))
     }
@@ -589,12 +589,12 @@ impl Store for SqliteStore {
         let op = busy::op(std::panic::Location::caller());
         self.begin_immediate()?;
         let held = Instant::now();
-        self.holder.mark(Some(&op));
         let done = {
+            let mut marked = busy::Marked::new(&mut self.holder, &op);
             let rollback = RollbackOnDrop(&self.conn);
             let mut tx = SqliteTx { c: rollback.0, seen: None, viewer: self.viewer.as_ref(), filtered: true };
             let value = f(&mut tx);
-            self.holder.mark(None);
+            marked.clear();
             value.and_then(|v| Ok(rollback.0.execute_batch("COMMIT").map(|_| v)?))
         };
         busy::log_slow(&self.path, held.elapsed(), &op);
@@ -4625,6 +4625,19 @@ mod tests {
         assert!(e.message.contains("sqlite.rs:") && e.message.ends_with(": retry"), "the op names its line: {e:?}");
         holder.join().unwrap();
         assert!(Holder::new(&path).named().is_none(), "a released lock names no holder");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A write that panics still clears its holder mark, so the next busy failure doesn't name this process.
+    #[test]
+    fn a_panic_inside_a_write_clears_the_holder_mark() {
+        let mut store = busy_store("panic");
+        let path = store.path().to_path_buf();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.write(|_| -> Result<()> { panic!("inside a write") })
+        }));
+        assert!(panicked.is_err());
+        assert!(Holder::new(&path).named().is_none(), "the mark was cleared on unwind");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -2263,3 +2263,90 @@ fn a_queued_heavy_run_survives_a_busy_database_and_starts() {
     std::io::Read::read_to_string(&mut waiter.stderr.take().unwrap(), &mut stderr).unwrap();
     assert!(stderr.contains("stayed busy") && stderr.contains("keeps its place in the queue"), "{stderr}");
 }
+
+/// `lock run` passes the command's exit code through even when its final lease release finds the database busy.
+#[cfg(unix)]
+#[test]
+fn lock_run_keeps_the_commands_exit_code_when_the_release_is_busy() {
+    let cli = Cli::new("cli-lock-busy-release");
+    let (started, go) = (cli.dir.join("started"), cli.dir.join("go"));
+    let script = format!("touch {}; while [ ! -e {} ]; do sleep 0.05; done; exit 7", started.display(), go.display());
+    let mut run = cli
+        .cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script])
+        .env("LOOM_BUSY_BUDGET_MS", "300")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the command to start", Duration::from_secs(10), || started.exists());
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::fs::write(&go, "").unwrap();
+    let code = exited(&mut run, Duration::from_secs(10));
+    drop(lock);
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut run.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert_eq!(code, 7, "the command's own exit code: {stderr}");
+    assert!(stderr.contains("could not release the heavy lease"), "{stderr}");
+}
+
+/// Every blocking wait rides out a busy database: its beats and settles are tried again at the next look, so it
+/// ends as it would have (a fire, or its timeout) and never with exit 75.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn blocking_waits_ride_out_a_busy_database() {
+    let cli = Cli::new("cli-waits-busy");
+    let gh = fake_gh(&cli);
+    let url = "https://github.com/someone/elsewhere/pull/37";
+    elsewhere_pr(&gh.answer, "QUEUED", json!([passed_check("dependabot.yml", "dependabot")]));
+    let decision = cli.ok(T0, &["decide", "ask", "Later?", "Yes or no", "nothing"])["id"].as_str().unwrap().to_string();
+    let message = cli.ok(T0, &["room", "say", "--to", "all", "tables, please"])["id"].as_str().unwrap().to_string();
+    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let pid = child.id().to_string();
+    let kinds: [(&str, &[&str]); 5] = [
+        ("pid", &["wait", "pid", &pid]),
+        ("ci", &["wait", "ci", url]),
+        ("ask", &["wait", "ask", &decision]),
+        ("reply", &["wait", "reply", &message]),
+        ("port", &["wait", "port", &port]),
+    ];
+    let mut waits: Vec<(&str, Child)> = kinds
+        .iter()
+        .map(|(kind, args)| {
+            let mut all = args.to_vec();
+            all.extend(["--for", "8s"]);
+            let c = cli
+                .cmd(T0, &all)
+                .env_remove("LOOM_NOW")
+                .env("PATH", &gh.path)
+                .env("LOOM_BUSY_BUDGET_MS", "200")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            (*kind, c)
+        })
+        .collect();
+    let armed = || Db::open(&cli.db()).unwrap().read(|r| ops::wait::unsettled(r, None)).unwrap().len() == 5;
+    wait_until("every wait to arm", Duration::from_secs(10), armed);
+
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::thread::sleep(Duration::from_millis(3500));
+    for (kind, c) in waits.iter_mut() {
+        assert!(c.try_wait().unwrap().is_none(), "{kind}: a busy look ended the wait");
+    }
+    drop(lock);
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    for (kind, mut c) in waits {
+        let code = exited(&mut c, Duration::from_secs(20));
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut c.stdout.take().unwrap(), &mut out).unwrap();
+        let mut err = String::new();
+        std::io::Read::read_to_string(&mut c.stderr.take().unwrap(), &mut err).unwrap();
+        assert_eq!(code, 0, "{kind}: {out}{err}");
+        let ended = if kind == "pid" { "fired (exited)" } else { "timed out" };
+        assert!(out.contains(ended), "{kind}: {out}{err}");
+        assert!(err.contains("the wait goes on"), "{kind} met the busy database: {err}");
+    }
+}

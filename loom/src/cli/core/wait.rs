@@ -12,7 +12,7 @@ use crate::cli::app::{App, Out};
 use crate::clock::{Ts, parse_duration};
 use crate::domain::model::{RunKind, Source};
 use crate::domain::ops::wait::{self, Arm, Found, PinnedBy, Probes, ThisMachine, Trigger, Wait, WaitState};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, Result};
 use crate::gh;
 
 /// How often the blocking loop reads loom's record again.
@@ -146,11 +146,10 @@ pub fn run(app: &mut App, cmd: WaitCmd) -> Result<Out> {
     let a = Arm { trigger, deadline: opts.deadline.0, detached: opts.detach, then: opts.then, fetched_at, pinned_by };
     let probes = Probes::take([&a.trigger], &ThisMachine, app.clock.now());
     let armed = app.write(Source::Cli, |tx, ctx| wait::arm(tx, ctx, a, &probes))?;
-    let ended = match armed.detached {
-        true => armed,
-        false => block(app, armed)?,
-    };
-    Out::new(&ended, shown(&ended))
+    match armed.detached {
+        true => Out::new(&armed, shown(&armed)),
+        false => block(app, armed).and_then(|(ended, recorded)| ended_out(&ended, recorded)),
+    }
 }
 
 /// A CI or head trigger on the PR, pinned on one commit (`wait::pin`): `head` when given, else this clone's push GitHub
@@ -225,17 +224,21 @@ fn refuse_detached_subagent(app: &mut App) -> Result<()> {
 }
 
 /// Looks again until the wait ends. Each sleep and each GitHub fetch is cut to the time left before the deadline,
-/// and the settle after it records the timeout.
-fn block(app: &mut App, mut w: Wait) -> Result<Wait> {
+/// and the settle after it records the timeout. The database only records the wait: a beat, read or settle that
+/// finds it busy is tried again at the next look, and a wait past its deadline whose end can't be recorded ends
+/// unrecorded (false) rather than fail.
+fn block(app: &mut App, mut w: Wait) -> Result<(Wait, bool)> {
     let mut heartbeat = Heartbeat::start(app.clock.now());
     let mut asked_github = app.clock.now();
     let mut shown_hold = None;
+    let mut said_busy = false;
+    let ends = Instant::now() + left_before(w.deadline, app.clock.now());
     while w.state == WaitState::Armed {
         std::thread::sleep(LOOK_EVERY.min(left_before(w.deadline, app.clock.now())));
-        heartbeat.beat(app)?;
+        busy_ok(heartbeat.beat(app), &mut said_busy)?;
         let now = app.clock.now();
         let row = match w.trigger.pr() {
-            Some(pr) => app.read(|r, _| r.pr(pr))?,
+            Some(pr) => busy_ok(app.read(|r, _| r.pr(pr)), &mut said_busy)?.flatten(),
             None => None,
         };
         let hold = row.as_ref().filter(|_| w.trigger.on() == "ci").and_then(|p| p.detail.ci_hold.clone());
@@ -254,9 +257,42 @@ fn block(app: &mut App, mut w: Wait) -> Result<Wait> {
             }
         }
         let probes = Probes::take([&w.trigger], &ThisMachine, app.clock.now());
-        w = app.write(Source::Cli, |tx, ctx| wait::settle(tx, ctx, &w.id, &probes))?;
+        let settled = app.write(Source::Cli, |tx, ctx| wait::settle(tx, ctx, &w.id, &probes));
+        match busy_ok(settled, &mut said_busy)? {
+            Some(settled) => w = settled,
+            None if Instant::now() >= ends => {
+                w.state = WaitState::TimedOut;
+                w.ended_at = Some(w.deadline);
+                return Ok((w, false));
+            }
+            None => {}
+        }
     }
-    Ok(w)
+    Ok((w, true))
+}
+
+/// A database step of a blocking wait: None when the database was busy (said once), to be tried at the next look.
+fn busy_ok<T>(step: Result<T>, said: &mut bool) -> Result<Option<T>> {
+    match step {
+        Err(e) if e.code == ErrorCode::Busy => {
+            if !*said {
+                crate::errln!("loom wait: {}; the wait goes on and records at its next look", e.message);
+                *said = true;
+            }
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
+
+/// A wait as it ended; one whose end the database hasn't recorded yet says so (`recorded: false`).
+fn ended_out(w: &Wait, recorded: bool) -> Result<Out> {
+    if recorded {
+        return Out::new(w, shown(w));
+    }
+    let mut json = serde_json::to_value(w).map_err(|e| Error::internal(e.to_string()))?;
+    json["recorded"] = false.into();
+    Out::new(&json, format!("{} (recorded at loom's next settle)", shown(w)))
 }
 
 /// A blocking timer keeps time on the monotonic clock; the database only records it. Its arm, beats and end are
@@ -301,10 +337,7 @@ fn timer(app: &mut App, span: Duration, opts: ArmOpts) -> Result<Out> {
     }
     match w {
         Some(w) if w.state != WaitState::Armed => Out::new(&w, shown(&w)),
-        Some(w) => {
-            let ended = timer_end(w, fires);
-            Out::new(&ended, format!("{} (recorded at loom's next settle)", shown(&ended)))
-        }
+        Some(w) => ended_out(&timer_end(w, fires), false),
         None => {
             let state = if fires { "fired" } else { "timed_out" };
             let text = format!("the timer ended ({state}); loom's database was busy, so it is not recorded");

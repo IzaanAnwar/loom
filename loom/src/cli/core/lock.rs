@@ -332,7 +332,10 @@ pub(crate) fn hold(
     };
     drop(stop);
     let _ = renewer.join();
-    app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, Some(code)))?;
+    // The command's exit code is the result; the lease frees itself once this process is gone (`holder_alive`).
+    if let Err(e) = app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, Some(code))) {
+        crate::errln!("loom: could not release the {domain} lease ({}); it frees once this process exits", e.message);
+    }
     Ok(code)
 }
 
