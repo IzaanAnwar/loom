@@ -21,7 +21,7 @@ pub use vectors::{Near, Pending, Spread};
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the write lock stays free once index commits have held it `HOLD_BUDGET`: a waiting writer's busy handler
 /// retries at 1, 3, 8 and 18 ms, so one of those retries lands in the gap and back-to-back index writes never starve
-/// it. The gap is slept on time even on a low-priority thread, whose sleeps macOS otherwise stretches.
+/// it. The gap is slept at the default QoS class, as a low-priority thread on a busy Mac wakes late.
 pub const WRITE_GAP: Duration = Duration::from_millis(12);
 /// How long index commits may hold the write lock between gaps, so a hook waits at most about this plus one retry.
 pub const HOLD_BUDGET: Duration = Duration::from_millis(5);
