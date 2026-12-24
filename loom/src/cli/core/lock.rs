@@ -1,7 +1,7 @@
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use clap::Subcommand;
@@ -121,12 +121,10 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
             let top = git(&["rev-parse", "--show-toplevel"], None);
             // A given folder is handed on as the absolute path loom measures and takes turns in, whatever folder the
             // command later changes to.
-            let given = std::env::var_os("CARGO_TARGET_DIR")
-                .filter(|v| !v.is_empty())
-                .map(|v| {
-                    let path = std::path::PathBuf::from(v);
-                    std::path::absolute(&path).unwrap_or(path)
-                });
+            let given = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()).map(|v| {
+                let path = std::path::PathBuf::from(v);
+                std::path::absolute(&path).unwrap_or(path)
+            });
             let (mut target, mut shared) = (given.clone(), false);
             if domain == HEAVY
                 && let Some(top) = &top
@@ -141,7 +139,10 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                         if let Some(dir) = app.read(|r, ctx| shared_dir(r, ctx, &here, &kinds))? {
                             if cfg!(unix) {
                                 if let Err(e) = super::shared_target::create(&dir) {
-                                    crate::errln!("loom: could not make the shared Cargo folder {}: {e}", dir.display());
+                                    crate::errln!(
+                                        "loom: could not make the shared Cargo folder {}: {e}",
+                                        dir.display()
+                                    );
                                 }
                                 crate::errln!("loom: this repo's worktrees share the Cargo folder {}", dir.display());
                                 cmd.env("CARGO_TARGET_DIR", &dir);
@@ -150,8 +151,8 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                                 // Only Unix hands the folder's lock to the command, so a killed loom or a nested run
                                 // can't share a folder safely here.
                                 crate::errln!(
-                                    "loom: scheduler.target_root is set, but shared Cargo folders need Unix: this run builds in \
-                                     the worktree's own folder"
+                                    "loom: scheduler.target_root is set, but shared Cargo folders need Unix: this \
+                                     run builds in the worktree's own folder"
                                 );
                             }
                         }
@@ -281,6 +282,9 @@ pub(crate) fn hold(
             }
         });
     }
+    if let Some(why) = build.as_ref().and_then(|b| b.mixed_sources()) {
+        return Err(Error::refused(why));
+    }
     if let Some(note) = build.as_ref().and_then(|b| b.folder_note()) {
         crate::errln!("{note}");
     }
@@ -381,7 +385,8 @@ pub(crate) fn hold(
         let handed = if b.shared {
             b.hand_over(hold.folder())
         } else {
-            super::clean::units::forget_sources(hold.folder()).map_err(|e| format!("loom can't note {}: {e}", hold.folder().display()))
+            super::clean::units::forget_sources(hold.folder())
+                .map_err(|e| format!("loom can't note {}: {e}", hold.folder().display()))
         };
         if let Err(why) = handed {
             app.write(Source::Cli, |tx, ctx| {
@@ -481,7 +486,9 @@ fn start_measuring(
 /// Whether another heavy run's command is going now.
 fn others_running(r: &dyn crate::store::Reader, now: crate::clock::Ts, pid: i64, host: &str) -> Result<bool> {
     let running = |l: &crate::domain::model::Lock| l.host == host && command_alive(l);
-    Ok(lock::held_live(r, HEAVY, now, &running)?.iter().any(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some()))
+    Ok(lock::held_live(r, HEAVY, now, &running)?
+        .iter()
+        .any(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some()))
 }
 
 /// What the run cost, for `lock.released`: its repo, the warm shared folder it built into, its peaks and growth, and
@@ -577,9 +584,9 @@ const WAITING_EVERY: Duration = Duration::from_secs(20);
 /// Cargo command, until no other worktree's run uses its target folder. When the disk is what holds it and no heavy
 /// run goes, loom frees the builds it can prove unused and trims shared folders, as much as the run needs, and
 /// measures again. A run waiting here holds no slot and no target, so it never jams the queue for runs that could
-/// start (the target is tried, never waited on, only once the machine has room), and it is recorded with what holds it, a busy target included, for `loom
-/// coord` and `loom capacity`. Exit 3 once `wait` (default `[guard] wait`) runs out. Returns the run's share of its
-/// target folder.
+/// start (the target is tried, never waited on, only once the machine has room), and it is recorded with what holds
+/// it, a busy target included, for `loom coord` and `loom capacity`. Exit 3 once `wait` (default `[guard] wait`) runs
+/// out. Returns the run's share of its target folder.
 #[allow(clippy::too_many_arguments)]
 fn wait_for_machine(
     app: &mut App,
@@ -598,7 +605,8 @@ fn wait_for_machine(
     let mut reclaimed: Option<Instant> = None;
     let mut recorded: Option<Instant> = None;
     // Runs wait for a target folder in turn, so whichever polls first can't win it again and again.
-    let queue = build.turn_folder().map(|t| lock::target_queue(&std::fs::canonicalize(&t).unwrap_or(t).display().to_string()));
+    let queue =
+        build.turn_folder().map(|t| lock::target_queue(&std::fs::canonicalize(&t).unwrap_or(t).display().to_string()));
     let claim = Claim { domain: queue.as_deref().unwrap_or_default(), ttl: Duration::ZERO, pid, host, command };
     let mut queued = false;
     let leave = |app: &mut App| {
@@ -624,12 +632,20 @@ fn wait_for_machine(
             }
         }
         queued |= v.ok && queue.is_some();
-        let ahead =
-            if queued { app.write(Source::Cli, |tx, ctx| lock::ahead_in_queue(tx, ctx, &claim, priority, &holder_alive))? } else { 0 };
+        let ahead = if queued {
+            app.write(Source::Cli, |tx, ctx| lock::ahead_in_queue(tx, ctx, &claim, priority, &holder_alive))?
+        } else {
+            0
+        };
+        #[cfg(feature = "test-fault")]
+        if queued {
+            pause_while_queued();
+        }
         if v.ok && ahead > 0 {
             let folder = build.turn_folder().unwrap_or_default();
             v = super::heavy::target_busy(format!(
-                "{ahead} earlier run(s) wait for the Cargo target {} first; runs in one target folder take turns in order",
+                "{ahead} earlier run(s) wait for the Cargo target {} first; runs in one target folder take turns in \
+                 order",
                 folder.display()
             ));
         } else if v.ok {
@@ -641,7 +657,11 @@ fn wait_for_machine(
                     }
                     return Ok(hold);
                 }
-                Err(why) => v = super::heavy::target_busy(why),
+                Err(super::heavy::NoHold::Busy(why)) => v = super::heavy::target_busy(why),
+                Err(super::heavy::NoHold::Cannot(why)) => {
+                    leave(app);
+                    return Err(Error::refused(format!("{why}; the command did not run")));
+                }
             }
         }
         let target_busy = v.checks.iter().any(|c| c.name == "target");
@@ -677,8 +697,8 @@ fn wait_for_machine(
             leave(app);
             let what = if target_busy { "target" } else { "machine" };
             let advice = match (target_busy, disk_short) {
-                (true, _) => "Wait for that run: worktrees sharing a Cargo folder take turns. A worktree that must not wait gets a \
-                              folder of its own: `CARGO_TARGET_DIR=<folder> loom lock run heavy -- …`"
+                (true, _) => "Wait for that run: worktrees sharing a Cargo folder take turns. A worktree that must \
+                              not wait gets a folder of its own: `CARGO_TARGET_DIR=<folder> loom lock run heavy -- …`"
                     .to_string(),
                 (false, true) => match super::heavy::disk_context(app, pid) {
                     Ok(context) => format!("Free disk first ({context}), or wait"),
@@ -686,10 +706,27 @@ fn wait_for_machine(
                 },
                 (false, false) => "Free memory first, or wait".to_string(),
             };
-            return Err(Error::new(ErrorCode::Timeout, format!("the {what} is still not free for this run: {}. {advice}", v.why))
-                .with_details(serde_json::json!({"limit": what, "verdict": v})));
+            return Err(Error::new(
+                ErrorCode::Timeout,
+                format!("the {what} is still not free for this run: {}. {advice}", v.why),
+            )
+            .with_details(serde_json::json!({"limit": what, "verdict": v})));
         }
         std::thread::sleep(GUARD_POLL.min(left));
+    }
+}
+
+/// A test's hold on a queued waiter: while the file `LOOM_FAULT_PAUSE_QUEUED` names is missing, the waiter stays
+/// after its place in the queue is written, outside any transaction, and says so in `<file>.waiting`.
+#[cfg(feature = "test-fault")]
+fn pause_while_queued() {
+    let Some(file) = std::env::var_os("LOOM_FAULT_PAUSE_QUEUED").filter(|f| !f.is_empty()) else { return };
+    let file = std::path::PathBuf::from(file);
+    if !file.exists() {
+        let _ = std::fs::write(file.with_extension("waiting"), "");
+    }
+    while !file.exists() {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -939,13 +976,19 @@ pub struct TreeKey {
     pub dir: String,
 }
 
-/// The exact tree a command would run on: tracked and untracked (not ignored) files as they are now (`tree_of`), plus
-/// the directory, command and test env.
+/// The exact tree a command would run on: tracked and untracked (not ignored) files as they are now, hashed by
+/// git from a copy of the index (unchanged files aren't read again), plus the directory, command and test env.
 pub fn tree_key(command: &[String]) -> Option<TreeKey> {
     use sha2::{Digest, Sha256};
     let top = git(&["rev-parse", "--show-toplevel"], None)?;
     let prefix = git(&["rev-parse", "--show-prefix"], None).unwrap_or_default();
-    let tree = tree_of(Path::new(&top))?;
+    let index = git(&["rev-parse", "--path-format=absolute", "--git-path", "index"], None)?;
+    let tmp = std::env::temp_dir().join(format!("loom-index-{}", std::process::id()));
+    std::fs::copy(&index, &tmp).ok()?;
+    let tree = git(&["-C", &top, "add", "-A", "--", "."], Some(&tmp))
+        .and_then(|_| git(&["-C", &top, "write-tree"], Some(&tmp)));
+    let _ = std::fs::remove_file(&tmp);
+    let tree = tree?;
     let env: Vec<String> = KEYED_ENV.iter().map(|k| format!("{k}={}", std::env::var(k).unwrap_or_default())).collect();
     let mut h = Sha256::new();
     for part in [top.as_str(), prefix.as_str(), tree.as_str(), &command.join("\u{1f}"), &env.join("\n")] {
@@ -954,26 +997,6 @@ pub fn tree_key(command: &[String]) -> Option<TreeKey> {
     }
     let key = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     Some(TreeKey { key, tree, dir: format!("{top}/{prefix}") })
-}
-
-/// The contents of the worktree at `top`: its tracked and untracked (not ignored) files as they are now, hashed by git
-/// from a copy of its index (unchanged files aren't read again). Two worktrees with the same files have the same one.
-pub fn tree_of(top: &Path) -> Option<String> {
-    static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let top = top.to_str()?;
-    let index = git(&["-C", top, "rev-parse", "--path-format=absolute", "--git-path", "index"], None)?;
-    let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!("loom-index-{}-{n}", std::process::id()));
-    // A repo with no commit and nothing added has no index yet: git starts from an empty one.
-    let copied = match std::fs::copy(&index, &tmp) {
-        Ok(_) => true,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    };
-    let tree = copied
-        .then(|| git(&["-C", top, "add", "-A", "--", "."], Some(&tmp)).and_then(|_| git(&["-C", top, "write-tree"], Some(&tmp))))
-        .flatten();
-    let _ = std::fs::remove_file(&tmp);
-    tree
 }
 
 #[cfg(test)]
@@ -1083,7 +1106,10 @@ mod liveness_tests {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         l.child_pid = Some(child.id() as i64);
         child.wait().unwrap();
-        assert!(!super::holder_alive(&l) && !super::command_alive(&l), "its command is gone, though a process has its pid");
+        assert!(
+            !super::holder_alive(&l) && !super::command_alive(&l),
+            "its command is gone, though a process has its pid"
+        );
         // SAFETY: getpgrp only reads this process's group id.
         l.child_pid = Some(i64::from(unsafe { libc::getpgrp() }));
         assert!(super::holder_alive(&l) && super::command_alive(&l));

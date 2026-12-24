@@ -215,7 +215,13 @@ pub struct Usage {
 
 impl Usage {
     fn new(free: u64, swap_files: Option<u64>) -> Usage {
-        Usage { disk_free_start: free, disk_free_min: free, disk_free_end: free, swap_files_start: swap_files, ..Default::default() }
+        Usage {
+            disk_free_start: free,
+            disk_free_min: free,
+            disk_free_end: free,
+            swap_files_start: swap_files,
+            ..Default::default()
+        }
     }
 
     /// Takes one reading of free disk and the swap files' total size.
@@ -303,7 +309,10 @@ mod tests {
     fn the_checkers_own_working_folder_is_no_holder() {
         let text = "p10\nfcwd\nn/t/target\nftxt\nn/bin/zsh\np20\nfcwd\nn/t/target/debug\nf3\nn/t/target/debug/x\n";
         let open = OpenFiles(parse_lsof(text, 20));
-        assert_eq!(open.under(Path::new("/t/target")), BTreeSet::from([PathBuf::from("/t/target"), PathBuf::from("/t/target/debug/x")]));
+        assert_eq!(
+            open.under(Path::new("/t/target")),
+            BTreeSet::from([PathBuf::from("/t/target"), PathBuf::from("/t/target/debug/x")])
+        );
         assert_eq!(OpenFiles(parse_lsof(text, 99)).under(Path::new("/t/target")).len(), 3, "another checker sees both");
     }
 

@@ -232,8 +232,9 @@ pub const SPECS: &[Spec] = &[
         key: "scheduler.target_root",
         kind: Kind::Text,
         fallback: "",
-        about: "A repo's worktrees share one cargo build folder per toolchain, <root>/<repo>-<id>-<toolchain>, unless \
-                CARGO_TARGET_DIR is set: an absolute path, `~/…`, or `cache` for the user's cache folder; empty is off",
+        about: "A repo's worktrees share one cargo build folder per toolchain, <root>/<repo>-<id>-<toolchain>, \
+                unless CARGO_TARGET_DIR is set: an absolute path, `~/…`, or `cache` for the user's cache folder; \
+                empty is off",
     },
     Spec {
         key: "clean.worktrees",

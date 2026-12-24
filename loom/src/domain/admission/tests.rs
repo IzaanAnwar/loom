@@ -26,7 +26,12 @@ fn guard() -> GuardConfig {
 }
 
 fn cost(disk_gb: f64, memory_gb: f64) -> BuildCost {
-    BuildCost { repo: "loom".into(), disk_peak: gbs(disk_gb), memory_peak: gbs(memory_gb), basis: Basis::Repo { runs: 5 } }
+    BuildCost {
+        repo: "loom".into(),
+        disk_peak: gbs(disk_gb),
+        memory_peak: gbs(memory_gb),
+        basis: Basis::Repo { runs: 5 },
+    }
 }
 
 /// A running build whose tree holds `memory_used` GB now; its whole disk peak stays reserved until it ends.
@@ -50,20 +55,92 @@ fn admission_table() {
     let rows: Vec<AdmitRow> = vec![
         ("room for the build's peak above the floor", machine(50.0, 1.0, 12.0), vec![], cost(1.5, 3.3), vec![]),
         // Alone or not, a run never starts below the owner's floor; loom frees disk first.
-        ("alone, over the floor now but not after its peak: it waits", machine(50.0, 1.0, 9.0), vec![], cost(1.5, 3.3), vec!["disk"]),
-        ("beside another run, the peak must fit above the floor", machine(50.0, 1.0, 10.0), vec![running(1.0, 1.0, 1.0)], cost(1.5, 1.0), vec!["disk"]),
-        ("exactly the floor left after the peaks is fine", machine(50.0, 1.0, 10.5), vec![running(1.0, 1.0, 1.0)], cost(1.5, 1.0), vec![]),
-        ("cost unknown and alone: the floor on free disk now", machine(50.0, 1.0, 9.0), vec![], BuildCost::unknown("k"), vec![]),
+        (
+            "alone, over the floor now but not after its peak: it waits",
+            machine(50.0, 1.0, 9.0),
+            vec![],
+            cost(1.5, 3.3),
+            vec!["disk"],
+        ),
+        (
+            "beside another run, the peak must fit above the floor",
+            machine(50.0, 1.0, 10.0),
+            vec![running(1.0, 1.0, 1.0)],
+            cost(1.5, 1.0),
+            vec!["disk"],
+        ),
+        (
+            "exactly the floor left after the peaks is fine",
+            machine(50.0, 1.0, 10.5),
+            vec![running(1.0, 1.0, 1.0)],
+            cost(1.5, 1.0),
+            vec![],
+        ),
+        (
+            "cost unknown and alone: the floor on free disk now",
+            machine(50.0, 1.0, 9.0),
+            vec![],
+            BuildCost::unknown("k"),
+            vec![],
+        ),
         ("cost unknown under the floor", machine(50.0, 1.0, 7.5), vec![], BuildCost::unknown("k"), vec!["disk"]),
-        ("cost unknown beside another run: one at a time", machine(50.0, 1.0, 40.0), vec![running(0.0, 0.0, 0.0)], BuildCost::unknown("k"), vec!["unmeasured"]),
-        ("alone under the floor: the owner's limit still holds", machine(50.0, 1.0, 7.5), vec![], cost(1.0, 1.0), vec!["disk"]),
-        ("a running build keeps its whole peak, whatever it wrote", machine(50.0, 1.0, 11.0), vec![running(2.0, 1.0, 1.0)], cost(1.5, 1.0), vec!["disk"]),
-        ("free memory must cover the build's memory peak", machine(18.0, 1.0, 20.0), vec![running(0.5, 1.0, 1.0)], cost(1.0, 3.3), vec!["memory_room"]),
-        ("and the running builds' remaining memory too", machine(35.0, 1.0, 20.0), vec![running(1.0, 5.0, 2.0)], cost(1.0, 3.3), vec!["memory_room"]),
-        ("a run admitted but not started yet counts its whole peak", machine(80.0, 1.0, 12.0), vec![running(2.0, 1.0, 0.0)], cost(2.5, 1.0), vec!["disk"]),
+        (
+            "cost unknown beside another run: one at a time",
+            machine(50.0, 1.0, 40.0),
+            vec![running(0.0, 0.0, 0.0)],
+            BuildCost::unknown("k"),
+            vec!["unmeasured"],
+        ),
+        (
+            "alone under the floor: the owner's limit still holds",
+            machine(50.0, 1.0, 7.5),
+            vec![],
+            cost(1.0, 1.0),
+            vec!["disk"],
+        ),
+        (
+            "a running build keeps its whole peak, whatever it wrote",
+            machine(50.0, 1.0, 11.0),
+            vec![running(2.0, 1.0, 1.0)],
+            cost(1.5, 1.0),
+            vec!["disk"],
+        ),
+        (
+            "free memory must cover the build's memory peak",
+            machine(18.0, 1.0, 20.0),
+            vec![running(0.5, 1.0, 1.0)],
+            cost(1.0, 3.3),
+            vec!["memory_room"],
+        ),
+        (
+            "and the running builds' remaining memory too",
+            machine(35.0, 1.0, 20.0),
+            vec![running(1.0, 5.0, 2.0)],
+            cost(1.0, 3.3),
+            vec!["memory_room"],
+        ),
+        (
+            "a run admitted but not started yet counts its whole peak",
+            machine(80.0, 1.0, 12.0),
+            vec![running(2.0, 1.0, 0.0)],
+            cost(2.5, 1.0),
+            vec!["disk"],
+        ),
         ("swap over the owner's limit with memory low", machine(20.0, 7.5, 20.0), vec![], cost(1.0, 1.0), vec!["swap"]),
-        ("swap over the limit with memory free counts only for a second run", machine(40.0, 7.5, 20.0), vec![], cost(1.0, 1.0), vec![]),
-        ("a second run needs swap under the limit", machine(40.0, 7.5, 20.0), vec![running(1.0, 1.0, 1.0)], cost(1.0, 1.0), vec!["swap"]),
+        (
+            "swap over the limit with memory free counts only for a second run",
+            machine(40.0, 7.5, 20.0),
+            vec![],
+            cost(1.0, 1.0),
+            vec![],
+        ),
+        (
+            "a second run needs swap under the limit",
+            machine(40.0, 7.5, 20.0),
+            vec![running(1.0, 1.0, 1.0)],
+            cost(1.0, 1.0),
+            vec!["swap"],
+        ),
     ];
     for (name, f, run, c, refused) in rows {
         let v = admit(&f, &g, &run, &c);
@@ -106,13 +183,41 @@ fn an_unread_fact_never_refuses() {
 fn builder_room_table() {
     let g = guard();
     let rows: Vec<RoomRow> = vec![
-        ("no build measured yet: the owner's ceiling alone", machine(50.0, 1.0, 20.0), vec![], 0, BuildCost::unknown("k"), None),
-        ("disk above the floor divided by a build's peak", machine(80.0, 1.0, 14.0), vec![], 0, cost(1.5, 1.0), Some(4)),
+        (
+            "no build measured yet: the owner's ceiling alone",
+            machine(50.0, 1.0, 20.0),
+            vec![],
+            0,
+            BuildCost::unknown("k"),
+            None,
+        ),
+        (
+            "disk above the floor divided by a build's peak",
+            machine(80.0, 1.0, 14.0),
+            vec![],
+            0,
+            cost(1.5, 1.0),
+            Some(4),
+        ),
         ("memory is the tighter one", machine(30.0, 1.0, 40.0), vec![], 0, cost(1.0, 1.5), Some(3)),
-        ("the running builds' remaining peaks come off first", machine(80.0, 1.0, 14.0), vec![running(3.0, 1.0, 1.0)], 0, cost(1.5, 1.0), Some(2)),
+        (
+            "the running builds' remaining peaks come off first",
+            machine(80.0, 1.0, 14.0),
+            vec![running(3.0, 1.0, 1.0)],
+            0,
+            cost(1.5, 1.0),
+            Some(2),
+        ),
         ("under the floor: none", machine(80.0, 1.0, 7.0), vec![], 0, cost(1.5, 1.0), Some(0)),
         ("swap over the limit with memory low: none", machine(20.0, 7.5, 40.0), vec![], 0, cost(1.0, 1.0), Some(0)),
-        ("a heavy run already waits for the machine: none", machine(80.0, 1.0, 40.0), vec![], 1, cost(1.0, 1.0), Some(0)),
+        (
+            "a heavy run already waits for the machine: none",
+            machine(80.0, 1.0, 40.0),
+            vec![],
+            1,
+            cost(1.0, 1.0),
+            Some(0),
+        ),
     ];
     for (name, f, run, waiters, per, extra) in rows {
         let room = builder_room(&f, &g, &run, waiters, &per);
@@ -144,5 +249,8 @@ fn a_measured_run_waits_for_an_unmeasured_one() {
     assert!(!v.ok, "a measured run starts beside one that reserves nothing: {v:?}");
     assert!(v.why.contains("with no measured cost"), "{}", v.why);
     let measured = Running { cost: cost(3.0, 1.0), memory_used: 0 };
-    assert!(admit(&machine(50.0, 1.0, 40.0), &guard(), &[measured], &cost(3.0, 1.0)).ok, "beside a measured one it goes");
+    assert!(
+        admit(&machine(50.0, 1.0, 40.0), &guard(), &[measured], &cost(3.0, 1.0)).ok,
+        "beside a measured one it goes"
+    );
 }

@@ -72,7 +72,10 @@ pub fn unmeasured_limit(r: &dyn Reader, cfg: &crate::config::Config) -> Result<u
 }
 
 fn unmeasured_why(limit: u32) -> String {
-    format!("no fresh measurement of a build and no owner ceiling: {limit} builders, one per heavy slot, until a heavy run is measured")
+    format!(
+        "no fresh measurement of a build and no owner ceiling: {limit} builders, one per heavy slot, until a heavy run \
+         is measured"
+    )
 }
 
 /// The limit a pool's builders count against now: its owner limit and the machine's room, whichever is lower. The
@@ -349,7 +352,8 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
                 (None, None) if pool == Pool::Shared => Some(unmeasured_why(max)),
                 _ => None,
             };
-            let accounts = by_accounts.map(|n| format!(" (up to {ACCOUNT_BUILDERS} builders per account, {n} account(s) here)"));
+            let accounts =
+                by_accounts.map(|n| format!(" (up to {ACCOUNT_BUILDERS} builders per account, {n} account(s) here)"));
             let why = machine.map(|w| format!(" (the machine's room: {w})")).or(accounts).unwrap_or_default();
             let msg = format!("builders {live}/{max}{why}: finish a run first, or pass --queue");
             return Ok(full("builders", live as f64, max as f64, msg));
@@ -502,7 +506,11 @@ fn machine_limits(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Limit>> {
         let reclaimable: u64 = scan.reclaimable.values().sum();
         let per: Vec<String> = scan.reclaimable.iter().map(|(w, b)| format!("{w} {}", gb(*b))).collect();
         let at = scan.at.map(|t| format!(" at {t}")).unwrap_or_default();
-        let detail = format!("reclaimable {}{}; scanned{at}", gb(reclaimable), if per.is_empty() { String::new() } else { format!(" ({})", per.join(", ")) });
+        let detail = format!(
+            "reclaimable {}{}; scanned{at}",
+            gb(reclaimable),
+            if per.is_empty() { String::new() } else { format!(" ({})", per.join(", ")) }
+        );
         out.push(limit("reclaimable_gb", gb_whole(reclaimable), None, LimitMode::Show, Some(detail)));
         let detail = "build units no ledger traces to a worktree: kept, never freed".to_string();
         out.push(limit("owner_unknown_gb", gb_whole(scan.owner_unknown), None, LimitMode::Show, Some(detail)));
@@ -579,8 +587,9 @@ mod pool_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Each Claude account may run up to 4 builders. With no `builders` ceiling, an account with no pool of its own (the shared pool:
-    /// `.claude`, `.claude-b`) takes as many builders as the machine's room, and all such accounts share that one pool.
+    /// Each Claude account may run up to 4 builders. With no `builders` ceiling, an account with no pool of its own
+    /// (the shared pool: `.claude`, `.claude-b`) takes as many builders as the machine's room, and all such accounts
+    /// share that one pool.
     #[test]
     fn an_account_without_a_pool_still_stops_at_four_builders() {
         use crate::store::Store;
@@ -593,8 +602,13 @@ mod pool_tests {
         let now: crate::clock::Ts = "2026-12-19T09:00:00Z".parse().unwrap();
         let caller = crate::cli::app::Caller { check_ancestors: false, ..Default::default() };
         // The machine measured room for 7 more builders (a lot of free disk and memory), none live.
-        db.write(|tx| super::super::heavy::set_room(tx, Some(&super::super::heavy::Room { at: now, live: 0, extra: 7, why: "room".into() })))
-            .unwrap();
+        db.write(|tx| {
+            super::super::heavy::set_room(
+                tx,
+                Some(&super::super::heavy::Room { at: now, live: 0, extra: 7, why: "room".into() }),
+            )
+        })
+        .unwrap();
         let limit = db
             .read(|r| {
                 let ctx = caller.resolve(r, &cfg, now, Source::Cli)?;

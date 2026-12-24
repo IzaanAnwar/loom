@@ -408,7 +408,9 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
 fn pr_prove_hands_a_check_its_target_folder_as_an_absolute_path() {
     let p = Proving::new("cli-prove-target");
     let check = "case \"$CARGO_TARGET_DIR\" in /*/app/t) exit 0;; *) echo \"got $CARGO_TARGET_DIR\" >&2; exit 1;; esac";
-    p.grant(&[format!("{{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {check:?}], env = {{ CARGO_TARGET_DIR = \"t\" }} }}")]);
+    p.grant(&[format!(
+        "{{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {check:?}], env = {{ CARGO_TARGET_DIR = \"t\" }} }}"
+    )]);
     let out = p.prove().output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
 }

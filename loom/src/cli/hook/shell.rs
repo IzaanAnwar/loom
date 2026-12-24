@@ -91,7 +91,11 @@ pub fn pieces(line: &str) -> Vec<Piece> {
             ';' | '&' | '|' | '\n' | '(' | ')' => {
                 flush(&mut words, &mut word, &mut in_word);
                 if !words.is_empty() {
-                    out.push(Piece { before: std::mem::take(&mut ops), words: std::mem::take(&mut words), after: String::new() });
+                    out.push(Piece {
+                        before: std::mem::take(&mut ops),
+                        words: std::mem::take(&mut words),
+                        after: String::new(),
+                    });
                 }
                 ops.push(c);
                 if c == '\n' {
@@ -231,7 +235,9 @@ pub fn prefix(cmd: &[String]) -> Prefix<'_> {
             }
             if wrapper.name == "env" {
                 let short = flag.strip_prefix('-').filter(|f| !f.starts_with('-'));
-                if flag.starts_with("--chdir") || short.is_some_and(|f| f.split('u').next().is_some_and(|f| f.contains('C'))) {
+                if flag.starts_with("--chdir")
+                    || short.is_some_and(|f| f.split('u').next().is_some_and(|f| f.contains('C')))
+                {
                     p.moves = true;
                 }
                 if CLEAR_ENV.contains(&flag) {
@@ -717,10 +723,15 @@ mod tests {
 
     #[test]
     fn wrappers_with_their_options() {
-        for line in
-            ["timeout 900 cargo test", "timeout -k 5 1h cargo test", "xargs -n 1 cargo test", "stdbuf -o L cargo test",
-             "lockf -k /t/.lock cargo test", "lockf -t 30 /t/.lock cargo test", "flock -w 5 /t/.lock cargo test"]
-        {
+        for line in [
+            "timeout 900 cargo test",
+            "timeout -k 5 1h cargo test",
+            "xargs -n 1 cargo test",
+            "stdbuf -o L cargo test",
+            "lockf -k /t/.lock cargo test",
+            "lockf -t 30 /t/.lock cargo test",
+            "flock -w 5 /t/.lock cargo test",
+        ] {
             assert_eq!(split_program(&words(line)[0]).unwrap().0, "cargo", "{line}");
         }
     }

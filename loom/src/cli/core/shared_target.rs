@@ -31,7 +31,9 @@ pub fn root(setting: &str) -> std::result::Result<Option<PathBuf>, String> {
         },
     };
     if !path.is_absolute() {
-        return Err(format!("scheduler.target_root `{setting}` is a relative path; give an absolute one, `~/…` or `cache`"));
+        return Err(format!(
+            "scheduler.target_root `{setting}` is a relative path; give an absolute one, `~/…` or `cache`"
+        ));
     }
     Ok(Some(path))
 }
@@ -40,19 +42,26 @@ pub fn root(setting: &str) -> std::result::Result<Option<PathBuf>, String> {
 /// under the root (the user's, a main clone's build, one made before) is never loom's to delete.
 const MARKER: &str = ".loom-target";
 
-/// Makes `folder` as one of loom's shared folders, marked as loom's, unless something is there already: a folder loom
-/// didn't make stays unmarked.
+/// Makes `folder` as one of loom's shared folders, marked as loom's, unless something is there already: only the
+/// call that made the folder marks it, so a folder loom didn't make stays unmarked.
 pub fn create(folder: &Path) -> std::io::Result<()> {
-    if folder.exists() {
-        return Ok(());
+    if let Some(parent) = folder.parent() {
+        std::fs::create_dir_all(parent)?;
     }
-    std::fs::create_dir_all(folder)?;
-    std::fs::write(folder.join(MARKER), name_of(folder))
+    match std::fs::create_dir(folder) {
+        Ok(()) => std::fs::write(folder.join(MARKER), name_of(folder)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
-/// Whether loom made `folder` (`create`): its marker names it, and its name is a shared folder's,
-/// `<repo>-<8 hex>-<toolchain>`.
-pub fn ours(folder: &Path) -> bool {
+/// Whether loom made `folder` (`create`) under `root`: it is right under the root, its marker names it, and its name
+/// is a shared folder's, `<repo>-<8 hex>-<toolchain>`.
+pub fn ours(folder: &Path, root: &Path) -> bool {
+    let canon = |p: &Path| std::fs::canonicalize(p).ok();
+    if root.as_os_str().is_empty() || folder.parent().and_then(canon).is_none_or(|p| Some(p) != canon(root)) {
+        return false;
+    }
     let name = name_of(folder);
     let parts: Vec<&str> = name.split('-').collect();
     let hex = |s: &&str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
@@ -90,12 +99,21 @@ pub fn toolchain(dir: &Path, kinds: &super::heavy::Kinds) -> String {
     if let Some(t) = &kinds.rustup_toolchain {
         rustc.env("RUSTUP_TOOLCHAIN", t);
     }
-    let out = rustc.arg("-vV").current_dir(dir).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+    let out = rustc
+        .arg("-vV")
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
     let picked = kinds.plus.as_deref().or(kinds.rustup_toolchain.as_deref());
     match out {
         Ok(o) if o.status.success() => toolchain_of(&String::from_utf8_lossy(&o.stdout)),
         _ => match picked {
-            Some(p) if !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) => p.into(),
+            Some(p)
+                if !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) =>
+            {
+                p.into()
+            }
             _ => "rust".into(),
         },
     }
@@ -150,7 +168,13 @@ pub fn toolchain_in(name: &str) -> Option<&str> {
         return None;
     }
     // `1.99.0-nightly-…` and `1.99.0-beta.3-…` carry a channel between the release and the commit.
-    let from = if release(parts[n - 2]) { n - 2 } else if n >= 5 && release(parts[n - 3]) { n - 3 } else { return None };
+    let from = if release(parts[n - 2]) {
+        n - 2
+    } else if n >= 5 && release(parts[n - 3]) {
+        n - 3
+    } else {
+        return None;
+    };
     let at = parts[..from].iter().map(|p| p.len() + 1).sum::<usize>();
     Some(&name[at..])
 }
@@ -195,7 +219,10 @@ mod tests {
         for r in [&a, &b] {
             std::fs::create_dir_all(r).unwrap();
             git(r, &["init", "-q", "-b", "main"]);
-            git(r, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"]);
+            git(
+                r,
+                &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"],
+            );
         }
         git(&a, &["worktree", "add", "-q", "-b", "feature", base.join("wt").to_str().unwrap()]);
         let root = Path::new("/r");
@@ -208,24 +235,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// loom marks a shared folder only when it makes it: a folder that was there, a copied marker or a name that is no
-    /// shared folder's is never loom's.
+    /// loom marks a shared folder only when it makes it: a folder that was there, a copied marker, a name that is no
+    /// shared folder's, or a marked folder outside the root is never loom's.
     #[test]
     fn only_a_folder_loom_made_is_marked_as_its_own() {
         let base = std::env::temp_dir().join(format!("loom-shared-marker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let made = base.join("acme-0a1b2c3d-1.97.1-a1b2c3d4");
         create(&made).unwrap();
-        assert!(ours(&made));
+        assert!(ours(&made, &base));
+        create(&made).unwrap();
+        assert!(ours(&made, &base), "made again: still loom's");
         let before = base.join("acme-1a1b2c3d-1.97.1-a1b2c3d4");
         std::fs::create_dir_all(&before).unwrap();
         create(&before).unwrap();
-        assert!(!ours(&before), "it was there before loom");
+        assert!(!before.join(MARKER).exists() && !ours(&before, &base), "it was there before loom");
         std::fs::copy(made.join(MARKER), before.join(MARKER)).unwrap();
-        assert!(!ours(&before), "a marker naming another folder");
+        assert!(!ours(&before, &base), "a marker naming another folder");
         let plain = base.join("Documents");
         create(&plain).unwrap();
-        assert!(!ours(&plain), "not a shared folder's name, even with a marker");
+        assert!(!ours(&plain, &base), "not a shared folder's name, even with a marker");
+        let copy = base.join("elsewhere").join("acme-0a1b2c3d-1.97.1-a1b2c3d4");
+        create(&copy).unwrap();
+        assert!(!ours(&copy, &base) && ours(&copy, &base.join("elsewhere")), "only under its own root");
+        assert!(!ours(&made, Path::new("")), "no root, nothing is loom's");
         let _ = std::fs::remove_dir_all(&base);
     }
 

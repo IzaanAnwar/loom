@@ -43,7 +43,13 @@ pub fn admit(f: &Facts, g: &GuardConfig, running: &[Running], cost: &BuildCost) 
         } else {
             format!("no heavy run measured yet: one at a time until one is, and {} already going", running.len())
         };
-        v.checks.push(crate::domain::health::Check { name: "unmeasured".into(), value: None, limit: 0.0, ok: false, text: text.clone() });
+        v.checks.push(crate::domain::health::Check {
+            name: "unmeasured".into(),
+            value: None,
+            limit: 0.0,
+            ok: false,
+            text: text.clone(),
+        });
         v.ok = false;
         v.why = if v.why.is_empty() { text } else { format!("{}, {text}", v.why) };
     }
@@ -74,7 +80,9 @@ pub fn builder_room(
         return None;
     }
     if machine_waiters > 0 {
-        let why = format!("{machine_waiters} heavy run(s) already wait for the machine; another builder only queues behind them");
+        let why = format!(
+            "{machine_waiters} heavy run(s) already wait for the machine; another builder only queues behind them"
+        );
         return Some(BuilderRoom { extra: 0, why });
     }
     let left = still_needed(running);
@@ -93,10 +101,8 @@ pub fn builder_room(
         (None, None) => return None,
     };
     let room = |r: Option<u64>, what: &str| r.map(|r| format!("{} {what}", gb(r)));
-    let rooms: Vec<String> = [room(disk_room, "disk above the floor"), room(memory_room, "free memory")]
-        .into_iter()
-        .flatten()
-        .collect();
+    let rooms: Vec<String> =
+        [room(disk_room, "disk above the floor"), room(memory_room, "free memory")].into_iter().flatten().collect();
     let why = format!("{} after the running builds; per build {}", rooms.join(", "), per_builder.describe());
     Some(BuilderRoom { extra: extra.min(u32::MAX as u64) as u32, why })
 }

@@ -106,7 +106,13 @@ fn run_one(
         }
     }
     let repo = pr.repo.rsplit('/').next().map(str::to_string);
-    let build = crate::cli::core::heavy::Build::new(check.argv.clone(), dir.clone(), Some(export.dir.display().to_string()), target, repo);
+    let build = crate::cli::core::heavy::Build::new(
+        check.argv.clone(),
+        dir.clone(),
+        Some(export.dir.display().to_string()),
+        target,
+        repo,
+    );
     let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd, Some(build))?;
     let ms = started.elapsed().as_millis() as i64;
     let changed = !export.unchanged();

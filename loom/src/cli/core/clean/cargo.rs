@@ -28,7 +28,12 @@ struct Cleanup {
 }
 
 /// The pid of another process cleaning now, while its cleanup lease runs and it is alive: a heavy run waits for it.
-pub(in crate::cli::core) fn cleaning(r: &dyn Reader, now: Ts, pid: i64, host: &str) -> crate::error::Result<Option<i64>> {
+pub(in crate::cli::core) fn cleaning(
+    r: &dyn Reader,
+    now: Ts,
+    pid: i64,
+    host: &str,
+) -> crate::error::Result<Option<i64>> {
     let Some(c) = lease(r)? else { return Ok(None) };
     let mine = c.pid == pid && c.host == host;
     let gone = c.until <= now || (c.host == host && !super::super::lock::pid_alive(c.pid));
@@ -43,7 +48,8 @@ fn lease(r: &dyn Reader) -> crate::error::Result<Option<Cleanup>> {
 /// counts while its command runs). What a running build needs next can't be told from its folder.
 fn quiet_in(r: &dyn Reader, now: Ts, pid: i64, host: &str) -> crate::error::Result<bool> {
     let running = |l: &crate::domain::model::Lock| l.host == host && super::super::lock::command_alive(l);
-    Ok(cleaning(r, now, pid, host)?.is_none() && crate::domain::ops::lock::held_live(r, "heavy", now, &running)?.is_empty())
+    Ok(cleaning(r, now, pid, host)?.is_none()
+        && crate::domain::ops::lock::held_live(r, "heavy", now, &running)?.is_empty())
 }
 
 /// `quiet_in` now, for this process: asked before any scan, so a waiter beside a heavy run walks nothing.
@@ -117,23 +123,27 @@ pub(in crate::cli::core) struct TargetScan {
     pub scan: Scan,
     pub shared: bool,
     pub stale: Option<String>,
+    /// When the folder was last used, as the scan saw it: a stale folder used since is kept.
+    pub used: Option<std::time::SystemTime>,
 }
 
 /// A shared folder unused this long goes whole: its worktrees have moved on, and a build rebuilds it.
 const STALE_AFTER: Duration = Duration::from_secs(14 * 24 * 3600);
 
-/// Whether worktrees share `target`: loom made it as a shared folder, several worktrees built into it, or it is inside
-/// none of the worktrees that did.
-fn is_shared(target: &Path) -> bool {
+/// Whether worktrees share `target`: loom made it as a shared folder under `root`, several worktrees built into it, or
+/// it is inside none of the worktrees that did.
+fn is_shared(target: &Path, root: &Path) -> bool {
     let builders = super::builders(target);
-    super::super::shared_target::ours(target) || builders.len() > 1 || builders.iter().any(|b| !target.starts_with(b))
+    super::super::shared_target::ours(target, root)
+        || builders.len() > 1
+        || builders.iter().any(|b| !target.starts_with(b))
 }
 
 /// Why one of loom's own shared folders goes whole, if it does: nothing used it for `STALE_AFTER`, or it is for a
 /// toolchain no longer installed (`installed` holds those that are; empty when none could be read, and then none is
-/// taken for gone). A folder loom didn't make (`shared_target::ours`) never goes whole, whatever its age.
-fn stale(target: &Path, now: std::time::SystemTime, installed: &BTreeSet<String>) -> Option<String> {
-    if !super::super::shared_target::ours(target) {
+/// taken for gone). A folder loom didn't make under `root` (`shared_target::ours`) never goes whole, whatever its age.
+fn stale(target: &Path, root: &Path, now: std::time::SystemTime, installed: &BTreeSet<String>) -> Option<String> {
+    if !super::super::shared_target::ours(target, root) {
         return None;
     }
     let name = target.file_name()?.to_string_lossy().into_owned();
@@ -162,17 +172,19 @@ pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<
             return Ok(Vec::new());
         }
     };
-    let ours = targets.iter().any(|t| super::super::shared_target::ours(t));
+    let root = app.read(|r, ctx| super::target_root(r, ctx.cfg))?;
+    let ours = targets.iter().any(|t| super::super::shared_target::ours(t, &root));
     let installed = if ours { super::super::shared_target::installed() } else { BTreeSet::new() };
     let now = std::time::SystemTime::now();
     Ok(targets
         .into_iter()
         .map(|target| {
-            let shared = is_shared(&target);
+            let shared = is_shared(&target, &root);
             let owner = |w: &str| states.get(w).copied().unwrap_or(Owner::Live);
+            let used = units::last_held(&target);
             let scan = units::scan(&target, &open.under(&target), &owner, shared);
-            let stale = stale(&target, now, &installed);
-            TargetScan { target, scan, shared, stale }
+            let stale = stale(&target, &root, now, &installed);
+            TargetScan { target, scan, shared, stale, used }
         })
         .collect())
 }
@@ -197,7 +209,20 @@ impl Freed {
 pub(in crate::cli::core) fn reclaim(app: &mut App, enough: u64) -> crate::error::Result<Freed> {
     let scans = scan_all(app)?;
     let cap = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.shared_keep_gb"))?.saturating_mul(1 << 30);
-    let walked = under_lease(app, || free_scanned(&scans, enough, cap, &crate::host::usage::open_files))?;
+    let root = app.read(|r, ctx| super::target_root(r, ctx.cfg))?;
+    let walked = under_lease(app, || {
+        let mut freed = Freed { bytes: 0, units: Vec::new() };
+        if !root.as_os_str().is_empty() {
+            let bytes = super::super::heavy::collect_tombs(&root, std::time::SystemTime::now());
+            if bytes > 0 {
+                freed.take(&root, (vec!["(folders an interrupted removal left)".into()], bytes));
+            }
+        }
+        let rest = free_scanned(&scans, enough.saturating_sub(freed.bytes), cap, &crate::host::usage::open_files);
+        freed.bytes += rest.bytes;
+        freed.units.extend(rest.units);
+        freed
+    })?;
     if walked.is_none() {
         crate::errln!("loom: build units and shared folders are kept: a heavy run or another cleanup is going");
     }
@@ -241,6 +266,8 @@ fn free_scanned(
         };
         if let Some(why) = units::held(&t.target, &open.under(&t.target), false) {
             crate::errln!("loom: {} is not trimmed: {why}", t.target.display());
+        } else if t.stale.is_some() && hold.last_used() != t.used {
+            crate::errln!("loom: {} is kept: a run used it since it was scanned", t.target.display());
         } else if t.stale.is_some() && freed.bytes < enough {
             let bytes = crate::host::usage::dir_bytes(&t.target);
             match hold.remove() {
@@ -267,7 +294,8 @@ pub(in crate::cli::core) fn record(app: &mut App, scans: &[TargetScan]) -> crate
     let mut summary = heavy::ReclaimScan { at: Some(app.clock.now()), ..Default::default() };
     for t in scans {
         for r in &t.scan.reclaimable {
-            let name = Path::new(&r.worktree).file_name().map_or(r.worktree.clone(), |n| n.to_string_lossy().into_owned());
+            let name =
+                Path::new(&r.worktree).file_name().map_or(r.worktree.clone(), |n| n.to_string_lossy().into_owned());
             *summary.reclaimable.entry(name).or_default() += r.bytes;
         }
         summary.owner_unknown += t.scan.owner_unknown;
@@ -300,29 +328,34 @@ mod tests {
         }
         let installed = BTreeSet::from(["1.97.1-b1b2c3d4".to_string()]);
         let now = std::time::SystemTime::now();
-        assert!(stale(&gone, now, &installed).is_some_and(|w| w.contains("not installed")));
-        assert_eq!(stale(&gone, now, &BTreeSet::new()), None, "no toolchain read: none taken for gone");
-        assert_eq!(stale(&here, now, &installed), None);
-        assert_eq!(stale(&plain, now, &installed), None);
+        assert!(stale(&gone, &base, now, &installed).is_some_and(|w| w.contains("not installed")));
+        assert_eq!(stale(&gone, &base, now, &BTreeSet::new()), None, "no toolchain read: none taken for gone");
+        assert_eq!(stale(&here, &base, now, &installed), None);
+        assert_eq!(stale(&plain, &base, now, &installed), None);
         let later = now + STALE_AFTER + Duration::from_secs(60);
-        assert!(stale(&here, later, &installed).is_some_and(|w| w.contains("unused for 14 days")));
+        assert!(stale(&here, &base, later, &installed).is_some_and(|w| w.contains("unused for 14 days")));
         let lookalike = base.join("acme-0a1b2c3d-1.90.0-a1b2c3d4");
         std::fs::create_dir_all(&lookalike).unwrap();
         std::fs::write(lookalike.join(".loom-target"), "loom-0a1b2c3d-1.90.0-a1b2c3d4").unwrap();
         for not_ours in [base.join("Documents"), base.join("my-project"), base.join("acme-app"), lookalike] {
             std::fs::create_dir_all(not_ours.join("notes")).unwrap();
             std::fs::write(not_ours.join(".loom-heavy.lock"), "").unwrap();
-            assert_eq!(stale(&not_ours, later, &installed), None, "{not_ours:?} is not loom's to delete");
-            assert!(!is_shared(&not_ours), "{not_ours:?} is no shared folder");
+            assert_eq!(stale(&not_ours, &base, later, &installed), None, "{not_ours:?} is not loom's to delete");
+            assert!(!is_shared(&not_ours, &base), "{not_ours:?} is no shared folder");
         }
         let existing = base.join("old-0a1b2c3d-1.90.0-a1b2c3d4");
         std::fs::create_dir_all(&existing).unwrap();
         super::super::super::shared_target::create(&existing).unwrap();
-        assert_eq!(stale(&existing, later, &installed), None, "a folder that was there before loom stays unmarked");
+        assert_eq!(
+            stale(&existing, &base, later, &installed),
+            None,
+            "a folder that was there before loom stays unmarked"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// A stale folder goes whole only under its hold: while a heavy run holds it, it stays; once free, it goes.
+    /// A stale folder goes whole only under its hold: while a heavy run holds it, it stays; a run that used it after
+    /// the scan keeps it; scanned again and free, it goes.
     #[test]
     fn a_stale_folder_held_by_a_run_stays() {
         let base = std::env::temp_dir().join(format!("loom-cargo-stale-held-{}", std::process::id()));
@@ -330,17 +363,33 @@ mod tests {
         let folder = base.join("loom-0a1b2c3d-1.90.0-a1b2c3d4");
         super::super::super::shared_target::create(&folder).unwrap();
         let folder = std::fs::canonicalize(&folder).unwrap();
-        let scans = [TargetScan { target: folder.clone(), scan: Scan::default(), shared: true, stale: Some("old".into()) }];
+        let scan = |folder: &Path| {
+            let used = units::last_held(folder);
+            [TargetScan {
+                target: folder.to_path_buf(),
+                scan: Scan::default(),
+                shared: true,
+                stale: Some("old".into()),
+                used,
+            }]
+        };
+        let scans = scan(&folder);
         let nothing_open = || Ok(crate::host::usage::OpenFiles::default());
-        let run = super::super::super::heavy::hold_target(&folder, "/w/a (pid 1)").unwrap().unwrap();
+        let run = super::super::super::heavy::hold_target(&folder, "/w/a (pid 1)", true).unwrap().unwrap();
         assert!(free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open).units.is_empty());
         assert!(folder.exists(), "a run holds it");
         drop(run);
         let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(1) {
+            assert!(free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open).units.is_empty());
+        }
+        assert!(folder.exists(), "the run used it after the scan: kept");
+        let scans = scan(&folder);
+        let started = std::time::Instant::now();
         while folder.exists() && started.elapsed() < Duration::from_secs(5) {
             free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open);
         }
-        assert!(!folder.exists(), "free, it goes whole");
+        assert!(!folder.exists(), "scanned again and free, it goes whole");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -361,7 +410,7 @@ mod tests {
         std::fs::write(target.join(".loom-units"), format!("debug\t{unit}\t/w/gone\n")).unwrap();
         let scan = units::scan(&target, &BTreeSet::new(), &|_| Owner::Gone, false);
         assert_eq!(scan.reclaimable.len(), 1, "nothing was open when it was scanned");
-        let scans = [TargetScan { target: target.clone(), scan, shared: false, stale: None }];
+        let scans = [TargetScan { target: target.clone(), scan, shared: false, stale: None, used: None }];
         let opened_since = || Ok(crate::host::usage::OpenFiles::of([binary.clone()]));
         let freed = free_scanned(&scans, u64::MAX, u64::MAX, &opened_since);
         assert!(freed.units.is_empty() && binary.exists(), "a test binary opened after the scan stays");
@@ -496,15 +545,25 @@ mod tests {
             json: false,
         };
         let host = crate::cli::core::lock::hostname();
-        let claim = lock::Claim { domain: "heavy", ttl: Duration::from_secs(600), pid: 4242, host: &host, command: "cargo test" };
-        app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, 0, &|_| true)).unwrap().expect("a slot");
+        let claim = lock::Claim {
+            domain: "heavy",
+            ttl: Duration::from_secs(600),
+            pid: 4242,
+            host: &host,
+            command: "cargo test",
+        };
+        app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, 0, &|_| true))
+            .unwrap()
+            .expect("a slot");
         assert_eq!(under_lease(&mut app, || ()).unwrap(), None, "held: no walk");
         assert_eq!(super::super::before_heavy(&mut app, 1), None, "held: a waiter scans nothing");
         assert!(app.read(|r, _| heavy::reclaim_scan(r)).unwrap().is_none(), "no scan was recorded");
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, "heavy", 4242, &host, None, None)).unwrap();
         // A lease that ran out while its command still runs here holds too: its loom was killed, the build goes on.
         let ran_out = lock::Claim { ttl: Duration::ZERO, pid: 4243, ..claim };
-        app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &ran_out, 0, &|_| true)).unwrap().expect("a slot");
+        app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &ran_out, 0, &|_| true))
+            .unwrap()
+            .expect("a slot");
         // SAFETY: getpgrp only reads this process's group id.
         let group = i64::from(unsafe { libc::getpgrp() });
         app.write(Source::Cli, |tx, _| lock::set_child(tx, "heavy", 4243, &host, group)).unwrap();

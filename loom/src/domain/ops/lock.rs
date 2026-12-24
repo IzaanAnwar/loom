@@ -112,7 +112,12 @@ pub fn kept_for_command(l: &Lock, now: crate::clock::Ts, running: &dyn Fn(&Lock)
 }
 
 /// The domain's leases still in use: unexpired, or run out and `kept_for_command`.
-pub fn held_live(r: &dyn Reader, domain: &str, now: crate::clock::Ts, running: &dyn Fn(&Lock) -> bool) -> Result<Vec<Lock>> {
+pub fn held_live(
+    r: &dyn Reader,
+    domain: &str,
+    now: crate::clock::Ts,
+    running: &dyn Fn(&Lock) -> bool,
+) -> Result<Vec<Lock>> {
     Ok(r.locks()?
         .into_iter()
         .filter(|l| is_slot(&l.domain, domain) && (l.lease_until > now || kept_for_command(l, now, running)))
@@ -149,7 +154,10 @@ pub fn try_acquire(tx: &mut dyn Tx, ctx: &Ctx, claim: &Claim, alive: &dyn Fn(&Lo
             None => None,
             Some(held) if held.pid == claim.pid && held.host == claim.host => Some((held, "same holder")),
             // A lease whose command still runs here is in use, whatever happened to its loom, up to the ceiling.
-            Some(held) if held.lease_until < ctx.now && !(held.host == claim.host && kept_for_command(&held, ctx.now, alive)) => {
+            Some(held)
+                if held.lease_until < ctx.now
+                    && !(held.host == claim.host && kept_for_command(&held, ctx.now, alive)) =>
+            {
                 Some((held, "lease expired"))
             }
             Some(held) if held.pr.is_none() && held.host == claim.host && !alive(&held) => {
@@ -434,7 +442,13 @@ pub fn target_queue(folder: &str) -> String {
 
 /// Keeps `claim`'s place in its queue (`claim.domain`, such as a `target_queue`) and says how many live waiters are
 /// ahead of it: release-blocking work first, then first come. Waiters gone quiet, or dead here, leave it.
-pub fn ahead_in_queue(tx: &mut dyn Tx, ctx: &Ctx, claim: &Claim, priority: i64, alive: &dyn Fn(&Lock) -> bool) -> Result<usize> {
+pub fn ahead_in_queue(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    claim: &Claim,
+    priority: i64,
+    alive: &dyn Fn(&Lock) -> bool,
+) -> Result<usize> {
     stay_queued(tx, ctx, claim, priority)?;
     drop_gone_waiters(tx, ctx, claim, alive)?;
     let queue = tx.lock_waits(claim.domain)?;

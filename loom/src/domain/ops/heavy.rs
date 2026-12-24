@@ -286,7 +286,13 @@ mod tests {
         let released = |db: &mut crate::store::Db, s: Sample| {
             db.write(|tx| {
                 let ctx = caller.resolve(&*tx, &cfg, now, crate::domain::model::Source::Cli)?;
-                let claim = super::super::lock::Claim { domain: "heavy", ttl: Duration::from_secs(60), pid: 7, host: "h", command: "cargo test" };
+                let claim = super::super::lock::Claim {
+                    domain: "heavy",
+                    ttl: Duration::from_secs(60),
+                    pid: 7,
+                    host: "h",
+                    command: "cargo test",
+                };
                 super::super::lock::acquire_in_turn(tx, &ctx, &claim, 0, &|_| true)?.expect("a slot");
                 super::super::lock::release(tx, &ctx, "heavy", 7, "h", Some(0), Some(serde_json::to_value(&s).unwrap()))
             })
@@ -296,7 +302,10 @@ mod tests {
         released(&mut db, Sample { repo: "loom".into(), disk_peak: 6 * gb, ..Default::default() });
         let fresh = db.read(|r| per_builder(r, now)).unwrap();
         assert_eq!((fresh.disk_peak, matches!(fresh.basis, Basis::Machine { .. })), (6 * gb, true));
-        released(&mut db, Sample { repo: "loom".into(), disk_peak: gb, shared: Some("/c/loom".into()), ..Default::default() });
+        released(
+            &mut db,
+            Sample { repo: "loom".into(), disk_peak: gb, shared: Some("/c/loom".into()), ..Default::default() },
+        );
         let warm = db.read(|r| per_builder(r, now)).unwrap();
         assert_eq!((warm.disk_peak, matches!(warm.basis, Basis::Shared { .. })), (gb, true));
         drop(db);
@@ -349,7 +358,13 @@ mod tests {
         let caller = crate::cli::app::Caller { check_ancestors: false, ..Default::default() };
         db.write(|tx| {
             let ctx = caller.resolve(&*tx, &cfg, now, crate::domain::model::Source::Cli)?;
-            let claim = super::super::lock::Claim { domain: "heavy", ttl: Duration::from_secs(60), pid: 1, host: "h", command: "cargo test" };
+            let claim = super::super::lock::Claim {
+                domain: "heavy",
+                ttl: Duration::from_secs(60),
+                pid: 1,
+                host: "h",
+                command: "cargo test",
+            };
             super::super::lock::acquire_in_turn(tx, &ctx, &claim, 0, &|_| true)?.expect("a slot");
             super::super::lock::set_child(tx, "heavy", 1, "h", 101)?;
             start_running(tx, &run(1, BuildCost::unknown("k"), now))

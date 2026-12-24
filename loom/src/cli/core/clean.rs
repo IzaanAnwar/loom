@@ -309,7 +309,9 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
         kind: UNITS,
         what: format!("shared {}", target.display()),
         bytes,
-        why: format!("{n} of the workspace's own build outputs past the {cap_gb} GB all shared folders keep, least recently used"),
+        why: format!(
+            "{n} of the workspace's own build outputs past the {cap_gb} GB all shared folders keep, least recently used"
+        ),
         error: None,
     }));
     items
@@ -325,7 +327,8 @@ fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
                 (false, true) => "superseded by a newer build".to_string(),
                 (false, false) => r.why.clone(),
             };
-            let e = groups.entry((format!("{} in {}", r.worktree, t.target.display()), why, r.incremental)).or_default();
+            let e =
+                groups.entry((format!("{} in {}", r.worktree, t.target.display()), why, r.incremental)).or_default();
             e.0 += r.bytes;
             e.1 += 1;
         }
@@ -339,7 +342,10 @@ fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
         .collect();
     let unknown: u64 = scans.iter().map(|t| t.scan.owner_unknown).sum();
     if unknown > 0 {
-        crate::errln!("loom clean: keeps {} of build units no ledger traces to a worktree (owner unknown)", gb(unknown));
+        crate::errln!(
+            "loom clean: keeps {} of build units no ledger traces to a worktree (owner unknown)",
+            gb(unknown)
+        );
     }
     items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
     items
@@ -398,7 +404,9 @@ pub fn gb(b: u64) -> String {
 
 pub fn text(r: &Report) -> String {
     if r.items.is_empty() {
-        return "Nothing to clean: no merged worktrees, orphaned build folders, provably unused build units or idle caches.".into();
+        return "Nothing to clean: no merged worktrees, orphaned build folders, provably unused build units or idle \
+                caches."
+            .into();
     }
     let mut lines: Vec<String> = r
         .items
@@ -479,7 +487,13 @@ pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
             freed += f.bytes;
             if f.bytes > 0 {
                 let what = format!("{} build units", f.units.len());
-                items.push(Item { kind: UNITS, what, bytes: f.bytes, why: "unused or past the shared cap".into(), error: None });
+                items.push(Item {
+                    kind: UNITS,
+                    what,
+                    bytes: f.bytes,
+                    why: "unused or past the shared cap".into(),
+                    error: None,
+                });
             }
         }
         Err(e) => crate::errln!("loom: could not reclaim build units: {e}"),

@@ -21,8 +21,8 @@ const LEDGER: &str = ".loom-units";
 const CRATES: &str = ".loom-crates";
 /// The kinds of build (`heavy::Kinds`) runs that held the folder built there.
 const BUILDS: &str = ".loom-builds";
-/// What each profile of the folder was last built from: `<profile>\t<content key>\t<worktree>` lines. A profile with
-/// no line was last built from sources loom couldn't name.
+/// The worktree each profile of the folder was last built from: `<profile>\t<worktree>` lines. A profile with no line
+/// was last built from sources loom couldn't name.
 const LAST_SOURCE: &str = ".loom-last-source";
 /// Cargo's locks on a profile; held, a build is going.
 const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-artifact-lock", ".cargo-build-lock"];
@@ -124,11 +124,18 @@ pub fn units(target: &Path) -> Vec<Unit> {
         for (dir, id) in children(&target.join(&profile).join(".fingerprint")) {
             let Some((name, _)) = split_id(&id) else { continue };
             let files = children(&dir);
-            let built = fs::metadata(dir.join("invoked.timestamp")).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+            let built = fs::metadata(dir.join("invoked.timestamp"))
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
             let kinds: Vec<String> = files
                 .iter()
                 .map(|(_, n)| n.clone())
-                .filter(|n| n != "invoked.timestamp" && !n.starts_with("dep-") && !n.starts_with("output-") && !n.ends_with(".json"))
+                .filter(|n| {
+                    n != "invoked.timestamp"
+                        && !n.starts_with("dep-")
+                        && !n.starts_with("output-")
+                        && !n.ends_with(".json")
+                })
                 .collect();
             let config = kinds.iter().find_map(|k| config_of(&dir.join(format!("{k}.json")))).unwrap_or_default();
             out.push(Unit { profile: profile.clone(), id: id.clone(), name: name.to_string(), kinds, config, built });
@@ -149,12 +156,8 @@ pub fn unit_paths(target: &Path, unit: &Unit) -> Vec<PathBuf> {
     let profile = target.join(&unit.profile);
     let tag = format!("-{}", unit.hash());
     let ours = |n: &str| n.find(&tag).is_some_and(|i| matches!(n.as_bytes().get(i + tag.len()), None | Some(b'.')));
-    let mut out: Vec<PathBuf> = UNIT_DIRS
-        .iter()
-        .flat_map(|d| children(&profile.join(d)))
-        .filter(|(_, n)| ours(n))
-        .map(|(p, _)| p)
-        .collect();
+    let mut out: Vec<PathBuf> =
+        UNIT_DIRS.iter().flat_map(|d| children(&profile.join(d))).filter(|(_, n)| ours(n)).map(|(p, _)| p).collect();
     out.extend(children(&profile.join("build")).into_iter().map(|(p, _)| p.join(unit.hash())).filter(|p| is_dir(p)));
     out.retain(|p| fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink()));
     out
@@ -222,7 +225,8 @@ pub fn note_crates(target: &Path, members: &[String]) -> std::io::Result<()> {
 /// The workspace crates the folder's list and ledger name.
 pub fn noted_crates(target: &Path) -> BTreeSet<String> {
     let listed = fs::read_to_string(target.join(CRATES)).unwrap_or_default();
-    let mut out: BTreeSet<String> = listed.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    let mut out: BTreeSet<String> =
+        listed.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
     out.extend(ledger(target).keys().filter_map(|(_, u)| split_id(u).map(|(n, _)| crate_key(n))));
     out
 }
@@ -230,7 +234,8 @@ pub fn noted_crates(target: &Path) -> BTreeSet<String> {
 /// Notes the kinds of build a run that held `target` built there.
 pub fn note_builds(target: &Path, kinds: &[String]) -> std::io::Result<()> {
     let known = noted_builds(target);
-    let new: String = kinds.iter().filter(|k| !known.contains(*k) && !k.contains('\n')).map(|k| format!("{k}\n")).collect();
+    let new: String =
+        kinds.iter().filter(|k| !known.contains(*k) && !k.contains('\n')).map(|k| format!("{k}\n")).collect();
     if new.is_empty() {
         return Ok(());
     }
@@ -251,7 +256,9 @@ pub fn noted_builds(target: &Path) -> BTreeSet<String> {
 pub fn workspace_crates(worktree: &Path, dir: &Path) -> Vec<String> {
     let mut manifests = tracked_manifests(worktree);
     manifests.sort_by_key(|m| (m.components().count(), m.clone()));
-    if let Some(near) = dir.ancestors().take_while(|d| d.starts_with(worktree)).map(|d| d.join("Cargo.toml")).find(|m| m.is_file()) {
+    if let Some(near) =
+        dir.ancestors().take_while(|d| d.starts_with(worktree)).map(|d| d.join("Cargo.toml")).find(|m| m.is_file())
+    {
         manifests.push(near);
     }
     let mut known: BTreeSet<PathBuf> = BTreeSet::new();
@@ -278,7 +285,11 @@ fn tracked_manifests(worktree: &Path) -> Vec<PathBuf> {
         .stderr(std::process::Stdio::null())
         .output();
     let Some(out) = out.ok().filter(|o| o.status.success()) else { return Vec::new() };
-    out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| worktree.join(String::from_utf8_lossy(p).as_ref())).collect()
+    out.stdout
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| worktree.join(String::from_utf8_lossy(p).as_ref()))
+        .collect()
 }
 
 /// Cargo for loom's own calls: the one that runs loom's build when set (`CARGO`), else `cargo` on PATH, else rustup's.
@@ -323,7 +334,11 @@ fn crates_in(metadata: &serde_json::Value) -> Vec<String> {
 /// The manifests of a workspace's members, so they aren't asked again.
 fn manifests_in(metadata: &serde_json::Value) -> Vec<PathBuf> {
     let packages = metadata["packages"].as_array().cloned().unwrap_or_default();
-    packages.iter().filter_map(|p| p["manifest_path"].as_str()).map(|m| fs::canonicalize(m).unwrap_or_else(|_| PathBuf::from(m))).collect()
+    packages
+        .iter()
+        .filter_map(|p| p["manifest_path"].as_str())
+        .map(|m| fs::canonicalize(m).unwrap_or_else(|_| PathBuf::from(m)))
+        .collect()
 }
 
 /// Whether the worktree at `path` built into `target` before (the ledger names it).
@@ -633,31 +648,28 @@ pub fn trim(over: &[Over], enough: u64) -> Vec<(PathBuf, Vec<String>, u64)> {
     done.into_iter().map(|(t, (r, b))| (t, r, b)).collect()
 }
 
-/// The sources a run builds: their content (`lock::tree_of`) and, for people, the worktree they are in.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Sources {
-    pub key: String,
-    pub worktree: String,
-}
-
-/// What each profile was last built from (`LAST_SOURCE`).
-fn last_sources(target: &Path) -> BTreeMap<String, Sources> {
+/// The worktree each profile was last built from (`LAST_SOURCE`).
+fn last_sources(target: &Path) -> BTreeMap<String, String> {
     let text = fs::read_to_string(target.join(LAST_SOURCE)).unwrap_or_default();
     text.lines()
-        .filter_map(|l| {
-            let mut p = l.splitn(3, '\t');
-            let (profile, key, worktree) = (p.next()?, p.next()?, p.next()?);
-            (!key.is_empty()).then(|| (profile.to_string(), Sources { key: key.into(), worktree: worktree.into() }))
-        })
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(_, worktree)| !worktree.is_empty())
+        .map(|(profile, worktree)| (profile.to_string(), worktree.to_string()))
         .collect()
 }
 
-/// Hands `target` to a run that builds `profiles` (None: loom can't tell, so every one) from `source` (None: loom
-/// can't tell): in each of them last built from other contents, or from sources loom couldn't name, the workspace
-/// crates' fingerprints go, each profile under Cargo's lock, so Cargo builds them again from this run's sources. Each
-/// is then noted as built from `source`. A profile folder of a target platform counts with its profile. The worktrees
-/// the dropped profiles were last built from, and how many fingerprints went.
-pub fn hand_over(target: &Path, source: Option<&Sources>, profiles: Option<&[String]>) -> std::io::Result<(Vec<String>, usize)> {
+/// Hands `target` to a run that builds `profiles` (None: loom can't tell, so every one) from the worktree `source`
+/// (None: loom can't tell): in each of them last built from another worktree, or from sources loom couldn't name, the
+/// workspace crates' fingerprints go, each profile under Cargo's lock, so Cargo builds them again from this run's
+/// worktree. A workspace build carries its worktree's path (`CARGO_MANIFEST_DIR`) and reads its ignored files, so it
+/// is never another worktree's, however alike their files. Each profile is then noted as built from `source`. A profile
+/// folder of a target platform counts with its profile. The worktrees the dropped profiles were last built from, and
+/// how many fingerprints went.
+pub fn hand_over(
+    target: &Path,
+    source: Option<&str>,
+    profiles: Option<&[String]>,
+) -> std::io::Result<(Vec<String>, usize)> {
     let mut last = last_sources(target);
     let existing = self::profiles(target);
     let run: BTreeSet<String> = match profiles {
@@ -667,14 +679,16 @@ pub fn hand_over(target: &Path, source: Option<&Sources>, profiles: Option<&[Str
         }
         None => existing.iter().cloned().collect(),
     };
-    let differs = |p: &String| source.is_none_or(|s| last.get(p).is_none_or(|l| l.key != s.key));
+    let differs = |p: &String| source.is_none_or(|s| last.get(p).is_none_or(|l| l != s));
     let stale: BTreeSet<String> = run.iter().filter(|p| differs(p)).cloned().collect();
     let mut gone = 0;
     if !stale.is_empty() {
         let crates = noted_crates(target);
         let mut locks: BTreeMap<PathBuf, Option<Vec<File>>> = BTreeMap::new();
         let mut drop_fingerprints = || -> std::io::Result<()> {
-            let ours = |u: &Unit| stale.contains(&u.profile) && crates.contains(&crate_key(&u.name)) && !third_party(target, u);
+            let ours = |u: &Unit| {
+                stale.contains(&u.profile) && crates.contains(&crate_key(&u.name)) && !third_party(target, u)
+            };
             for u in units(target).into_iter().filter(ours) {
                 let profile = target.join(&u.profile);
                 if locks.entry(profile.clone()).or_insert_with(|| lock_profile(&profile)).is_none() {
@@ -693,17 +707,17 @@ pub fn hand_over(target: &Path, source: Option<&Sources>, profiles: Option<&[Str
         unlock(locks.values());
         dropped?;
     }
-    let mut from: Vec<String> = stale.iter().filter_map(|p| last.get(p).map(|l| l.worktree.clone())).collect();
+    let mut from: Vec<String> = stale.iter().filter_map(|p| last.get(p).cloned()).collect();
     from.sort();
     from.dedup();
     for p in &run {
         match source {
-            Some(s) => last.insert(p.clone(), s.clone()),
+            Some(s) => last.insert(p.clone(), s.to_string()),
             None => last.remove(p),
         };
     }
     fs::create_dir_all(target)?;
-    let text: String = last.iter().map(|(p, s)| format!("{p}\t{}\t{}\n", s.key, s.worktree)).collect();
+    let text: String = last.iter().map(|(p, w)| format!("{p}\t{w}\n")).collect();
     let tmp = target.join(format!("{LAST_SOURCE}.{}", std::process::id()));
     fs::write(&tmp, text)?;
     fs::rename(tmp, target.join(LAST_SOURCE))?;

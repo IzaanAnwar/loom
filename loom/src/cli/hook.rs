@@ -2034,7 +2034,8 @@ mod tests {
                 None
             }
         }
-        let paths = paths::Paths::new("/Users/me/.local/share/acme", "/Users/me").with_installed(&["/Users/me/.local/bin/loom"]);
+        let paths = paths::Paths::new("/Users/me/.local/share/acme", "/Users/me")
+            .with_installed(&["/Users/me/.local/bin/loom"]);
         let cfg = Config::parse(crate::config::TEST_CONFIG, "test").unwrap();
         let reason = policy::deny(&cfg, "LOOM_DB=/x/loom.db loom status", &Nobody, &paths, "/").unwrap();
         assert!(reason.contains("./target/debug/loom ..."), "{reason}");
