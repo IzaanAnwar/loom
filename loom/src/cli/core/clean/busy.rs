@@ -8,7 +8,8 @@ use std::path::Path;
 type Table = HashMap<u32, (u32, String)>;
 
 /// The process table and whether its rows hold whole command lines; unreadable (or `ps` past the deadline) is
-/// `None`. Windows names programs only. Test builds given `LOOM_TEST_PROCESSES` read it from that file (`ps -o pid=,ppid=,args=` rows).
+/// `None`. Windows names programs only. Test builds given `LOOM_TEST_PROCESSES` read it from that file
+/// (`ps -o pid=,ppid=,args=` rows).
 fn table() -> Option<(Table, bool)> {
     #[cfg(any(test, feature = "test-fault"))]
     if let Some(p) = std::env::var_os("LOOM_TEST_PROCESSES").filter(|p| !p.is_empty()) {

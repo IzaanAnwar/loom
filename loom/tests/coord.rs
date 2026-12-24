@@ -1548,6 +1548,47 @@ fn docker_prune_checks_again_right_before_it_runs() {
     assert!(docker.1.as_str().unwrap().contains("container build pid 5000"), "{v}");
 }
 
+/// Scripts named like the cleanup tools in `dir/real`; each logs a prune it is asked for to `dir/real-pruned`.
+#[cfg(all(unix, feature = "test-fault"))]
+fn tools_off_the_stand_in(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    let real = dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let pruned = dir.join("real-pruned");
+    for tool in stand_in::CLEANUP_TOOLS {
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\n  clean|store|builder) echo \"{tool} $*\" >> '{}' ;;\n  env) echo /x ;;\n  \
+             --version) echo 9 ;;\n  info) echo 27 ;;\nesac\nexit 0\n",
+            pruned.display()
+        );
+        std::fs::write(real.join(tool), script).unwrap();
+        std::fs::set_permissions(real.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    (real, pruned)
+}
+
+/// `run` mode runs only the stand-in's own fakes: not a tool found ahead of them on PATH, and not a link out of the
+/// stand-in's folder.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn run_mode_runs_only_the_stand_ins_fakes() {
+    let b = Bin::new("coord-clean-run-ahead", 3);
+    let root = stand_in::root(&b.dir);
+    let (real, pruned) = tools_off_the_stand_in(&b.dir);
+    let path = std::env::join_paths([real.clone(), root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap();
+    let env = [("LOOM_TEST_CLEANUP_LOG", "run"), ("PATH", path.to_str().unwrap())];
+    let (code, v, err) = b.json(&["clean", "--apply"], &env);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&pruned).unwrap_or_default(), "", "a tool ahead of the fakes: {v}");
+
+    let go = root.join("bin/go");
+    std::fs::remove_file(&go).unwrap();
+    std::os::unix::fs::symlink(real.join("go"), &go).unwrap();
+    let (code, v, err) = b.json(&["clean", "--apply"], &[("LOOM_TEST_CLEANUP_LOG", "run")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&pruned).unwrap_or_default(), "", "a link out of the stand-in: {v}");
+    assert!(stand_in::tools_log(&b.dir).contains("pnpm store prune"), "the stand-in's own fakes ran: {v}");
+}
+
 /// A Docker that doesn't answer `docker info` within 5 s is noted, not waited on, and its cache is not pruned.
 #[cfg(all(unix, feature = "test-fault"))]
 #[test]

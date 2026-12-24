@@ -15,6 +15,8 @@ pub fn root(dir: &Path) -> PathBuf {
     if !root.join("bin").is_dir() {
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir_all(root.join("bin")).unwrap();
+        // loom's `run` mode runs only tools in a folder with this mark.
+        std::fs::write(root.join("bin/.loom-test-stand-in"), "").unwrap();
         std::fs::write(root.join("processes"), "").unwrap();
         #[cfg(unix)]
         for tool in CLEANUP_TOOLS {

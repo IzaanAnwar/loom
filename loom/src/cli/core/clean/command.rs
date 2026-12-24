@@ -132,13 +132,16 @@ pub(in crate::cli::core) fn prune(prog: &str, args: &[&str]) -> Ran {
     }
 }
 
-/// `prog` as `PATH` finds it, only when that is the stand-in's fake: in `bin` beside the stand-in's `HOME`.
+/// Marks the folder of the test stand-in's fake tools; `run` mode runs only a tool that is a file in it.
+#[cfg(any(test, feature = "test-fault"))]
+const STAND_IN_MARK: &str = ".loom-test-stand-in";
+
+/// `prog` as `PATH` finds it, only when that is the stand-in's fake: a file, not a link, in a marked folder.
 #[cfg(any(test, feature = "test-fault"))]
 fn stand_in_fake(prog: &str) -> Option<std::path::PathBuf> {
-    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
-    let bin = std::fs::canonicalize(home.parent()?.join("bin")).ok()?;
-    let found = std::fs::canonicalize(on_path(prog)?).ok()?;
-    (found.parent() == Some(bin.as_path())).then_some(found)
+    let found = on_path(prog)?;
+    let file = std::fs::symlink_metadata(&found).ok()?.is_file();
+    (file && found.parent()?.join(STAND_IN_MARK).is_file()).then_some(found)
 }
 
 /// Appends the command, as the program it resolves to on `PATH`, to `log`; runs nothing.
