@@ -459,6 +459,44 @@ fn overlapping_branches_warn_both_sessions_once() {
     assert!(inbox.iter().any(|i| i.text.contains("both add migration 42")), "{inbox:?}");
 }
 
+/// Two PRs landing on different branches never overlap, however their heads conflict, so there is nothing to
+/// settle; the same pair landing on one branch does.
+#[test]
+fn branches_landing_on_different_bases_never_overlap() {
+    let mut env = Env::new("coord-overlap-bases");
+    env.start_session("s1");
+    env.start_session("s2");
+    let c = GitClone::new(&env);
+    let tabs = "web/src/lib/result-tabs.tsx";
+    let mut a = pr(180, "item-180-tabs", "release", &[tabs]);
+    a.head_sha = Some(c.branch("item-180-tabs", tabs, "ONE\ntwo\nthree\nfour\nfive\n"));
+    let mut b = pr(181, "item-181-tabs", "patch-release", &[tabs]);
+    b.head_sha = Some(c.branch("item-181-tabs", tabs, "uno\ntwo\nthree\nfour\nfive\n"));
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&a)?;
+        tx.upsert_pr(&b)
+    });
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &a.url, ClaimHow::Auto, None));
+    env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &b.url, ClaimHow::Auto, None));
+    assert!(read(&mut env, ops::overlap::find).is_empty(), "different bases");
+    assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "no notice");
+    let ack = env.try_as(&human(), Source::Cli, |tx, ctx| {
+        ops::overlap::ack(tx, ctx, "acme-app", "item-180-tabs", "item-181-tabs", "different bases")
+    });
+    assert!(ack.is_err(), "nothing to settle: {ack:?}");
+    // Stacked on b, it lands where b lands.
+    let mut top = pr(182, "item-182-tabs", "item-181-tabs", &[tabs]);
+    top.head_sha = Some(c.branch("item-182-tabs", tabs, "eins\ntwo\nthree\nfour\nfive\n"));
+    env.as_(&human(), |tx, _| tx.upsert_pr(&top));
+    assert!(read(&mut env, ops::overlap::find).is_empty(), "the stack lands on patch-release");
+    let into_release = Pr { base: Some("release".into()), ..b.clone() };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&into_release));
+    let found = read(&mut env, ops::overlap::find);
+    let pairs: Vec<(&str, &str)> = found.iter().map(|o| (o.a.branch.as_str(), o.b.branch.as_str())).collect();
+    assert_eq!(pairs.len(), 2, "with a, as b and as b's stack: {pairs:?}");
+    assert!(found.iter().all(|o| o.conflict == ops::overlap::Conflict::Merge), "{pairs:?}");
+}
+
 fn url_of(n: i64) -> String {
     format!("https://github.com/acme/acme-app/pull/{n}")
 }
