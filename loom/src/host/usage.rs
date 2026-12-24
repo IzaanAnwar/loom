@@ -68,14 +68,25 @@ fn sum_rss_by_group(ps: &str) -> BTreeMap<u32, u64> {
 /// list nothing can be proven unused.
 pub fn open_files() -> Result<OpenFiles, String> {
     // `-b` and `-w` keep it off calls that can hang on a stale network mount; past the deadline it can't list.
-    let mut child = std::process::Command::new("lsof")
-        .args(["-b", "-w", "-nP", "-Fpfn"])
+    let mut lsof = std::process::Command::new("lsof");
+    lsof.args(["-b", "-w", "-nP", "-Fpfn"]);
+    let text = output_within(lsof, LSOF_DEADLINE)?;
+    if text.trim().is_empty() {
+        return Err("lsof listed no open files".into());
+    }
+    Ok(OpenFiles(parse_lsof(&text, std::process::id())))
+}
+
+/// What `cmd` prints, or an error when it can't run or is still running at `deadline` (it is killed then).
+fn output_within(mut cmd: std::process::Command, deadline: std::time::Duration) -> Result<String, String> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| format!("cannot run lsof: {e}"))?;
-    let mut stdout = child.stdout.take().ok_or("cannot read lsof")?;
+        .map_err(|e| format!("cannot run {name}: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or_else(|| format!("cannot read {name}"))?;
     let reader = std::thread::spawn(move || {
         let mut text = Vec::new();
         let _ = std::io::Read::read_to_end(&mut stdout, &mut text);
@@ -85,20 +96,16 @@ pub fn open_files() -> Result<OpenFiles, String> {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < LSOF_DEADLINE => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) if started.elapsed() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("lsof gave no answer within {} s", LSOF_DEADLINE.as_secs()));
+                return Err(format!("{name} gave no answer within {} s", deadline.as_secs_f32()));
             }
         }
     }
     let text = reader.join().unwrap_or_default();
-    let text = String::from_utf8_lossy(&text);
-    if text.trim().is_empty() {
-        return Err("lsof listed no open files".into());
-    }
-    Ok(OpenFiles(parse_lsof(&text, std::process::id())))
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// How long one listing of open files may take.
@@ -266,6 +273,22 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A listing that hangs (lsof on a stale network mount) is killed at its deadline and read as "can't list", so
+    /// nothing is freed on it and no waiter hangs with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_past_its_deadline_is_killed_and_lists_nothing() {
+        let mut hang = std::process::Command::new("sh");
+        hang.args(["-c", "echo started; exec sleep 30"]);
+        let started = std::time::Instant::now();
+        let err = output_within(hang, std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("gave no answer within 0.3 s"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "killed, not waited out");
+        let mut quick = std::process::Command::new("sh");
+        quick.args(["-c", "echo listed"]);
+        assert_eq!(output_within(quick, std::time::Duration::from_secs(10)).unwrap(), "listed\n");
+    }
 
     #[test]
     fn a_groups_memory_is_the_sum_of_its_processes() {

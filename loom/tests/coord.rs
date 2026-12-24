@@ -1817,6 +1817,54 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
     assert_eq!(out.status.code(), Some(0), "a nested run goes inside the hold: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// Runs waiting for one target folder take it in order: an earlier waiter that can't even ask meanwhile (stopped)
+/// still goes before a later one that asks all the time, so no waiter starves behind faster ones.
+#[cfg(unix)] // Unix commands and process signals in the fixture
+#[test]
+fn waiters_for_a_target_folder_go_in_order() {
+    let b = Bin::new("coord-target-order", 3);
+    b.measured();
+    let ok = b.facts(60.0);
+    let dir = r3_repo(&b, "wt-order");
+    let (order, go) = (b.dir.join("order"), b.dir.join("go"));
+    let body = format!(
+        "echo \"$1\" >> {order}\nif [ \"$1\" = holder ]; then while [ ! -f {go} ]; do sleep 0.1; done; fi",
+        order = order.display(),
+        go = go.display()
+    );
+    let cargo = r3_tool(&b.dir.join("bin"), "cargo", &body);
+    let shared = b.dir.join("shared-target").display().to_string();
+    let run = |name: &str| {
+        b.cmd(&["lock", "run", "heavy", "--wait", "60s", "--", &cargo, name], &[("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", shared.as_str())])
+            .current_dir(&dir)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let waiting = |b: &Bin, pid: u32| {
+        let coord = b.json(&["coord"], &[]).1;
+        coord["machine_waits"].as_array().is_some_and(|w| w.iter().any(|w| w["pid"] == pid && w["target_busy"] == true))
+    };
+    let mut holder = run("holder");
+    until("the holder runs", 10, || std::fs::read_to_string(&order).is_ok_and(|o| o.contains("holder")));
+    let first = run("first");
+    until("the first waiter", 10, || waiting(&b, first.id()));
+    let signal = |sig: &str, pid: u32| assert!(Command::new("kill").args([sig, &pid.to_string()]).status().unwrap().success());
+    signal("-STOP", first.id());
+    let second = run("second");
+    until("the second waiter", 10, || waiting(&b, second.id()));
+    std::fs::write(&go, "").unwrap();
+    assert!(holder.wait().unwrap().success());
+    // The second asks every two seconds meanwhile; the folder still waits for the first.
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "holder\n", "the later waiter didn't jump the queue");
+    signal("-CONT", first.id());
+    let (a, c) = (first.wait_with_output().unwrap(), second.wait_with_output().unwrap());
+    assert_eq!((a.status.code(), c.status.code()), (Some(0), Some(0)), "{}\n{}", String::from_utf8_lossy(&a.stderr), String::from_utf8_lossy(&c.stderr));
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "holder\nfirst\nsecond\n", "in the order they came");
+    assert!(String::from_utf8_lossy(&c.stderr).contains("earlier run(s) wait for the Cargo target"), "it says why it waits");
+}
+
 /// A heavy run waiting on the machine holds no slot: it never jams the queue for runs that can start.
 #[test]
 fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
@@ -2607,6 +2655,8 @@ fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
     let wt = b.dir.join("wt-feature");
     git(&["worktree", "add", "-q", "-b", "feature", &wt.display().to_string()]);
     let wt = std::fs::canonicalize(wt).unwrap();
+    // What the stand-in writes is no source: two worktrees differ only by the files a test puts in them.
+    std::fs::write(main.join(".git/info/exclude"), "seen\nown\n").unwrap();
     let bin = b.dir.join("bin");
     let cargo = r3_tool(&bin, "cargo", "echo \"$CARGO_TARGET_DIR ${CARGO_INCREMENTAL:-unset}\" > seen");
     // No rustc beside this cargo: the toolchain reads as `rust`.
@@ -2626,12 +2676,35 @@ fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
     assert!(folder.starts_with(&b.dir.join("builds").display().to_string()), "under scheduler.target_root: {one}");
     assert!(name.starts_with("acme-app-") && name.ends_with("-rust") && name.len() == "acme-app-".len() + 8 + 5, "{name}");
     assert_eq!(incremental, "0");
+    assert!(std::path::Path::new(folder).join(".loom-target").exists(), "marked as the folder loom made");
     // A workspace build the main clone left: another worktree's sources may be older and differ, so it is built again.
     let fp = std::path::Path::new(folder).join("debug/.fingerprint/acme-app-0123456789abcdef");
-    std::fs::create_dir_all(&fp).unwrap();
-    std::fs::write(fp.join("lib-acme_app"), "fp").unwrap();
+    let plant = || {
+        std::fs::create_dir_all(&fp).unwrap();
+        std::fs::write(fp.join("lib-acme_app"), "fp").unwrap();
+    };
+    plant();
     std::fs::write(std::path::Path::new(folder).join(".loom-crates"), "acme-app\nacme_app\n").unwrap();
+    std::fs::write(wt.join("lib.rs"), "pub fn f() {}\n").unwrap();
     assert_eq!(seen(&wt, None), one, "another worktree of the repo shares the folder");
     assert!(!fp.exists(), "the other worktree's workspace build is not taken for this one's");
+    // The same files in another worktree are the same build: nothing is built again.
+    plant();
+    std::fs::write(main.join("lib.rs"), "pub fn f() {}\n").unwrap();
+    assert_eq!(seen(&main, None), one);
+    assert!(fp.exists(), "the same contents keep the build, whichever worktree they are in");
+    // A Cargo build outside loom holds the profile: loom can't hand the folder over, so the command does not run.
+    std::fs::write(wt.join("lib.rs"), "pub fn g() {}\n").unwrap();
+    std::fs::write(std::path::Path::new(folder).join("debug/.cargo-lock"), "").unwrap();
+    let outside = std::fs::File::options().read(true).write(true).open(std::path::Path::new(folder).join("debug/.cargo-lock")).unwrap();
+    outside.lock().unwrap();
+    let _ = std::fs::remove_file(wt.join("seen"));
+    let env = [("LOOM_HOST_FACTS", ok.as_str()), ("PATH", path.as_str())];
+    let out = b.cmd(&["lock", "run", "heavy", "--fresh", "--", &cargo, "test"], &env).current_dir(&wt).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("a Cargo build outside loom holds") && err.contains("the command did not run"), "{err}");
+    assert!(!wt.join("seen").exists() && fp.exists(), "nothing ran, nothing was dropped");
+    drop(outside);
     assert_eq!(seen(&wt, Some("own")), format!("{} unset", wt.join("own").display()), "a given folder, absolute");
 }

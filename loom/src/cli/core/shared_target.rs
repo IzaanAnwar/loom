@@ -10,22 +10,23 @@ use std::path::{Path, PathBuf};
 /// `loom/cargo`; `~/` needs a home. A relative root would put a folder in every worktree, so it is refused.
 pub fn root(setting: &str) -> std::result::Result<Option<PathBuf>, String> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let home = || var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None });
     let setting = setting.trim();
     let no_home = || format!("scheduler.target_root `{setting}` needs a home folder, and HOME is not set");
     let path = match setting {
         "" => return Ok(None),
         "cache" => {
             let cache = if cfg!(target_os = "macos") {
-                var("HOME").map(|h| h.join("Library/Caches"))
+                home().map(|h| h.join("Library/Caches"))
             } else if cfg!(windows) {
                 var("LOCALAPPDATA")
             } else {
-                var("XDG_CACHE_HOME").filter(|p| p.is_absolute()).or_else(|| var("HOME").map(|h| h.join(".cache")))
+                var("XDG_CACHE_HOME").filter(|p| p.is_absolute()).or_else(|| home().map(|h| h.join(".cache")))
             };
             cache.ok_or_else(no_home)?.join("loom").join("cargo")
         }
         s => match s.strip_prefix("~/") {
-            Some(rest) => var("HOME").ok_or_else(no_home)?.join(rest),
+            Some(rest) => home().ok_or_else(no_home)?.join(rest),
             None => PathBuf::from(s),
         },
     };
@@ -33,6 +34,34 @@ pub fn root(setting: &str) -> std::result::Result<Option<PathBuf>, String> {
         return Err(format!("scheduler.target_root `{setting}` is a relative path; give an absolute one, `~/…` or `cache`"));
     }
     Ok(Some(path))
+}
+
+/// Inside a shared folder loom made: the folder's own name. Only a folder with it is ever removed whole; anything else
+/// under the root (the user's, a main clone's build, one made before) is never loom's to delete.
+const MARKER: &str = ".loom-target";
+
+/// Makes `folder` as one of loom's shared folders, marked as loom's, unless something is there already: a folder loom
+/// didn't make stays unmarked.
+pub fn create(folder: &Path) -> std::io::Result<()> {
+    if folder.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(folder)?;
+    std::fs::write(folder.join(MARKER), name_of(folder))
+}
+
+/// Whether loom made `folder` (`create`): its marker names it, and its name is a shared folder's,
+/// `<repo>-<8 hex>-<toolchain>`.
+pub fn ours(folder: &Path) -> bool {
+    let name = name_of(folder);
+    let parts: Vec<&str> = name.split('-').collect();
+    let hex = |s: &&str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let shaped = parts.len() >= 3 && parts[1..parts.len() - 1].iter().any(hex);
+    shaped && std::fs::read_to_string(folder.join(MARKER)).is_ok_and(|m| m == name)
+}
+
+fn name_of(folder: &Path) -> String {
+    folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// `<root>/<repo>-<id>-<toolchain>` for the repo `dir` is in: the main clone's name, a short id of its git folder (two
@@ -135,7 +164,7 @@ pub fn given_is_shared(target: &Path, worktree: &Path) -> bool {
 }
 
 /// FNV-1a: a short id that stays the same across builds and Rust versions.
-fn fnv(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
@@ -176,6 +205,27 @@ mod tests {
         assert_ne!(folder(root, &b, &k), Some(main.clone()), "another clone named alike gets its own");
         assert!(main.file_name().unwrap().to_string_lossy().starts_with("repo-"), "{main:?}");
         assert_eq!(main.parent(), Some(root));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// loom marks a shared folder only when it makes it: a folder that was there, a copied marker or a name that is no
+    /// shared folder's is never loom's.
+    #[test]
+    fn only_a_folder_loom_made_is_marked_as_its_own() {
+        let base = std::env::temp_dir().join(format!("loom-shared-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let made = base.join("acme-0a1b2c3d-1.97.1-a1b2c3d4");
+        create(&made).unwrap();
+        assert!(ours(&made));
+        let before = base.join("acme-1a1b2c3d-1.97.1-a1b2c3d4");
+        std::fs::create_dir_all(&before).unwrap();
+        create(&before).unwrap();
+        assert!(!ours(&before), "it was there before loom");
+        std::fs::copy(made.join(MARKER), before.join(MARKER)).unwrap();
+        assert!(!ours(&before), "a marker naming another folder");
+        let plain = base.join("Documents");
+        create(&plain).unwrap();
+        assert!(!ours(&plain), "not a shared folder's name, even with a marker");
         let _ = std::fs::remove_dir_all(&base);
     }
 

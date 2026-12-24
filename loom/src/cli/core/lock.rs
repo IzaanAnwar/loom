@@ -139,9 +139,21 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                     None => {
                         let kinds = super::heavy::kinds(&command);
                         if let Some(dir) = app.read(|r, ctx| shared_dir(r, ctx, &here, &kinds))? {
-                            crate::errln!("loom: this repo's worktrees share the Cargo folder {}", dir.display());
-                            cmd.env("CARGO_TARGET_DIR", &dir);
-                            (target, shared) = (Some(dir), true);
+                            if cfg!(unix) {
+                                if let Err(e) = super::shared_target::create(&dir) {
+                                    crate::errln!("loom: could not make the shared Cargo folder {}: {e}", dir.display());
+                                }
+                                crate::errln!("loom: this repo's worktrees share the Cargo folder {}", dir.display());
+                                cmd.env("CARGO_TARGET_DIR", &dir);
+                                (target, shared) = (Some(dir), true);
+                            } else {
+                                // Only Unix hands the folder's lock to the command, so a killed loom or a nested run
+                                // can't share a folder safely here.
+                                crate::errln!(
+                                    "loom: scheduler.target_root is set, but shared Cargo folders need Unix: this run builds in \
+                                     the worktree's own folder"
+                                );
+                            }
                         }
                     }
                 }
@@ -283,7 +295,7 @@ pub(crate) fn hold(
         target_hold = None;
         if let Some(b) = &build {
             let left = wait.map(|w| w.saturating_sub(started.elapsed()));
-            let waited = wait_for_machine(app, left, pid, &host, &price, text, b);
+            let waited = wait_for_machine(app, left, pid, &host, &price, text, b, priority);
             let _ = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::stop_waiting(tx, pid, &host));
             target_hold = waited?;
         }
@@ -364,13 +376,27 @@ pub(crate) fn hold(
         );
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
     }
-    if let (Some(hold), Some(b)) = (target_hold.as_ref().filter(|h| h.owned()), build.as_ref().filter(|b| b.shared)) {
-        b.hand_over(hold.folder());
+    if let (Some(hold), Some(b)) = (target_hold.as_ref().filter(|h| h.owned()), build.as_ref()) {
+        // A run that builds sources loom couldn't hand over must not run: it could report another worktree's results.
+        let handed = if b.shared {
+            b.hand_over(hold.folder())
+        } else {
+            super::clean::units::forget_sources(hold.folder()).map_err(|e| format!("loom can't note {}: {e}", hold.folder().display()))
+        };
+        if let Err(why) = handed {
+            app.write(Source::Cli, |tx, ctx| {
+                crate::domain::ops::heavy::stop_running(tx, pid, &host)?;
+                lock::release(tx, ctx, domain, pid, &host, None, None)
+            })?;
+            return Err(Error::refused(format!("{why}; the command did not run")));
+        }
     }
     // The command inherits the folder's lock, so the next run waits for the command's processes, not only for loom.
     if let Some((marker, fd)) = target_hold.as_ref().and_then(|h| h.inherit()) {
         cmd.env(super::heavy::HELD_ENV, marker);
-        crate::sys::inherit_fd(&mut cmd, fd);
+        if let Some(fd) = fd {
+            crate::sys::inherit_fd(&mut cmd, fd);
+        }
     }
     forward_signals();
     crate::sys::own_group(&mut cmd);
@@ -454,7 +480,7 @@ fn start_measuring(
 
 /// Whether another heavy run's command is going now.
 fn others_running(r: &dyn crate::store::Reader, now: crate::clock::Ts, pid: i64, host: &str) -> Result<bool> {
-    let running = |l: &crate::domain::model::Lock| l.host == host && holder_alive(l);
+    let running = |l: &crate::domain::model::Lock| l.host == host && command_alive(l);
     Ok(lock::held_live(r, HEAVY, now, &running)?.iter().any(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some()))
 }
 
@@ -538,6 +564,11 @@ pub(in crate::cli::core) fn give_up_on_cleanup(
 /// How often a run that waits for disk asks for provably unused builds again: one finishing elsewhere may have
 /// left some, and a scan lists every open file on the machine and walks every target folder.
 const RECLAIM_EVERY: Duration = Duration::from_secs(300);
+/// Whether a run waiting for disk asks for unused builds again: never asked yet, or `RECLAIM_EVERY` since it last did.
+fn reclaim_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.duration_since(at) >= RECLAIM_EVERY)
+}
+
 /// How often a waiter refreshes its record, so `loom coord` shows it while it waits.
 const WAITING_EVERY: Duration = Duration::from_secs(20);
 
@@ -549,6 +580,7 @@ const WAITING_EVERY: Duration = Duration::from_secs(20);
 /// start (the target is tried, never waited on, only once the machine has room), and it is recorded with what holds it, a busy target included, for `loom
 /// coord` and `loom capacity`. Exit 3 once `wait` (default `[guard] wait`) runs out. Returns the run's share of its
 /// target folder.
+#[allow(clippy::too_many_arguments)]
 fn wait_for_machine(
     app: &mut App,
     wait: Option<Duration>,
@@ -557,6 +589,7 @@ fn wait_for_machine(
     price: &super::heavy::Price,
     command: &str,
     build: &super::heavy::Build,
+    priority: i64,
 ) -> Result<Option<super::heavy::TargetHold>> {
     let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
     let started = Instant::now();
@@ -564,12 +597,21 @@ fn wait_for_machine(
     let mut said = String::new();
     let mut reclaimed: Option<Instant> = None;
     let mut recorded: Option<Instant> = None;
+    // Runs wait for a target folder in turn, so whichever polls first can't win it again and again.
+    let queue = build.turn_folder().map(|t| lock::target_queue(&std::fs::canonicalize(&t).unwrap_or(t).display().to_string()));
+    let claim = Claim { domain: queue.as_deref().unwrap_or_default(), ttl: Duration::ZERO, pid, host, command };
+    let mut queued = false;
+    let leave = |app: &mut App| {
+        if let Some(q) = &queue {
+            let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, q, pid, host));
+        }
+    };
     loop {
         let cost = app.read(|r, ctx| price.cost(r, ctx.now))?;
         let cost = &cost;
         let (_, mut v) = super::heavy::verdict(app, cost, pid)?;
         let short = |v: &crate::domain::health::Verdict| v.checks.iter().find(|c| c.name == "disk" && !c.ok).cloned();
-        if let Some(disk) = short(&v).filter(|_| reclaimed.is_none_or(|at| at.elapsed() >= RECLAIM_EVERY)) {
+        if let Some(disk) = short(&v).filter(|_| reclaim_due(reclaimed, Instant::now())) {
             let floor = disk.limit * (1u64 << 30) as f64;
             let left = disk.value.unwrap_or(0.0) * (1u64 << 30) as f64;
             let enough = (floor - left).max(0.0) as u64;
@@ -581,9 +623,19 @@ fn wait_for_machine(
                 }
             }
         }
-        if v.ok {
+        queued |= v.ok && queue.is_some();
+        let ahead =
+            if queued { app.write(Source::Cli, |tx, ctx| lock::ahead_in_queue(tx, ctx, &claim, priority, &holder_alive))? } else { 0 };
+        if v.ok && ahead > 0 {
+            let folder = build.turn_folder().unwrap_or_default();
+            v = super::heavy::target_busy(format!(
+                "{ahead} earlier run(s) wait for the Cargo target {} first; runs in one target folder take turns in order",
+                folder.display()
+            ));
+        } else if v.ok {
             match build.take_target() {
                 Ok(hold) => {
+                    leave(app);
                     if !said.is_empty() {
                         crate::errln!("loom: the machine has room again; starting");
                     }
@@ -622,6 +674,7 @@ fn wait_for_machine(
         }
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
+            leave(app);
             let what = if target_busy { "target" } else { "machine" };
             let advice = match (target_busy, disk_short) {
                 (true, _) => "Wait for that run: worktrees sharing a Cargo folder take turns. A worktree that must not wait gets a \
@@ -656,6 +709,18 @@ fn machine_wait_message(verdict: &crate::domain::health::Verdict, limit: Duratio
 #[cfg(test)]
 mod wait_tests {
     use super::*;
+
+    /// A run waiting for disk walks the folders once, then again only every `RECLAIM_EVERY`: a scan lists every open
+    /// file on the machine and walks every target folder.
+    #[test]
+    fn a_waiter_scans_for_unused_builds_at_most_every_five_minutes() {
+        let start = Instant::now();
+        assert!(reclaim_due(None, start), "never asked yet");
+        assert!(!reclaim_due(Some(start), start + GUARD_POLL), "not at the next look");
+        assert!(!reclaim_due(Some(start), start + Duration::from_secs(299)));
+        assert!(reclaim_due(Some(start), start + RECLAIM_EVERY));
+        assert_eq!(RECLAIM_EVERY, Duration::from_secs(300));
+    }
 
     #[test]
     fn the_first_low_disk_message_has_the_reason_and_cleanup_commands() {
@@ -766,9 +831,18 @@ fn exit_code(s: std::process::ExitStatus) -> i32 {
     s.code().unwrap_or(1)
 }
 
-/// The lease outlives a killed `loom`: its command runs in its own process group.
+/// Whether a lease's holder is alive: its command's process group once it started (the lease outlives a killed
+/// `loom`), else its loom. A loom pid reused by another process never keeps a lease whose command is gone.
 pub(crate) fn holder_alive(l: &crate::domain::model::Lock) -> bool {
-    pid_alive(l.pid) || l.child_pid.is_some_and(group_alive)
+    match l.child_pid {
+        Some(child) => group_alive(child),
+        None => pid_alive(l.pid),
+    }
+}
+
+/// Whether a lease's command is still running: its process group is alive.
+pub(crate) fn command_alive(l: &crate::domain::model::Lock) -> bool {
+    l.child_pid.is_some_and(group_alive)
 }
 
 /// Whether process `pid` on this host is alive.
@@ -865,19 +939,13 @@ pub struct TreeKey {
     pub dir: String,
 }
 
-/// The exact tree a command would run on: tracked and untracked (not ignored) files as they are now, hashed by
-/// git from a copy of the index (unchanged files aren't read again), plus the directory, command and test env.
+/// The exact tree a command would run on: tracked and untracked (not ignored) files as they are now (`tree_of`), plus
+/// the directory, command and test env.
 pub fn tree_key(command: &[String]) -> Option<TreeKey> {
     use sha2::{Digest, Sha256};
     let top = git(&["rev-parse", "--show-toplevel"], None)?;
     let prefix = git(&["rev-parse", "--show-prefix"], None).unwrap_or_default();
-    let index = git(&["rev-parse", "--path-format=absolute", "--git-path", "index"], None)?;
-    let tmp = std::env::temp_dir().join(format!("loom-index-{}", std::process::id()));
-    std::fs::copy(&index, &tmp).ok()?;
-    let tree = git(&["-C", &top, "add", "-A", "--", "."], Some(&tmp))
-        .and_then(|_| git(&["-C", &top, "write-tree"], Some(&tmp)));
-    let _ = std::fs::remove_file(&tmp);
-    let tree = tree?;
+    let tree = tree_of(Path::new(&top))?;
     let env: Vec<String> = KEYED_ENV.iter().map(|k| format!("{k}={}", std::env::var(k).unwrap_or_default())).collect();
     let mut h = Sha256::new();
     for part in [top.as_str(), prefix.as_str(), tree.as_str(), &command.join("\u{1f}"), &env.join("\n")] {
@@ -886,6 +954,26 @@ pub fn tree_key(command: &[String]) -> Option<TreeKey> {
     }
     let key = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     Some(TreeKey { key, tree, dir: format!("{top}/{prefix}") })
+}
+
+/// The contents of the worktree at `top`: its tracked and untracked (not ignored) files as they are now, hashed by git
+/// from a copy of its index (unchanged files aren't read again). Two worktrees with the same files have the same one.
+pub fn tree_of(top: &Path) -> Option<String> {
+    static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let top = top.to_str()?;
+    let index = git(&["-C", top, "rev-parse", "--path-format=absolute", "--git-path", "index"], None)?;
+    let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("loom-index-{}-{n}", std::process::id()));
+    // A repo with no commit and nothing added has no index yet: git starts from an empty one.
+    let copied = match std::fs::copy(&index, &tmp) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let tree = copied
+        .then(|| git(&["-C", top, "add", "-A", "--", "."], Some(&tmp)).and_then(|_| git(&["-C", top, "write-tree"], Some(&tmp))))
+        .flatten();
+    let _ = std::fs::remove_file(&tmp);
+    tree
 }
 
 #[cfg(test)]
@@ -972,5 +1060,32 @@ mod liveness_tests {
         assert!(!pid_alive(pid), "a reaped child is gone");
         assert!(!group_alive(pid), "and so is its group");
         assert!(!pid_alive(0) && !pid_alive(-1), "never the caller's group or every process");
+    }
+
+    /// Once its command started, a lease lives by the command's process group, not its loom's pid: a reused or
+    /// lingering loom pid keeps nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_started_lease_lives_by_its_commands_group() {
+        let me = std::process::id() as i64;
+        let mut l = crate::domain::model::Lock {
+            domain: "heavy".into(),
+            run_id: None,
+            pid: me,
+            child_pid: None,
+            host: "h".into(),
+            command: None,
+            acquired_at: "2026-12-24T00:00:00Z".parse().unwrap(),
+            lease_until: "2026-12-24T00:00:00Z".parse().unwrap(),
+            pr: None,
+        };
+        assert!(super::holder_alive(&l), "not started: its loom");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        l.child_pid = Some(child.id() as i64);
+        child.wait().unwrap();
+        assert!(!super::holder_alive(&l) && !super::command_alive(&l), "its command is gone, though a process has its pid");
+        // SAFETY: getpgrp only reads this process's group id.
+        l.child_pid = Some(i64::from(unsafe { libc::getpgrp() }));
+        assert!(super::holder_alive(&l) && super::command_alive(&l));
     }
 }

@@ -98,6 +98,13 @@ fn an_expired_lease_whose_command_still_runs_is_kept() {
     assert_eq!(live.len(), 1, "and counts as held");
     let got = env.as_(&s1, |tx, ctx| lock::try_acquire(tx, ctx, &second, &|_| false));
     assert!(matches!(got, Acquire::Got(_)), "free once the command is gone");
+    // A command that runs on past the ceiling (a daemon left in its group) no longer keeps the lease.
+    env.as_(&s1, |tx, _| lock::set_child(tx, "qa", 8, "host-a", 80));
+    env.advance(lock::COMMAND_CEILING.as_secs() / 60 + 1);
+    let third = lock::Claim { domain: "qa", ttl: Duration::from_secs(60), pid: 9, host: "host-a", command: "deploy" };
+    let still = |l: &loom::domain::model::Lock| l.child_pid == Some(80);
+    let got = env.as_(&s1, |tx, ctx| lock::try_acquire(tx, ctx, &third, &still));
+    assert!(matches!(got, Acquire::Got(_)), "reclaimable past the ceiling");
 }
 
 #[test]

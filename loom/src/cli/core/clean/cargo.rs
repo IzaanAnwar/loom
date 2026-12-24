@@ -42,7 +42,7 @@ fn lease(r: &dyn Reader) -> crate::error::Result<Option<Cleanup>> {
 /// Whether anything may be freed now: no other process cleans and no heavy run holds a slot (one whose loom was killed
 /// counts while its command runs). What a running build needs next can't be told from its folder.
 fn quiet_in(r: &dyn Reader, now: Ts, pid: i64, host: &str) -> crate::error::Result<bool> {
-    let running = |l: &crate::domain::model::Lock| l.host == host && super::super::lock::holder_alive(l);
+    let running = |l: &crate::domain::model::Lock| l.host == host && super::super::lock::command_alive(l);
     Ok(cleaning(r, now, pid, host)?.is_none() && crate::domain::ops::lock::held_live(r, "heavy", now, &running)?.is_empty())
 }
 
@@ -79,14 +79,21 @@ fn under_lease<T>(app: &mut App, walk: impl FnOnce() -> T) -> crate::error::Resu
     Ok(Some(out))
 }
 
-/// The Cargo target folders loom's heavy runs built into: each recorded one, and each worktree's folder under
-/// `scheduler.target_root`. Only real directories, never through a symlink.
+/// The Cargo target folders loom's heavy runs built into: each recorded one, and each folder under
+/// `scheduler.target_root` but the worktrees' folder and hidden ones (a folder being removed). Only real directories,
+/// never through a symlink.
 fn targets(r: &dyn Reader, cfg: &crate::config::Config) -> crate::error::Result<Vec<PathBuf>> {
     let mut out: BTreeSet<PathBuf> = heavy::targets(r)?.into_iter().map(PathBuf::from).collect();
     let root = super::target_root(r, cfg)?;
+    let worktrees = super::expand(&settings::get(r, cfg, "clean.worktrees")?);
+    let worktrees = std::fs::canonicalize(&worktrees).unwrap_or(worktrees);
     if root.is_dir() {
         for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-            out.insert(entry.path());
+            let path = entry.path();
+            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            if !hidden && std::fs::canonicalize(&path).is_ok_and(|p| p != worktrees) {
+                out.insert(path);
+            }
         }
     }
     let real = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
@@ -115,22 +122,20 @@ pub(in crate::cli::core) struct TargetScan {
 /// A shared folder unused this long goes whole: its worktrees have moved on, and a build rebuilds it.
 const STALE_AFTER: Duration = Duration::from_secs(14 * 24 * 3600);
 
-/// Whether `target` is one of loom's own shared folders, under the set `root`.
-fn under_root(target: &Path, root: &Path) -> bool {
-    !root.as_os_str().is_empty() && target.starts_with(root)
-}
-
-/// Whether worktrees share `target`: it is under `root` (loom's shared folders), several worktrees built into it, or
-/// it is inside none of the worktrees that did.
-fn is_shared(target: &Path, root: &Path) -> bool {
+/// Whether worktrees share `target`: loom made it as a shared folder, several worktrees built into it, or it is inside
+/// none of the worktrees that did.
+fn is_shared(target: &Path) -> bool {
     let builders = super::builders(target);
-    under_root(target, root) || builders.len() > 1 || builders.iter().any(|b| !target.starts_with(b))
+    super::super::shared_target::ours(target) || builders.len() > 1 || builders.iter().any(|b| !target.starts_with(b))
 }
 
 /// Why one of loom's own shared folders goes whole, if it does: nothing used it for `STALE_AFTER`, or it is for a
 /// toolchain no longer installed (`installed` holds those that are; empty when none could be read, and then none is
-/// taken for gone).
+/// taken for gone). A folder loom didn't make (`shared_target::ours`) never goes whole, whatever its age.
 fn stale(target: &Path, now: std::time::SystemTime, installed: &BTreeSet<String>) -> Option<String> {
+    if !super::super::shared_target::ours(target) {
+        return None;
+    }
     let name = target.file_name()?.to_string_lossy().into_owned();
     if let Some(t) = super::super::shared_target::toolchain_in(&name)
         && !installed.is_empty()
@@ -146,8 +151,6 @@ fn stale(target: &Path, now: std::time::SystemTime, installed: &BTreeSet<String>
 /// folder). Nothing is scanned when the open files can't be listed: nothing is provably unused then.
 pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<TargetScan>> {
     let targets = app.read(|r, ctx| targets(r, ctx.cfg))?;
-    let root = app.read(|r, ctx| super::target_root(r, ctx.cfg))?;
-    let root = std::fs::canonicalize(&root).unwrap_or(root);
     let worktrees: BTreeSet<String> = targets.iter().flat_map(|t| units::ledger(t).into_values().flatten()).collect();
     let states: BTreeMap<String, Owner> = app.read(|r, _| {
         worktrees.iter().map(|w| Ok((w.clone(), owner_state(r, w)?))).collect::<crate::error::Result<_>>()
@@ -159,16 +162,16 @@ pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<
             return Ok(Vec::new());
         }
     };
-    let ours = targets.iter().any(|t| under_root(t, &root));
+    let ours = targets.iter().any(|t| super::super::shared_target::ours(t));
     let installed = if ours { super::super::shared_target::installed() } else { BTreeSet::new() };
     let now = std::time::SystemTime::now();
     Ok(targets
         .into_iter()
         .map(|target| {
-            let shared = is_shared(&target, &root);
+            let shared = is_shared(&target);
             let owner = |w: &str| states.get(w).copied().unwrap_or(Owner::Live);
             let scan = units::scan(&target, &open.under(&target), &owner, shared);
-            let stale = under_root(&target, &root).then(|| stale(&target, now, &installed)).flatten();
+            let stale = stale(&target, now, &installed);
             TargetScan { target, scan, shared, stale }
         })
         .collect())
@@ -228,26 +231,34 @@ fn free_scanned(
         }
         freed.take(&t.target, units::free(&t.target, &t.scan.reclaimable, &open.under(&t.target), left));
     }
-    let held = |t: &TargetScan| units::held(&t.target, &open.under(&t.target), super::super::heavy::target_in_use(&t.target));
-    let mut free: Vec<PathBuf> = Vec::new();
+    // Each shared folder is changed only while loom holds it as a heavy run would, so no run takes it meanwhile.
+    let who = format!("loom's cleanup (pid {})", std::process::id());
+    let mut holds: Vec<super::super::heavy::TargetHold> = Vec::new();
     for t in scans.iter().filter(|t| t.shared) {
-        match held(t) {
-            Some(why) => crate::errln!("loom: {} is not trimmed: {why}", t.target.display()),
-            None if t.stale.is_some() && freed.bytes < enough => {
-                let bytes = crate::host::usage::dir_bytes(&t.target);
-                if std::fs::remove_dir_all(&t.target).is_ok() {
-                    freed.take(&t.target, (vec!["(whole folder)".into()], bytes));
-                }
+        let Some(hold) = super::super::heavy::take_hold(&t.target, &who) else {
+            crate::errln!("loom: {} is not trimmed: a heavy run holds it", t.target.display());
+            continue;
+        };
+        if let Some(why) = units::held(&t.target, &open.under(&t.target), false) {
+            crate::errln!("loom: {} is not trimmed: {why}", t.target.display());
+        } else if t.stale.is_some() && freed.bytes < enough {
+            let bytes = crate::host::usage::dir_bytes(&t.target);
+            match hold.remove() {
+                Ok(()) => freed.take(&t.target, (vec!["(whole folder)".into()], bytes)),
+                Err(e) => crate::errln!("loom: {} was not removed: {e}", t.target.display()),
             }
-            None => free.push(t.target.clone()),
+        } else {
+            holds.push(hold);
         }
     }
-    // Held folders count toward the cap (they are kept), but only free ones lose units.
+    // Held folders count toward the cap (they are kept), but only the ones loom holds lose units.
     let all: Vec<PathBuf> = scans.iter().filter(|t| t.shared && t.stale.is_none()).map(|t| t.target.clone()).collect();
-    let over: Vec<units::Over> = units::over_cap(&all, cap).into_iter().filter(|o| free.contains(&o.target)).collect();
+    let free = |o: &units::Over| holds.iter().any(|h| h.folder() == o.target);
+    let over: Vec<units::Over> = units::over_cap(&all, cap).into_iter().filter(free).collect();
     for (target, removed, bytes) in units::trim(&over, enough.saturating_sub(freed.bytes)) {
         freed.take(&target, (removed, bytes));
     }
+    drop(holds);
     freed
 }
 
@@ -273,7 +284,9 @@ mod tests {
     use crate::domain::ops::lock;
 
     /// One of loom's shared folders goes whole when its toolchain is no longer installed or nothing used it for two
-    /// weeks; a folder whose toolchain can't be checked, or when no toolchain could be read, stays.
+    /// weeks; a folder whose toolchain can't be checked, or when no toolchain could be read, stays. A folder loom
+    /// didn't make never goes whole, however old: the user's files, a main clone's build, one that only looks like
+    /// loom's.
     #[test]
     fn a_shared_folder_goes_whole_when_its_toolchain_is_gone_or_it_sat_unused() {
         let base = std::env::temp_dir().join(format!("loom-cargo-stale-{}", std::process::id()));
@@ -282,7 +295,7 @@ mod tests {
         let here = base.join("loom-0a1b2c3d-1.97.1-b1b2c3d4");
         let plain = base.join("loom-0a1b2c3d-rust");
         for d in [&gone, &here, &plain] {
-            std::fs::create_dir_all(d).unwrap();
+            super::super::super::shared_target::create(d).unwrap();
             std::fs::write(d.join(".loom-heavy.lock"), "").unwrap();
         }
         let installed = BTreeSet::from(["1.97.1-b1b2c3d4".to_string()]);
@@ -293,6 +306,41 @@ mod tests {
         assert_eq!(stale(&plain, now, &installed), None);
         let later = now + STALE_AFTER + Duration::from_secs(60);
         assert!(stale(&here, later, &installed).is_some_and(|w| w.contains("unused for 14 days")));
+        let lookalike = base.join("acme-0a1b2c3d-1.90.0-a1b2c3d4");
+        std::fs::create_dir_all(&lookalike).unwrap();
+        std::fs::write(lookalike.join(".loom-target"), "loom-0a1b2c3d-1.90.0-a1b2c3d4").unwrap();
+        for not_ours in [base.join("Documents"), base.join("my-project"), base.join("acme-app"), lookalike] {
+            std::fs::create_dir_all(not_ours.join("notes")).unwrap();
+            std::fs::write(not_ours.join(".loom-heavy.lock"), "").unwrap();
+            assert_eq!(stale(&not_ours, later, &installed), None, "{not_ours:?} is not loom's to delete");
+            assert!(!is_shared(&not_ours), "{not_ours:?} is no shared folder");
+        }
+        let existing = base.join("old-0a1b2c3d-1.90.0-a1b2c3d4");
+        std::fs::create_dir_all(&existing).unwrap();
+        super::super::super::shared_target::create(&existing).unwrap();
+        assert_eq!(stale(&existing, later, &installed), None, "a folder that was there before loom stays unmarked");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A stale folder goes whole only under its hold: while a heavy run holds it, it stays; once free, it goes.
+    #[test]
+    fn a_stale_folder_held_by_a_run_stays() {
+        let base = std::env::temp_dir().join(format!("loom-cargo-stale-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let folder = base.join("loom-0a1b2c3d-1.90.0-a1b2c3d4");
+        super::super::super::shared_target::create(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+        let scans = [TargetScan { target: folder.clone(), scan: Scan::default(), shared: true, stale: Some("old".into()) }];
+        let nothing_open = || Ok(crate::host::usage::OpenFiles::default());
+        let run = super::super::super::heavy::hold_target(&folder, "/w/a (pid 1)").unwrap().unwrap();
+        assert!(free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open).units.is_empty());
+        assert!(folder.exists(), "a run holds it");
+        drop(run);
+        let started = std::time::Instant::now();
+        while folder.exists() && started.elapsed() < Duration::from_secs(5) {
+            free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open);
+        }
+        assert!(!folder.exists(), "free, it goes whole");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -461,6 +509,16 @@ mod tests {
         let group = i64::from(unsafe { libc::getpgrp() });
         app.write(Source::Cli, |tx, _| lock::set_child(tx, "heavy", 4243, &host, group)).unwrap();
         assert_eq!(under_lease(&mut app, || ()).unwrap(), None, "its command runs: no walk");
+        // Six hours on, the lease is no longer kept for its command: a daemon left in the group can't block for good.
+        let mut later = App {
+            db: crate::store::Db::open(&db_path).unwrap(),
+            cfg: cfg.clone(),
+            clock: Box::new(crate::clock::FixedClock::new(now.plus(lock::COMMAND_CEILING + Duration::from_secs(60)))),
+            caller: caller.clone(),
+            json: false,
+        };
+        assert_eq!(under_lease(&mut later, || ()).unwrap(), Some(()), "past the ceiling the walk runs");
+        drop(later);
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, "heavy", 4243, &host, None, None)).unwrap();
         assert_eq!(under_lease(&mut app, || ()).unwrap(), Some(()), "free: the walk runs");
         drop(app);

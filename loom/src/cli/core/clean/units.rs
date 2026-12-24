@@ -21,7 +21,8 @@ const LEDGER: &str = ".loom-units";
 const CRATES: &str = ".loom-crates";
 /// The kinds of build (`heavy::Kinds`) runs that held the folder built there.
 const BUILDS: &str = ".loom-builds";
-/// The worktree the folder's last held run built from; empty when loom couldn't tell.
+/// What each profile of the folder was last built from: `<profile>\t<content key>\t<worktree>` lines. A profile with
+/// no line was last built from sources loom couldn't name.
 const LAST_SOURCE: &str = ".loom-last-source";
 /// Cargo's locks on a profile; held, a build is going.
 const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-artifact-lock", ".cargo-build-lock"];
@@ -101,9 +102,19 @@ fn children(dir: &Path) -> Vec<(PathBuf, String)> {
     entries.map(|e| (e.path(), e.file_name().to_string_lossy().into_owned())).collect()
 }
 
-/// The profiles of a target folder: its subfolders with a `.fingerprint`.
+/// The profiles of a target folder: its subfolders with a `.fingerprint`, and those of a target platform's folder
+/// (`x86_64-unknown-linux-gnu/debug`).
 fn profiles(target: &Path) -> Vec<String> {
-    children(target).into_iter().filter(|(p, _)| is_dir(&p.join(".fingerprint"))).map(|(_, n)| n).collect()
+    let mut out = Vec::new();
+    for (dir, name) in children(target).into_iter().filter(|(p, n)| !n.starts_with('.') && is_dir(p)) {
+        if is_dir(&dir.join(".fingerprint")) {
+            out.push(name);
+            continue;
+        }
+        let nested = children(&dir).into_iter().filter(|(p, _)| is_dir(&p.join(".fingerprint")));
+        out.extend(nested.map(|(_, n)| format!("{name}/{n}")));
+    }
+    out
 }
 
 /// Every unit in a target folder.
@@ -622,20 +633,56 @@ pub fn trim(over: &[Over], enough: u64) -> Vec<(PathBuf, Vec<String>, u64)> {
     done.into_iter().map(|(t, (r, b))| (t, r, b)).collect()
 }
 
-/// Hands `target` to a run that builds from `source` (None: loom can't tell): unless the folder's last run built from
-/// the same worktree, the workspace crates' fingerprints go, each profile under Cargo's lock, so Cargo builds them again
-/// from this run's sources. The worktree the folder last built from, and how many fingerprints went.
-pub fn hand_over(target: &Path, source: Option<&str>) -> std::io::Result<(Option<String>, usize)> {
-    let last = fs::read_to_string(target.join(LAST_SOURCE)).ok().map(|l| l.trim().to_string());
+/// The sources a run builds: their content (`lock::tree_of`) and, for people, the worktree they are in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sources {
+    pub key: String,
+    pub worktree: String,
+}
+
+/// What each profile was last built from (`LAST_SOURCE`).
+fn last_sources(target: &Path) -> BTreeMap<String, Sources> {
+    let text = fs::read_to_string(target.join(LAST_SOURCE)).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let mut p = l.splitn(3, '\t');
+            let (profile, key, worktree) = (p.next()?, p.next()?, p.next()?);
+            (!key.is_empty()).then(|| (profile.to_string(), Sources { key: key.into(), worktree: worktree.into() }))
+        })
+        .collect()
+}
+
+/// Hands `target` to a run that builds `profiles` (None: loom can't tell, so every one) from `source` (None: loom
+/// can't tell): in each of them last built from other contents, or from sources loom couldn't name, the workspace
+/// crates' fingerprints go, each profile under Cargo's lock, so Cargo builds them again from this run's sources. Each
+/// is then noted as built from `source`. A profile folder of a target platform counts with its profile. The worktrees
+/// the dropped profiles were last built from, and how many fingerprints went.
+pub fn hand_over(target: &Path, source: Option<&Sources>, profiles: Option<&[String]>) -> std::io::Result<(Vec<String>, usize)> {
+    let mut last = last_sources(target);
+    let existing = self::profiles(target);
+    let run: BTreeSet<String> = match profiles {
+        Some(given) => {
+            let platform = |p: &String| p.rsplit('/').next().is_some_and(|leaf| given.iter().any(|g| g == leaf));
+            given.iter().cloned().chain(existing.iter().filter(|p| platform(p)).cloned()).collect()
+        }
+        None => existing.iter().cloned().collect(),
+    };
+    let differs = |p: &String| source.is_none_or(|s| last.get(p).is_none_or(|l| l.key != s.key));
+    let stale: BTreeSet<String> = run.iter().filter(|p| differs(p)).cloned().collect();
     let mut gone = 0;
-    if source.is_none() || last.as_deref() != source {
+    if !stale.is_empty() {
         let crates = noted_crates(target);
         let mut locks: BTreeMap<PathBuf, Option<Vec<File>>> = BTreeMap::new();
         let mut drop_fingerprints = || -> std::io::Result<()> {
-            for u in units(target).into_iter().filter(|u| crates.contains(&crate_key(&u.name)) && !third_party(target, u)) {
+            let ours = |u: &Unit| stale.contains(&u.profile) && crates.contains(&crate_key(&u.name)) && !third_party(target, u);
+            for u in units(target).into_iter().filter(ours) {
                 let profile = target.join(&u.profile);
                 if locks.entry(profile.clone()).or_insert_with(|| lock_profile(&profile)).is_none() {
-                    return Err(std::io::Error::other(format!("a Cargo build outside loom holds {}", profile.display())));
+                    return Err(std::io::Error::other(format!(
+                        "a Cargo build outside loom holds {} (`lsof {}` shows it)",
+                        profile.display(),
+                        profile.join(".cargo-lock").display()
+                    )));
                 }
                 fs::remove_dir_all(profile.join(".fingerprint").join(&u.id))?;
                 gone += 1;
@@ -646,15 +693,36 @@ pub fn hand_over(target: &Path, source: Option<&str>) -> std::io::Result<(Option
         unlock(locks.values());
         dropped?;
     }
+    let mut from: Vec<String> = stale.iter().filter_map(|p| last.get(p).map(|l| l.worktree.clone())).collect();
+    from.sort();
+    from.dedup();
+    for p in &run {
+        match source {
+            Some(s) => last.insert(p.clone(), s.clone()),
+            None => last.remove(p),
+        };
+    }
     fs::create_dir_all(target)?;
-    fs::write(target.join(LAST_SOURCE), source.unwrap_or_default())?;
-    Ok((last, gone))
+    let text: String = last.iter().map(|(p, s)| format!("{p}\t{}\t{}\n", s.key, s.worktree)).collect();
+    let tmp = target.join(format!("{LAST_SOURCE}.{}", std::process::id()));
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, target.join(LAST_SOURCE))?;
+    Ok((from, gone))
 }
 
-/// When a shared folder was last used: the newest of its heavy-run lock (written at each hold), its ledger and the
-/// folder itself.
+/// Forgets what `target` was last built from, after a run loom didn't hand it to: the next shared run builds the
+/// workspace again.
+pub fn forget_sources(target: &Path) -> std::io::Result<()> {
+    match fs::remove_file(target.join(LAST_SOURCE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// When a shared folder was last used: the newest of its holder's name (written at each hold), its lock, its ledger and
+/// the folder itself.
 pub fn last_held(target: &Path) -> Option<SystemTime> {
-    [target.join(".loom-heavy.lock"), target.join(LEDGER), target.to_path_buf()]
+    [target.join(".loom-heavy.who"), target.join(".loom-heavy.lock"), target.join(LEDGER), target.to_path_buf()]
         .iter()
         .filter_map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
         .max()

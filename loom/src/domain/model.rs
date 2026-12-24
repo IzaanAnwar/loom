@@ -1406,7 +1406,7 @@ pub struct Lock {
     pub domain: String,
     pub run_id: Option<String>,
     pub pid: i64,
-    /// The command's process group; the lease is held while it or `pid` is alive.
+    /// The command's process group; once it is set, the lease is held while the group is alive.
     pub child_pid: Option<i64>,
     pub host: String,
     pub command: Option<String>,

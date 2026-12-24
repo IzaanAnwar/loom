@@ -12,7 +12,7 @@ mod policy;
 pub mod poll;
 mod push;
 mod rules;
-mod shell;
+pub(crate) mod shell;
 mod system;
 pub mod text;
 mod tools;
@@ -242,6 +242,8 @@ pub struct Ran {
     pub unset: Vec<String>,
     pub clears_env: bool,
     pub script_read: bool,
+    /// A wrapper runs it in another folder or many times over (`env -C`, `xargs`).
+    pub moves: bool,
 }
 
 /// Every simple command `command` runs, itself and those of the scripts it hands to `sh -c` or `eval`.
@@ -267,7 +269,7 @@ pub fn ran(command: &[String]) -> Vec<Ran> {
                 _ => {}
             }
             let script_read = shell::inner_script(words).is_some();
-            Ran { program, args, assigned, unset, clears_env: p.clears_env, script_read }
+            Ran { program, args, assigned, unset, clears_env: p.clears_env, script_read, moves: p.moves }
         })
         .collect()
 }
@@ -1097,12 +1099,16 @@ fn topic_text(work: Option<&str>, headline: &str) -> String {
     }
 }
 
-/// Where heavy runs in `cwd` build loom when `scheduler.target_root` is set: the repo's shared folder's `debug/loom`.
-fn built_loom(app: &mut App, cwd: &std::path::Path) -> Option<String> {
-    let setting = app.read(|r, ctx| crate::domain::ops::settings::get(r, ctx.cfg, "scheduler.target_root")).ok()?;
-    let root = crate::cli::core::shared_target::root(&setting).ok()??;
-    let folder = crate::cli::core::shared_target::folder(&root, cwd, &Default::default())?;
-    Some(folder.join("debug").join("loom").display().to_string())
+/// The advice to run a loom built from source, when worktrees share a Cargo folder (`scheduler.target_root` is set):
+/// `cargo run` builds this worktree's own sources, while the shared folder's binary is whichever worktree built last.
+fn source_loom_advice(reason: String, shared: bool) -> String {
+    if !shared {
+        return reason;
+    }
+    reason.replace("./target/debug/loom ...", "cargo run --bin loom -- ...").replace(
+        "`loom doctor` shows",
+        "Never run a binary from the shared Cargo folder: another worktree may have built it last. `loom doctor` shows",
+    )
 }
 
 fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
@@ -1116,12 +1122,9 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let cwd = input.cwd.clone().unwrap_or_else(|| "/".to_string());
     let authors = std::cell::RefCell::new(PrAuthors { app, cwd: input.cwd.as_deref() });
     if let Some(mut reason) = policy::deny(&cfg, command, &authors, &paths, &cwd) {
-        // With a shared Cargo folder set, a loom built from source is there, not in `./target`.
-        if reason.contains("./target/debug/loom")
-            && let Some(bin) = built_loom(app, std::path::Path::new(&cwd))
-        {
-            reason = reason.replace("./target/debug/loom", &bin);
-        }
+        let setting = app.read(|r, ctx| crate::domain::ops::settings::get(r, ctx.cfg, "scheduler.target_root"))?;
+        let shared = matches!(crate::cli::core::shared_target::root(&setting), Ok(Some(_)));
+        reason = source_loom_advice(reason, shared);
         return Ok(guard_block(app, input, reason));
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
@@ -2020,6 +2023,26 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With worktrees sharing a Cargo folder, the advice builds loom from the caller's own sources and never names a
+    /// binary in the shared folder, which another worktree may have built last.
+    #[test]
+    fn a_shared_folder_makes_the_advice_build_loom_from_its_own_sources() {
+        struct Nobody;
+        impl policy::Authors for Nobody {
+            fn is_mine(&self, _: &shell::PrRef) -> Option<(bool, String)> {
+                None
+            }
+        }
+        let paths = paths::Paths::new("/Users/me/.local/share/acme", "/Users/me").with_installed(&["/Users/me/.local/bin/loom"]);
+        let cfg = Config::parse(crate::config::TEST_CONFIG, "test").unwrap();
+        let reason = policy::deny(&cfg, "LOOM_DB=/x/loom.db loom status", &Nobody, &paths, "/").unwrap();
+        assert!(reason.contains("./target/debug/loom ..."), "{reason}");
+        assert_eq!(source_loom_advice(reason.clone(), false), reason, "a worktree's own folder: unchanged");
+        let shared = source_loom_advice(reason, true);
+        assert!(shared.contains("cargo run --bin loom -- ...") && !shared.contains("target/debug/loom"), "{shared}");
+        assert!(shared.contains("Never run a binary from the shared Cargo folder"), "{shared}");
+    }
 
     #[test]
     fn a_wake_for_the_owners_board_mail_is_a_mail_prompt_and_loom_s_own() {

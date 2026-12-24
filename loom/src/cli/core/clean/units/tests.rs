@@ -393,29 +393,75 @@ fn the_cap_holds_across_every_shared_folder() {
     assert!(over_cap(&[a.0.clone()], one).is_empty(), "alone, either folder fits the cap");
 }
 
-/// A run from another worktree, or one whose sources loom can't name, gets the folder with the workspace crates'
-/// fingerprints gone, so Cargo builds them from its own sources; a run from the same worktree keeps them, and
-/// third-party builds always stay.
+/// A run from other file contents, or from sources loom can't name, gets the folder with the workspace crates'
+/// fingerprints gone, so Cargo builds them from its own sources; a run of the same contents keeps them, whichever
+/// worktree they are in, and third-party builds always stay.
 #[test]
-fn a_folder_handed_to_another_worktree_builds_the_workspace_again() {
+fn a_folder_handed_to_other_sources_builds_the_workspace_again() {
     let t = Target::new("hand-over");
     t.unit(OLD, "test-lib-loom", 10);
     t.unit(DEP, "lib-ahash", 5);
     registry_dep(&t, DEP);
     note_crates(&t.0, &["loom".into()]).unwrap();
     let fp = |id: &str| t.0.join("debug/.fingerprint").join(id);
-    assert_eq!(hand_over(&t.0, Some("/w/a")).unwrap(), (None, 1), "nothing names the last worktree: rebuilt");
+    let src = |key: &str, wt: &str| Sources { key: key.into(), worktree: wt.into() };
+    let debug = ["debug".to_string()];
+    let (a, a_twin, b) = (src("k1", "/w/a"), src("k1", "/w/twin"), src("k2", "/w/b"));
+    assert_eq!(hand_over(&t.0, Some(&a), Some(&debug)).unwrap(), (vec![], 1), "nothing names the last sources: rebuilt");
     t.unit(OLD, "test-lib-loom", 10);
-    assert_eq!(hand_over(&t.0, Some("/w/a")).unwrap(), (Some("/w/a".into()), 0), "the same worktree keeps its builds");
+    assert_eq!(hand_over(&t.0, Some(&a), Some(&debug)).unwrap(), (vec![], 0), "the same contents keep their builds");
+    assert_eq!(hand_over(&t.0, Some(&a_twin), Some(&debug)).unwrap(), (vec![], 0), "so does another worktree with them");
     assert!(fp(OLD).exists());
-    assert_eq!(hand_over(&t.0, Some("/w/b")).unwrap().1, 1, "another worktree");
+    assert_eq!(hand_over(&t.0, Some(&b), Some(&debug)).unwrap(), (vec!["/w/twin".to_string()], 1), "other contents");
     assert!(!fp(OLD).exists() && fp(DEP).exists(), "only the workspace's fingerprint goes");
     t.unit(OLD, "test-lib-loom", 10);
-    assert_eq!(hand_over(&t.0, None).unwrap().1, 1, "sources loom can't name");
+    assert_eq!(hand_over(&t.0, None, None).unwrap().1, 1, "sources loom can't name");
     t.unit(OLD, "test-lib-loom", 10);
-    assert_eq!(hand_over(&t.0, None).unwrap().1, 1, "and again: unknown never matches");
+    assert_eq!(hand_over(&t.0, None, None).unwrap().1, 1, "and again: unknown never matches");
+    t.unit(OLD, "test-lib-loom", 10);
+    assert_eq!(hand_over(&t.0, Some(&b), None).unwrap().1, 1, "after an unknown run, even known sources rebuild");
     let fresh = Target::new("hand-over-unnamed");
     fresh.unit(OLD, "test-lib-loom", 10);
     note_crates(&fresh.0, &["loom".into()]).unwrap();
-    assert_eq!(hand_over(&fresh.0, None).unwrap(), (None, 1), "no last worktree and none named is no match either");
+    assert_eq!(hand_over(&fresh.0, None, None).unwrap(), (vec![], 1), "no last sources and none named is no match either");
+}
+
+/// Only the profiles a run builds are handed over: a `release` build from other sources keeps `debug`, and `debug`
+/// keeps its own sources' note. A target platform's folder counts with its profile.
+#[test]
+fn only_the_profiles_a_run_builds_are_handed_over() {
+    let t = Target::new("hand-over-profiles");
+    t.unit(OLD, "test-lib-loom", 10);
+    note_crates(&t.0, &["loom".into()]).unwrap();
+    let release = t.0.join("release/.fingerprint").join(NEW);
+    let platform = t.0.join("x86_64-unknown-linux-gnu/debug/.fingerprint").join(NEW);
+    for fp in [&release, &platform] {
+        fs::create_dir_all(fp).unwrap();
+        fs::write(fp.join("lib-loom"), "fp").unwrap();
+    }
+    let a = Sources { key: "k1".into(), worktree: "/w/a".into() };
+    let b = Sources { key: "k2".into(), worktree: "/w/b".into() };
+    assert_eq!(hand_over(&t.0, Some(&a), Some(&["debug".to_string()])).unwrap().1, 2, "debug and its platform folder");
+    assert!(release.exists() && !platform.exists(), "release is not this run's");
+    assert_eq!(hand_over(&t.0, Some(&b), Some(&["release".to_string()])).unwrap().1, 1, "release from other sources");
+    t.unit(OLD, "test-lib-loom", 10);
+    assert_eq!(hand_over(&t.0, Some(&a), Some(&["debug".to_string()])).unwrap().1, 0, "debug still notes a's contents");
+    forget_sources(&t.0).unwrap();
+    assert_eq!(hand_over(&t.0, Some(&a), Some(&["debug".to_string()])).unwrap().1, 1, "a run loom didn't hand it to");
+}
+
+/// A Cargo build outside loom in the folder means its sources can't be handed over: an error, and nothing is noted.
+#[test]
+fn a_hand_over_fails_while_a_cargo_build_outside_loom_holds_the_profile() {
+    let t = Target::new("hand-over-busy");
+    t.unit(OLD, "test-lib-loom", 10);
+    note_crates(&t.0, &["loom".into()]).unwrap();
+    let cargo = File::options().read(true).write(true).open(t.0.join("debug/.cargo-lock")).unwrap();
+    cargo.lock().unwrap();
+    let a = Sources { key: "k1".into(), worktree: "/w/a".into() };
+    let err = hand_over(&t.0, Some(&a), Some(&["debug".to_string()])).unwrap_err();
+    assert!(err.to_string().contains("a Cargo build outside loom holds"), "{err}");
+    assert!(t.0.join("debug/.fingerprint").join(OLD).exists());
+    cargo.unlock().unwrap();
+    assert_eq!(hand_over(&t.0, Some(&a), Some(&["debug".to_string()])).unwrap().1, 1, "once it ends");
 }

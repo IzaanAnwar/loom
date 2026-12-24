@@ -34,9 +34,10 @@ pub struct Build {
     pub source: Option<PathBuf>,
 }
 
-/// What a command's Cargo runs build, to tell a warm folder from a cold one: per Cargo call its profile, features and
-/// target platform (`release features=a,b`), and the toolchain the command picks (`cargo +nightly`, an assigned
-/// `RUSTUP_TOOLCHAIN`).
+/// What a command's Cargo runs build, to tell a warm folder from a cold one: per Cargo call its profile, what it makes
+/// (`check` metadata, a `build`, a `test` build), its features and target platform, and a hash of the flags the
+/// environment gives the compiler (`RUSTFLAGS`, `CARGO_PROFILE_*`), as `release test features=a,b env=0a1b2c3d`; and
+/// the toolchain the command picks (`cargo +nightly`, an assigned `RUSTUP_TOOLCHAIN`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Kinds {
     pub builds: Vec<String>,
@@ -44,12 +45,53 @@ pub struct Kinds {
     pub rustup_toolchain: Option<String>,
 }
 
-/// Reads `Kinds` from the command alone.
+/// Reads `Kinds` from the command and loom's environment, which the command inherits.
 pub fn kinds(argv: &[String]) -> Kinds {
+    let env: Vec<(String, String)> = std::env::vars().filter(|(n, _)| compiler_env(n)).collect();
+    kinds_in(argv, &env)
+}
+
+/// Variables that change what the compiler makes, so a build under other values is another kind.
+fn compiler_env(name: &str) -> bool {
+    matches!(name, "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS" | "RUSTDOCFLAGS")
+        || name.starts_with("CARGO_PROFILE_")
+        || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUSTFLAGS"))
+}
+
+/// What a Cargo subcommand makes: `check` (metadata only), `doc`, a `test` build or a plain `build`.
+fn mode(program: &str, subcommand: Option<&str>) -> String {
+    if program == "cargo-nextest" {
+        return "test".into();
+    }
+    match subcommand.unwrap_or_default() {
+        "check" | "c" | "clippy" | "fix" => "check",
+        "doc" | "d" | "rustdoc" => "doc",
+        "test" | "t" | "bench" | "nextest" => "test",
+        "build" | "b" | "run" | "r" | "rustc" => "build",
+        other => other,
+    }
+    .to_string()
+}
+
+/// `Kinds` with `env` as the environment the command starts with.
+fn kinds_in(argv: &[String], env: &[(String, String)]) -> Kinds {
     let mut k = Kinds::default();
+    let mut vars: BTreeMap<String, String> = env.iter().filter(|(n, _)| compiler_env(n)).cloned().collect();
     for r in crate::cli::hook::ran(argv) {
         if let Some(t) = r.assigned.iter().find(|(n, _)| n == "RUSTUP_TOOLCHAIN").and_then(|(_, v)| v.clone()) {
             k.rustup_toolchain = Some(t);
+        }
+        if r.clears_env {
+            vars.clear();
+        }
+        for u in &r.unset {
+            vars.remove(u);
+        }
+        for (n, v) in r.assigned.iter().filter(|(n, _)| compiler_env(n)) {
+            match v {
+                Some(v) => vars.insert(n.clone(), v.clone()),
+                None => vars.remove(n),
+            };
         }
         if !CARGO.contains(&r.program.as_str()) {
             continue;
@@ -92,6 +134,10 @@ pub fn kinds(argv: &[String]) -> Kinds {
         features.sort();
         features.dedup();
         let mut key = profile;
+        let mode = mode(&r.program, subcommand);
+        if !mode.is_empty() {
+            key += &format!(" {mode}");
+        }
         if !features.is_empty() {
             key += &format!(" features={}", features.join(","));
         }
@@ -102,11 +148,31 @@ pub fn kinds(argv: &[String]) -> Kinds {
         if let Some(t) = platform {
             key += &format!(" target={t}");
         }
+        if !vars.is_empty() {
+            let text: Vec<String> = vars.iter().map(|(n, v)| format!("{n}={v}")).collect();
+            key += &format!(" env={:08x}", super::shared_target::fnv(text.join("\n").as_bytes()) as u32);
+        }
         if !k.builds.contains(&key) {
             k.builds.push(key);
         }
     }
     k
+}
+
+/// The profile folders a build kind writes (`dev` and `test` build into `debug`, `release` and `bench` into
+/// `release`), with its target platform's folder.
+fn profile_dirs(kind: &str) -> Vec<String> {
+    let mut words = kind.split(' ');
+    let dir = match words.next().unwrap_or_default() {
+        "dev" | "test" => "debug",
+        "release" | "bench" => "release",
+        p => p,
+    };
+    let mut out = vec![dir.to_string()];
+    if let Some(t) = kind.split(' ').find_map(|w| w.strip_prefix("target=")) {
+        out.push(format!("{t}/{dir}"));
+    }
+    out
 }
 
 /// What a heavy command does with Cargo's target folder, read from the command alone.
@@ -158,37 +224,25 @@ fn resolve(value: &str, dir: &Path) -> Option<PathBuf> {
     Some(std::fs::canonicalize(&path).unwrap_or(path))
 }
 
-/// The worktree `argv`'s Cargo calls build, run in `dir` (in `worktree`): the git worktree of the folder they run in,
-/// following each `cd` before them. None when loom can't tell: a `cd` to a variable, Cargo calls in two worktrees, a
-/// `--manifest-path`, or no Cargo call it can see.
+/// The worktree `argv`'s Cargo calls build, run in `dir` (in `worktree`), when loom can follow it: every program is
+/// Cargo or plumbing, the folder changes only by a plain `cd <path>` in the shell that runs Cargo, and every Cargo call
+/// builds the worktree it runs in. None for anything else: `pushd`, `env -C`, `cargo -C`, `--manifest-path`, a
+/// subshell or `$(…)`, a variable, a `cd` in a pipeline or `eval`, a script, or Cargo calls in two worktrees.
 pub fn source_tree(argv: &[String], dir: &Path, worktree: Option<&str>) -> Option<PathBuf> {
-    let mut cwd = Some(dir.to_path_buf());
-    let mut builds: Vec<PathBuf> = Vec::new();
-    for r in crate::cli::hook::ran(argv) {
-        if r.program == "cd" {
-            cwd = match (cwd, r.args.iter().find(|a| !a.starts_with('-'))) {
-                (Some(c), Some(to)) => resolve(to, &c),
-                (_, None) => std::env::var_os("HOME").map(PathBuf::from),
-                (None, _) => None,
-            };
-        } else if CARGO.contains(&r.program.as_str()) {
-            if r.args.iter().any(|a| a.starts_with("--manifest-path")) {
-                return None;
-            }
-            let here = cwd.clone()?;
-            if !builds.contains(&here) {
-                builds.push(here);
-            }
-        }
+    if !read_folder(argv, dir, None).only_cargo {
+        return None;
     }
+    let line = argv.iter().map(|w| crate::cli::hook::shell::quote(w)).collect::<Vec<_>>().join(" ");
+    let mut builds: Vec<PathBuf> = Vec::new();
+    let start = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    follow(&line, start.clone(), &mut builds, 0)?;
     let [only] = builds.as_slice() else { return None };
-    let only = std::fs::canonicalize(only).unwrap_or_else(|_| only.clone());
-    if worktree.is_some() && std::fs::canonicalize(dir).is_ok_and(|d| d == only) {
+    if worktree.is_some() && *only == start {
         return worktree.map(PathBuf::from);
     }
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&only)
+        .current_dir(only)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
@@ -196,6 +250,55 @@ pub fn source_tree(argv: &[String], dir: &Path, worktree: Option<&str>) -> Optio
         .filter(|o| o.status.success())?;
     let top = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!top.is_empty()).then(|| PathBuf::from(top))
+}
+
+/// Follows `line` from `cwd`, noting the folder each Cargo call runs in; None as soon as anything could move a Cargo
+/// call where loom can't see.
+fn follow(line: &str, mut cwd: PathBuf, builds: &mut Vec<PathBuf>, depth: usize) -> Option<()> {
+    use crate::cli::hook::shell;
+    if depth > 4 {
+        return None;
+    }
+    // A pipeline's commands and a backgrounded one run in subshells: a `cd` there moves nothing after it.
+    let apart = |op: &str| {
+        let op: String = op.chars().filter(|c| !c.is_whitespace() && *c != ';').collect();
+        op == "|" || op == "|&" || op == "&"
+    };
+    for piece in shell::pieces(line) {
+        if piece.before.contains(['(', ')']) || piece.after.contains(['(', ')']) {
+            return None;
+        }
+        let p = shell::prefix(&piece.words);
+        if p.moves {
+            return None;
+        }
+        let Some((head, args)) = p.program.split_first() else { continue };
+        let program = shell::basename(head);
+        let program = program.strip_suffix(".exe").unwrap_or(program);
+        if program == "eval" {
+            return None;
+        }
+        if let Some(script) = shell::inner_script(&piece.words) {
+            follow(&script, cwd.clone(), builds, depth + 1)?;
+            continue;
+        }
+        if program == "cd" {
+            let [to] = args else { return None };
+            let plain = !to.is_empty() && !to.starts_with('-') && !to.contains(['$', '`', '~', '*', '?', '[', '{']);
+            if !plain || apart(&piece.before) || apart(&piece.after) {
+                return None;
+            }
+            cwd = std::fs::canonicalize(cwd.join(to)).ok()?;
+        } else if CARGO.contains(&program) {
+            if args.iter().take_while(|a| *a != "--").any(|a| a.starts_with("--manifest-path") || a.starts_with("-C")) {
+                return None;
+            }
+            if !builds.contains(&cwd) {
+                builds.push(cwd.clone());
+            }
+        }
+    }
+    Some(())
 }
 
 /// Reads what `argv`, run in `dir`, does with Cargo's target folder; `target` is the folder loom hands it.
@@ -259,29 +362,43 @@ impl Build {
         Build { argv, dir, worktree, target, repo, folder, shared: false, kinds, source }
     }
 
-    /// Before a held run in a folder worktrees share: notes the workspace's crates, and when the folder was last built
-    /// from another worktree, or loom can't tell which this run builds, drops the workspace crates' fingerprints so
-    /// Cargo builds them again from this run's sources. Cargo calls a unit fresh when no source file is newer than its
-    /// last build, and another worktree's file can be older than that build and still differ, so its binary would be
-    /// the other worktree's. Third-party builds stay.
-    pub fn hand_over(&self, target: &Path) {
+    /// Before a held run in a folder worktrees share: notes the workspace's crates, and in each profile this run builds
+    /// that was last built from other file contents, or from sources loom can't name, drops the workspace crates'
+    /// fingerprints so Cargo builds them again from this run's sources. Cargo calls a unit fresh when no source file is
+    /// newer than its last build, and another worktree's file can be older than that build and still differ, so its
+    /// binary would be the other worktree's. Third-party builds stay. An error means the command must not run.
+    pub fn hand_over(&self, target: &Path) -> std::result::Result<(), String> {
+        let cant = |e: &dyn std::fmt::Display| format!("loom can't hand {} to this run: {e}", target.display());
         let tree = self.source.as_deref().or(self.worktree.as_deref().map(Path::new));
         if let Some(tree) = tree {
             let crates = super::clean::units::workspace_crates(tree, &self.dir);
-            if let Err(e) = super::clean::units::note_crates(target, &crates) {
-                crate::errln!("loom: could not note the workspace's crates in {}: {e}", target.display());
+            super::clean::units::note_crates(target, &crates).map_err(|e| cant(&e))?;
+        }
+        let source = self.source.as_deref().and_then(|tree| {
+            let key = super::lock::tree_of(tree)?;
+            Some(super::clean::units::Sources { key, worktree: tree.display().to_string() })
+        });
+        let profiles = self.profiles();
+        let (from, n) = super::clean::units::hand_over(target, source.as_ref(), profiles.as_deref()).map_err(|e| cant(&e))?;
+        if n > 0 {
+            let from = if from.is_empty() { "sources loom can't name".to_string() } else { from.join(", ") };
+            crate::errln!(
+                "loom: {} was last built from {from}; its {n} workspace builds are built again from this run's sources",
+                target.display()
+            );
+        }
+        Ok(())
+    }
+
+    /// The profile folders this run's Cargo calls write, when loom read them all.
+    fn profiles(&self) -> Option<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for dir in self.kinds.builds.iter().flat_map(|k| profile_dirs(k)) {
+            if !out.contains(&dir) {
+                out.push(dir);
             }
         }
-        let source = self.source.as_ref().map(|p| p.display().to_string());
-        match super::clean::units::hand_over(target, source.as_deref()) {
-            Ok((_, 0)) => {}
-            Ok((last, n)) => crate::errln!(
-                "loom: {} was last built from {}; its {n} workspace builds are built again from this run's sources",
-                target.display(),
-                last.filter(|l| !l.is_empty()).unwrap_or_else(|| "sources loom can't name".into())
-            ),
-            Err(e) => crate::errln!("loom: could not hand {} over to this run: {e}", target.display()),
-        }
+        (!out.is_empty() && self.source.is_some()).then_some(out)
     }
 
     /// The folder the command writes, so its turn is taken there: the one it names, else the one loom
@@ -390,6 +507,9 @@ pub fn git_common_dir(dir: &Path) -> Option<PathBuf> {
 
 const TARGET_LOCK: &str = ".loom-heavy.lock";
 const TARGET_GATE: &str = ".loom-heavy.gate";
+/// Who holds the folder, for the message a waiter gets: a file of its own, since Windows' locks are mandatory and a
+/// locked file can't be read.
+pub(super) const TARGET_WHO: &str = ".loom-heavy.who";
 /// Names the hold a heavy run's command inherited (`<fd> <folder>`), so a heavy run nested in it builds in the same
 /// folder without waiting for itself.
 pub const HELD_ENV: &str = "LOOM_TARGET_HELD";
@@ -414,18 +534,44 @@ impl TargetHold {
         &self.folder
     }
 
-    /// The marker the command gets in `HELD_ENV`, and the lock's descriptor the command must inherit; None for a hold
-    /// this run itself inherited (its command has it already).
-    pub fn inherit(&self) -> Option<(String, i32)> {
+    /// The marker the command gets in `HELD_ENV`, and the lock's descriptor the command must inherit (Unix only); None
+    /// for a hold this run itself inherited (its command has it already).
+    pub fn inherit(&self) -> Option<(String, Option<i32>)> {
+        let file = self.file.as_ref()?;
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
-            let fd = self.file.as_ref()?.as_raw_fd();
-            Some((format!("{fd} {}", self.folder.display()), fd))
+            let fd = file.as_raw_fd();
+            Some((format!("{fd} {}", self.folder.display()), Some(fd)))
         }
         #[cfg(not(unix))]
         {
-            None
+            let _ = file;
+            Some((format!("- {}", self.folder.display()), None))
+        }
+    }
+
+    /// Removes the folder whole while this hold keeps every run out: under its gate it is renamed out of the way, so a
+    /// run that opened the old lock file sees it moved (`try_hold`) and takes a new folder's, then it is deleted.
+    pub fn remove(self) -> std::io::Result<()> {
+        let gate = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(self.folder.join(TARGET_GATE))?;
+        gate.lock()?;
+        let name = self.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let tomb = self.folder.with_file_name(format!(".loom-removing-{name}-{}", std::process::id()));
+        let moved = std::fs::rename(&self.folder, &tomb);
+        let _ = gate.unlock();
+        drop(gate);
+        drop(self);
+        moved?;
+        std::fs::remove_dir_all(&tomb)
+    }
+}
+
+impl Drop for TargetHold {
+    /// Lets go at once: a child process forked meanwhile holds the file until it execs, and its lock with it.
+    fn drop(&mut self) {
+        if let Some(f) = &self.file {
+            let _ = f.unlock();
         }
     }
 }
@@ -460,65 +606,123 @@ fn inherited_from(marker: &str, target: &Path) -> bool {
         // SAFETY: flock on a descriptor this process has open; it changes no memory.
         unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) == 0 }
     }
+    // Off Unix the command gets no descriptor: the marker naming this folder is the parent's word that it holds it.
     #[cfg(not(unix))]
     {
-        let _ = (marker, target);
-        false
+        marker.split_once(' ').is_some_and(|(_, folder)| Path::new(folder) == target)
     }
 }
 
+/// Whether the open `file` is the one at `path` now: a folder removed or replaced since the open has another.
+fn same_file(file: &std::fs::File, path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (file.metadata(), std::fs::metadata(path)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, path);
+        true
+    }
+}
+
+/// One try at a folder's lock.
+enum Try {
+    Taken(std::fs::File),
+    Busy(String),
+    /// The lock file was replaced between its open and its lock: open it again.
+    Moved,
+    Cannot(std::io::Error),
+}
+
+/// Tries `target`'s lock once, under its gate. A short-lived gate keeps a probe (`target_in_use`) from ever making a
+/// taker see the folder as busy.
+fn try_hold(target: &Path) -> Try {
+    let open = |name: &str| {
+        std::fs::create_dir_all(target).and_then(|_| {
+            std::fs::File::options().read(true).write(true).create(true).truncate(false).open(target.join(name))
+        })
+    };
+    match (open(TARGET_GATE), open(TARGET_LOCK)) {
+        (Ok(gate), Ok(file)) => lock_opened(target, gate, file),
+        (Err(e), _) | (_, Err(e)) => Try::Cannot(e),
+    }
+}
+
+/// Locks `file`, the folder's lock file as opened, under `gate`: taken only while it is still the file at the path.
+fn lock_opened(target: &Path, gate: std::fs::File, file: std::fs::File) -> Try {
+    if let Err(e) = gate.lock() {
+        return Try::Cannot(e);
+    }
+    let out = match file.try_lock() {
+        Ok(()) if same_file(&file, &target.join(TARGET_LOCK)) => Try::Taken(file),
+        Ok(()) => {
+            let _ = file.unlock();
+            Try::Moved
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Try::Busy(std::fs::read_to_string(target.join(TARGET_WHO)).unwrap_or_default())
+        }
+        Err(std::fs::TryLockError::Error(e)) => Try::Cannot(e),
+    };
+    let _ = gate.unlock();
+    out
+}
+
+/// Takes `target`'s hold (`who` names it in the message another run gets), or None while something else holds it or
+/// it can't be locked; for loom's own cleanup, which never runs inside a heavy run's command.
+pub fn take_hold(target: &Path, who: &str) -> Option<TargetHold> {
+    for _ in 0..3 {
+        match try_hold(target) {
+            Try::Taken(file) => {
+                let _ = std::fs::write(target.join(TARGET_WHO), who);
+                return Some(TargetHold { file: Some(file), folder: target.to_path_buf() });
+            }
+            Try::Moved => continue,
+            Try::Busy(_) | Try::Cannot(_) => return None,
+        }
+    }
+    None
+}
+
 /// Takes `target`'s hold for this run (`who` names it in the message another run gets), or says who holds it. A run
-/// nested in the holder's command takes nothing and goes. A short-lived gate file keeps a probe (`target_in_use`) from
-/// ever making a taker see the folder as busy.
+/// nested in the holder's command takes nothing and goes.
 pub fn hold_target(target: &Path, who: &str) -> std::result::Result<Option<TargetHold>, String> {
-    use std::io::{Read, Seek, Write};
     // Made first, so the path is canonical whether or not the folder existed: a nested run names it the same way.
     let _ = std::fs::create_dir_all(target);
     let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     if inherited(&target) {
         return Ok(Some(TargetHold { file: None, folder: target }));
     }
-    let open = |name: &str| {
-        std::fs::create_dir_all(&target).and_then(|_| {
-            std::fs::File::options().read(true).write(true).create(true).truncate(false).open(target.join(name))
-        })
-    };
-    let (gate, mut file) = match (open(TARGET_GATE), open(TARGET_LOCK)) {
-        (Ok(g), Ok(f)) => (g, f),
-        // A target loom cannot write to is no folder it can guard; the build will say why it fails.
-        (Err(e), _) | (_, Err(e)) => {
-            crate::errln!("loom: cannot lock {} for this run: {e}", target.display());
-            return Ok(None);
+    for _ in 0..3 {
+        match try_hold(&target) {
+            Try::Taken(file) => {
+                let _ = std::fs::write(target.join(TARGET_WHO), who);
+                return Ok(Some(TargetHold { file: Some(file), folder: target }));
+            }
+            Try::Moved => continue,
+            Try::Busy(holder) => {
+                let holder = if holder.trim().is_empty() { "another heavy run".to_string() } else { holder };
+                return Err(format!(
+                    "the Cargo target {} is in use by a heavy run of {holder}; runs in one target folder take turns, so \
+                     one build never replaces the binaries another run is testing (`lsof {}` shows what holds it)",
+                    target.display(),
+                    target.join(TARGET_LOCK).display()
+                ));
+            }
+            // A target loom cannot write to is no folder it can guard; the build will say why it fails.
+            Try::Cannot(e) => {
+                crate::errln!("loom: cannot lock {} for this run: {e}", target.display());
+                return Ok(None);
+            }
         }
-    };
-    if let Err(e) = gate.lock() {
-        crate::errln!("loom: cannot lock {} for this run: {e}", target.display());
-        return Ok(None);
     }
-    let taken = match file.try_lock() {
-        Ok(()) => {
-            let _ = file.set_len(0).and_then(|_| file.rewind()).and_then(|_| file.write_all(who.as_bytes()));
-            Ok(())
-        }
-        Err(std::fs::TryLockError::WouldBlock) => {
-            let mut holder = String::new();
-            let _ = file.rewind().and_then(|_| file.read_to_string(&mut holder));
-            let holder = if holder.trim().is_empty() { "another heavy run".to_string() } else { holder };
-            Err(format!(
-                "the Cargo target {} is in use by a heavy run of {holder}; runs in one target folder take turns, so one \
-                 build never replaces the binaries another run is testing (`lsof {}` shows what holds it)",
-                target.display(),
-                target.join(TARGET_LOCK).display()
-            ))
-        }
-        Err(std::fs::TryLockError::Error(e)) => {
-            crate::errln!("loom: cannot lock {} for this run: {e}", target.display());
-            drop(gate);
-            return Ok(None);
-        }
-    };
-    drop(gate);
-    taken.map(|()| Some(TargetHold { file: Some(file), folder: target }))
+    crate::errln!("loom: cannot lock {} for this run: it was replaced while loom took it", target.display());
+    Ok(None)
 }
 
 /// Whether a heavy run holds `target` now (its `.loom-heavy.lock`). Asked under the gate, as `hold_target` does, so
@@ -536,7 +740,7 @@ pub fn target_in_use(target: &Path) -> bool {
         }
         Err(_) => true,
     };
-    drop(gate);
+    let _ = gate.unlock();
     held
 }
 
@@ -552,11 +756,11 @@ pub fn target_busy(why: String) -> Verdict {
     Verdict { ok: false, checks: vec![check], why }
 }
 
-/// Whether a run's loom or its command is alive: one on another host is taken as alive, its lease decides.
+/// Whether a run is alive: its command's process group once it started, else its loom. One on another host is taken as
+/// alive, its lease decides.
 fn alive(run: &heavy::RunningRun, here: &str) -> bool {
     run.host != here
-        || super::lock::pid_alive(run.pid)
-        || (run.child_pid > 0 && super::lock::group_alive(run.child_pid))
+        || if run.child_pid > 0 { super::lock::group_alive(run.child_pid) } else { super::lock::pid_alive(run.pid) }
 }
 
 /// The admitted runs on this host whose loom and command are both gone, read before any write
@@ -792,7 +996,7 @@ mod tests {
         ];
         let folder = std::env::temp_dir().join(format!("loom-heavy-priced-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("debug/.fingerprint/loom-0123456789abcdef")).unwrap();
-        super::super::clean::units::note_builds(&folder, &["dev".into()]).unwrap();
+        super::super::clean::units::note_builds(&folder, &kinds(&argv("cargo test")).builds).unwrap();
         let canon = std::fs::canonicalize(&folder).unwrap();
         for (cmd, turn, priced) in rows {
             let mut b = Build::new(cmd.clone(), PathBuf::from("/"), None, t.clone(), None);
@@ -816,21 +1020,37 @@ mod tests {
         assert!(Build::new(argv("cargo test"), PathBuf::from("/"), None, t, None).folder_note().is_none());
     }
 
-    /// A command's builds are told apart by profile, features and target platform, and its toolchain is read from
+    /// A command's builds are told apart by profile, what they make (`check` metadata, a `test` build, a plain
+    /// `build`), features, target platform and the compiler flags the environment gives, and its toolchain is read from
     /// `+X` and `RUSTUP_TOOLCHAIN`; a folder is warm only for the kinds a held run built there.
     #[test]
     fn a_folder_is_warm_only_for_the_kinds_built_there() {
-        let k = |s: &str| kinds(&argv(s)).builds;
-        assert_eq!(k("cargo test"), ["dev"]);
-        assert_eq!(k("cargo test --release"), ["release"]);
-        assert_eq!(k("cargo build -r --features b,a"), ["release features=a,b"]);
-        assert_eq!(k("cargo test -F a --features=b --no-default-features"), ["dev features=a,b no-default-features"]);
-        assert_eq!(k("cargo test --profile ci --target x86_64-unknown-linux-gnu"), ["ci target=x86_64-unknown-linux-gnu"]);
-        assert_eq!(k("cargo test --features test-fault -- --features ignored"), ["dev features=test-fault"]);
-        assert_eq!(k("cargo bench"), ["bench"]);
+        let k = |s: &str| kinds_in(&argv(s), &[]).builds;
+        assert_eq!(k("cargo test"), ["dev test"]);
+        assert_eq!(k("cargo test --release"), ["release test"]);
+        assert_eq!(k("cargo build -r --features b,a"), ["release build features=a,b"]);
+        assert_eq!(k("cargo test -F a --features=b --no-default-features"), ["dev test features=a,b no-default-features"]);
+        assert_eq!(k("cargo test --profile ci --target x86_64-unknown-linux-gnu"), ["ci test target=x86_64-unknown-linux-gnu"]);
+        assert_eq!(k("cargo test --features test-fault -- --features ignored"), ["dev test features=test-fault"]);
+        assert_eq!(k("cargo bench"), ["bench test"]);
+        assert_eq!(k("cargo nextest run"), k("cargo-nextest run"), "nextest builds tests either way");
+        assert_ne!(k("cargo clippy"), k("cargo test"), "metadata is no test build");
+        assert_eq!(k("cargo check"), k("cargo clippy"));
+        assert_ne!(k("cargo build"), k("cargo test"), "a test build makes the dev-dependencies too");
+        let flags = k("env RUSTFLAGS=-Cdebuginfo=0 cargo test");
+        assert!(flags[0].starts_with("dev test env="), "{flags:?}");
+        assert_ne!(flags, k("cargo test"), "other compiler flags are another build");
+        assert_ne!(k("CARGO_PROFILE_DEV_DEBUG=0 cargo test"), k("cargo test"));
+        assert_eq!(k("RUST_LOG=debug cargo test"), k("cargo test"), "a variable the compiler ignores is the same build");
+        let inherited = [("RUSTFLAGS".to_string(), "-Cdebuginfo=0".to_string())];
+        assert_eq!(kinds_in(&argv("cargo test"), &inherited).builds, flags, "flags from loom's environment count too");
+        assert_eq!(kinds_in(&argv("env -u RUSTFLAGS cargo test"), &inherited).builds, k("cargo test"));
         assert!(k("make e2e").is_empty());
         assert_eq!(kinds(&argv("cargo +nightly test")).plus.as_deref(), Some("nightly"));
         assert_eq!(kinds(&argv("env RUSTUP_TOOLCHAIN=1.97.1 cargo test")).rustup_toolchain.as_deref(), Some("1.97.1"));
+        assert_eq!(profile_dirs("dev test"), ["debug"]);
+        assert_eq!(profile_dirs("bench test"), ["release"]);
+        assert_eq!(profile_dirs("ci test target=x86_64-unknown-linux-gnu"), ["ci", "x86_64-unknown-linux-gnu/ci"]);
         let folder = std::env::temp_dir().join(format!("loom-heavy-kinds-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
@@ -841,15 +1061,17 @@ mod tests {
             b
         };
         assert_eq!(build("cargo test").shared_key(), None, "nothing built yet");
-        super::super::clean::units::note_builds(&folder, &["dev".into()]).unwrap();
+        super::super::clean::units::note_builds(&folder, &kinds(&argv("cargo clippy")).builds).unwrap();
+        assert_eq!(build("cargo test").shared_key(), None, "a folder that only checked is cold for tests");
+        super::super::clean::units::note_builds(&folder, &kinds(&argv("cargo test")).builds).unwrap();
         assert!(build("cargo test").shared_key().is_some(), "the same kind is warm");
         assert_eq!(build("cargo test --release").shared_key(), None, "another profile is a fresh build");
         assert_eq!(build("cargo test --features x").shared_key(), None, "another feature set is a fresh build");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// The worktree a command builds follows its `cd`s; loom can't name one for a variable, a manifest elsewhere or
-    /// Cargo calls in two worktrees.
+    /// The worktree a command builds follows plain `cd`s in the shell that runs Cargo; anything that could move a
+    /// Cargo call where loom can't see makes its sources unknown.
     #[test]
     fn a_runs_sources_are_where_its_cargo_runs() {
         let base = std::env::temp_dir().join(format!("loom-heavy-source-{}", std::process::id()));
@@ -865,11 +1087,82 @@ mod tests {
         assert_eq!(source_tree(&argv("cargo test"), &main, Some("/loom/wt")), Some(PathBuf::from("/loom/wt")));
         assert_eq!(tree(&format!("cd {} && cargo test", base.join("b/sub").display())), Some(real("b")));
         assert_eq!(tree("cd ../b && cargo test"), Some(real("b")));
-        assert_eq!(tree("cd $W && cargo test"), None, "a variable");
-        assert_eq!(tree("cargo test --manifest-path ../b/Cargo.toml"), None);
-        assert_eq!(tree("cargo test && cd ../b && cargo test"), None, "two worktrees");
-        assert_eq!(tree("make test"), None, "no Cargo call loom sees");
+        assert_eq!(tree("cd ../b; RUST_BACKTRACE=1 cargo test 2>&1 | tail -5"), Some(real("b")));
+        assert_eq!(tree("sh -c 'cd ../b' && cargo test"), Some(PathBuf::from("/loom/wt")), "a cd in a child shell stays there");
+        for unknown in [
+            "cd $W && cargo test",
+            "cd ~/b && cargo test",
+            "cd && cargo test",
+            "cd -P ../b && cargo test",
+            "cargo test --manifest-path ../b/Cargo.toml",
+            "cargo -C ../b test",
+            "cargo test && cd ../b && cargo test",
+            "pushd ../b && cargo test",
+            "pushd ../b; popd; cargo test",
+            "(cd ../b) && cargo test",
+            "cd $(echo ../b) && cargo test",
+            "cd `echo ../b` && cargo test",
+            "cd ../b | true; cargo test",
+            "cd ../b & cargo test",
+            "eval 'cd ../b' && cargo test",
+            "echo ../b | xargs -I{} sh -c 'cd {} && cargo test'",
+            "./scripts/test.sh",
+            "bash scripts/test.sh",
+            "make test",
+            "cd ../nowhere && cargo test",
+        ] {
+            assert_eq!(tree(unknown), None, "{unknown}");
+        }
+        for wrapped in [argv("env -C ../b cargo test"), argv("env --chdir=../b cargo test"), argv("env --chdir ../b cargo test")] {
+            assert_eq!(source_tree(&wrapped, &main, Some("/loom/wt")), None, "{wrapped:?}");
+        }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A lock file replaced between its open and its lock (its folder removed meanwhile) is no hold: the taker opens
+    /// the new one.
+    #[test]
+    fn a_lock_file_replaced_before_it_was_locked_is_no_hold() {
+        let target = std::env::temp_dir().join(format!("loom-heavy-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(&target).unwrap();
+        let open = |name: &str| std::fs::File::options().read(true).write(true).create(true).truncate(false).open(target.join(name)).unwrap();
+        let (gate, file) = (open(TARGET_GATE), open(TARGET_LOCK));
+        let moved = target.with_file_name(format!("loom-heavy-moved-old-{}", std::process::id()));
+        std::fs::rename(&target, &moved).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        assert!(matches!(lock_opened(&target, gate, file), Try::Moved), "the old file is no lock on the folder");
+        let (gate, file) = (open(TARGET_GATE), open(TARGET_LOCK));
+        assert!(matches!(lock_opened(&target, gate, file), Try::Taken(_)), "the folder's own file is");
+        let _ = std::fs::remove_dir_all(&moved);
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// Cleanup takes a folder as a heavy run does: never while a run holds it, and a folder it removes is renamed away
+    /// under its gate first, so the next run gets a new folder of its own.
+    #[test]
+    fn a_folder_is_removed_only_under_its_hold() {
+        let target = std::env::temp_dir().join(format!("loom-heavy-remove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        let run = hold_target(&target, "/w/a (pid 1)").unwrap().unwrap();
+        let canon = run.folder().to_path_buf();
+        assert!(take_hold(&canon, "cleanup").is_none(), "a run holds it");
+        drop(run);
+        let started = std::time::Instant::now();
+        let cleanup = loop {
+            match take_hold(&canon, "cleanup") {
+                None if started.elapsed() < std::time::Duration::from_secs(5) => std::thread::yield_now(),
+                taken => break taken.expect("free once the run ends"),
+            }
+        };
+        let busy = hold_target(&canon, "/w/b (pid 2)").unwrap_err();
+        assert!(busy.contains("in use by a heavy run of cleanup"), "{busy}");
+        cleanup.remove().unwrap();
+        assert!(!canon.exists(), "removed whole");
+        let next = hold_target(&canon, "/w/b (pid 2)").unwrap();
+        assert!(next.is_some(), "the next run gets a new folder");
+        drop(next);
+        let _ = std::fs::remove_dir_all(&canon);
     }
 
     /// One run at a time holds a target folder, whatever worktree either names; reclaim sees it held.

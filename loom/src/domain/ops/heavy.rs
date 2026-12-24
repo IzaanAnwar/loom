@@ -338,6 +338,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A killed loom renews nothing, but while its command runs its reservation still counts, past the lease, up to
+    /// the ceiling; once the command is gone, or the ceiling passed, it stops.
+    #[test]
+    fn a_killed_looms_running_command_keeps_its_reservation() {
+        use crate::store::Store;
+        let (dir, mut db) = temp_db("killed");
+        let now: Ts = "2026-12-19T09:00:00Z".parse().unwrap();
+        let cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        let caller = crate::cli::app::Caller { check_ancestors: false, ..Default::default() };
+        db.write(|tx| {
+            let ctx = caller.resolve(&*tx, &cfg, now, crate::domain::model::Source::Cli)?;
+            let claim = super::super::lock::Claim { domain: "heavy", ttl: Duration::from_secs(60), pid: 1, host: "h", command: "cargo test" };
+            super::super::lock::acquire_in_turn(tx, &ctx, &claim, 0, &|_| true)?.expect("a slot");
+            super::super::lock::set_child(tx, "heavy", 1, "h", 101)?;
+            start_running(tx, &run(1, BuildCost::unknown("k"), now))
+        })
+        .unwrap();
+        let mut counted = |at: Ts, alive: bool| db.read(|r| running(r, at, "h", &|_| alive)).unwrap().len();
+        let later = now.plus(Duration::from_secs(600));
+        assert_eq!(counted(later, true), 1, "the lease ran out, but the command runs: it still reserves");
+        assert_eq!(counted(later, false), 0, "its command is gone");
+        let past = now.plus(super::super::lock::COMMAND_CEILING + Duration::from_secs(60));
+        assert_eq!(counted(past, true), 0, "past the ceiling it no longer counts");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The records a killed loom left are deleted, not only skipped; a live waiter's stays.
     #[test]
     fn a_killed_looms_records_are_swept() {
