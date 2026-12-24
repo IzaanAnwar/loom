@@ -83,6 +83,7 @@ fn kill<T>(group: u32, exited: &mpsc::Receiver<T>, output: &mpsc::Receiver<Strin
 /// stand-in, which sets `LOOM_TEST_CLEANUP_LOG`: to a file, where the prunes are recorded instead of run, or to
 /// `run`, which runs only the stand-in's fake tools. A loom a test started without it never touches the machine.
 pub(in crate::cli::core) enum Cleanup {
+    #[cfg(not(any(test, feature = "test-fault")))]
     Run,
     #[cfg(any(test, feature = "test-fault"))]
     Fakes,
@@ -117,6 +118,7 @@ pub(in crate::cli::core) fn refused() -> Option<String> {
 /// A machine-wide cache prune (`go clean`, `pnpm store prune`, `docker builder prune`), as `cleanup` allows.
 pub(in crate::cli::core) fn prune(prog: &str, args: &[&str]) -> Ran {
     match cleanup() {
+        #[cfg(not(any(test, feature = "test-fault")))]
         Cleanup::Run => run_for(None, prog, args, DEADLINE),
         #[cfg(any(test, feature = "test-fault"))]
         Cleanup::Fakes => match stand_in_fake(prog) {

@@ -503,7 +503,7 @@ fn a_rival_behind_the_base_is_charged_only_its_own_change() {
 /// The gate with no `--base`: the PR's own base, when loom knows it.
 fn gate_no_base(b: &Bench, n: u32, head: &str) -> (i32, serde_json::Value) {
     let mut c = Command::new(BIN);
-    b.env(&mut c);
+    b.stand_in(&mut c);
     let url = format!("https://github.com/acme/acme-app/pull/{n}");
     c.current_dir(&b.repo.root).env("LOOM_NOW", b.clock.borrow().as_str());
     let out = c.args(["--json", "gate", "check", "--before", "merge", "--pr", &url, "--head", head]).output().unwrap();
