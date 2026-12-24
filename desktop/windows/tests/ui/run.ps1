@@ -57,7 +57,7 @@ function Shot([string] $name) {
 # The loom command on the scratch database, never the runner's own setup.
 function Loom {
     $env:LOOM_DB = $script:db
-    $env:LOOM_CONFIG = $script:config
+    $env:LOOM_CONFIG = $script:themeConfig
     $env:LOOM_OWNER_PROOF = 'off'
     try {
         $output = & $Loom @args --json 2>&1 | Out-String
@@ -87,8 +87,9 @@ foreach ($theme in @('light', 'dark')) {
     $script:shot = 0
     $folder = Join-Path $env:TEMP "loom-ui-$theme-$([Guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
-    $script:config = Join-Path $folder 'loom.toml'
-    Copy-Item -LiteralPath $Config -Destination $script:config
+    # Not $script:config: PowerShell names ignore case, so that would overwrite -Config.
+    $script:themeConfig = Join-Path $folder 'loom.toml'
+    Copy-Item -LiteralPath $Config -Destination $script:themeConfig
     $script:db = Join-Path $folder 'loom.db'
 
     # Seed: two items planned for now, one started (in progress), and a decision for the owner.
@@ -102,7 +103,7 @@ foreach ($theme in @('light', 'dark')) {
     $script:decision = $decision.id
     Write-Host "seeded $script:notes, $script:login and $script:decision"
 
-    $process = Start-Process -FilePath $exe -ArgumentList @('--config', "`"$script:config`"", '--db', "`"$script:db`"", '--theme', $theme) -PassThru
+    $process = Start-Process -FilePath $exe -ArgumentList @('--config', "`"$script:themeConfig`"", '--db', "`"$script:db`"", '--theme', $theme) -PassThru
     $script:appId = "$($process.Id)"
     $script:window = $null
 

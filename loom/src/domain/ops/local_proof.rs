@@ -83,7 +83,8 @@ impl LocalCheck {
         }
         let dir = std::path::Path::new(&self.dir);
         // `\tmp` and `C:tmp` aren't absolute on Windows, but joined to the repo they still leave it.
-        let leaves = |c: std::path::Component| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_));
+        let leaves =
+            |c: std::path::Component| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_));
         if dir.has_root() || dir.components().any(leaves) {
             return Some(format!("{:?} is no folder inside the repo", self.dir));
         }
@@ -760,8 +761,11 @@ mod tests {
             ..Default::default()
         };
         // A full path on this platform.
-        let (bin, cargo) =
-            if cfg!(windows) { (r"C:\rust\bin", r"C:\rust\bin\cargo.exe") } else { ("/opt/rust/bin", "/opt/rust/bin/cargo") };
+        let (bin, cargo) = if cfg!(windows) {
+            (r"C:\rust\bin", r"C:\rust\bin\cargo.exe")
+        } else {
+            ("/opt/rust/bin", "/opt/rust/bin/cargo")
+        };
         assert_eq!(check("loom", &[cargo, "test"]).problem(), None);
         let mut refused = vec![
             ("relative program", check("", &["cargo", "test"])),
