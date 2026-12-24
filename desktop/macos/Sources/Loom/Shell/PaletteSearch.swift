@@ -4,12 +4,12 @@ import Observation
 /// What the palette asks loom: `search.*` operations, answered in JSON. The app's core answers one call at a time,
 /// for every page, so a search the owner has typed past must never hold its line.
 nonisolated protocol SearchClient: AnyObject, Sendable {
-    func search(_ operation: String, _ args: JSON) async throws -> JSON
+    func search(_ operation: LoomOp, _ args: JSON) async throws -> JSON
 }
 
 extension DesktopClient: SearchClient {
     /// A search typed past is dropped here, before it takes the core's one line.
-    func search(_ operation: String, _ args: JSON) throws -> JSON {
+    func search(_ operation: LoomOp, _ args: JSON) throws -> JSON {
         try Task.checkCancellation()
         return try call(operation, arguments: args)
     }
@@ -91,7 +91,7 @@ final class PaletteSearch {
 
     /// The owner's last few prompts, for the empty palette.
     func loadRecentPrompts() async {
-        guard let client = client(), let rows = try? await client.search("search.recent", .object([:])) else { return }
+        guard let client = client(), let rows = try? await client.search(.searchRecent, .object([:])) else { return }
         recentPrompts = rows.array.compactMap(SearchHit.init)
     }
 
@@ -118,7 +118,7 @@ final class PaletteSearch {
         pending = true
         let kinds = filter.kinds
         quick.submit { [weak self] in
-            let found = try? await client.search("search.query", Self.args(words, kinds: kinds, quick: true, exact: exact))
+            let found = try? await client.search(.searchQuery, Self.args(words, kinds: kinds, quick: true, exact: exact))
             self?.show(found.map { Result<JSON, any Error>.success($0) }, asked: asked, full: false)
         }
         let settle = settle
@@ -128,7 +128,7 @@ final class PaletteSearch {
             self.settling = nil
             self.full.submit { [weak self] in
                 let found: Result<JSON, any Error>
-                do { found = .success(try await client.search("search.query", Self.args(words, kinds: kinds, quick: false, exact: exact))) }
+                do { found = .success(try await client.search(.searchQuery, Self.args(words, kinds: kinds, quick: false, exact: exact))) }
                 catch { found = .failure(error) }
                 self?.show(found, asked: asked, full: true)
             }
@@ -200,6 +200,6 @@ final class PaletteSearch {
             "clicked_rank": rank.map { .number(Double($0)) },
             "ms_to_click": ms.map { .number(Double($0)) },
         ])
-        Task { _ = try? await client.search("search.log", args) }
+        Task { _ = try? await client.search(.searchLog, args) }
     }
 }

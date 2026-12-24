@@ -117,9 +117,9 @@ struct SearchPreview: View {
         guard let client = model.client else { return failure = "loom is still opening." }
         do {
             if case .moment(let session, let line) = SearchOpening.of(hit) {
-                chat = try await client.call("search.chat", arguments: JSON.args(["session": .string(session), "at": .number(Double(line))]))
+                chat = try await client.call(.searchChat, arguments: JSON.args(["session": .string(session), "at": .number(Double(line))]))
             } else {
-                text = try await client.call("search.preview", arguments: JSON.args(["id": .string(hit.id)]))
+                text = try await client.call(.searchPreview, arguments: JSON.args(["id": .string(hit.id)]))
             }
         } catch {
             failure = error.localizedDescription

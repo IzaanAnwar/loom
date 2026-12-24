@@ -225,12 +225,12 @@ private actor FakeCore: SearchClient {
         self.answer = answer
     }
 
-    func search(_ operation: String, _ args: JSON) async throws -> JSON {
-        let call = Call(operation: operation, q: args["q"].string ?? "", quick: args["quick"].bool, exact: args["exact"].bool)
+    func search(_ operation: LoomOp, _ args: JSON) async throws -> JSON {
+        let call = Call(operation: operation.rawValue, q: args["q"].string ?? "", quick: args["quick"].bool, exact: args["exact"].bool)
         await withCheckedContinuation { queue.append((call, $0)) }
         try Task.checkCancellation()
         ran.append(call)
-        if failing && operation == "search.query" { throw URLError(.cannotConnectToHost) }
+        if failing && operation == .searchQuery { throw URLError(.cannotConnectToHost) }
         return answer(call)
     }
 
@@ -289,7 +289,7 @@ private func answered(_ call: FakeCore.Call) -> JSON {
         var otherDone = false
         // Another page reads the room while the owner types.
         Task {
-            _ = try? await core.search("room.read", .object([:]))
+            _ = try? await core.search(.roomRead, .object([:]))
             otherDone = true
         }
         await drain(core, search) { otherDone }
