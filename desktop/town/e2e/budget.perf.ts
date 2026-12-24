@@ -434,6 +434,14 @@ fresh('memory: the list view against the 3D town, 20 residents', async ({ playwr
   const released = await measure(`&release=${RELEASE_MS}`, async (page) => {
     await setHidden(page, true);
     await page.waitForFunction(() => !(window as any).townPage.stage, null, { timeout: RELEASE_MS + 15_000, polling: 1000 });
+    // What the town let go is garbage once collected, but a page faked hidden allocates nothing, so headless WebKit
+    // never collects it; in the app a hidden window is a non-visible page, which WebKit cleans up on its own
+    // timers. Short-lived allocation stands in for that collection.
+    await page.evaluate(() => {
+      let n = 0;
+      for (let i = 0; i < 300; i++) n += new Array(100_000).fill(i).length;
+      return n;
+    });
   }, async (page) => {
     rebuild_ms = await shownToFirstFrame(page);
   });
