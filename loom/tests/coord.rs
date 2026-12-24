@@ -1284,6 +1284,7 @@ fn a_run_with_a_call_in_flight_is_not_lost() {
         agent: Some("ag-1".into()),
         command: "cargo test".into(),
         calls_loom: false,
+        waits: false,
         at: env.now(),
     };
     env.as_(&human(), |tx, _| ops::call::start(tx, &call));

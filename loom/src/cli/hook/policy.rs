@@ -698,6 +698,24 @@ pub fn calls_loom(command: &str) -> bool {
     shell::expand(command).iter().any(|c| shell::split_program(&c.words).is_some_and(|(p, _)| p == "loom"))
 }
 
+/// Whether the command blocks on something loom tracks: a lease (`loom lock run`) or a wait (`loom wait`,
+/// `room wait`, `decide wait`, `room ask --wait`).
+pub fn waits_on_loom(command: &str) -> bool {
+    shell::expand(command).iter().any(|c| {
+        c.locked.is_some() || shell::split_program(&c.words).is_some_and(|(p, args)| p == "loom" && loom_waits(args))
+    })
+}
+
+fn loom_waits(args: &[String]) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| *a != "--json").collect();
+    match words.as_slice() {
+        ["wait", ..] | ["room" | "decide", "wait", ..] => true,
+        ["lock", "run", ..] => words.contains(&"--"),
+        ["room", "ask", rest @ ..] => rest.iter().any(|a| *a == "--wait" || a.starts_with("--wait=")),
+        _ => false,
+    }
+}
+
 /// `command` without the attribution an older hook prefixed (`export LOOM_SESSION='<s>'[ LOOM_AGENT='<a>']; `)
 /// when it names this very caller: an agent repeating it sets nothing false, so the guard doesn't refuse it.
 pub fn without_own_prefix<'a>(command: &'a str, session: &str, agent: Option<&str>) -> &'a str {
@@ -1471,6 +1489,21 @@ mod tests {
         assert_eq!(without_own_prefix(own, "s-1", None), own, "the main agent naming a subagent too");
         assert!(deny(&cfg(), without_own_prefix(own, "s-1", Some("a1")), &Fixed(None)).is_none());
         assert!(deny(&cfg(), own, &Fixed(None)).is_some());
+    }
+
+    /// A lease, a `loom wait` and the blocking room and decide waits are waits loom tracks; other loom calls are not.
+    #[test]
+    fn calls_that_wait_on_loom() {
+        assert!(waits_on_loom("loom lock run heavy -- lockf -k /t.lock sh -c 'cargo test'"));
+        assert!(waits_on_loom("cd /x && loom wait pid 123 --for 30m"));
+        assert!(waits_on_loom("loom --json wait timer 5m"));
+        assert!(waits_on_loom("loom room wait M-4"));
+        assert!(waits_on_loom("loom decide wait D-9"));
+        assert!(waits_on_loom("loom room ask --to Kai --wait 10m 'which?'"));
+        assert!(!waits_on_loom("loom room ask --to Kai 'which?'"));
+        assert!(!waits_on_loom("loom status"));
+        assert!(!waits_on_loom("cargo test"));
+        assert!(!waits_on_loom("echo loom wait"));
     }
 }
 

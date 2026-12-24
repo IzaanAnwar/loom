@@ -28,6 +28,9 @@ pub struct Call {
     pub command: String,
     #[serde(rename = "l", default)]
     pub calls_loom: bool,
+    /// It blocks on a lease or a wait loom tracks (`loom lock run`, `loom wait`).
+    #[serde(rename = "w", default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
     pub at: Ts,
 }
 
@@ -120,6 +123,7 @@ mod tests {
             agent: agent.map(str::to_string),
             command: command.into(),
             calls_loom: true,
+            waits: false,
             at: "2026-11-06T10:00:00Z".parse().unwrap(),
         }
     }

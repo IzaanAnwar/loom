@@ -1091,6 +1091,7 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             agent: input.agent_id.clone(),
             command: command.to_string(),
             calls_loom: policy::calls_loom(command),
+            waits: policy::waits_on_loom(command),
             at: app.clock.now(),
         };
         // The call and its watches on the worktrees it may write, in one write (no process: file reads only).

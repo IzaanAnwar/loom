@@ -436,6 +436,28 @@ pub fn leave_queue(tx: &mut dyn Tx, domain: &str, pid: i64, host: &str) -> Resul
     tx.delete_lock_wait(domain, pid, host)
 }
 
+/// Whether the run holds a live lease or waits in a lease's queue, in any domain.
+pub fn run_holds_or_waits(
+    r: &dyn Reader,
+    cfg: &crate::config::Config,
+    run_id: &str,
+    now: crate::clock::Ts,
+) -> Result<bool> {
+    let locks = r.locks()?;
+    if locks.iter().any(|l| l.run_id.as_deref() == Some(run_id) && l.lease_until > now) {
+        return Ok(true);
+    }
+    let held = locks.iter().map(|l| l.domain.split('#').next().unwrap_or(&l.domain).to_string());
+    let domains: std::collections::BTreeSet<String> = cfg.domain.keys().cloned().chain(held).collect();
+    for domain in domains {
+        let waits = r.lock_waits(&domain)?;
+        if waits.iter().any(|w| w.run_id.as_deref() == Some(run_id) && w.seen_at >= now.minus(WAIT_STALE)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Everyone queued for a held lease now, each with its place in that queue (from 1) and the queue's length.
 pub fn queued(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<(LockWait, usize, usize)>> {
     let domains: std::collections::BTreeSet<String> = r.locks()?.into_iter().map(|l| l.domain).collect();

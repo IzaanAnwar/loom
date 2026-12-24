@@ -689,6 +689,7 @@ fn a_call_the_member_moved_on_from_is_not_running() {
         agent: None,
         command: cmd.into(),
         calls_loom: false,
+        waits: false,
         at,
     };
     let morning = env.now();
