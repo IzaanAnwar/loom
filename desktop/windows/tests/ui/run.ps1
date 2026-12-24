@@ -94,8 +94,8 @@ foreach ($theme in @('light', 'dark')) {
     # Seed: two items planned for now, one started (in progress), and a decision for the owner.
     $notes = Loom work new 'Write the release notes' --repo app --type docs --horizon now
     $login = Loom work new 'Fix the sign-in page' --repo app --type bug --horizon now
-    $script:notes = $notes.id
-    $script:login = $login.id
+    $script:notes = $notes.work.id
+    $script:login = $login.work.id
     $decision = Loom decide ask 'Release plan for the example app (from the UI test)' 'Ship the release notes today?' `
         'The release waits on this answer' --situation 'The notes are written and reviewed' `
         --option 'Ship' --does 'Publishes the notes today' --option 'Wait' --does 'Holds them until tomorrow' --work $script:notes
