@@ -1940,6 +1940,7 @@ fn subagent_stop(env: &Env, agent: &str, report: &str) {
         .env_remove("LOOM_ACTOR")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDECODE")
+        .envs(stand_in::envs(&env.dir))
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();

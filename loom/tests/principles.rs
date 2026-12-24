@@ -66,6 +66,7 @@ fn loom_at(
     for (k, v) in vars {
         c.env(k, v);
     }
+    stand_in::apply(&mut c, &env.dir);
     if let Some(dir) = cwd {
         c.current_dir(dir);
     }

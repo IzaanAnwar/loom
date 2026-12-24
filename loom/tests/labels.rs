@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
-use common::{T0, temp_dir, toml_path};
+use common::{T0, stand_in, temp_dir, toml_path};
 use loom::store::readonly;
 use serde_json::Value;
 
@@ -60,6 +60,7 @@ impl Fixture {
         ] {
             c.env_remove(k);
         }
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
