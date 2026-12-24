@@ -343,11 +343,13 @@ fn a_resumed_session_waits_for_its_person_before_loom_mail() {
 
 /// The real binary as a person at a terminal, on `env`'s database, with a stand-in `osascript` that logs each tab
 /// and fails to open one in a folder named `broken`, and a stand-in `open`; both log every call they get.
+#[cfg(target_os = "macos")]
 struct Person<'a> {
     env: &'a Env,
     home: PathBuf,
 }
 
+#[cfg(target_os = "macos")]
 impl Person<'_> {
     fn new(env: &Env) -> Person<'_> {
         let home = env.dir.join("home");
@@ -422,6 +424,8 @@ fn cut_off(env: &mut Env, label: &str, cwd: &Path, lived: u64) -> String {
 
 /// Only a person opens sessions, one tab per conversation: a second resume or restore while it opens is refused, and
 /// a tab that fails runs no other opener and leaves the line to paste.
+/// Terminal tabs open on macOS only; elsewhere loom prints the command instead.
+#[cfg(target_os = "macos")]
 #[test]
 fn only_a_person_opens_a_session_and_only_once() {
     let mut env = Env::new("resume-open");

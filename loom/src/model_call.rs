@@ -110,6 +110,7 @@ mod tests {
     use super::*;
 
     /// A model that hangs, never reads its prompt and leaves a child behind is ended whole within the limit.
+    #[cfg(unix)]
     #[test]
     fn a_hung_model_and_its_children_end_at_the_limit() {
         let pid_file = std::env::temp_dir().join(format!("loom-model-call-{}.pid", std::process::id()));

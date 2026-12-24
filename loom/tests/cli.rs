@@ -616,6 +616,10 @@ fn review_r2_semantics() {
 #[cfg(unix)]
 #[test]
 fn review_r2_case_collision_is_not_a_pass() {
+    if !case_insensitive_temp() {
+        eprintln!("skipped: this disk tells A.txt from a.txt, so the checkout holds both");
+        return;
+    }
     let p = Proving::new_with("cli-r2-case", &[("100644", "app/A.txt", "upper\n"), ("100644", "app/a.txt", "lower\n")]);
     p.grant(&[sh_check("ls; true")]);
     let out = p.prove().output().unwrap();
@@ -2486,4 +2490,14 @@ fn a_wait_busy_at_its_deadline_reports_what_its_probes_saw() {
     assert_eq!(ended["found"]["outcome"], "exited", "{ended}");
     // Unbounded, the last settle would wait one more 3 s budget past the deadline.
     assert!(took < Duration::from_millis(9500), "a busy write ran the wait past its deadline: {took:?}");
+}
+
+/// Whether the temp disk folds case, as macOS's default APFS does and Linux's ext4 doesn't.
+fn case_insensitive_temp() -> bool {
+    let dir = std::env::temp_dir().join(format!("loom-case-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("probe"), "").unwrap();
+    let folds = dir.join("PROBE").exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    folds
 }
