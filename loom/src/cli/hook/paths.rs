@@ -479,6 +479,7 @@ mod tests {
         Paths::new("/Users/me/.local/share/acme", "/Users/me")
     }
 
+    #[cfg(unix)] // Unix spellings; the Windows ones are tested in `windows_tests`
     #[test]
     fn the_directory_is_guarded_and_the_database_is_not() {
         let p = paths();
@@ -504,6 +505,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // Unix spellings; the Windows ones are tested in `windows_tests`
     #[test]
     fn words_resolve_from_home_and_the_working_directory() {
         let p = paths();
@@ -520,6 +522,7 @@ mod tests {
         assert!(!p.guarded_word(dir, "loom.db"));
     }
 
+    #[cfg(unix)] // Unix spellings; the Windows ones are tested in `windows_tests`
     #[test]
     fn the_user_config_directory_is_guarded_whole() {
         let p = paths().with_config_dir("/Users/me/.config/loom");
@@ -742,6 +745,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // Unix spellings; the Windows ones are tested in `windows_tests`
     #[test]
     fn the_installed_loom_is_a_bare_loom_or_an_installed_path() {
         let p = paths().with_installed(&["/Users/me/.local/bin/loom"]);
@@ -752,6 +756,7 @@ mod tests {
         assert!(!p.is_installed_loom("/x", "/tmp/loom"));
     }
 
+    #[cfg(unix)] // Unix spellings; the Windows ones are tested in `windows_tests`
     #[test]
     fn the_exempt_database_is_the_configured_file() {
         let p = Paths::new("/Users/me/data", "/Users/me").with_db_file("work.db");

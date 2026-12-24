@@ -69,10 +69,13 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Build every target
+        id: build
         run: cargo check --locked --features test-fault --all-targets
       - name: Unit tests
         run: cargo test --locked --features test-fault --lib
+      # Runs after failed unit tests too, so one run shows every failure.
       - name: Integration suites
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --locked --features test-fault --tests --no-fail-fast
       # LOOM-789: the desktop bridge's own tests (its page operations on a scratch database).
       - name: Desktop bridge tests
