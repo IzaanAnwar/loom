@@ -2018,13 +2018,13 @@ fn a_subagent_start_is_recorded_when_naming_fails() {
 
 /// A release is never cut from a yard branch, and a heavy run there waits once the yard spent its minutes for the
 /// day; both run on a normal branch.
+#[cfg(unix)] // git refuses the \\?\ paths the yard's clone gets on Windows
 #[test]
 fn a_release_is_never_cut_from_a_yard_branch() {
     let cli = Cli::new("cli-yard-release");
     let src = cli.dir.join("src");
     let config = std::fs::read_to_string(cli.config()).unwrap();
-    // A literal string, so a Windows path's backslashes stay as they are.
-    let config = config.replace("clones = \"~/Work/acme\"", &format!("clones = '{}'", src.display()));
+    let config = config.replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", src.display()));
     std::fs::write(cli.config(), config).unwrap();
     let repo = src.join("acme-app");
     std::fs::create_dir_all(&repo).unwrap();

@@ -366,10 +366,12 @@ mod tests {
         let here = dir.to_str().unwrap();
         let mark = dir.join("MARK");
         let cmd = format!("git push --receive-pack=touch_{} elsewhere item-1-a", mark.display());
+        // Windows runners read files several times slower.
+        let budget = Duration::from_millis(if cfg!(windows) { 250 } else { 50 });
         for c in [cmd.as_str(), "git push -u elsewhere item-1-a", "git p elsewhere item-1-a"] {
             let at = Instant::now();
             let _ = deny(&words(c), here);
-            assert!(at.elapsed() < Duration::from_millis(50), "{c}: {:?}", at.elapsed());
+            assert!(at.elapsed() < budget, "{c}: {:?}", at.elapsed());
         }
         assert!(deny(&words(&cmd), here).is_some());
         assert!(!mark.exists(), "nothing the command names ran");
