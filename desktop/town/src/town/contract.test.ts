@@ -1,6 +1,6 @@
 // The page's types against what loom's core really sends: answers recorded from the core (test/core/*.json) are
 // type-checked as literals against core.ts, so a field the core renames, adds or drops fails here.
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -42,16 +42,14 @@ describe('the core contract', () => {
   });
 
   for (const s of SAMPLES)
-    it(`${s.file}, as the core sent it, is a ${s.type}`, (ctx) => {
+    it(`${s.file}, as the core sent it, is a ${s.type}`, () => {
       const path = join(RECORDED, s.file);
-      if (!existsSync(path)) ctx.skip();
       expect(typeErrors(readFileSync(path, 'utf8'), s.type)).toEqual([]);
     });
 
-  it("the page holds the core's town and takes its delta", (ctx) => {
+  it("the page holds the core's town and takes its delta", () => {
     const snap = join(RECORDED, 'snapshot.json'),
       delta = join(RECORDED, 'delta.json');
-    if (!existsSync(snap) || !existsSync(delta)) ctx.skip();
     const s = JSON.parse(readFileSync(snap, 'utf8')) as TownSnapshot;
     const m = new TownModel(s);
     expect(m.residents.size).toBe(s.residents.length);
