@@ -17,11 +17,12 @@ concurrency:
 jobs:
   app:
     name: Loom.app (macOS)
-    # macos-latest is the macOS 26 arm64 image (Xcode 26, SDK 26); jobs on the macos-26 label never got a runner.
-    runs-on: macos-latest
+    # The app needs Xcode 27's Swift; the macOS 26 images carry only Xcode 26.
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - run: sudo xcode-select -s /Applications/Xcode_27.3.app
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: actions/cache@v4
         with:
