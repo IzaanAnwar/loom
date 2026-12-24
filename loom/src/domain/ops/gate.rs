@@ -162,12 +162,12 @@ pub fn names_other_pr(reference: Option<&str>, url: &str) -> bool {
     r.contains("/pull/") && r != url && !r.starts_with(&format!("{url}/")) && !r.starts_with(&format!("{url}#"))
 }
 
-/// An item past the point its gates guard: in prod or cancelled. Its open gates are moot.
 /// A gate whose item shipped or was cancelled is moot: no list puts it to the owner.
 pub fn moot(r: &dyn Reader, d: &Decision) -> Result<bool> {
     Ok(d.gate_for.is_some() && item_shipped(r, d.work_id.as_deref())?)
 }
 
+/// An item past the point its gates guard: in prod or cancelled. Its open gates are moot.
 pub fn item_shipped(r: &dyn Reader, work: Option<&str>) -> Result<bool> {
     let Some(w) = work.map(|w| r.work(w)).transpose()?.flatten() else { return Ok(false) };
     Ok(matches!(w.stage, Stage::InProd | Stage::Cancelled))

@@ -9,7 +9,7 @@ use std::time::Duration;
 use loom::cli::app::App;
 use loom::contract::*;
 use loom::domain::model::{
-    DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState,
+    Decision, DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState,
 };
 use loom::domain::ops::{self, Ctx, decide, need_decision, proven};
 use loom::error::{Error, Result};
@@ -48,7 +48,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         }),
         DecisionList => arguments::<DecisionListArgs>(args).and_then(|a| {
             let query = DecisionQuery { states: vec![a.state.unwrap_or(DecisionState::Open)], ..Default::default() };
-            read(app, &|r, _| value(decide::latest(decide::list(r, &query)?, a.limit)))
+            read(app, &|r, ctx| value(decision_rows(r, ctx, decide::latest(decide::list(r, &query)?, a.limit))?))
         }),
         DecisionGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| decision_view(r, ctx, &a.id))),
         DecisionCard => {
@@ -594,13 +594,20 @@ fn work_view(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Value> {
     let mut detail = ops::work::show(r, id)?;
     ops::proof::fill(r, ctx.cfg, ctx.now, &mut detail)?;
     let lineage = ops::lineage::for_work(r, ctx.cfg, ctx.now, &detail.work)?;
+    let decisions = decision_rows(r, ctx, std::mem::take(&mut detail.decisions))?;
     let mut view = value(&detail)?;
+    view["decisions"] = value(decisions)?;
     view["lineage"] = value(lineage)?;
     view["thread"] = value(ops::thread::for_work(r, id)?)?;
     view["handoff"] = value(ops::handoff::get(r, id)?)?;
     view["progress"] = value(ops::roadmap::progress_of(r, ctx, id)?)?;
     view["facts"] = value(ops::item_facts::for_work(r, ctx, id)?)?;
     Ok(view)
+}
+
+/// Decisions as the apps list them, each saying who answered it.
+fn decision_rows(r: &dyn Reader, ctx: &Ctx, decisions: Vec<Decision>) -> Result<Vec<DecisionRow>> {
+    decisions.into_iter().map(|d| decide::answered_row(r, &ctx.cfg.me.id, d)).collect()
 }
 
 fn pr_link(app: &mut App, operation: Operation, a: PrLinkArgs) -> Result<Value> {
@@ -1334,6 +1341,30 @@ mod tests {
         assert_eq!(call(&mut app, Operation::RoadmapSeen, json!({"seq": seq}))["seen_seq"], seq);
         assert_eq!(call(&mut app, Operation::RoadmapSeen, json!({"seq": 0}))["seen_seq"], seq, "never back");
         assert_eq!(call(&mut app, Operation::RoadmapGet, json!({}))["seen_seq"], seq);
+    }
+
+    /// Decision rows, listed or on their item's page, carry loom's words for who answered each.
+    #[test]
+    fn decisions_say_who_answered_them() {
+        use loom::domain::model::DecisionKind;
+        let mut app = scratch("answered-words");
+        let id = new_item(&mut app, "Expiry reminders");
+        let ask = loom::domain::input::DecisionAsk {
+            kind: DecisionKind::Decision,
+            what: "Remind a week ahead?".into(),
+            ask: "Send the reminder a week ahead?".into(),
+            unblocks: "The reminder".into(),
+            options: vec!["Yes".into(), "No".into()],
+            gate_for: None,
+            work_id: Some(id.clone()),
+        };
+        let d = app.write(Source::Cli, |tx, ctx| decide::ask(tx, ctx, &ask)).unwrap().id;
+        app.write(Source::Ui, |tx, ctx| decide::answer(tx, ctx, &d, "Yes")).unwrap();
+        let listed = call(&mut app, Operation::DecisionList, json!({"state": "answered"}));
+        assert_eq!(listed[0]["answered_words"], "You said “Yes”", "{listed}");
+        let page = call(&mut app, Operation::WorkGet, json!({"id": id}));
+        assert_eq!(page["decisions"][0]["answered_words"], "You said “Yes”", "{}", page["decisions"]);
+        assert_eq!(page["decisions"][0]["id"], d.as_str(), "the record itself is kept");
     }
 
     /// An item with no approved plan reads no live plan and has no report; answered history comes latest first, as

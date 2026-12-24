@@ -210,9 +210,23 @@ fn claims_qa_verified(text: &str) -> bool {
     })
 }
 
+/// Who a blocked line is written for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience {
+    /// The CLI and agents: the owner in the third person, notes as written.
+    Agents,
+    /// The owner in the apps: his sign-off is his, and no code marks or loom commands.
+    Owner,
+}
+
 /// What blocks an item that hasn't shipped, the words every surface prints: `waits on "<title>" (ITEM-n), held by
 /// <who>`, "waits on the owner's merge sign-off", "blocked: <note>".
 pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Option<String>> {
+    blocked_words(r, cfg, now, w, Audience::Agents)
+}
+
+/// `blocked_why`, written for `to`.
+pub fn blocked_words(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work, to: Audience) -> Result<Option<String>> {
     if !w.blocked || w.stage.is_shipped() || w.stage == Stage::Cancelled {
         return Ok(None);
     }
@@ -221,12 +235,23 @@ pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Op
         let line = match b {
             BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } => {
                 let title = r.work(work_id)?.map_or_else(|| work_id.clone(), |o| for_export(&o.title));
+                let title = if to == Audience::Owner { title.replace('`', "") } else { title };
                 let who =
                     super::load::holder(r, cfg, now, work_id)?.map(|n| format!(", held by {n}")).unwrap_or_default();
                 format!("waits on \"{}\" ({work_id}){who}", super::epic_rows::short_title(&title, 40))
             }
-            BlockReason::Gate { gate_for, .. } => format!("waits on the owner's {} sign-off", gate_for.as_str()),
-            BlockReason::Note { text } => format!("blocked: {}", for_export(text)),
+            BlockReason::Gate { gate_for, .. } => match to {
+                Audience::Agents => format!("waits on the owner's {} sign-off", gate_for.as_str()),
+                Audience::Owner => format!("waits on your {} sign-off", gate_for.as_str()),
+            },
+            BlockReason::Note { text } => {
+                let text = for_export(text);
+                if to == Audience::Owner && names_code(&text) {
+                    NOTE_FOR_OWNER.to_string()
+                } else {
+                    format!("blocked: {text}")
+                }
+            }
         };
         // Two gates of one PR are one wait, said once.
         if !out.contains(&line) {
@@ -234,6 +259,18 @@ pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Op
         }
     }
     Ok(Some(if out.is_empty() { "blocked by something not recorded".into() } else { out.join("; ") }))
+}
+
+/// What the owner reads for a block note written for agents.
+pub const NOTE_FOR_OWNER: &str = "blocked by a note on the item";
+
+/// Text with a code mark or a loom command in it (`loom release …`), which the owner's words leave out.
+fn names_code(text: &str) -> bool {
+    let command = text.match_indices("loom ").any(|(i, m)| {
+        let starts_word = text[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        starts_word && text[i + m.len()..].starts_with(|c: char| c.is_ascii_lowercase())
+    });
+    text.contains('`') || command
 }
 
 /// What the item waits on, its own blocker first, then each open part's: `sub-item "X" blocked: …`, and

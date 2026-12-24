@@ -24,7 +24,7 @@ use crate::gh::glob::glob_match;
 use crate::store::{EventQuery, PrQuery, Reader, Tx};
 
 const LOCAL: &str = "files.";
-const ACTOR: &str = "service:loom";
+pub(crate) const ACTOR: &str = "service:loom";
 /// Files named in a warning; the rest is a count.
 const NAMED: usize = 3;
 

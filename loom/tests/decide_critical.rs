@@ -61,6 +61,9 @@ fn an_agents_routine_ask_is_decided_at_once_and_a_critical_one_waits() {
     assert_eq!((d.state, d.answer.as_deref()), (DecisionState::Answered, Some("By item id")), "the recommended option");
     assert!(d.answered_by.as_deref().is_some_and(|by| by.starts_with("service:")), "as loom: {:?}", d.answered_by);
     assert!(line.contains("loom decide digest"), "{line}");
+    let me = env.cfg.me.id.clone();
+    let row = env.db_read(|r| ops::decide::answered_row(r, &me, d.clone()));
+    assert_eq!(row.answered_words, "loom answered (a routine ask) “By item id”", "never full throttle's");
     let digest = env.db_read(|r| ops::decide::digest(r, start));
     let listed: Vec<(&str, &str, &str)> =
         digest.iter().map(|a| (a.id.as_str(), a.option.as_str(), a.kind.as_str())).collect();

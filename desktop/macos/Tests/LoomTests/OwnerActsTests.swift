@@ -149,27 +149,12 @@ import Testing
         #expect(summary.phases.map(\.isDone) == [false, true])
     }
 
-    /// Earlier answers credit whoever gave each one; only the owner's own say "You said".
-    @Test func anEarlierAnswerNamesWhoGaveIt() {
-        let owner: JSON = ["answer": "By item id", "answered_by": "owner", "answer_from": ["via": "board", "actor": "owner"]]
-        #expect(AnswerCredit.words(owner) == "You said “By item id”")
-        let terminal: JSON = ["answer": "Yes", "answered_by": "owner", "answer_from": ["via": "terminal", "actor": "owner"]]
-        #expect(AnswerCredit.words(terminal) == "You said “Yes”")
-        let throttle: JSON = ["answer": "By item id", "answered_by": "service:loom",
-                              "answer_from": ["via": "session", "actor": "service:loom", "context": "routine (design, the asker's word)"]]
-        #expect(AnswerCredit.words(throttle) == "loom answered (full throttle) “By item id”")
-        let rule: JSON = ["answer": "Keep them", "answered_by": "service:rules",
-                          "answer_from": ["via": "rule", "actor": "service:rules", "context": "R-3: keep export columns"]]
-        #expect(AnswerCredit.words(rule) == "Answered by rule R-3 “Keep them”")
-        let granted: JSON = ["answer": "Merge", "answered_by": "agent:main", "answered_grant": "G-2",
-                             "answer_from": ["via": "session", "actor": "agent:main", "handle": "Kaze"]]
-        #expect(AnswerCredit.words(granted) == "Kaze answered under your grant “Merge”")
-        let relayed: JSON = ["answer": "Later", "answered_by": "agent:main",
-                             "answer_from": ["via": "session", "actor": "agent:main", "handle": "Kaze", "relayed": true]]
-        #expect(AnswerCredit.words(relayed) == "Kaze passed on your answer “Later”")
-        let older: JSON = ["answer": "Ship it", "answered_by": "agent:main"]
-        #expect(AnswerCredit.words(older) == "A session answered “Ship it”", "an answer from before loom kept where it came from")
-        #expect(AnswerCredit.words(["state": "done"]) == "Closed without an answer")
+    /// Earlier answers show loom's own words for who answered, from the decision row loom's contract sends.
+    @Test func anEarlierAnswerShowsLoomsWords() throws {
+        let url = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "loom/fixtures/contract/decision-row.json")
+        let row = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: url))
+        #expect(row["answered_words"].text == "Kaze answered under your grant “Merge”")
     }
 
     /// Planning an issue takes it off the list as soon as loom took it, so a second click can't plan it twice.

@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::Ctx;
+use super::standing::{Audience, blocked_words};
 use crate::clock::Ts;
 use crate::domain::model::*;
 use crate::error::Result;
@@ -16,6 +17,9 @@ use crate::store::{DecisionQuery, Reader, WorkQuery};
 const DAY: Duration = Duration::from_secs(86_400);
 /// An item the owner holds with no event for this long is asked about.
 pub const STALE_OWNED: Duration = Duration::from_secs(7 * 86_400);
+
+/// The note on an item QA verified that waits for a release.
+pub const VERIFIED_WAITING: &str = "QA verified, waits for a release";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Line {
@@ -66,14 +70,14 @@ pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
             id: w.id.clone(),
             title: w.title.clone(),
             at: w.stage_since,
-            note: "QA verified, waits for a release".into(),
-            owner_note: "QA verified, waits for a release".into(),
+            note: VERIFIED_WAITING.into(),
+            owner_note: VERIFIED_WAITING.into(),
         })
         .collect();
     let mut blocked = Vec::new();
     for w in works.iter().filter(|w| w.blocked && !matches!(w.stage, Stage::InProd | Stage::Cancelled)) {
-        let why = super::standing::blocked_why(r, ctx.cfg, now, w)?.unwrap_or_else(|| "blocked".into());
-        let owner_note = why.replace("the owner's", "your");
+        let why = blocked_words(r, ctx.cfg, now, w, Audience::Agents)?.unwrap_or_else(|| "blocked".into());
+        let owner_note = blocked_words(r, ctx.cfg, now, w, Audience::Owner)?.unwrap_or_else(|| "blocked".into());
         blocked.push(Line { id: w.id.clone(), title: w.title.clone(), at: w.state_since, note: why, owner_note });
     }
     blocked.sort_by_key(|l| l.at);
@@ -85,7 +89,8 @@ pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
         }
         let days = now.secs_since(d.opened_at) / 86_400;
         let note = format!("open {days} days");
-        let owner_note = format!("open {}", plural(days, "day"));
+        // The rail shows the age beside it, so the owner's note says who asks instead.
+        let owner_note = asker(r, &d)?.map_or_else(|| "waits for your answer".into(), |n| format!("asked by {n}"));
         aging_decisions.push(Line { id: d.id.clone(), title: d.what.clone(), at: Some(d.opened_at), note, owner_note });
     }
     aging_decisions.sort_by_key(|l| l.at);
@@ -102,7 +107,7 @@ pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
                 title: w.title.clone(),
                 at: Some(last),
                 note: format!("untouched {days} days: keep, re-plan or drop"),
-                owner_note: format!("untouched for {days} days"),
+                owner_note: "keep, re-plan or drop".into(),
             })
         })
         .collect();
@@ -141,8 +146,10 @@ pub fn prod_notes(release: Option<&Release>) -> (String, String) {
     }
 }
 
-fn plural(n: i64, word: &str) -> String {
-    if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
+/// The name of the session that asked `d`, when it has one.
+fn asker(r: &dyn Reader, d: &Decision) -> Result<Option<String>> {
+    let Some(id) = d.asked_by_session.as_deref() else { return Ok(None) };
+    Ok(r.session(id)?.and_then(|s| s.name).filter(|n| !n.trim().is_empty()))
 }
 
 /// A plan's burn-up, one point per day from its first child: how many children it had (its scope) and how many had

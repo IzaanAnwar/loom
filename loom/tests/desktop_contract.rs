@@ -53,6 +53,9 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("repo-pick", RepoPickArgs);
     fixture!("github-status", GithubStatus);
     fixture!("github-repo", GithubRepo);
+    let row = fixture!("decision-row", DecisionRow);
+    let words = loom::domain::ops::decide::answered_words(&row.decision, "owner", None);
+    assert_eq!(row.answered_words, words, "the apps show loom's words for who answered");
 }
 
 /// An agent card (`agent.list` items, Today's rows) is its item with its short name and when it finished.
