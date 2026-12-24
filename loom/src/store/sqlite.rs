@@ -333,6 +333,17 @@ impl SqliteStore {
             }
             store.conn.pragma_update(None, "foreign_keys", "ON")?;
         }
+        // A v28 room_desks made before `seen_at` existed lacks it, which the version can't tell: checked at each open.
+        let column = |name: &str| -> Result<bool> {
+            let q = "SELECT count(*) FROM pragma_table_info('room_desks') WHERE name = ?";
+            Ok(store.conn.query_row(q, [name], |r| r.get::<_, i64>(0))? > 0)
+        };
+        if column("handle")? && !column("seen_at")? {
+            store.conn.execute_batch(
+                "ALTER TABLE room_desks ADD COLUMN seen_at TEXT NOT NULL DEFAULT ''; \
+                 UPDATE room_desks SET seen_at = placed_at;",
+            )?;
+        }
         // The rollups are checked against the log at every writer's open, not by
         // `user_version` alone: an older writer that ran across the migration left events they don't hold.
         if super::rollup::behind(&store.conn)? {
@@ -4132,6 +4143,26 @@ mod tests {
             assert_eq!(idx, 1, "from v{from}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn a_room_desks_table_without_seen_at_gains_it() {
+        let dir = std::env::temp_dir().join(format!("loom-seen-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO room_desks (handle, x, z, placed_at, seen_at) VALUES ('kai', 0, 0, '2026-12-01T00:00:00Z', ''); \
+             ALTER TABLE room_desks DROP COLUMN seen_at;",
+        )
+        .unwrap();
+        drop(conn);
+        let store = SqliteStore::open(&path).unwrap();
+        let seen: String = store.conn.query_row("SELECT seen_at FROM room_desks", [], |r| r.get(0)).unwrap();
+        assert_eq!(seen, "2026-12-01T00:00:00Z", "an old desk is seen when it was placed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// v28: a v27 database opens with the room map's desks table, empty.

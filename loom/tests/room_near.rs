@@ -358,14 +358,21 @@ fn the_map_never_stops_the_mail() {
     assert_eq!(window(&mut env, "sa", 5).0, ["first note", "second note"], "the mail goes on, in the order sent");
 
     // The hook itself: its look at the map fails on its own, and the messages still reach ann mid-turn.
+    let (said, errs) = post_tool(&env, "sa", "toolu_near_1");
+    assert!(said.contains("first note") && said.contains("second note"), "delivered mid-turn: {said} / {errs}");
+    assert!(errs.contains("loom hook: room map"), "the failure is printed: {errs}");
+}
+
+/// The PostToolUse hook for `sid`, run by the loom binary on this env's database: its context and its stderr.
+fn post_tool(env: &Env, sid: &str, call: &str) -> (String, String) {
     let config = env.dir.join("loom.toml");
     let clones = format!("clones = \"{}\"", toml_path(&env.dir.join("clones")));
     let cfg = include_str!("../fixtures/test-loom.toml")
         .replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]")
         .replace("clones = \"~/Work/acme\"", &clones);
     std::fs::write(&config, cfg).unwrap();
-    let input = json!({"session_id": "sa", "cwd": "/tmp", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-        "tool_use_id": "toolu_near_1", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}});
+    let input = json!({"session_id": sid, "cwd": "/tmp", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_use_id": call, "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}});
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_loom"))
         .args(["hook", "post-tool"])
         .env("LOOM_DB", env.dir.join("loom.db"))
@@ -385,9 +392,49 @@ fn the_map_never_stops_the_mail() {
         .unwrap();
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
-    let (said, errs) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(said.contains("first note") && said.contains("second note"), "delivered mid-turn: {said} / {errs}");
-    assert!(errs.contains("room map"), "the failure is printed: {errs}");
+    (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn a_failed_settle_waits_a_minute() {
+    let env = seated("near-attempt");
+    fault::drop_table(&env.dir.join("loom.db"), "room_desks").unwrap();
+    let (_, errs) = post_tool(&env, "sa", "toolu_attempt_1");
+    assert!(errs.contains("loom hook: room map"), "the first look fails: {errs}");
+    let (_, errs) = post_tool(&env, "sa", "toolu_attempt_2");
+    assert!(!errs.contains("loom hook: room map"), "a failed look counts as the minute's: {errs}");
+    env.advance(1);
+    let (_, errs) = post_tool(&env, "sa", "toolu_attempt_3");
+    assert!(errs.contains("loom hook: room map"), "a minute on, it tries again: {errs}");
+}
+
+#[test]
+fn the_room_shows_without_its_map() {
+    let mut env = seated("near-no-map");
+    fault::drop_column(&env.dir.join("loom.db"), "room_desks", "seen_at").unwrap();
+    assert!(read(&mut env, |r, ctx| Ok(near::layout(r, ctx).is_err())), "the desks can't be read");
+    let room = read(&mut env, |r, ctx| near::view::map(r, ctx));
+    assert_eq!(room.members.len(), 3, "everyone is still listed");
+    assert!(room.members.iter().all(|m| m.desk.is_none() && m.near.is_empty()));
+    let snap = read(&mut env, |r, ctx| near::view::snapshot(r, ctx));
+    assert!(snap.away.is_empty() && snap.room.members.len() == 3);
+}
+
+#[test]
+fn a_settle_is_due_once_a_minute() {
+    let mut env = room("near-due", 2);
+    let look = |env: &mut Env| {
+        env.as_(&human(), |tx, ctx| {
+            let worked = near::work_out(&*tx, ctx)?;
+            near::settle_if_due(tx, ctx, worked)
+        })
+    };
+    assert_eq!(look(&mut env).placed.len(), 2);
+    env.start_session("sc");
+    env.as_(&session("sc"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "cal"));
+    assert!(look(&mut env).placed.is_empty(), "two hooks in one minute settle once");
+    env.advance(1);
+    assert_eq!(look(&mut env).placed, ["cal"]);
 }
 
 #[test]
@@ -415,8 +462,13 @@ fn away_pins_keep_their_lot_and_lapse() {
     let away = read(&mut env, |r, ctx| near::layout(r, ctx)).away;
     assert_eq!(away.iter().map(|a| a.handle.as_str()).collect::<Vec<_>>(), ["cal"]);
 
-    // A week away, the pin lapses and its lot is free again.
-    env.advance(7 * 24 * 60 + 1);
+    // A pin starts the away desk's week again; a week after the last one, it lapses and its lot is free again.
+    env.advance(4 * 24 * 60);
+    pin(&mut env, "cal", PITCH, 0.0);
+    env.advance(3 * 24 * 60 + 1);
+    let settled = env.as_(&human(), |tx, ctx| near::settle(tx, ctx));
+    assert!(!settled.lapsed.contains(&"cal".to_string()), "re-pinned four days in: {settled:?}");
+    env.advance(4 * 24 * 60);
     let settled = env.as_(&human(), |tx, ctx| near::settle(tx, ctx));
     assert!(settled.lapsed.contains(&"cal".to_string()), "{settled:?}");
     assert!(read(&mut env, |r, ctx| near::layout(r, ctx)).away.iter().all(|a| a.handle != "cal"));
@@ -509,15 +561,23 @@ fn hook_cost_on_a_busy_room() {
     }
     let setup = t.elapsed();
     let t = std::time::Instant::now();
-    env.as_(&human(), |tx, ctx| near::settle(tx, ctx));
-    let settle = t.elapsed();
+    let worked = read(&mut env, |r, ctx| near::work_out(r, ctx));
+    let reads = t.elapsed();
+    let t = std::time::Instant::now();
+    env.as_(&human(), |tx, ctx| near::settle_with(tx, ctx, worked));
+    let write = t.elapsed();
     let t = std::time::Instant::now();
     read(&mut env, |r, ctx| near::layout(r, ctx));
     let layout = t.elapsed();
     let t = std::time::Instant::now();
     window(&mut env, "s00", 5);
     let hook = t.elapsed();
+    env.advance(1);
+    let t = std::time::Instant::now();
+    env.as_(&human(), |tx, ctx| near::settle(tx, ctx));
+    let whole = t.elapsed();
     println!(
-        "room map at {size}: setup {setup:?}, settle {settle:?}, one layout read {layout:?}, one hook read {hook:?}"
+        "room map at {size}: setup {setup:?}, settle reads {reads:?} (no lock), settle write {write:?} (the lock held), \
+         the whole settle in one write {whole:?}, one layout read {layout:?}, one hook read {hook:?}"
     );
 }

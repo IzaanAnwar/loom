@@ -1,5 +1,5 @@
-//! The room map: each session's desk on a lot of the floor, and what nearness changes. `settle` works the ties
-//! out once a minute and stores them; every read uses the stored desks and ties.
+//! The room map: each session's desk on a lot of the floor, and what nearness changes. Once a minute the ties are
+//! worked out in a read and stored in a short write; every other read uses the stored desks and ties.
 
 pub mod affinity;
 pub mod place;
@@ -224,6 +224,11 @@ pub fn layout(r: &dyn Reader, ctx: &Ctx) -> Result<Layout> {
     Ok(arrange(people, r.room_desks()?, stored_ties(r)?))
 }
 
+/// A room with no desks: what views show when the map can't be read.
+pub fn empty() -> Layout {
+    arrange(Vec::new(), Vec::new(), Ties::new())
+}
+
 /// The ties `settle` stored; none when there are none yet or they don't read.
 fn stored_ties(r: &dyn Reader) -> Result<Ties> {
     let Some(raw) = r.meta(TIES_KEY)? else { return Ok(Ties::new()) };
@@ -280,26 +285,52 @@ pub struct Settled {
     pub lapsed: Vec<String>,
 }
 
-/// Whether the last look is older than `CHECK_EVERY`, so `settle` is due.
+/// Whether the last look is older than `CHECK_EVERY`, so a settle is due.
 pub fn due(r: &dyn Reader, ctx: &Ctx) -> Result<bool> {
     Ok(since(r, CHECKED_KEY)?.is_none_or(|t| ctx.now.secs_since(t) >= CHECK_EVERY.as_secs() as i64))
 }
 
-/// `settle` when it is due: what the hooks call, in a write of their own.
-pub fn settle_if_due(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Settled> {
+/// The ties between the sessions in the room, worked out from the week's records: the slow part of a settle,
+/// done in a read so no writer waits on it.
+pub struct Worked {
+    ties: Ties,
+}
+
+/// The ties as the room's records give them now.
+pub fn work_out(r: &dyn Reader, ctx: &Ctx) -> Result<Worked> {
+    Ok(Worked { ties: work_out_ties(r, ctx, &present(r, ctx)?)? })
+}
+
+/// `settle_with` when it is still due: the hooks' once-a-minute look, after their reads.
+pub fn settle_if_due(tx: &mut dyn Tx, ctx: &Ctx, worked: Worked) -> Result<Settled> {
     if !due(&*tx, ctx)? {
         return Ok(Settled::default());
     }
-    settle(tx, ctx)
+    settle_with(tx, ctx, worked)
 }
 
-/// Works the ties out and stores them, records newcomers' desks, lets away pins lapse, and at most every
-/// `MOVE_EVERY`, never while held, makes the one step that cuts the seating's cost by `MIN_DROP`.
+/// Marks this minute's look as taken after it failed, so a broken settle costs one attempt a minute.
+pub fn note_attempt(tx: &mut dyn Tx, ctx: &Ctx) -> Result<()> {
+    tx.set_meta(CHECKED_KEY, &ctx.now.to_string())
+}
+
+/// Works the ties out and settles in one write.
 pub fn settle(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Settled> {
-    let people = present(&*tx, ctx)?;
-    let ties = work_out_ties(&*tx, ctx, &people)?;
+    let worked = work_out(&*tx, ctx)?;
+    settle_with(tx, ctx, worked)
+}
+
+/// Stores the ties when they changed, records newcomers' desks, lets away pins lapse, and at most every
+/// `MOVE_EVERY`, never while held, makes the one step that cuts the seating's cost by `MIN_DROP`. Reads only the
+/// room's sessions and desks, so the write stays short.
+pub fn settle_with(tx: &mut dyn Tx, ctx: &Ctx, worked: Worked) -> Result<Settled> {
+    let ties = worked.ties;
     let list: Vec<(&String, &String, &Sources)> = ties.iter().map(|((a, b), s)| (a, b, s)).collect();
-    tx.set_meta(TIES_KEY, &serde_json::to_string(&list)?)?;
+    let blob = serde_json::to_string(&list)?;
+    if tx.meta(TIES_KEY)?.as_deref() != Some(blob.as_str()) {
+        tx.set_meta(TIES_KEY, &blob)?;
+    }
+    let people = present(&*tx, ctx)?;
     let lay = arrange(people, tx.room_desks()?, ties);
     let loom = super::overlap::as_loom(tx, ctx)?;
     let mut out = Settled::default();
@@ -461,6 +492,7 @@ pub fn pin(tx: &mut dyn Tx, ctx: &Ctx, spec: &str, x: f64, z: f64) -> Result<Pin
         swapped = Some(Swapped { handle: row.handle, desk: Desk { x: me.at.x, z: me.at.z, pinned: row.pinned } });
     }
     let base = me.row.unwrap_or_else(|| new_row(&me.handle, to, ctx.now));
+    // A pin is news about its session: an away desk's week starts again.
     let row = RoomDesk {
         x: to.x,
         z: to.z,
@@ -468,6 +500,7 @@ pub fn pin(tx: &mut dyn Tx, ctx: &Ctx, spec: &str, x: f64, z: f64) -> Result<Pin
         pinned_by: Some(ctx.actor.id.clone()),
         pinned_at: Some(ctx.now),
         placed_at: ctx.now,
+        seen_at: ctx.now,
         ..base
     };
     tx.put_room_desk(&row)?;
