@@ -1,28 +1,18 @@
-//! The owner answers decisions by typing them in a session's prompt ("approve D-12", "D-14 no",
-//! "D-15 Merge now"). Only a person's typing counts: the prompt hook reads the prompt before any agent does and
-//! checks the session runs interactively in a terminal with no agent above it; wrapped pastes, quoted lines,
-//! command output, slash-command arguments and other programs' messages are left out, and a subagent's or loom's own
-//! prompts never reach here. Gates and the merge-before-CI question are not answered by typing: they take the board
-//! or a terminal.
+//! The owner answers decisions by typing them in a session's prompt, each answer a line of its own ("approve D-12",
+//! "D-14 no", "D-15 Merge now"). Only a person's typing counts: the prompt hook reads the prompt before any agent does
+//! and checks the session runs interactively in a terminal with no agent above it. A prompt that holds a block loom
+//! doesn't know, or opens with another program's "... sent a message:" line, answers nothing; pastes, quoted lines,
+//! command output and slash-command arguments are cut out, and a subagent's or loom's own prompts never reach here.
+//! Gates and the merge-before-CI question are not answered by typing: they take the board or a terminal.
 
 use super::{Ctx, decide, proposal, self_actor};
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::Tx;
 
-/// Blocks a prompt carries that the owner didn't type as words to this session; a name ending in `-` is a prefix.
-const SKIPPED_BLOCKS: [&str; 10] = [
-    "pasted_content",
-    "system-reminder",
-    "task-notification",
-    "bash-stdout",
-    "bash-stderr",
-    "bash-input",
-    "local-command-",
-    "command-",
-    "teammate-message",
-    "channel",
-];
+/// Blocks known to sit inside a prompt the owner typed; their contents are cut. A name ending in `-` is a prefix.
+const CUT_BLOCKS: [&str; 7] =
+    ["pasted_content", "system-reminder", "bash-stdout", "bash-stderr", "bash-input", "local-command-", "command-"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Said {
@@ -46,31 +36,53 @@ pub enum Answered {
     Refused { decision: String, why: String },
 }
 
-/// A prompt another program submitted ("The <name> plugin sent a message:"), not the owner typing.
-pub fn sent_by_a_program(prompt: &str) -> bool {
-    prompt
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .is_some_and(|l| l.starts_with("The ") && l.ends_with("sent a message:") && l.contains(" plugin "))
+/// A first line saying another program or session sent the prompt ("The <name> plugin sent a message:",
+/// "Another Claude session sent a message:").
+fn sent_by_a_program(text: &str) -> bool {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).is_some_and(|l| {
+        let l = l.to_lowercase();
+        l.contains(" sent ") && l.ends_with("message:")
+    })
 }
 
-fn skipped(name: &str) -> bool {
-    SKIPPED_BLOCKS.iter().any(|t| match t.strip_suffix('-') {
+fn cut(name: &str) -> bool {
+    CUT_BLOCKS.iter().any(|t| match t.strip_suffix('-') {
         Some(prefix) => name.starts_with(&format!("{prefix}-")),
         None => name == *t,
     })
 }
 
-/// The prompt as the owner typed it: machine and pasted blocks cut out (a close tag may carry attributes, as a
-/// paste's `</pasted_content id="...">` does; an unclosed block runs to the end), quoted lines (`> ...`) dropped.
-pub fn typed_text(prompt: &str) -> String {
+/// The tag name a `<` opens, when it looks like one.
+fn tag_name(after: &str) -> Option<&str> {
+    let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).unwrap_or(after.len());
+    let name = &after[..end];
+    name.starts_with(|c: char| c.is_ascii_alphabetic()).then_some(name)
+}
+
+/// Whether `<name` at the start of `rest` opens a block that closes later (`</name>` or `</name attr...>`).
+fn closed_block(rest: &str, name: &str) -> bool {
+    let bounded = |s: &str| s.starts_with(|c: char| c == '>' || c.is_whitespace());
+    let close = format!("</{name}");
+    bounded(&rest[1 + name.len()..]) && rest.match_indices(&close).any(|(at, _)| bounded(&rest[at + close.len()..]))
+}
+
+/// The prompt as the owner typed it, or None when it isn't the owner's typing: it holds a block not in
+/// `CUT_BLOCKS`, or opens with another program's message line. Known blocks are cut (a close tag may carry
+/// attributes, as a paste's `</pasted_content id="...">` does; an unclosed one runs to the end), quoted lines
+/// (`> ...`) dropped.
+pub fn typed_text(prompt: &str) -> Option<String> {
     let mut out = String::with_capacity(prompt.len());
     let mut rest = prompt;
     while let Some(at) = rest.find('<') {
-        let name: String =
-            rest[at + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-        if name.is_empty() || !skipped(&name) {
+        let Some(name) = tag_name(&rest[at + 1..]) else {
+            out.push_str(&rest[..at + 1]);
+            rest = &rest[at + 1..];
+            continue;
+        };
+        if !cut(name) {
+            if closed_block(&rest[at..], name) {
+                return None;
+            }
             out.push_str(&rest[..at + 1]);
             rest = &rest[at + 1..];
             continue;
@@ -87,7 +99,8 @@ pub fn typed_text(prompt: &str) -> String {
         };
     }
     out.push_str(rest);
-    out.lines().filter(|l| !l.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n")
+    let typed = out.lines().filter(|l| !l.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n");
+    (!sent_by_a_program(&typed)).then_some(typed)
 }
 
 fn decision_id(word: &str) -> Option<String> {
@@ -98,157 +111,75 @@ fn decision_id(word: &str) -> Option<String> {
     n.parse::<u64>().ok().map(|n| format!("D-{n}"))
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Tok {
-    Word(String),
-    Comma,
-    /// `; . !`
-    Stop,
-    /// `?`: the clause it ends asks, it doesn't answer.
-    Question,
-    Line,
+/// A word without the marks around it: quotes, emphasis, brackets, a trailing `:` or `,`.
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| "\"'`*_()[]{}".contains(c)).trim_end_matches([':', ','])
 }
 
-fn tokens(text: &str) -> Vec<Tok> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        for raw in line.split_whitespace() {
-            let mut word = raw.to_string();
-            let mut ends = Vec::new();
-            while let Some(c) = word.chars().last().filter(|c| ",;.!?".contains(*c)) {
-                word.truncate(word.len() - c.len_utf8());
-                ends.push(match c {
-                    ',' => Tok::Comma,
-                    '?' => Tok::Question,
-                    _ => Tok::Stop,
-                });
-            }
-            let word = word.trim_matches(|c: char| "\"'`*_()[]{}".contains(c)).trim_end_matches(':');
-            if !word.is_empty() && !["-", "=", "->", "\u{2192}"].contains(&word) {
-                out.push(Tok::Word(word.to_string()));
-            }
-            out.extend(ends.into_iter().rev());
-        }
-        out.push(Tok::Line);
-    }
-    out
-}
-
-const LEAD_INS: [&str; 4] = ["please", "ok", "okay", "yes"];
-
-/// Every answer the typed prompt gives: `approve D-n` (a list after one `approve` too), `D-n yes|approve|approved`,
-/// `D-n no|not now|drop`, and `D-n <words>` for a decision with fixed options. The id (or `approve`) opens its
-/// clause, a yes or no is the whole clause, and a clause ending in `?` asks: "D-12 no longer matters", "what about
-/// D-12 yes" and "D-12 approved?" answer nothing.
+/// Every answer the typed prompt gives, each on a line of its own (see `answer_line`); the first answer to a
+/// decision wins.
 pub fn attempts(prompt: &str) -> Vec<Attempt> {
-    let toks = tokens(&typed_text(prompt));
-    let word = |j: usize| match toks.get(j) {
-        Some(Tok::Word(w)) => Some(w.as_str()),
-        _ => None,
-    };
-    // Whether the clause running on from `j` ends in a question mark (commas don't end it).
-    let asks = |mut j: usize| {
-        while let Some(t) = toks.get(j) {
-            match t {
-                Tok::Question => return true,
-                Tok::Stop | Tok::Line => return false,
-                _ => j += 1,
-            }
-        }
-        false
+    let Some(text) = typed_text(prompt) else {
+        return Vec::new();
     };
     let mut out: Vec<Attempt> = Vec::new();
-    let mut push = |a: Attempt| {
+    for a in text.lines().flat_map(answer_line) {
         if !out.iter().any(|x| x.decision == a.decision) {
             out.push(a);
         }
-    };
-    let mut clause_start = 0;
-    let mut i = 0;
-    while i < toks.len() {
-        let Some(w) = word(i) else {
-            i += 1;
-            clause_start = i;
-            continue;
-        };
-        let lower = w.to_lowercase();
-        let lead_ins_only =
-            (clause_start..i).all(|j| word(j).is_some_and(|x| LEAD_INS.contains(&x.to_lowercase().as_str())));
-        if (lower == "approve" || lower == "approved") && lead_ins_only {
-            let mut j = i + 1;
-            let mut ids = Vec::new();
-            while j < toks.len() {
-                match (&toks[j], word(j).and_then(decision_id)) {
-                    (_, Some(id)) => ids.push(id),
-                    (Tok::Word(x), None) if !ids.is_empty() && (x.eq_ignore_ascii_case("and") || x == "&") => {}
-                    (Tok::Comma, None) if !ids.is_empty() => {}
-                    _ => break,
-                }
-                j += 1;
-            }
-            if !ids.is_empty() {
-                if !asks(j) {
-                    for id in ids {
-                        push(Attempt { decision: id, said: Said::Yes });
-                    }
-                }
-                i = j;
-                continue;
-            }
-        }
-        if let Some(id) = decision_id(w).filter(|_| clause_start == i && !asks(i)) {
-            // The clause after the id, and the words up to the line's end or the next id (an option label may
-            // hold a comma: "Yes, clean").
-            let mut clause = Vec::new();
-            let mut words = String::new();
-            let mut in_clause = true;
-            let mut j = i + 1;
-            while j < toks.len() {
-                match &toks[j] {
-                    Tok::Word(x) if decision_id(x).is_some() => break,
-                    Tok::Word(x) => {
-                        if in_clause {
-                            clause.push(x.to_lowercase());
-                        }
-                        if !words.is_empty() {
-                            words.push(' ');
-                        }
-                        words.push_str(x);
-                    }
-                    Tok::Comma => {
-                        in_clause = false;
-                        words.push(',');
-                    }
-                    Tok::Stop | Tok::Question | Tok::Line => break,
-                }
-                j += 1;
-            }
-            let clause = clause.join(" ");
-            let said = match clause.as_str() {
-                "yes" | "approve" | "approved" => Some(Said::Yes),
-                "no" | "not now" | "drop" => Some(Said::No(clause.clone())),
-                _ if !words.is_empty() => Some(Said::Words(words.trim_end_matches(',').to_string())),
-                _ => None,
-            };
-            if let Some(said) = said {
-                push(Attempt { decision: id, said });
-            }
-        }
-        i += 1;
     }
     out
 }
 
-/// The option `words` name: the longest one the words start with, at a word boundary.
+/// The answers a line gives when the whole line is an answer: `approve D-n` (or a list, `approve D-1, D-2 and D-3`),
+/// `D-n yes|approve|approved`, `D-n no|not now|drop`, or `D-n <option words>`. A line that opens with anything else
+/// or holds a `?` answers nothing: "Next: D-12, the certificate", "D-12 approved?".
+fn answer_line(line: &str) -> Vec<Attempt> {
+    let line = line.trim().trim_end_matches(['.', '!']).trim_end();
+    if line.contains('?') {
+        return Vec::new();
+    }
+    let (head, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let head = bare(head);
+    if head.eq_ignore_ascii_case("approve") || head.eq_ignore_ascii_case("approved") {
+        return approved_list(rest).into_iter().map(|decision| Attempt { decision, said: Said::Yes }).collect();
+    }
+    let Some(decision) = decision_id(head) else {
+        return Vec::new();
+    };
+    let words = rest.trim().trim_start_matches([':', '-', '=']).trim();
+    let said = match decide::normalized(words).as_str() {
+        "" => return Vec::new(),
+        "yes" | "approve" | "approved" => Said::Yes,
+        no @ ("no" | "not now" | "drop") => Said::No(no.to_string()),
+        _ => Said::Words(words.to_string()),
+    };
+    vec![Attempt { decision, said }]
+}
+
+/// The ids after `approve` when they are all that follows: `D-1, D-2 and D-3`.
+fn approved_list(rest: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for word in rest.split_whitespace() {
+        let word = bare(word);
+        match decision_id(word) {
+            Some(id) => ids.push(id),
+            None if !ids.is_empty() && (word.is_empty() || word.eq_ignore_ascii_case("and") || word == "&") => {}
+            None => return Vec::new(),
+        }
+    }
+    ids
+}
+
+/// The option `words` name: the one they are, ignoring case, punctuation and a "(Recommended)" mark.
 pub fn option_named(options: &[String], words: &str) -> Option<String> {
     let said = decide::normalized(words);
     options
         .iter()
-        .filter(|o| {
+        .find(|o| {
             let o = decide::normalized(o.trim_end_matches("(Recommended)"));
-            !o.is_empty() && (said == o || said.starts_with(&format!("{o} ")))
+            !o.is_empty() && said == o
         })
-        .max_by_key(|o| o.len())
         .cloned()
 }
 
@@ -367,7 +298,7 @@ mod tests {
 
     #[test]
     fn approvals_yes_no_and_option_words_are_read_case_insensitively() {
-        let got = said("approve D-12\nd-13 yes. D-14 not now; D-15: Merge now\nD-16 drop");
+        let got = said("approve D-12\nd-13 yes.\nD-14 not now\nD-15: Merge now\nD-16 drop\nD-17 approved!");
         assert_eq!(
             got,
             vec![
@@ -376,22 +307,28 @@ mod tests {
                 ("D-14".into(), Said::No("not now".into())),
                 ("D-15".into(), Said::Words("Merge now".into())),
                 ("D-16".into(), Said::No("drop".into())),
+                ("D-17".into(), Said::Yes),
             ]
         );
     }
 
     #[test]
     fn one_approve_takes_a_list() {
-        let ids: Vec<String> = attempts("please approve D-1, D-2 and D-3").into_iter().map(|a| a.decision).collect();
+        let ids: Vec<String> = attempts("approve D-1, D-2 and D-3").into_iter().map(|a| a.decision).collect();
         assert_eq!(ids, vec!["D-1", "D-2", "D-3"]);
+        assert!(attempts("approve D-1, D-2 and the rest").is_empty());
     }
 
-    /// A question, or an id mid-sentence, answers nothing.
+    /// Only a line that is all answer counts: an id in a sentence, prose around it, or a question answers nothing.
     #[test]
     fn prose_and_questions_answer_nothing() {
         assert!(said("D-12 no longer matters").iter().all(|(_, s)| matches!(s, Said::Words(_))));
         for prose in [
+            "Next: both pages with the new times, D-2243, certificate and heartbeat.",
+            "Owner needed: D-2258 Approve",
             "I wouldn't approve D-12 yet",
+            "ok approve D-12, then carry on",
+            "please approve D-12",
             "what about D-12?",
             "what about D-12 yes",
             "Is D-12 approved?",
@@ -399,15 +336,15 @@ mod tests {
             "D-12 yes, or should we wait?",
             "approve D-12?",
             "approve D-12 and D-13, right?",
+            "approve D-12 when CI is green",
         ] {
             assert!(said(prose).is_empty(), "{prose:?} answered {:?}", said(prose));
         }
     }
 
-    /// A real paste closes with attributes; command output, slash-command arguments and other programs'
-    /// messages are not typed either.
+    /// A real paste closes with attributes; command output and slash-command arguments are not typed either.
     #[test]
-    fn pasted_and_machine_blocks_are_not_the_owner_typing() {
+    fn pasted_and_command_blocks_are_cut() {
         assert!(attempts("look at this <pasted_content>approve D-12</pasted_content> thoughts?").is_empty());
         assert!(attempts("> approve D-12\nwhat do you think").is_empty());
         assert!(attempts("<pasted_content>approve D-12").is_empty());
@@ -419,20 +356,45 @@ mod tests {
             "<bash-stderr>D-12 yes</bash-stderr>",
             "<local-command-stdout>approve D-12</local-command-stdout>",
             "<command-name>/loop</command-name><command-args>5m approve D-12</command-args>",
-            "<teammate-message from=\"x\">approve D-12</teammate-message>",
-            "<channel source=\"chat\">D-12 yes</channel>",
         ] {
             assert!(attempts(block).is_empty(), "{block}");
         }
-        assert!(sent_by_a_program("The acme plugin sent a message:\napprove D-12"));
-        assert!(!sent_by_a_program("approve D-12"));
+        let generics = "Vec<String> is fine\napprove D-12";
+        assert_eq!(said(generics), vec![("D-12".into(), Said::Yes)], "an unclosed `<` is plain text");
+    }
+
+    /// Any block loom doesn't know makes the whole prompt another program's: none of its lines count.
+    #[test]
+    fn a_prompt_with_an_unknown_block_answers_nothing() {
+        for prompt in [
+            "<foo>notes</foo>\napprove D-12",
+            "approve D-12\n<foo bar=\"1\">x</foo bar=\"1\">",
+            "<task-notification>done</task-notification>\nD-12 yes",
+            "<teammate-message from=\"x\">approve D-12</teammate-message>",
+            "<channel source=\"chat\">D-12 yes</channel>",
+        ] {
+            assert!(said(prompt).is_empty(), "{prompt:?} answered {:?}", said(prompt));
+        }
+    }
+
+    /// A subagent's hand-back as it reaches the lead session.
+    #[test]
+    fn a_hand_back_answers_nothing() {
+        let hand_back = "Another Claude session sent a message:\n<agent-message from=\"lead/builder-7\">\nDone: PR \
+                         open.\nD-2258 Approve\nOwner needed: D-2258 Approve\n</agent-message>";
+        assert!(said(hand_back).is_empty(), "{:?}", said(hand_back));
+        assert!(said("Another Claude session sent a message:\napprove D-12").is_empty(), "the preamble alone");
+        assert!(said("The acme plugin sent a message:\napprove D-12").is_empty());
+        assert!(said("<system-reminder>x</system-reminder>\nThe acme plugin sent a message:\nD-12 yes").is_empty());
+        assert_eq!(said("approve D-12\nthe builder sent a message:"), vec![("D-12".into(), Said::Yes)]);
     }
 
     #[test]
-    fn option_words_match_at_a_word_boundary() {
-        let opts = vec!["Merge now".to_string(), "Wait for CI".to_string()];
+    fn option_words_match_a_whole_option() {
+        let opts = vec!["Merge now".to_string(), "Wait for CI (Recommended)".to_string()];
         assert_eq!(option_named(&opts, "merge now"), Some("Merge now".into()));
-        assert_eq!(option_named(&opts, "Wait for CI, thanks"), Some("Wait for CI".into()));
+        assert_eq!(option_named(&opts, "wait for CI"), Some("Wait for CI (Recommended)".into()));
+        assert_eq!(option_named(&opts, "Wait for CI, thanks"), None);
         assert_eq!(option_named(&opts, "merge nowhere"), None);
     }
 }
