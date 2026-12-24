@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use common::{T0, temp_dir};
+use common::{T0, stand_in, temp_dir};
 use loom::clock::Ts;
 use loom::config::Config;
 /// Every value set, for a made-up company (the built-in defaults are neutral).
@@ -71,6 +71,7 @@ impl Cli {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID");
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
@@ -1027,7 +1028,7 @@ fn the_process_tree_is_read_once_per_process() {
     std::fs::write(&ps, format!("#!/bin/sh\necho call >> {}\nexec /bin/ps \"$@\"\n", log.display())).unwrap();
     std::fs::set_permissions(&ps, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let d = cli.ok(T0, &["decide", "ask", "Wait on me", "Yes or no", "nothing"]);
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let out = cli
         .cmd(T0, &["decide", "wait", d["id"].as_str().unwrap(), "--timeout", "1s"])
         .env("PATH", path)
@@ -1191,7 +1192,7 @@ fn a_hanging_or_signed_out_gh_is_a_recorded_failure_not_a_silent_stall() {
         std::fs::write(&gh, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     };
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let env_log = cli.dir.join("gh-env");
     fake(&format!("env > {}; exec sleep 30", env_log.display()));
     cli.ok(T0, &["setting", "set", "sync.gh_timeout", "1s"]);
@@ -1236,7 +1237,7 @@ fn a_tool_call_keeps_the_github_sync_going_without_loom_serve() {
     )
     .unwrap();
     std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let at = |secs: u64| T0.parse::<Ts>().unwrap().plus(Duration::from_secs(secs)).to_string();
     let tool_call = |now: &str, command: &str| {
         let input = serde_json::json!({
@@ -1329,7 +1330,7 @@ fn a_fresh_machine_gets_its_config_from_discovery_and_agents_cant_change_the_own
         |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success());
     git(&["init", "-q"]);
     git(&["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let fresh = |args: &[&str], agent: bool| {
         let mut c = cli.cmd(T0, args);
         c.env_remove("LOOM_CONFIG")
@@ -1705,7 +1706,7 @@ fn a_heavy_maven_run_is_refused_while_docker_is_down() {
     std::fs::write(&docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///x.sock' >&2\nexit 1\n")
         .unwrap();
     std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let out = cli.cmd(T0, &["lock", "run", "heavy", "--", "mvn", "-B", "test"]).env("PATH", &path).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{err}");
@@ -1817,7 +1818,7 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
         std::fs::write(bin.join(tool), "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let sh = |dir: &Path, script: &str| {
         let out = Command::new("sh").arg("-c").arg(script).current_dir(dir).output().unwrap();
         assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
@@ -2071,7 +2072,7 @@ fn fake_gh(cli: &Cli) -> FakeGh {
     );
     std::fs::write(&gh, script).unwrap();
     std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     FakeGh { answer, branch, calls, path }
 }
 

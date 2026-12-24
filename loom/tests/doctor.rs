@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use common::{T0, temp_dir};
+use common::{T0, stand_in, temp_dir};
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 const PLUGIN_JSON: &str = include_str!("../../.claude-plugin/plugin.json");
 
@@ -66,6 +66,7 @@ impl Bin {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID");
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
@@ -86,7 +87,9 @@ impl Bin {
     }
 
     fn doctor(&self, folder: &PathBuf, path: &str) -> (i32, Value) {
-        let out = self.cmd(&["--json", "doctor"]).env("CLAUDE_CONFIG_DIR", folder).env("PATH", path).output().unwrap();
+        let mut c = self.cmd(&["--json", "doctor"]);
+        c.env("CLAUDE_CONFIG_DIR", folder).env("PATH", stand_in::path_with(&self.dir, path));
+        let out = c.output().unwrap();
         (out.status.code().unwrap_or(-1), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null))
     }
 }
@@ -339,7 +342,7 @@ fn a_plugin_update_moves_codex_to_the_new_source_and_accepts_an_old_plugin_alrea
             std::fs::write(bin.join(tool), format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(bin.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let path = stand_in::path_with(&b.dir, format!("{}:/usr/bin:/bin", bin.display()));
         let out = b.cmd(&["plugin", "update"]).env("PATH", path).env_remove("CODEX_HOME").output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         let (report, now) = if moves { ("updated; in Codex", "/srv/new") } else { ("update failed", "/srv/old") };

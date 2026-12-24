@@ -64,6 +64,7 @@ impl Bin {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID");
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
@@ -369,13 +370,14 @@ impl Person<'_> {
     }
 
     fn run(&self, session: Option<&str>, args: &[&str]) -> std::process::Output {
+        let bin = format!("{}:/usr/bin:/bin", self.env.dir.join("bin").display());
         let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
         c.args(args)
             .env("LOOM_DB", self.env.dir.join("loom.db"))
             .env("LOOM_CONFIG", self.env.dir.join("loom.toml"))
             .env("LOOM_NOW", self.env.now().to_string())
             .env("HOME", &self.home)
-            .env("PATH", format!("{}:/usr/bin:/bin", self.env.dir.join("bin").display()))
+            .env("PATH", stand_in::path_with(&self.env.dir, bin))
             .env_remove("TERM_PROGRAM");
         for var in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
             c.env_remove(var);
@@ -386,6 +388,7 @@ impl Person<'_> {
         if let Some(s) = session {
             c.env("LOOM_SESSION", s);
         }
+        stand_in::apply(&mut c, &self.env.dir);
         c.output().unwrap()
     }
 

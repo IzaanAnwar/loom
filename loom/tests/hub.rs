@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use common::{T0, temp_dir};
+use common::{T0, stand_in, temp_dir};
 use loom::cli::app::{App, Caller};
 use loom::clock::{Clock, FixedClock, Ts};
 use loom::config::Config;
@@ -426,9 +426,10 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
         .unwrap();
     std::fs::write(dir.join("state.json"), json!({"site": "acme.example", "issues": {}}).to_string()).unwrap();
     let run = || {
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let path = format!("{}:{}", bin.display(), stand_in::path(&dir));
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_loom"))
             .args(["--json", "hub", "jira", "--db", db_path.to_str().unwrap(), "--project", "ENG"])
+            .envs(stand_in::envs(&dir))
             .env("PATH", path)
             .env("LOOM_NOW", T0)
             .env("FAKE_ACLI_STATE", dir.join("state.json"))
@@ -2321,6 +2322,7 @@ fn person_cli(db: &std::path::Path, config: &std::path::Path) -> std::process::C
     for k in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CODEX_THREAD_ID"] {
         c.env_remove(k);
     }
+    stand_in::apply(&mut c, db.parent().unwrap());
     c
 }
 

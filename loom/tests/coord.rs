@@ -612,6 +612,7 @@ impl Bin {
         for (k, v) in env {
             c.env(k, v);
         }
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
@@ -1415,6 +1416,117 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     assert_eq!(out.status.code(), Some(0), "enough after the clean: it runs: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// The caches `loom clean` lists, by name, with why each is skipped (null when it would go).
+fn caches(v: &Value) -> Vec<(String, Value)> {
+    let items = v["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "cache");
+    items.map(|i| (i["what"].as_str().unwrap().to_string(), i["skipped"].clone())).collect()
+}
+
+/// A test's low-disk heavy run reaches only the stand-in: each prune loom would run resolves to a fake, and each
+/// fake ran with the stand-in HOME.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn a_tests_cleanup_never_reaches_the_real_machine() {
+    let b = Bin::new("coord-clean-stand-in", 3);
+    let low_disk = b.facts_disk(60.0, 5);
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let root = stand_in::root(&b.dir);
+    let pruned = stand_in::cleanup_log(&b.dir);
+    for (tool, args) in
+        [("go", "clean -testcache"), ("pnpm", "store prune"), ("docker", "builder prune -f --filter until=72h")]
+    {
+        let line = format!("{} {args}", root.join("bin").join(tool).display());
+        assert!(pruned.lines().any(|l| l == line), "{tool} is the stand-in's: {pruned}\n{err}");
+    }
+    assert_eq!(pruned.lines().count(), 3, "{pruned}");
+    let calls = stand_in::tools_log(&b.dir);
+    let home = format!("HOME={}", root.join("home").display());
+    assert!(!calls.is_empty() && calls.lines().all(|l| l.ends_with(&home)), "{calls}");
+    assert!(!calls.contains("prune") && !calls.contains("-testcache"), "probes only, prunes are recorded: {calls}");
+}
+
+/// A heavy run going on the machine keeps the caches even when this loom's own database holds no heavy lease.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn caches_wait_for_a_heavy_run_from_another_database() {
+    let b = Bin::new("coord-clean-machine-busy", 3);
+    stand_in::set_processes(&b.dir, "4000 1 /usr/local/bin/loom lock run heavy -- cargo test\n4001 4000 cargo test\n");
+    let low_disk = b.facts_disk(60.0, 5);
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .output()
+        .unwrap();
+    assert_eq!(stand_in::cleanup_log(&b.dir), "", "{}", String::from_utf8_lossy(&out.stderr));
+    let (code, v, err) = b.json(&["clean"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let listed = caches(&v);
+    assert_eq!(listed.len(), 1, "only Docker's, as a note: {v}");
+    assert_eq!(listed[0].0, "docker build cache");
+    assert!(listed[0].1.as_str().unwrap().contains("heavy run pid 4000"), "{v}");
+
+    stand_in::set_processes(&b.dir, "");
+    let (_, v, _) = b.json(&["clean"], &[]);
+    let going: Vec<String> = caches(&v).into_iter().filter(|(_, s)| s.is_null()).map(|(n, _)| n).collect();
+    assert_eq!(going, ["go test cache", "pnpm store", "docker build cache"], "a quiet machine: {v}");
+}
+
+/// Docker's build cache is left while an image build is going; the other caches still go.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn docker_build_cache_waits_for_an_image_build() {
+    let b = Bin::new("coord-clean-image-build", 3);
+    stand_in::set_processes(&b.dir, "5000 1 docker buildx build -t app .\n");
+    let (_, listed, _) = b.json(&["clean"], &[]);
+    let docker = caches(&listed).into_iter().find(|(n, _)| n == "docker build cache").unwrap();
+    assert!(docker.1.as_str().unwrap().contains("container build pid 5000"), "listed as skipped: {listed}");
+    let (code, v, err) = b.json(&["clean", "--apply"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let listed = caches(&v);
+    assert!(listed.iter().any(|(n, s)| n == "go test cache" && s.is_null()), "{v}");
+    let docker = listed.iter().find(|(n, _)| n == "docker build cache").unwrap();
+    assert!(docker.1.as_str().unwrap().contains("container build pid 5000"), "{v}");
+    let pruned = stand_in::cleanup_log(&b.dir);
+    assert!(pruned.contains("go clean") && pruned.contains("pnpm store prune"), "{pruned}");
+    assert!(!pruned.contains("docker"), "{pruned}");
+}
+
+/// A build that starts while the other caches are pruned still stops Docker's prune: it is checked again right
+/// before it runs.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn docker_prune_checks_again_right_before_it_runs() {
+    let b = Bin::new("coord-clean-late-build", 3);
+    let root = stand_in::root(&b.dir);
+    let build = format!("[ \"$1\" = store ] && echo '5000 1 docker build .' > '{}'", root.join("processes").display());
+    stand_in::fake(&root, "pnpm", &build);
+    let (code, v, err) = b.json(&["clean", "--apply"], &[("LOOM_TEST_CLEANUP_LOG", "")]);
+    assert_eq!(code, 0, "{err}");
+    let calls = stand_in::tools_log(&b.dir);
+    assert!(calls.contains("pnpm store prune"), "the fakes ran: {calls}");
+    assert!(!calls.contains("docker builder prune"), "{calls}");
+    let docker = caches(&v).into_iter().find(|(n, _)| n == "docker build cache").unwrap();
+    assert!(docker.1.as_str().unwrap().contains("container build pid 5000"), "{v}");
+}
+
+/// A Docker that doesn't answer `docker info` within 5 s is noted, not waited on.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn a_docker_that_does_not_answer_is_skipped_after_five_seconds() {
+    let b = Bin::new("coord-clean-docker-hangs", 3);
+    let root = stand_in::root(&b.dir);
+    stand_in::fake(&root, "docker", "[ \"$1\" = info ] && exec tail -f /dev/null");
+    let started = std::time::Instant::now();
+    let (code, v, err) = b.json(&["clean"], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "{:?}", started.elapsed());
+    let docker = caches(&v).into_iter().find(|(n, _)| n == "docker build cache").unwrap();
+    assert_eq!(docker.1, "`docker info` gave no answer within 5 s and was stopped", "{v}");
+}
+
 /// Dev servers are a lock domain with its own limit (M-540523).
 #[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]
@@ -1597,6 +1709,7 @@ fn resume_all_brings_back_clean_worktrees_and_says_why_not_for_the_rest() {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
+            .envs(stand_in::envs(&env.dir))
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -1664,6 +1777,7 @@ fn resume_all_uses_the_runs_worktree_and_one_run_per_item() {
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDECODE")
         .env_remove("CODEX_THREAD_ID")
+        .envs(stand_in::envs(&env.dir))
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();

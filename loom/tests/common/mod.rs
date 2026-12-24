@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod skill_world;
+pub mod stand_in;
 
 use std::path::PathBuf;
 use std::time::Duration;

@@ -62,7 +62,7 @@ impl Bench {
     /// loom with this bench's data, as any of its processes runs.
     pub(super) fn env(&self, c: &mut Command) {
         let mut path =
-            format!("{}:{}", Path::new(BIN).parent().unwrap().display(), std::env::var("PATH").unwrap_or_default());
+            format!("{}:{}", Path::new(BIN).parent().unwrap().display(), super::common::stand_in::path(&self.dir));
         if let Some(front) = self.path_front.borrow().as_ref() {
             path = format!("{}:{path}", front.display());
         }
@@ -78,6 +78,7 @@ impl Bench {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID");
+        super::common::stand_in::apply(c, &self.dir);
     }
 
     /// Runs the command `manifest` registers for `event` (and the tool `matcher` names), as the runtime would.
@@ -358,7 +359,7 @@ fn an_uncontended_edit_runs_few_git_processes() {
         .env("CLAUDE_PLUGIN_ROOT", root)
         .env("PLUGIN_ROOT", root);
     b.env(&mut c);
-    let path = format!("{}:{}", wrap.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", wrap.display(), super::common::stand_in::path(&b.dir));
     let path = format!("{}:{path}", Path::new(BIN).parent().unwrap().display());
     c.env("PATH", path);
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
