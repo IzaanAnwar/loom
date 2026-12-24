@@ -1190,6 +1190,8 @@ fn an_owner_ask_of_this_session_lets_a_claim_through() {
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Now"));
     t.add(&[prompt("Go on"), said(claim)]);
     assert!(challenged(&stop_in(&env, Some(AG), claim, false, Some(&t.0))), "answered, the ask excuses nothing");
+    t.add(&[said("Noted.")]);
+    stop_in(&env, Some(AG), "Noted.", true, Some(&t.0));
 
     let tag = "You'll need to tag the prod release.";
     t.add(&[prompt("Status?"), said(tag)]);
