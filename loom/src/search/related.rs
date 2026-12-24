@@ -1,6 +1,6 @@
 //! What the stored vectors answer without a query: Related (rows near any row, on the item page and
 //! `loom search related`) and the duplicate check on `work new`. Both read embeddings only, so Related works without
-//! `loom serve`; the duplicate check needs the new item's vector from serve.
+//! a keeper; the duplicate check needs the new item's vector from the keeper (the app or `loom serve`).
 
 use std::collections::{HashMap, HashSet};
 

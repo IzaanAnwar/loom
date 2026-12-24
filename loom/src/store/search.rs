@@ -19,10 +19,42 @@ pub use log::{KEEP_DAYS, LogEntry, LogStats, REPHRASE_S};
 pub use vectors::{Near, Pending, Spread};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the write lock stays free once index commits have held it `HOLD_BUDGET`: a waiting writer's busy handler
+/// retries at 1, 3, 8 and 18 ms, so one of those retries lands in the gap and back-to-back index writes never starve
+/// it. The gap is slept on time even on a low-priority thread, whose sleeps macOS otherwise stretches.
+pub const WRITE_GAP: Duration = Duration::from_millis(12);
+/// How long index commits may hold the write lock between gaps, so a hook waits at most about this plus one retry.
+pub const HOLD_BUDGET: Duration = Duration::from_millis(5);
+/// Event types that change nothing search shows.
+const UNINDEXED: &str = "('tool.bash', 'run.usage', 'msg.received', 'test.ran', 'lock.acquired', 'lock.released', \
+                         'file.changed', 'job.started', 'job.ended')";
 
 pub struct SearchDb {
     conn: Connection,
+    committed: Option<std::time::Instant>,
+    /// How long this connection's commits have held the write lock since the last gap.
+    held: Duration,
+    commits: u64,
 }
+
+/// What a forget's scrub of the files did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scrub {
+    /// The text is gone from loom.db and its WAL.
+    Done,
+    /// Open readers held the WAL; the keeper finishes the scrub once they close.
+    Pending,
+}
+
+/// Set by a forget until its scrub of the files is done: `merge` while the FTS index still holds old segments,
+/// `checkpoint` once only the WAL is left, which open readers can hold.
+pub const SCRUB_PENDING: &str = "search.scrub_pending";
+const SCRUB_CHECKPOINT: &str = "checkpoint";
+/// FTS pages one slice of the scrub rewrites, so each of its transactions holds the write lock briefly.
+const SCRUB_PAGES: i64 = 64;
+/// How often a forget retries a checkpoint that open readers block, and how long it waits on each try.
+const CHECKPOINT_TRIES: [Duration; 3] =
+    [Duration::from_millis(50), Duration::from_millis(150), Duration::from_millis(450)];
 
 impl SearchDb {
     /// The database file this index lives in.
@@ -44,6 +76,19 @@ pub struct Scope {
     pub skip_kinds_for_session: Vec<String>,
     /// Kinds this reader never gets, whatever matched (an agent: room messages, LOOM-316 review r3 S7).
     pub skip_kinds: Vec<String>,
+}
+
+impl Scope {
+    /// No filter at all: every doc is in.
+    pub fn is_open(&self) -> bool {
+        self.kinds.is_empty()
+            && self.skip_kinds.is_empty()
+            && self.repo.is_none()
+            && self.work_id.is_none()
+            && self.by.is_empty()
+            && self.since.is_none()
+            && self.skip_session.is_none()
+    }
 }
 
 pub struct ChunkHit {
@@ -168,6 +213,10 @@ pub struct Live {
     pub answered_at: Option<String>,
 }
 
+/// A doc's row: an item with its handoff, comments and evidence is one; any other doc is its own.
+const ROW_KEY: &str = "CASE WHEN d.kind IN ('item', 'handoff', 'comment', 'evidence') AND d.work_id IS NOT NULL \
+                       THEN 'work:' || d.work_id ELSE d.key END";
+
 fn hash(doc: &NewDoc) -> String {
     let mut h = Sha256::new();
     for part in [doc.kind.as_str(), &doc.target, &doc.title, doc.work_id.as_deref().unwrap_or("")] {
@@ -234,32 +283,79 @@ impl SearchDb {
             conn.pragma_update(None, "foreign_keys", "ON")?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
         }
-        Ok(SearchDb { conn })
+        Ok(SearchDb { conn, committed: None, held: Duration::ZERO, commits: 0 })
+    }
+
+    /// How many transactions this connection has committed.
+    pub fn commits(&self) -> u64 {
+        self.commits
     }
 
     fn tx<T>(&mut self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        if let Some(at) = self.committed {
+            let free = at.elapsed();
+            if free >= WRITE_GAP {
+                self.held = Duration::ZERO;
+            } else if self.held >= HOLD_BUDGET {
+                crate::search::embed::sleep_on_time(WRITE_GAP - free);
+                self.held = Duration::ZERO;
+            }
+        }
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let start = std::time::Instant::now();
         let out = f(&tx)?;
         tx.commit()?;
+        self.committed = Some(std::time::Instant::now());
+        self.held += start.elapsed();
+        self.commits += 1;
         Ok(out)
     }
 
-    /// Writes the docs whose text changed, in one transaction; returns how many changed.
+    /// The docs whose text differs from what is stored, told apart without the write lock.
+    pub fn changed(&self, docs: Vec<NewDoc>) -> Result<Vec<NewDoc>> {
+        let mut st = self.conn.prepare_cached("SELECT hash FROM search_doc WHERE key = ?")?;
+        let mut out = Vec::new();
+        for doc in docs {
+            let old: Option<String> = st.query_row([&doc.key], |r| r.get(0)).optional()?;
+            if old.as_deref() != Some(hash(&doc).as_str()) {
+                out.push(doc);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes the docs whose text changed, in one transaction; returns how many changed. Unchanged docs are told
+    /// apart before the write lock, so a pass that changes nothing never takes it.
     pub fn put(&mut self, docs: &[NewDoc]) -> Result<usize> {
-        self.tx(|c| {
-            let mut changed = 0;
+        let mut changed_docs = Vec::new();
+        {
+            let mut st = self.conn.prepare_cached("SELECT hash FROM search_doc WHERE key = ?")?;
             for doc in docs {
                 let h = hash(doc);
+                let old: Option<String> = st.query_row([&doc.key], |r| r.get(0)).optional()?;
+                if old.as_deref() != Some(h.as_str()) {
+                    changed_docs.push((doc, h));
+                }
+            }
+        }
+        if changed_docs.is_empty() {
+            return Ok(0);
+        }
+        self.tx(|c| {
+            let mut changed = 0;
+            let mut shift = Shift::default();
+            for (doc, h) in changed_docs {
                 let old: Option<(i64, String)> = c
                     .query_row("SELECT id, hash FROM search_doc WHERE key = ?", [&doc.key], |r| {
                         Ok((r.get(0)?, r.get(1)?))
                     })
                     .optional()?;
+                // Another writer may have put it since the look above.
                 if old.as_ref().is_some_and(|(_, oh)| *oh == h) {
                     continue;
                 }
                 if let Some((id, _)) = old {
-                    drop_doc(c, id)?;
+                    shift -= drop_doc(c, id)?;
                 }
                 c.execute(
                     "INSERT INTO search_doc (key, kind, target, title, work_id, session_id, repo, actor_id, at, hash) \
@@ -299,23 +395,39 @@ impl SearchDb {
                 for r in &doc.refs {
                     c.execute("INSERT OR IGNORE INTO search_ref (ref, doc_id) VALUES (?, ?)", params![r, doc_id])?;
                 }
+                // New chunks wait for their vectors.
+                shift.waiting += doc.chunks.len() as i64;
                 changed += 1;
             }
+            shift_counts(c, shift)?;
             Ok(changed)
         })
     }
 
     pub fn remove(&mut self, keys: &[String]) -> Result<usize> {
+        let mut st = self.conn.prepare_cached("SELECT 1 FROM search_doc WHERE key = ?")?;
+        let mut any = false;
+        for k in keys {
+            if st.exists([k])? {
+                any = true;
+                break;
+            }
+        }
+        drop(st);
+        if !any {
+            return Ok(0);
+        }
         self.tx(|c| {
-            let mut n = 0;
+            let (mut n, mut shift) = (0, Shift::default());
             for k in keys {
                 if let Some(id) =
                     c.query_row("SELECT id FROM search_doc WHERE key = ?", [k], |r| r.get(0)).optional()?
                 {
-                    drop_doc(c, id)?;
+                    shift -= drop_doc(c, id)?;
                     n += 1;
                 }
             }
+            shift_counts(c, shift)?;
             Ok(n)
         })
     }
@@ -335,6 +447,67 @@ impl SearchDb {
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()?)
+    }
+
+    /// Deletes the docs at `keys` and stores `deny` under `deny_key` in one transaction, with freed pages zeroed,
+    /// then scrubs the files (`scrub`), so their text is gone from loom.db and its WAL as well as from search.
+    /// Returns how many docs went, and whether the scrub finished or waits for open readers.
+    pub fn forget(&mut self, keys: &[String], deny_key: &str, deny: &str) -> Result<(usize, Scrub)> {
+        self.conn.pragma_update(None, "secure_delete", "ON")?;
+        let removed = self.tx(|c| {
+            let (mut n, mut shift) = (0, Shift::default());
+            for k in keys {
+                if let Some(id) =
+                    c.query_row("SELECT id FROM search_doc WHERE key = ?", [k], |r| r.get(0)).optional()?
+                {
+                    shift -= drop_doc(c, id)?;
+                    n += 1;
+                }
+            }
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [deny_key, deny])?;
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'merge')", [SCRUB_PENDING])?;
+            shift_counts(c, shift)?;
+            Ok(n)
+        })?;
+        Ok((removed, self.scrub()?))
+    }
+
+    /// Rewrites the FTS index into one segment a slice at a time, each its own short transaction with freed pages
+    /// zeroed, so deleted rows' words leave the older segments; then empties the WAL. Open readers can hold the
+    /// WAL past a few tries: the scrub is then left pending for the keeper, and says so.
+    pub fn scrub(&mut self) -> Result<Scrub> {
+        self.conn.pragma_update(None, "secure_delete", "ON")?;
+        if self.meta(SCRUB_PENDING)?.as_deref() != Some(SCRUB_CHECKPOINT) {
+            // Bounded however the index grows: each slice rewrites up to SCRUB_PAGES pages.
+            for _ in 0..1_000_000 {
+                let before = self.conn.total_changes();
+                self.tx(|c| c.execute("INSERT INTO search_fts(search_fts, rank) VALUES('merge', ?)", [-SCRUB_PAGES]))?;
+                // The command alone counts one change; more means it rewrote pages.
+                if self.conn.total_changes() - before < 2 {
+                    break;
+                }
+            }
+            self.tx(|c| c.execute("UPDATE meta SET value = ? WHERE key = ?", [SCRUB_CHECKPOINT, SCRUB_PENDING]))?;
+        }
+        let mut done = false;
+        for wait in CHECKPOINT_TRIES {
+            self.conn.busy_timeout(wait)?;
+            let busy: i64 = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if busy == 0 {
+                done = true;
+                break;
+            }
+            std::thread::sleep(wait);
+        }
+        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.pragma_update(None, "secure_delete", "OFF")?;
+        if !done {
+            return Ok(Scrub::Pending);
+        }
+        self.tx(|c| c.execute("DELETE FROM meta WHERE key = ?", [SCRUB_PENDING]))?;
+        // That delete's own frame leaves the WAL too.
+        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(Scrub::Done)
     }
 
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
@@ -407,21 +580,46 @@ impl SearchDb {
             c.execute_batch(
                 "DELETE FROM search_ref; DELETE FROM search_chunk; DELETE FROM search_doc; DELETE FROM search_source; \
                  DELETE FROM search_fts; \
-                 DELETE FROM meta WHERE key IN ('search.cursor', 'search.gh_thread_at', 'search.indexed_at');",
-            )
+                 DELETE FROM meta WHERE key IN ('search.cursor', 'search.gh_thread_at', 'search.indexed_at', \
+                 'search.files_at');",
+            )?;
+            keep_counts(c, 0, 0)
         })
     }
 
-    /// Chunks matching an FTS5 expression within `scope`, best first.
-    pub fn lexical(&self, expr: &str, scope: &Scope, limit: usize) -> Result<Vec<ChunkHit>> {
-        let mut sql = String::from(
-            "SELECT c.id, c.doc_id, bm25(search_fts, 3.0, 1.0) AS s FROM search_fts \
-             JOIN search_chunk c ON c.id = search_fts.rowid JOIN search_doc d ON d.id = c.doc_id \
-             WHERE search_fts MATCH ?",
-        );
+    /// The best `limit` chunks matching `expr` within `scope`, at most `per_row` of them from one row, so one row's
+    /// many chunks never crowd the others out; with no filter the cap is taken over the best `pool` chunks.
+    pub fn lexical(
+        &self,
+        expr: &str,
+        scope: &Scope,
+        limit: usize,
+        per_row: usize,
+        pool: usize,
+    ) -> Result<Vec<ChunkHit>> {
         let mut args = vec![SqlValue::Text(expr.to_string())];
-        scope_sql(scope, &mut sql, &mut args);
-        sql.push_str(" ORDER BY s LIMIT ?");
+        let ranked = if scope.is_open() {
+            // With no filter the best `pool` chunks come from the index alone, and only they are joined to their docs.
+            args.push(SqlValue::Integer(pool as i64));
+            format!(
+                "SELECT c.id, c.doc_id, f.s, {ROW_KEY} AS row FROM (SELECT rowid, bm25(search_fts, 3.0, 1.0) AS s \
+                 FROM search_fts WHERE search_fts MATCH ? ORDER BY s LIMIT ?) f \
+                 JOIN search_chunk c ON c.id = f.rowid JOIN search_doc d ON d.id = c.doc_id"
+            )
+        } else {
+            let mut sql = format!(
+                "SELECT c.id, c.doc_id, bm25(search_fts, 3.0, 1.0) AS s, {ROW_KEY} AS row FROM search_fts \
+                 JOIN search_chunk c ON c.id = search_fts.rowid JOIN search_doc d ON d.id = c.doc_id \
+                 WHERE search_fts MATCH ?"
+            );
+            scope_sql(scope, &mut sql, &mut args);
+            sql
+        };
+        let sql = format!(
+            "SELECT id, doc_id, s FROM (SELECT id, doc_id, s, ROW_NUMBER() OVER (PARTITION BY row ORDER BY s) AS n \
+             FROM ({ranked})) WHERE n <= ? ORDER BY s LIMIT ?"
+        );
+        args.push(SqlValue::Integer(per_row as i64));
         args.push(SqlValue::Integer(limit as i64));
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(params_from_iter(args), |r| {
@@ -433,11 +631,10 @@ impl SearchDb {
     /// The rows (an item with its handoff, comments and evidence is one; any other doc is its own) with a chunk
     /// matching `expr` within `scope`.
     pub fn rows_matching(&self, expr: &str, scope: &Scope) -> Result<std::collections::HashSet<String>> {
-        let mut sql = String::from(
-            "SELECT DISTINCT CASE WHEN d.kind IN ('item', 'handoff', 'comment', 'evidence') AND d.work_id IS NOT NULL \
-             THEN 'work:' || d.work_id ELSE d.key END FROM search_fts \
+        let mut sql = format!(
+            "SELECT DISTINCT {ROW_KEY} FROM search_fts \
              JOIN search_chunk c ON c.id = search_fts.rowid JOIN search_doc d ON d.id = c.doc_id \
-             WHERE search_fts MATCH ?",
+             WHERE search_fts MATCH ?"
         );
         let mut args = vec![SqlValue::Text(expr.to_string())];
         scope_sql(scope, &mut sql, &mut args);
@@ -557,11 +754,51 @@ impl SearchDb {
 
     /// Indexed words starting with `first`: candidates for a "did you mean".
     pub fn vocab(&self, first: char, min_docs: i64) -> Result<Vec<String>> {
+        Ok(self.vocab_counts(first, min_docs)?.into_iter().map(|(t, _)| t).collect())
+    }
+
+    /// Indexed words starting with `first`, each with how many chunks hold it.
+    pub fn vocab_counts(&self, first: char, min_docs: i64) -> Result<Vec<(String, i64)>> {
         let lo = first.to_string();
         let hi = char::from_u32(first as u32 + 1).map(|c| c.to_string()).unwrap_or_else(|| "\u{10ffff}".into());
-        let mut st = self.conn.prepare("SELECT term FROM search_vocab WHERE term >= ? AND term < ? AND doc >= ?")?;
-        let rows = st.query_map(params![lo, hi, min_docs], |r| r.get(0))?;
+        let mut st =
+            self.conn.prepare("SELECT term, doc FROM search_vocab WHERE term >= ? AND term < ? AND doc >= ?")?;
+        let rows = st.query_map(params![lo, hi, min_docs], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A typo's candidates: indexed words starting with `prefix` that could be within `max` edits of a word `n`
+    /// characters long and are held by at least `near` chunks; one held by fewer than `far` counts only at one edit,
+    /// so its length must be within one. Every word in the prefix's range is read, so a longer prefix and `rows`
+    /// (`None` for no cap) bound the time.
+    pub fn typo_candidates(
+        &self,
+        prefix: &str,
+        n: usize,
+        max: usize,
+        (near, far): (i64, i64),
+        rows: Option<usize>,
+    ) -> Result<Vec<(String, i64)>> {
+        let mut hi: Vec<char> = prefix.chars().collect();
+        let hi = match hi.pop().and_then(|c| char::from_u32(c as u32 + 1)) {
+            Some(next) => hi.into_iter().chain([next]).collect::<String>(),
+            None => "\u{10ffff}".into(),
+        };
+        let mut st = self.conn.prepare_cached(
+            "SELECT term, doc FROM (SELECT term, doc FROM search_vocab WHERE term >= ?1 AND term < ?2 LIMIT ?7) \
+             WHERE doc >= ?3 AND length(term) BETWEEN ?4 - ?5 AND ?4 + ?5 \
+             AND (doc >= ?6 OR length(term) BETWEEN ?4 - 1 AND ?4 + 1)",
+        )?;
+        let cap = rows.map_or(-1, |r| r as i64);
+        let rows =
+            st.query_map(params![prefix, hi, near, n as i64, max as i64, far, cap], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many chunks hold exactly this word.
+    pub fn term_docs(&self, term: &str) -> Result<i64> {
+        let n = self.conn.query_row("SELECT doc FROM search_vocab WHERE term = ?", [term], |r| r.get(0)).optional()?;
+        Ok(n.unwrap_or(0))
     }
 
     /// (docs, chunks)
@@ -696,12 +933,11 @@ impl SearchDb {
     }
 
     pub fn events_after(&self, seq: i64, limit: usize) -> Result<Vec<EventRef>> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT seq, ts, type, actor_id, session_id, work_id, decision_id, subject, \
              CASE WHEN type IN ('msg.sent', 'work.handoff', 'work.commented') THEN data END \
-             FROM event WHERE seq > ? AND type NOT IN ('tool.bash', 'run.usage', 'msg.received', 'test.ran', \
-             'lock.acquired', 'lock.released', 'file.changed', 'job.started', 'job.ended') ORDER BY seq LIMIT ?",
-        )?;
+             FROM event WHERE seq > ? AND type NOT IN {UNINDEXED} ORDER BY seq LIMIT ?"
+        ))?;
         let rows = st.query_map(params![seq, limit as i64], |r| {
             Ok(EventRef {
                 seq: r.get(0)?,
@@ -716,6 +952,27 @@ impl SearchDb {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The indexed events after `seq`, counted up to `cap`, and when the first of them happened.
+    pub fn behind(&self, seq: i64, cap: usize) -> Result<(i64, Option<String>)> {
+        let n = self.conn.query_row(
+            &format!("SELECT count(*) FROM (SELECT 1 FROM event WHERE seq > ? AND type NOT IN {UNINDEXED} LIMIT ?)"),
+            params![seq, cap as i64],
+            |r| r.get(0),
+        )?;
+        let first = if n == 0 {
+            None
+        } else {
+            self.conn
+                .query_row(
+                    &format!("SELECT ts FROM event WHERE seq > ? AND type NOT IN {UNINDEXED} ORDER BY seq LIMIT 1"),
+                    [seq],
+                    |r| r.get(0),
+                )
+                .optional()?
+        };
+        Ok((n, first))
     }
 
     /// Every id of a loom source, for the backfill.
@@ -996,12 +1253,69 @@ pub enum AllIds {
     Message,
 }
 
-fn drop_doc(c: &Connection, id: i64) -> rusqlite::Result<()> {
+/// The embedded and waiting chunk counts, kept so an answer's footer needs no scan. Every chunk write shifts them in
+/// its own transaction; a stamp from another version of loom, or none, means they are counted again.
+pub(crate) const COUNTS: &str = "search.embed_counts";
+const COUNTS_STAMP: &str = concat!("1 ", env!("CARGO_PKG_VERSION"));
+
+/// A change to the kept counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Shift {
+    pub embedded: i64,
+    pub waiting: i64,
+}
+
+impl std::ops::SubAssign for Shift {
+    fn sub_assign(&mut self, o: Shift) {
+        self.embedded -= o.embedded;
+        self.waiting -= o.waiting;
+    }
+}
+
+/// The kept counts, when this version of loom wrote them.
+pub(crate) fn kept_counts(c: &Connection) -> rusqlite::Result<Option<(i64, i64)>> {
+    let v: Option<String> = c.query_row("SELECT value FROM meta WHERE key = ?", [COUNTS], |r| r.get(0)).optional()?;
+    Ok(v.and_then(|v| {
+        let (stamp, counts) = v.split_once('|')?;
+        let (e, w) = counts.split_once(' ')?;
+        (stamp == COUNTS_STAMP).then_some((e.parse().ok()?, w.parse().ok()?))
+    }))
+}
+
+pub(crate) fn keep_counts(c: &Connection, embedded: i64, waiting: i64) -> rusqlite::Result<()> {
+    let value = format!("{COUNTS_STAMP}|{embedded} {waiting}");
+    c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params![COUNTS, value]).map(|_| ())
+}
+
+/// Moves the kept counts by `s`; with none kept there is nothing to move, and the keeper counts them.
+pub(crate) fn shift_counts(c: &Connection, s: Shift) -> rusqlite::Result<()> {
+    if s == Shift::default() {
+        return Ok(());
+    }
+    match kept_counts(c)? {
+        Some((e, w)) => keep_counts(c, e + s.embedded, w + s.waiting),
+        None => Ok(()),
+    }
+}
+
+/// Drops the kept counts, for a write whose change is not known without a scan.
+pub(crate) fn stale_counts(c: &Connection) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM meta WHERE key = ?", [COUNTS]).map(|_| ())
+}
+
+/// Deletes a doc and everything of it; returns what its chunks held, so the kept counts can move.
+fn drop_doc(c: &Connection, id: i64) -> rusqlite::Result<Shift> {
+    let gone = c.query_row(
+        "SELECT count(*) FILTER (WHERE length(emb) = ?2), count(*) FILTER (WHERE emb IS NULL) FROM search_chunk \
+         WHERE doc_id = ?1",
+        params![id, crate::search::embed::BLOB_LEN as i64],
+        |r| Ok(Shift { embedded: r.get(0)?, waiting: r.get(1)? }),
+    )?;
     c.execute("DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_chunk WHERE doc_id = ?)", [id])?;
     c.execute("DELETE FROM search_chunk WHERE doc_id = ?", [id])?;
     c.execute("DELETE FROM search_ref WHERE doc_id = ?", [id])?;
     c.execute("DELETE FROM search_doc WHERE id = ?", [id])?;
-    Ok(())
+    Ok(gone)
 }
 
 fn scope_sql(scope: &Scope, sql: &mut String, args: &mut Vec<SqlValue>) {

@@ -7,7 +7,7 @@ use std::collections::BinaryHeap;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter};
 
-use super::{Scope, SearchDb, marks, scope_sql};
+use super::{Scope, SearchDb, Shift, keep_counts, kept_counts, marks, scope_sql, shift_counts, stale_counts};
 use crate::error::Result;
 use crate::search::embed::{self, BLOB_LEN};
 
@@ -66,12 +66,38 @@ fn dot_blob(q: &[f32], b: &[u8]) -> f32 {
 impl SearchDb {
     /// (embedded, waiting) chunks.
     pub fn embed_counts(&self) -> Result<(i64, i64)> {
+        if let Some(kept) = self.kept_counts()? {
+            return Ok(kept);
+        }
+        Ok(counted(&self.conn)?)
+    }
+
+    /// Whether any chunk has a vector yet: with none, a query's vector would match nothing.
+    pub fn has_embeddings(&self) -> Result<bool> {
+        if let Some((embedded, _)) = self.kept_counts()? {
+            return Ok(embedded > 0);
+        }
         Ok(self.conn.query_row(
-            "SELECT (SELECT count(*) FROM search_chunk WHERE length(emb) = ?1), \
-             (SELECT count(*) FROM search_chunk WHERE emb IS NULL)",
+            "SELECT EXISTS (SELECT 1 FROM search_chunk WHERE length(emb) = ?1)",
             [BLOB_LEN as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )?)
+    }
+
+    fn kept_counts(&self) -> Result<Option<(i64, i64)>> {
+        Ok(kept_counts(&self.conn)?)
+    }
+
+    /// Counts the chunks when none are kept (a new index, a model change, another version of loom); inside the write
+    /// transaction, so no write can land between the count and its store. Every write after shifts them.
+    pub fn keep_embed_counts(&mut self) -> Result<()> {
+        if self.kept_counts()?.is_some() {
+            return Ok(());
+        }
+        self.tx(|c| {
+            let (e, w) = counted(c)?;
+            keep_counts(c, e, w)
+        })
     }
 
     /// Chunks waiting for a vector, newest first (fresh words are searchable soonest).
@@ -86,16 +112,23 @@ impl SearchDb {
     /// skipped.
     pub fn set_embeddings(&mut self, rows: &[(i64, Vec<u8>)]) -> Result<()> {
         self.tx(|c| {
+            let mut shift = Shift::default();
             for (id, blob) in rows {
-                c.execute("UPDATE search_chunk SET emb = ? WHERE id = ? AND emb IS NULL", params![blob, id])?;
+                if c.execute("UPDATE search_chunk SET emb = ? WHERE id = ? AND emb IS NULL", params![blob, id])? == 1 {
+                    shift.waiting -= 1;
+                    shift.embedded += i64::from(blob.len() == BLOB_LEN);
+                }
             }
-            Ok(())
+            shift_counts(c, shift)
         })
     }
 
     /// A new model: every chunk waits again.
     pub fn reset_embeddings(&mut self) -> Result<()> {
-        self.tx(|c| c.execute("UPDATE search_chunk SET emb = NULL WHERE emb IS NOT NULL", []).map(|_| ()))
+        self.tx(|c| {
+            c.execute("UPDATE search_chunk SET emb = NULL WHERE emb IS NOT NULL", [])?;
+            stale_counts(c)
+        })
     }
 
     /// The `limit` chunks nearest to `q` within `scope` with a cosine of at least `floor`, best first.
@@ -157,4 +190,14 @@ impl SearchDb {
         }
         Ok(out)
     }
+}
+
+/// (embedded, waiting): chunks with a vector, and chunks still waiting for one.
+fn counted(c: &rusqlite::Connection) -> rusqlite::Result<(i64, i64)> {
+    c.query_row(
+        "SELECT (SELECT count(*) FROM search_chunk WHERE length(emb) = ?1), \
+         (SELECT count(*) FROM search_chunk WHERE emb IS NULL)",
+        [BLOB_LEN as i64],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
 }

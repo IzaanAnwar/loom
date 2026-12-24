@@ -447,7 +447,7 @@ impl loom::search::embed::Passages for Concepts {
 
 fn embed_all(fx: &Fixture) {
     let mut db = SearchDb::open(&fx.env.dir.join("loom.db"), false).unwrap();
-    while loom::search::index::embed_step(&mut db, &Concepts).unwrap() > 0 {}
+    while loom::search::index::embed_step(&mut db, &Concepts, None).unwrap() > 0 {}
 }
 
 /// `floor` is in standard deviations above the query's mean cosine, as the engine's.
@@ -724,4 +724,1087 @@ fn the_owners_own_messages_come_first_newest_first_with_the_reply() {
 fn quiet_all(fx: &Fixture) -> Ts {
     let last = [mtime(&fx.main), mtime(&fx.docs)].into_iter().max().unwrap();
     last.plus(std::time::Duration::from_secs(11 * 60))
+}
+
+fn db_path(fx: &Fixture) -> PathBuf {
+    fx.env.dir.join("loom.db")
+}
+
+/// A new item is found by the next search, with no server: the reader brings loom's rows up to the event log, and
+/// until then the results say how far behind the index is.
+#[test]
+fn a_new_item_is_found_right_after_its_write() {
+    let mut fx = fixture("search-fresh");
+    seed(&mut fx);
+    index(&fx, fx.env.now());
+    fx.env.advance(5);
+    let id = fx.env.work("Platypus import from the old tracker");
+    fx.env.advance(3);
+    let stale = ask(&fx, "platypus");
+    assert!(stale.results.is_empty());
+    assert!(stale.index.behind > 0, "the lag shows: {:?}", stale.index);
+    assert_eq!(stale.index.lag_s, Some(180), "the oldest change waited 3 minutes");
+    let done = loom::search::fresh::catch_up(&db_path(&fx), &fx.env.cfg, Duration::from_secs(60)).unwrap();
+    assert!(!done.busy && done.docs > 0, "{done:?}");
+    let fresh = ask(&fx, "platypus");
+    assert_eq!(ids(&fresh), [format!("work:{id}")]);
+    assert_eq!((fresh.index.behind, fresh.index.lag_s), (0, Some(0)), "caught up");
+}
+
+/// Readers and the keeper take turns writing the index: while another writer has the turn, a reader searches what
+/// is there and says so, and catches up once the turn frees.
+#[test]
+fn a_reader_waits_its_turn_behind_another_writer() {
+    let mut fx = fixture("search-turns");
+    seed(&mut fx);
+    index(&fx, fx.env.now());
+    let id = fx.env.work("Wallaby export");
+    let path = db_path(&fx);
+    let turn = loom::search::fresh::Writer::take(&path, Duration::ZERO).unwrap().expect("the turn is free");
+    let busy = loom::search::fresh::catch_up(&path, &fx.env.cfg, Duration::from_secs(60)).unwrap();
+    assert!(busy.busy, "another writer has the turn");
+    assert!(ask(&fx, "wallaby").results.is_empty(), "nothing written while it waited");
+    drop(turn);
+    loom::search::fresh::catch_up(&path, &fx.env.cfg, Duration::from_secs(60)).unwrap();
+    assert_eq!(ids(&ask(&fx, "wallaby")), [format!("work:{id}")]);
+}
+
+/// With no keeper on the socket, a search is words only and says the app turns meaning on: even with the model's
+/// files installed, a process that is not the keeper never loads it.
+#[test]
+fn a_search_with_no_keeper_never_loads_a_model() {
+    use loom::search::embed::{MODEL, Semantic, VOCAB, models_dir, runtime};
+    let fx = fixture("search-no-keeper");
+    let Some(rt) = runtime() else { return };
+    let dir = models_dir(&db_path(&fx));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [MODEL.name, VOCAB.name, rt.name] {
+        std::fs::write(dir.join(name), b"stand-in").unwrap();
+    }
+    let embed = loom::search::sock::embed_for(&db_path(&fx));
+    assert_eq!((embed.0)("tld scope").unwrap_err(), Semantic::NoServe);
+    assert_eq!(loom::search::fresh::embedder(&db_path(&fx)).failure(), None, "no load was tried");
+    assert_eq!(loom::search::sock::status_for(&db_path(&fx)), Semantic::NoServe, "the model's files are not a keeper");
+    assert!(Semantic::NoServe.line().contains("loom app is open"), "{}", Semantic::NoServe.line());
+}
+
+/// With no model installed the state says so, keeper or not: opening the app would not turn meaning search on.
+#[test]
+fn no_model_installed_says_to_set_it_up() {
+    use loom::search::embed::{Semantic, runtime};
+    let fx = fixture("search-no-model");
+    if runtime().is_none() {
+        return;
+    }
+    assert_eq!(loom::search::sock::status_for(&db_path(&fx)), Semantic::NoModel);
+    assert!(Semantic::NoModel.line().contains("loom search setup"), "{}", Semantic::NoModel.line());
+}
+
+/// With no chunk embedded yet a query's vector would match nothing, so the model is not asked for one.
+#[test]
+fn nothing_embedded_asks_the_model_for_nothing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut fx = fixture("search-none-embedded");
+    seed(&mut fx);
+    index(&fx, quiet_all(&fx));
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let embed = engine::Embed(std::sync::Arc::new(move |q: &str| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(concept_vector(q))
+    }));
+    let req = |embed: &engine::Embed| Request {
+        q: "tld scope".into(),
+        limit: 20,
+        now: Some(fx.env.now()),
+        embed: Some(embed.clone()),
+        floor: Some(1.0),
+        ..Default::default()
+    };
+    let r = engine::search(&reader(&fx), &fx.env.cfg, &req(&embed)).unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(r.index.semantic, loom::search::embed::Semantic::Loading);
+    embed_all(&fx);
+    engine::search(&reader(&fx), &fx.env.cfg, &req(&embed)).unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "asked once there is something to match");
+}
+
+/// The meaning leg in this process, a stand-in model in place of the pinned one: the engine fuses its vectors with
+/// the words with no `loom serve` and no socket, and says meaning search is on.
+#[test]
+fn meaning_results_come_back_in_process() {
+    let mut fx = fixture("search-in-process");
+    seed(&mut fx);
+    index(&fx, quiet_all(&fx));
+    embed_all(&fx);
+    let embed = engine::Embed(std::sync::Arc::new(|q: &str| Ok(concept_vector(q))));
+    let req = Request {
+        q: "tld scope".into(),
+        limit: 20,
+        now: Some(fx.env.now()),
+        embed: Some(embed),
+        floor: Some(1.0),
+        ..Default::default()
+    };
+    let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+    assert_eq!(r.index.semantic, loom::search::embed::Semantic::On);
+    assert!(r.results.iter().any(|x| x.why == "similar" || x.why == "both"), "{:?}", ids(&r));
+}
+
+/// An item whose title is the query goes over one that only mentions the words, however often.
+#[test]
+fn session_resume_puts_the_exact_title_first() {
+    let mut fx = fixture("search-title");
+    let busy = fx.env.work_with(WorkCreate {
+        title: "Idle sessions wake for their messages".into(),
+        body_md: "When a session stops, session resume restarts it. The session resume prompt names its \
+                  subagents; session resume after usage limits waits for the reset."
+            .into(),
+        ..Default::default()
+    });
+    for note in ["session resume failed once", "session resume works after the fix", "session resume is logged"] {
+        fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &busy, note, false));
+    }
+    let exact = fx.env.work("Session resume from the app");
+    index(&fx, fx.env.now());
+    let r = ask(&fx, "session resume");
+    assert_eq!(r.top.as_ref().map(|t| t.id.clone()), Some(format!("work:{exact}")), "{:?}", ids(&r));
+}
+
+/// "Did you mean" weighs how common words are: the owner's own rare typo is not taken as the word, the closest
+/// common word wins over a rarer one as near, and it is offered even when the typo found something.
+#[test]
+fn did_you_mean_offers_the_common_word() {
+    let mut fx = fixture("search-typo");
+    for n in 0..32 {
+        fx.env.work(&format!("Session notes {n}: resume where it stopped"));
+    }
+    fx.env.work("Rese of the old plan");
+    fx.env.work("Rese again");
+    let typo = fx.env.work("The sesion list, as typed");
+    index(&fx, fx.env.now());
+    let r = ask(&fx, "sesion resme");
+    assert_eq!(r.suggestion.as_deref(), Some("session resume"), "{:?}", ids(&r));
+    let found = ask(&fx, "sesion");
+    assert_eq!(ids(&found), [format!("work:{typo}")]);
+    assert_eq!(found.suggestion.as_deref(), Some("session"), "offered with results too");
+    assert_eq!(ask(&fx, "session resume").suggestion, None, "common words are left alone");
+}
+
+/// The as-you-type pass is the words only: it never asks for a vector or runs the search for the owner's own
+/// messages.
+#[test]
+fn the_quick_pass_is_words_only() {
+    let mut fx = fixture("search-quick");
+    seed(&mut fx);
+    index(&fx, quiet_all(&fx));
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    let embed = engine::Embed(std::sync::Arc::new(move |q: &str| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(concept_vector(q))
+    }));
+    let req = Request {
+        q: "seprate email secuity".into(),
+        limit: 20,
+        now: Some(fx.env.now()),
+        embed: Some(embed),
+        quick: true,
+        ..Default::default()
+    };
+    let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "no vector asked");
+    assert!(r.results.iter().all(|x| x.why != "phrase" && x.why != "similar"), "{:?}", ids(&r));
+    embed_all(&fx);
+    let full = engine::search(&reader(&fx), &fx.env.cfg, &Request { quick: false, ..req }).unwrap();
+    assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 0, "the full pass asks for one");
+    assert!(full.results.iter().any(|x| x.why == "phrase"), "{:?}", ids(&full));
+}
+
+/// The kinds each name the app sends stands for, as the app's filters read them from the same file.
+#[test]
+fn the_apps_kind_names_expand_as_the_engine_does() {
+    let names: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("../fixtures/contract/search-kinds.json")).unwrap();
+    for (name, kinds) in names {
+        let engine: Vec<String> =
+            loom::search::query::kinds_for(&name).iter().map(|k| k.as_str().to_string()).collect();
+        assert_eq!(engine, kinds, "{name}");
+    }
+}
+
+/// Words that match nothing are searched as the spelling nearby, in the same call; the typed words stay named and
+/// their filters kept; `exact` searches them as typed.
+#[test]
+fn a_typo_is_searched_as_the_spelling_nearby() {
+    let mut fx = fixture("search-correct");
+    for n in 0..32 {
+        fx.env.work(&format!("Session notes {n}: resume where it stopped"));
+    }
+    index(&fx, fx.env.now());
+    let run = |q: &str, correct: bool| {
+        let req = Request { q: q.into(), limit: 20, now: Some(fx.env.now()), correct, ..Default::default() };
+        engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap()
+    };
+    let fixed = run("sesion resme", true);
+    assert_eq!(fixed.corrected_from.as_deref(), Some("sesion resme"));
+    assert_eq!(fixed.query, "session resume");
+    assert!(fixed.total > 0 && fixed.suggestion.is_none(), "{:?}", ids(&fixed));
+    let filtered = run("sesion type:pr", true);
+    assert_eq!(filtered.total, 0, "the filter is kept, so nothing matches: {:?}", ids(&filtered));
+    let typed = run("sesion resme", false);
+    assert_eq!((typed.total, typed.corrected_from), (0, None));
+    assert_eq!(typed.suggestion.as_deref(), Some("session resume"), "offered, not searched");
+}
+
+/// The quick pass ranks chunks holding every word (a comment's chunk carries its item's title); a row whose words
+/// sit in two bodies comes with the full pass.
+#[test]
+fn the_quick_pass_ranks_chunks_holding_every_word() {
+    let mut fx = fixture("search-quick-chunks");
+    let whole = fx.env.work("Pelican harbour cranes");
+    let titled = fx.env.work("Pelican nesting season");
+    fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &titled, "the harbour wall needs repair", false));
+    let spread = fx.env.work_with(WorkCreate {
+        title: "Spring counts".into(),
+        body_md: "The pelican count is up this year.".into(),
+        ..Default::default()
+    });
+    fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &spread, "the harbour count waits for May", false));
+    index(&fx, fx.env.now());
+    let req =
+        Request { q: "pelican harbour".into(), limit: 20, now: Some(fx.env.now()), quick: true, ..Default::default() };
+    let quick = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+    let full = engine::search(&reader(&fx), &fx.env.cfg, &Request { quick: false, ..req }).unwrap();
+    let has = |r: &engine::Results, id: &str| {
+        let key = format!("work:{id}");
+        r.top.as_ref().is_some_and(|t| t.id == key) || ids(r).contains(&key)
+    };
+    assert!(has(&quick, &whole) && has(&quick, &titled) && !has(&quick, &spread), "{:?}", ids(&quick));
+    assert!(has(&full, &whole) && has(&full, &titled) && has(&full, &spread), "{:?}", ids(&full));
+}
+
+/// How long a search takes on a stand-in index of 50,000 items, printed, never asserted (tests never time the wall
+/// clock): `cargo test --test search -- --ignored --nocapture fifty_thousand`. The dense corpus puts every query
+/// word in about 40% of the items, a worst case; the sparse one spells words as variants, so its queries find
+/// next to nothing and show the fixed cost.
+#[test]
+#[ignore = "a measurement: run by hand"]
+fn fifty_thousand_items_measured() {
+    for dense in [true, false] {
+        measure_fifty_thousand(dense);
+    }
+}
+
+fn measure_fifty_thousand(dense: bool) {
+    use loom::search::model::{Kind, NewChunk, NewDoc};
+    let fx = fixture(if dense { "search-50k-dense" } else { "search-50k-sparse" });
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    const WORDS: [&str; 24] = [
+        "session", "resume", "room", "map", "merge", "gate", "disk", "guard", "heavy", "search", "index", "app",
+        "palette", "review", "release", "build", "proof", "handoff", "subagent", "owner", "thread", "reach", "sync",
+        "page",
+    ];
+    let mut batch = Vec::new();
+    for n in 0..50_000usize {
+        let w = |k: usize| {
+            let word = WORDS[(n.wrapping_mul(2654435761).wrapping_add(k * 7919)) % WORDS.len()];
+            // The sparse corpus spells most words as one of a thousand variants no query word is a prefix of.
+            if dense || (n / 24 + k) % 40 == 0 { word.to_string() } else { format!("v{}{word}", (n * 31 + k) % 1000) }
+        };
+        let title = format!("{} {} {} for item {n}", w(1), w(2), w(3));
+        let body =
+            format!("{} {} {} {} {} and the {} {} it needs, item {n}", w(4), w(5), w(6), w(7), w(8), w(9), w(10));
+        batch.push(NewDoc {
+            key: format!("work:BENCH-{n}"),
+            kind: Kind::Item,
+            target: format!("/work/BENCH-{n}"),
+            title,
+            work_id: Some(format!("BENCH-{n}")),
+            session_id: None,
+            repo: None,
+            actor_id: None,
+            at: "2026-12-01T00:00:00.000Z".into(),
+            chunks: vec![NewChunk { body, keep: true, src_line: None, src_from: None, src_len: None }],
+            refs: Vec::new(),
+        });
+        if batch.len() == 1000 {
+            db.put(&batch).unwrap();
+            batch.clear();
+        }
+    }
+    let queries = [
+        "session resume",
+        "room map",
+        "merge gate",
+        "disk guard heavy",
+        "search index",
+        "app palette",
+        "review proof",
+        "handoff subagent",
+        "thread reach",
+        "sesion resme",
+    ];
+    let embed = engine::Embed(std::sync::Arc::new(|q: &str| Ok(concept_vector(q))));
+    for quick in [true, false] {
+        let mut took = Vec::new();
+        for q in queries {
+            let req = Request {
+                q: q.into(),
+                limit: 20,
+                now: Some(fx.env.now()),
+                quick,
+                embed: (!quick).then(|| embed.clone()),
+                ..Default::default()
+            };
+            let reader = reader(&fx);
+            let start = std::time::Instant::now();
+            let r = engine::search(&reader, &fx.env.cfg, &req).unwrap();
+            took.push((start.elapsed().as_secs_f64() * 1000.0, q, r.total, r.suggestion));
+        }
+        for (ms, q, total, suggestion) in &took {
+            eprintln!(
+                "MEASURE dense={dense} quick={quick} {ms:7.1} ms  {q:<18} total {total:<5} suggestion {suggestion:?}"
+            );
+        }
+        let mut ms: Vec<f64> = took.iter().map(|t| t.0).collect();
+        ms.sort_by(f64::total_cmp);
+        eprintln!(
+            "MEASURE dense={dense} quick={quick} p50 {:.1} ms p95 {:.1} ms",
+            percentile(&ms, 0.5),
+            percentile(&ms, 0.95)
+        );
+    }
+}
+
+fn doc(
+    key: &str,
+    kind: loom::search::model::Kind,
+    title: &str,
+    work: Option<&str>,
+    body: &str,
+) -> loom::search::model::NewDoc {
+    use loom::search::model::{NewChunk, NewDoc};
+    NewDoc {
+        key: key.into(),
+        kind,
+        target: format!("/{key}"),
+        title: title.into(),
+        work_id: work.map(str::to_string),
+        session_id: None,
+        repo: None,
+        actor_id: None,
+        at: "2026-12-01T00:00:00.000Z".into(),
+        chunks: vec![NewChunk { body: body.into(), keep: true, src_line: None, src_from: None, src_len: None }],
+        refs: Vec::new(),
+    }
+}
+
+/// A title holding the words goes first however long its body: over 450 short messages that say them twice, and over
+/// an item with 450 comments that say them, whose comments also never crowd another row out of the as-you-type pass.
+#[test]
+fn a_title_beats_long_bodies_and_many_mentions() {
+    use loom::search::model::Kind;
+    let body: String = (0..30).map(|n| format!("Sentence {n} about the desktop shell and its windows. ")).collect();
+    for crowd in ["messages", "comments"] {
+        let fx = fixture(&format!("search-title-{crowd}"));
+        index(&fx, fx.env.now());
+        let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+        let mut docs = vec![doc("work:ACME-1", Kind::Item, "Session resume from the app", Some("ACME-1"), &body)];
+        if crowd == "messages" {
+            docs.extend((0..450).map(|n| {
+                doc(&format!("msg:M-{n}"), Kind::Message, "room", None, &format!("session resume {n} session resume"))
+            }));
+        } else {
+            docs.extend((0..450).map(|n| {
+                doc(
+                    &format!("comment:c{n}"),
+                    Kind::Comment,
+                    "Notes",
+                    Some("ACME-2"),
+                    &format!("session resume note {n}"),
+                )
+            }));
+            docs.push(doc("work:ACME-2", Kind::Item, "Notes", Some("ACME-2"), "A running list."));
+            docs.push(doc(
+                "work:ACME-3",
+                Kind::Item,
+                "Other",
+                Some("ACME-3"),
+                &format!("{body} A session resume was slow."),
+            ));
+        }
+        for part in docs.chunks(200) {
+            db.put(part).unwrap();
+        }
+        for quick in [false, true] {
+            let req =
+                Request { q: "session resume".into(), limit: 20, now: Some(fx.env.now()), quick, ..Default::default() };
+            let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+            assert_eq!(
+                r.top.as_ref().map(|t| t.id.as_str()),
+                Some("work:ACME-1"),
+                "{crowd}, quick {quick}: {:?}",
+                ids(&r)
+            );
+            if crowd == "comments" {
+                assert!(
+                    ids(&r).contains(&"work:ACME-3".to_string()),
+                    "quick {quick}: room for another row: {:?}",
+                    ids(&r)
+                );
+            }
+        }
+    }
+}
+
+/// Index commits leave loom.db's write lock free once they have held it a few ms, so a hook's write gets in, and
+/// never pause after every commit, so a long run of small ones is not bound by the pauses.
+#[test]
+fn index_commits_leave_the_write_lock_free_once_they_held_it_a_while() {
+    use loom::store::search::WRITE_GAP;
+    let fx = fixture("search-gap");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    let mut paused = 0;
+    for n in 0..1000 {
+        let start = std::time::Instant::now();
+        db.set_meta("gap.probe", &n.to_string()).unwrap();
+        paused += usize::from(start.elapsed() >= WRITE_GAP / 2);
+    }
+    assert!(paused >= 1, "1000 commits never left the lock free");
+    assert!(paused < 500, "{paused} of 1000 commits paused: a pause after every commit");
+}
+
+/// A pass that changes nothing never takes the database's write lock, so it never makes a hook wait.
+#[test]
+fn a_pass_that_changes_nothing_takes_no_write_lock() {
+    use loom::search::model::Kind;
+    let fx = fixture("search-no-op");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    let docs = vec![doc("work:ACME-1", Kind::Item, "Quokka count", Some("ACME-1"), "A body.")];
+    assert_eq!(db.put(&docs).unwrap(), 1);
+    let hook = rusqlite::Connection::open(db_path(&fx)).unwrap();
+    hook.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(db.put(&docs).unwrap(), 0);
+    assert!(start.elapsed() < Duration::from_millis(500), "it did not wait for the lock: {:?}", start.elapsed());
+    hook.execute_batch("ROLLBACK").unwrap();
+}
+
+/// A reader with its budget spent writes one batch, or moves past one small page, so a long backlog never holds one
+/// search for seconds; the cursor passes a page only once all its docs are written.
+#[test]
+fn a_reader_catches_up_a_small_page_at_a_time() {
+    let mut fx = fixture("search-pages");
+    seed(&mut fx);
+    index(&fx, fx.env.now());
+    let id = fx.env.work("Kestrel backlog");
+    for n in 0..400 {
+        fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &id, &format!("Kestrel note {n}"), false));
+    }
+    let behind = |fx: &Fixture| ask(fx, "kestrel").index.behind;
+    let before = behind(&fx);
+    assert!(before > loom::search::index::EVENT_PAGE as i64, "{before}");
+    let (mut last, mut rounds, mut drops) = (before, 0, Vec::new());
+    while last > 0 {
+        loom::search::fresh::catch_up(&db_path(&fx), &fx.env.cfg, Duration::ZERO).unwrap();
+        rounds += 1;
+        assert!(rounds < 200, "stuck at {last}");
+        let now = behind(&fx);
+        if now < last {
+            drops.push(last - now);
+        }
+        last = now;
+    }
+    // The first page dirties the item's 400 comment docs: one batch a round, the cursor held until the last.
+    assert!(rounds - drops.len() >= 10, "{rounds} rounds, drops {drops:?}");
+    let page = loom::search::index::EVENT_PAGE as i64;
+    assert!(drops.len() >= 2 && drops[..drops.len() - 1].iter().all(|d| *d == page), "{drops:?}");
+    assert_eq!(ids(&ask(&fx, "kestrel")), [format!("work:{id}")]);
+}
+
+/// A doc forgotten while a keeper runs stays out: every pass reads the forget list again.
+#[test]
+fn a_forgotten_doc_stays_out_while_a_keeper_runs() {
+    let mut fx = fixture("search-forget-keeper");
+    seed(&mut fx);
+    let id = fx.env.work_with(WorkCreate {
+        title: "Secret rotation".into(),
+        body_md: "The zebra passphrase is kept here.".into(),
+        ..Default::default()
+    });
+    let cfg = fx.env.cfg.clone();
+    let mut keeper = Indexer::new(SearchDb::open(&db_path(&fx), false).unwrap(), &cfg).unwrap();
+    keeper.once(fx.env.now()).unwrap();
+    assert_eq!(ids(&ask(&fx, "zebra")), [format!("work:{id}")]);
+    let mut other = SearchDb::open(&db_path(&fx), false).unwrap();
+    let key = format!("work:{id}");
+    other.remove(std::slice::from_ref(&key)).unwrap();
+    other.set_meta(loom::search::index::DENY, &serde_json::to_string(&[&key]).unwrap()).unwrap();
+    fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &id, "Rotated today.", false));
+    keeper.loom_pass().unwrap();
+    assert!(ask(&fx, "zebra").results.is_empty(), "the keeper's pass after the forget kept it out");
+}
+
+/// One keeper per process however often it is started; its model answers its own searches, and dropping its last
+/// handle stops it and frees the keeper lock.
+#[test]
+fn one_keeper_per_process_stops_with_its_last_handle() {
+    use loom::search::fresh;
+    let fx = fixture("search-one-keeper");
+    index(&fx, fx.env.now());
+    let path = db_path(&fx);
+    let first = fresh::start_keeper(path.clone(), fx.env.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+    let second = fresh::start_keeper(path.clone(), fx.env.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "one keeper thread");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !fresh::keeps(&path) && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(fresh::keeps(&path));
+    let state = (loom::search::sock::embed_for(&path).0)("tld").unwrap_err();
+    assert_ne!(state, loom::search::embed::Semantic::NoServe, "the keeper's own model answers it: {state:?}");
+    drop((first, second));
+    let lock = std::fs::OpenOptions::new().read(true).write(true).open(fresh::beside(&path, fresh::KEEPER)).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while lock.try_lock().is_err() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!fresh::keeps(&path), "stopped");
+    assert!(lock.try_lock().is_ok(), "the keeper lock is free");
+    assert!(!loom::search::sock::path(&path).exists(), "its socket is gone");
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    let at = ((sorted.len() as f64 - 1.0) * p).round() as usize;
+    sorted[at.min(sorted.len() - 1)]
+}
+
+/// The catch-up a stale index costs: 600 items with 8 comments each, then 3,000 comment events while nothing kept the
+/// index; each search catches up within its budget while a hook writes every 2 ms on its own connection.
+#[test]
+#[ignore = "a measurement: run by hand"]
+fn catching_up_a_backlog_measured() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut fx = fixture("search-backlog");
+    let ids: Vec<String> = (0..600).map(|n| fx.env.work(&format!("Backlog item {n} for the release train"))).collect();
+    for id in &ids {
+        for c in 0..8 {
+            fx.env.as_(&human(), |tx, ctx| {
+                ops::comment::add(tx, ctx, id, &format!("Seed note {c} on the build gate"), false)
+            });
+        }
+    }
+    index(&fx, fx.env.now());
+    for n in 0..3000 {
+        let id = &ids[n % ids.len()];
+        fx.env.as_(&human(), |tx, ctx| {
+            ops::comment::add(tx, ctx, id, &format!("Backlog note {n} about the merge gate"), false)
+        });
+    }
+    let path = db_path(&fx);
+    // The hook's writes alone, for the baseline its own commit costs on this machine now.
+    let alone = {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let mut w: Vec<f64> = (0..500)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                c.execute_batch("BEGIN IMMEDIATE; COMMIT;").unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+                start.elapsed().as_secs_f64() * 1000.0 - 2.0
+            })
+            .collect();
+        w.sort_by(f64::total_cmp);
+        w
+    };
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let epoch = std::time::Instant::now();
+    let hook = {
+        let (path, stop) = (path.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.busy_timeout(Duration::from_secs(5)).unwrap();
+            let mut waits = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                let start = std::time::Instant::now();
+                c.execute_batch("BEGIN IMMEDIATE; COMMIT;").unwrap();
+                let w = start.elapsed().as_secs_f64() * 1000.0;
+                if w > 5.0 {
+                    eprintln!("MEASURE slow hook write {w:.2} ms at {:.0} ms", (start - epoch).as_secs_f64() * 1000.0);
+                }
+                waits.push(w);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            waits
+        })
+    };
+    let mut searches = Vec::new();
+    loop {
+        let start = std::time::Instant::now();
+        loom::search::fresh::catch_up_quietly(&path, &fx.env.cfg);
+        let r = ask(&fx, "merge gate");
+        searches.push(start.elapsed().as_secs_f64() * 1000.0);
+        eprintln!(
+            "MEASURE search {:6.1} ms behind {} (from {:.0} ms)",
+            searches.last().unwrap(),
+            r.index.behind,
+            (start - epoch).as_secs_f64() * 1000.0
+        );
+        if r.index.behind == 0 {
+            break;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let mut waits = hook.join().unwrap();
+    waits.sort_by(f64::total_cmp);
+    let mut sorted = searches.clone();
+    sorted.sort_by(f64::total_cmp);
+    eprintln!(
+        "MEASURE {} searches to catch up: worst {:.1} ms p50 {:.1} ms; hook waits over {} writes: p50 {:.2} ms p95 {:.2} ms worst {:.2} ms",
+        searches.len(),
+        sorted.last().unwrap(),
+        percentile(&sorted, 0.5),
+        waits.len(),
+        percentile(&waits, 0.5),
+        percentile(&waits, 0.95),
+        waits.last().unwrap()
+    );
+    eprintln!(
+        "MEASURE the hook alone over {} writes: p50 {:.2} ms p95 {:.2} ms worst {:.2} ms",
+        alone.len(),
+        percentile(&alone, 0.5),
+        percentile(&alone, 0.95),
+        alone.last().unwrap()
+    );
+    // How long one index commit of 32 one-chunk docs holds loom.db's write lock (a fresh connection: no gap).
+    let mut holds: Vec<f64> = (0..50)
+        .map(|i| {
+            let docs: Vec<_> = (0..32)
+                .map(|j| {
+                    let key = format!("msg:H-{i}-{j}");
+                    doc(&key, loom::search::model::Kind::Message, "room", None, "A hold probe about the merge gate.")
+                })
+                .collect();
+            let mut db = SearchDb::open(&path, false).unwrap();
+            let start = std::time::Instant::now();
+            db.put(&docs).unwrap();
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    holds.sort_by(f64::total_cmp);
+    eprintln!(
+        "MEASURE one commit of 32 docs: p50 {:.2} ms p95 {:.2} ms worst {:.2} ms",
+        percentile(&holds, 0.5),
+        percentile(&holds, 0.95),
+        holds.last().unwrap()
+    );
+}
+
+/// A forgotten doc's text leaves loom.db's files, not only its search: the freed pages are zeroed, the FTS index is
+/// merged and the WAL emptied.
+#[test]
+fn a_forgotten_doc_leaves_the_files() {
+    use loom::search::model::Kind;
+    let fx = fixture("search-forget-bytes");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    let filler: Vec<_> = (0..2000)
+        .map(|n| {
+            let body = format!("Ordinary notes number {n} about the release train.");
+            doc(&format!("doc:/notes/{n}.md#a"), Kind::Doc, &format!("Notes {n}"), None, &body)
+        })
+        .collect();
+    for part in filler.chunks(200) {
+        db.put(part).unwrap();
+    }
+    let key = "doc:/notes/pasted.md#a";
+    db.put(&[doc(key, Kind::Doc, "Pasted", None, "The vault code is quokkasecretxyz for now.")]).unwrap();
+    drop(db);
+    let token = b"quokkasecretxyz";
+    let held = |fx: &Fixture| {
+        ["loom.db", "loom.db-wal"]
+            .iter()
+            .any(|f| std::fs::read(fx.env.dir.join(f)).is_ok_and(|b| b.windows(token.len()).any(|w| w == token)))
+    };
+    assert!(held(&fx), "the token is in the files before the forget");
+    let f = loom::search::index::forget(&db_path(&fx), key).unwrap();
+    assert_eq!(f.removed, 1);
+    assert!(ask(&fx, "quokkasecretxyz").results.is_empty());
+    assert!(!held(&fx), "the token's bytes are gone from loom.db and its WAL");
+}
+
+/// The search log never stores a query loom's masking would change: a token, a key, an assignment.
+#[test]
+fn the_search_log_never_keeps_a_secret() {
+    let fx = fixture("search-log-secret");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    let now = fx.env.now();
+    // What an earlier version of loom logged: the first log of this one drops the row that may hold a secret.
+    let window = now.minus(Duration::from_secs(60)).to_string();
+    let cutoff = now.minus(Duration::from_secs(86_400)).to_string();
+    for query in ["sk-AbCdEf1234567890GhIjKl1234567890MnOpQr12345678", "registry form"] {
+        let e = loom::store::search::LogEntry { at: now.to_string(), query: query.into(), ..Default::default() };
+        db.log_search(&e, &window, &cutoff).unwrap();
+    }
+    for q in [
+        "ghp_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A",
+        "where did sk-proj-4fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z go",
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI7K7MDENG",
+        "sk-AbCdEf1234567890GhIjKl1234567890MnOpQr12345678",
+        "sk-svcacct-AbCdEf1234567890GhIjKl1234567890MnOp",
+        "sk-admin-AbCdEf1234567890GhIjKl1234567890MnOp",
+        "npm_AbCdEf1234567890GhIjKl1234567890MnOp",
+        "hf_AbCdEf1234567890GhIjKl1234567890MnOp",
+        "AIzaSyAbCdEf1234567890GhIjKl1234567890Mn",
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "where is x7Kq9Lm2Pz4Rt8Vw3Ny6Bc used",
+        "OPENAI_API_KEY=sk-AbCdEf1234567890GhIjKl",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        "psql postgres://app:pa55word@db/app",
+    ] {
+        assert!(!db.log_palette(now, q, 0, None, None).unwrap(), "{q}");
+    }
+    for q in ["session resume", "sk-learn pipeline", "hf_hub download"] {
+        assert!(db.log_palette(now, q, 3, Some(1), Some(900)).unwrap(), "{q}");
+    }
+    let c = rusqlite::Connection::open(db_path(&fx)).unwrap();
+    let mut st = c.prepare("SELECT query FROM search_log ORDER BY rowid").unwrap();
+    let rows: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(rows, ["registry form", "session resume", "sk-learn pipeline", "hf_hub download"]);
+}
+
+/// A typo of a word only one chunk holds is corrected too, and two swapped letters count as one edit.
+#[test]
+fn a_typo_of_a_rare_word_finds_it() {
+    let mut fx = fixture("search-rare-typo");
+    seed(&mut fx);
+    let id = fx.env.work("Cache behaviour under load");
+    fx.env
+        .as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &id, "Kestrel eviction drops the hot keys first.", false));
+    fx.env.as_(&human(), |tx, ctx| ops::msg::send(tx, ctx, "all", "Deploy freeze until the release train lands"));
+    index(&fx, fx.env.now());
+    for quick in [false, true] {
+        let run = |q: &str| {
+            let req =
+                Request { q: q.into(), limit: 20, now: Some(fx.env.now()), correct: true, quick, ..Default::default() };
+            engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap()
+        };
+        let k = run("kestral eviction");
+        assert_eq!((k.corrected_from.as_deref(), k.query.as_str()), (Some("kestral eviction"), "kestrel eviction"));
+        assert_eq!(ids(&k).first(), Some(&format!("work:{id}")), "quick {quick}");
+        let d = run("deplyo freeze");
+        assert_eq!(d.query, "deploy freeze", "quick {quick}");
+        assert!(ids(&d).first().is_some_and(|x| x.starts_with("msg:")), "quick {quick}: {:?}", ids(&d));
+        // The quick pass reads only words sharing the first two letters; the full pass, right after it, the rest.
+        let second = run("kastrel eviction");
+        let fixed = if quick { "kastrel eviction" } else { "kestrel eviction" };
+        assert_eq!(second.query, fixed, "quick {quick}");
+    }
+}
+
+/// The footer's embedding counts are kept, so an answer needs no scan: every chunk write moves them in its own
+/// transaction, and counts another version of loom kept are counted again.
+#[test]
+fn the_embedding_counts_move_with_every_chunk_write() {
+    use loom::search::embed::{BLOB_LEN, to_blob};
+    use loom::search::model::Kind;
+    let fx = fixture("search-counts");
+    index(&fx, fx.env.now());
+    let path = db_path(&fx);
+    let mut db = SearchDb::open(&path, false).unwrap();
+    let counted = || {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FILTER (WHERE length(emb) = ?), count(*) FILTER (WHERE emb IS NULL) FROM search_chunk",
+                [BLOB_LEN as i64],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+    };
+    let kept = |db: &SearchDb| {
+        let v = db.meta("search.embed_counts").unwrap().expect("the counts are kept");
+        let (_, counts) = v.split_once('|').unwrap();
+        let (e, w) = counts.split_once(' ').unwrap();
+        (e.parse::<i64>().unwrap(), w.parse::<i64>().unwrap())
+    };
+    db.keep_embed_counts().unwrap();
+    assert_eq!(kept(&db), counted());
+    db.put(&[doc("doc:/a.md#a", Kind::Doc, "A", None, "A section long enough to be embedded later on, surely.")])
+        .unwrap();
+    assert_eq!(kept(&db), counted(), "a new doc's chunks wait");
+    let chunk: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT id FROM search_chunk WHERE emb IS NULL LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    db.set_embeddings(&[(chunk, to_blob(&concept_vector("a section")))]).unwrap();
+    assert_eq!(kept(&db), counted(), "a vector moves its chunk from waiting to embedded");
+    assert!(db.has_embeddings().unwrap());
+    db.put(&[doc("doc:/a.md#a", Kind::Doc, "A", None, "The same section, rewritten from the top down.")]).unwrap();
+    assert_eq!(kept(&db), counted(), "a rewritten doc's old chunks go");
+    db.remove(&["doc:/a.md#a".to_string()]).unwrap();
+    assert_eq!(kept(&db), counted(), "a removed doc's chunks go");
+    assert_eq!(db.embed_counts().unwrap(), counted());
+    db.set_meta("search.embed_counts", "1 0.0.0|999 999").unwrap();
+    assert_eq!(db.embed_counts().unwrap(), counted(), "another version's counts are not trusted");
+    db.keep_embed_counts().unwrap();
+    assert_eq!(kept(&db), counted(), "they are counted again");
+}
+
+/// An index never built is built in one keeper pass, its slices back to back, each its own writer turn: counted in
+/// slices and commits, never in time.
+#[test]
+fn a_new_index_is_built_in_slices_back_to_back() {
+    let mut fx = fixture("search-first-build");
+    for n in 0..60 {
+        let id = fx.env.work(&format!("Harbour item {n} for the build"));
+        for c in 0..4 {
+            fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &id, &format!("Pier note {c} of {n}"), false));
+        }
+    }
+    let path = db_path(&fx);
+    let mut ix = Indexer::new(SearchDb::open(&path, false).unwrap(), &fx.env.cfg).unwrap();
+    // A slice of no time writes one batch, so the build takes many.
+    let slices = ix.rows_in_slices(&path, Duration::ZERO, &|| false).unwrap();
+    assert!(ix.db.meta(loom::search::index::CURSOR).unwrap().is_some(), "built by the one pass");
+    assert!(slices > 3, "{slices} slices");
+    assert!(ix.db.commits() >= slices as u64, "{} commits", ix.db.commits());
+    assert!(ids(&ask(&fx, "Harbour item 59")).contains(&"work:ITEM-60".to_string()), "the last item is in");
+}
+
+/// Whether `token`'s bytes are anywhere in the fixture's loom.db or its WAL.
+fn in_files(fx: &Fixture, token: &[u8]) -> bool {
+    ["loom.db", "loom.db-wal"]
+        .iter()
+        .any(|f| std::fs::read(fx.env.dir.join(f)).is_ok_and(|b| b.windows(token.len()).any(|w| w == token)))
+}
+
+/// A forget while another connection holds a read transaction removes the doc at once and says its bytes wait;
+/// the keeper scrubs them once the reader closes, and never claims a scrub that did not happen.
+#[test]
+fn a_forget_beside_an_open_reader_leaves_the_scrub_to_the_keeper() {
+    use loom::search::fresh;
+    use loom::search::model::Kind;
+    use loom::store::search::{SCRUB_PENDING, Scrub};
+    let fx = fixture("search-forget-reader");
+    index(&fx, fx.env.now());
+    let path = db_path(&fx);
+    let key = "doc:/notes/pasted.md#a";
+    let mut db = SearchDb::open(&path, false).unwrap();
+    db.put(&[doc(key, Kind::Doc, "Pasted", None, "The vault code is wombatsecretxyz for now.")]).unwrap();
+    drop(db);
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN; SELECT count(*) FROM search_doc;").unwrap();
+    let f = loom::search::index::forget(&path, key).unwrap();
+    assert_eq!((f.removed, f.scrub), (1, Scrub::Pending), "an open reader holds the WAL");
+    assert!(ask(&fx, "wombatsecretxyz").results.is_empty(), "gone from search at once");
+    assert_eq!(reader_meta(&path, SCRUB_PENDING).as_deref(), Some("checkpoint"));
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    let keeper = fresh::start_keeper(path.clone(), fx.env.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while reader_meta(&path, SCRUB_PENDING).is_some() {
+        assert!(std::time::Instant::now() < until, "the keeper never finished the scrub");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(keeper);
+    assert!(!in_files(&fx, b"wombatsecretxyz"), "the keeper's scrub took the bytes out of loom.db and its WAL");
+}
+
+fn reader_meta(path: &Path, key: &str) -> Option<String> {
+    SearchDb::open(path, true).unwrap().meta(key).unwrap()
+}
+
+/// A hook's writes on their own connection every 2 ms until stopped: how long each waited, in ms.
+fn hook_beside(path: &Path) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<Vec<f64>>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let (path, flag) = (path.to_path_buf(), stop.clone());
+    let hook = std::thread::spawn(move || {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.busy_timeout(Duration::from_secs(5)).unwrap();
+        let mut waits = Vec::new();
+        while !flag.load(Ordering::Relaxed) {
+            let start = std::time::Instant::now();
+            c.execute_batch("BEGIN IMMEDIATE; COMMIT;").unwrap();
+            waits.push(start.elapsed().as_secs_f64() * 1000.0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        waits.sort_by(f64::total_cmp);
+        waits
+    });
+    (stop, hook)
+}
+
+fn hook_line(waits: &[f64]) -> String {
+    format!(
+        "hook waits over {} writes: p50 {:.2} ms p95 {:.2} ms worst {:.2} ms",
+        waits.len(),
+        percentile(waits, 0.5),
+        percentile(waits, 0.95),
+        waits.last().copied().unwrap_or(0.0)
+    )
+}
+
+/// This process's CPU seconds and peak memory in MB.
+fn usage() -> (f64, f64) {
+    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+    let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+    // macOS reports the peak in bytes, Linux in KB.
+    let peak = if cfg!(target_os = "macos") { u.ru_maxrss as f64 / 1e6 } else { u.ru_maxrss as f64 / 1e3 };
+    (t(u.ru_utime) + t(u.ru_stime), peak)
+}
+
+/// A keeper's first build of 600 items with 8 comments each, while a hook writes every 2 ms: wall time, this
+/// process's CPU and peak memory, and the hook's waits (run by hand).
+#[test]
+#[ignore]
+fn a_first_build_measured() {
+    use loom::search::fresh;
+    use std::sync::atomic::Ordering;
+    let mut fx = fixture("search-first-build-measured");
+    for n in 0..600 {
+        let id = fx.env.work(&format!("Backlog item {n} for the release train"));
+        for c in 0..8 {
+            fx.env.as_(&human(), |tx, ctx| {
+                ops::comment::add(tx, ctx, &id, &format!("Seed note {c} on the build gate"), false)
+            });
+        }
+    }
+    let path = db_path(&fx);
+    let (stop, hook) = hook_beside(&path);
+    let (start, (cpu0, _)) = (std::time::Instant::now(), usage());
+    let keeper = fresh::start_keeper(path.clone(), fx.env.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+    while reader_meta(&path, loom::search::index::CURSOR).is_none() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let wall = start.elapsed().as_secs_f64();
+    let (cpu1, peak) = usage();
+    drop(keeper);
+    stop.store(true, Ordering::Relaxed);
+    let waits = hook.join().unwrap();
+    let (docs, chunks) = SearchDb::open(&path, true).unwrap().counts().unwrap();
+    eprintln!(
+        "MEASURE first build of {docs} docs ({chunks} chunks): {wall:.2} s wall, {:.2} s CPU ({:.0}% of one core), \
+         peak {peak:.0} MB; {}",
+        cpu1 - cpu0,
+        100.0 * (cpu1 - cpu0) / wall,
+        hook_line(&waits)
+    );
+}
+
+/// Forgetting one doc among 50,000 while a hook writes every 2 ms: the forget's time and the hook's waits, with the
+/// scrub's FTS rewrite in slices (run by hand).
+#[test]
+#[ignore]
+fn forgetting_among_fifty_thousand_measured() {
+    use loom::search::model::Kind;
+    use std::sync::atomic::Ordering;
+    let fx = fixture("search-forget-50k");
+    index(&fx, fx.env.now());
+    let path = db_path(&fx);
+    let mut db = SearchDb::open(&path, false).unwrap();
+    for part in 0..50 {
+        let docs: Vec<_> = (0..1000)
+            .map(|n| {
+                let k = part * 1000 + n;
+                doc(
+                    &format!("doc:/bench/{k}.md#a"),
+                    Kind::Doc,
+                    &format!("Note {k}"),
+                    None,
+                    &format!("Bench note {k} on the train"),
+                )
+            })
+            .collect();
+        db.put(&docs).unwrap();
+    }
+    db.put(&[doc("doc:/bench/pasted.md#a", Kind::Doc, "Pasted", None, "The vault code is quollsecretxyz.")]).unwrap();
+    drop(db);
+    let (stop, hook) = hook_beside(&path);
+    let start = std::time::Instant::now();
+    let f = loom::search::index::forget(&path, "doc:/bench/pasted.md#a").unwrap();
+    let took = start.elapsed().as_secs_f64() * 1000.0;
+    stop.store(true, Ordering::Relaxed);
+    let waits = hook.join().unwrap();
+    eprintln!(
+        "MEASURE forget among 50,000 docs: {took:.0} ms, scrub {:?}, bytes left {}; {}",
+        f.scrub,
+        in_files(&fx, b"quollsecretxyz"),
+        hook_line(&waits)
+    );
+}
+
+/// "Did you mean" when 198,000 words held once each start with the typo's letter: the quick and full passes' time
+/// (run by hand).
+#[test]
+#[ignore]
+fn a_typo_among_many_rare_words_measured() {
+    use loom::search::model::Kind;
+    let fx = fixture("search-rare-words");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    db.put(&[doc("work:ITEM-9", Kind::Item, "Session resume after a reboot", Some("ITEM-9"), "Resume any session.")])
+        .unwrap();
+    // Unique words of 6 to 12 characters, as a real vocabulary's lengths spread.
+    let word = |k: usize| {
+        let mut w = String::from("s");
+        let mut rest = k;
+        for _ in 0..5 {
+            w.push((b'a' + (rest % 26) as u8) as char);
+            rest /= 26;
+        }
+        w.push_str(&"7".repeat(k % 7));
+        w
+    };
+    let mut k = 0;
+    for part in 0..200 {
+        let docs: Vec<_> = (0..10)
+            .map(|n| {
+                let body: Vec<String> = (0..99)
+                    .map(|_| {
+                        k += 1;
+                        word(k)
+                    })
+                    .collect();
+                doc(&format!("doc:/rare/{part}-{n}.md#a"), Kind::Doc, "Rare", None, &body.join(" "))
+            })
+            .collect();
+        db.put(&docs).unwrap();
+    }
+    drop(db);
+    let held: i64 = rusqlite::Connection::open(db_path(&fx))
+        .unwrap()
+        .query_row("SELECT count(*) FROM search_vocab WHERE term >= 's' AND term < 't' AND doc = 1", [], |r| r.get(0))
+        .unwrap();
+    for quick in [true, false] {
+        let mut times = Vec::new();
+        let mut last = None;
+        for _ in 0..9 {
+            let start = std::time::Instant::now();
+            let req = Request {
+                q: "sesion resme".into(),
+                limit: 20,
+                now: Some(fx.env.now()),
+                correct: true,
+                quick,
+                ..Default::default()
+            };
+            let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+            last = Some(r.query);
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "MEASURE typo among {held} rare s-words quick={quick}: p50 {:.1} ms p95 {:.1} ms, searched {:?}",
+            percentile(&times, 0.5),
+            percentile(&times, 0.95),
+            last.unwrap()
+        );
+    }
 }

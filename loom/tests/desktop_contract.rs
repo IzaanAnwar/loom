@@ -126,7 +126,8 @@ fn page_operation_args_round_trip() {
         match op {
             NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | SecretWaiting | AgentsList
             | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
-            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList => {
+            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList
+            | SearchRecent => {
                 empty(name, value)
             }
             SessionsRestore => args::<SessionsRestoreArgs>(name, value),
@@ -171,6 +172,9 @@ fn page_operation_args_round_trip() {
             MistakeNote => args::<MistakeNoteArgs>(name, value),
             DocView => args::<DocArgs>(name, value),
             SearchQuery => args::<SearchArgs>(name, value),
+            SearchPreview => args::<SearchPreviewArgs>(name, value),
+            SearchChat => args::<SearchChatArgs>(name, value),
+            SearchLog => args::<SearchLogArgs>(name, value),
             FeedGet => args::<FeedArgs>(name, value),
             CapacitySet => args::<CapacityArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
