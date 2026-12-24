@@ -308,6 +308,8 @@ pub trait Reader {
     fn event(&self, seq: i64) -> Result<Option<Event>>;
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>>;
     fn last_seq(&self) -> Result<i64>;
+    /// Moves on every commit to the database, by this connection or another (a hook's delivery included).
+    fn data_mark(&self) -> Result<(i64, i64)>;
     /// An event with this dedupe key exists.
     fn has_dedupe(&self, key: &str) -> Result<bool>;
     fn issue(&self, reference: &str) -> Result<Option<GhIssue>>;

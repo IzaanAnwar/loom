@@ -89,8 +89,10 @@ fn town_code_reaches_no_model_and_no_process() {
     ] {
         files.push(root.join(f));
     }
+    // The desktop's town ops read the host's facts and hand them in; nothing else of the host.
+    files.push(root.join("loom-ffi/src/town.rs"));
     for f in files {
-        let text = std::fs::read_to_string(&f).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap().replace("host::facts", "");
         for banned in ["model_call", "ModelPermit", "Command::new", "describe::refresh", "host::", "std::process"] {
             assert!(!text.contains(banned), "{} uses {banned}", f.display());
         }

@@ -1,6 +1,7 @@
 //! Letters: every message to a resident, and where it is now, read from loom's own delivery facts. Queued until a
 //! hook puts it in the recipient's context (offered), confirmed once the recipient's transcript shows it there,
-//! answered by a reply. A letter for an ended helper waits on its doorstep while its session reads it for it.
+//! answered by a reply. A letter routed to the session of a helper that wasn't running waits on its doorstep, and
+//! its session reads it for it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -20,17 +21,21 @@ use crate::store::{EventQuery, Reader, RunQuery};
 const WINDOW: Duration = Duration::from_secs(24 * 3600);
 /// A settled letter stays shown this long, with its receipt.
 const SETTLED_FOR: Duration = Duration::from_secs(15 * 60);
-/// The most letters the town reads at once.
+/// The most letters of the day the town reads at once.
 const MOST: usize = 500;
+/// A letter still waiting to be read stays in the town this long, past the day's window.
+const WAITING: Duration = Duration::from_secs(7 * 24 * 3600);
 /// The most of a transcript read in one probe.
 const PROBE_MAX: u64 = 8 * 1024 * 1024;
 /// How a hook's words are stored in a transcript.
 const HOOK_RECORD: &str = "hook_additional_context";
 
-/// Which letters each transcript shows a hook put in context, read forward from where the last probe stopped.
+/// Which letters each transcript shows a hook put in context, read forward from where the last probe stopped, and
+/// the answered letters, which never change again, by their `msg.received` seq.
 #[derive(Clone, Debug, Default)]
 pub struct Transcripts {
     seen: BTreeMap<String, (u64, BTreeSet<String>)>,
+    answered: BTreeMap<i64, LetterView>,
 }
 
 impl Transcripts {
@@ -85,69 +90,144 @@ fn data<'a>(e: &'a Event, k: &str) -> Option<&'a str> {
     e.data.get(k).and_then(serde_json::Value::as_str)
 }
 
-/// The transcript a member's context is written to.
-fn transcript(r: &dyn Reader, m: &Member) -> Result<Option<String>> {
-    Ok(match &m.agent {
-        Some(a) => r.run_by_agent(a)?.and_then(|run| run.transcript_path),
-        None => {
-            let q = RunQuery { session_id: Some(m.session.clone()), ..Default::default() };
-            let mut runs: Vec<_> = r.runs(&q)?.into_iter().filter(|run| run.kind == RunKind::Session).collect();
-            runs.sort_by_key(|run| run.started_at);
-            runs.pop().and_then(|run| run.transcript_path)
+/// What one read of the letters looks up once and shares: each session's handle and end, each member's
+/// transcript, and the replies to the letters read.
+#[derive(Default)]
+struct Lookups {
+    handles: BTreeMap<String, String>,
+    ended: BTreeMap<String, bool>,
+    transcripts: BTreeMap<String, Option<String>>,
+    replies: BTreeMap<String, Vec<(Member, Ts)>>,
+}
+
+impl Lookups {
+    /// The replies to `ids`, read in one query.
+    fn with_replies(r: &dyn Reader, ids: Vec<String>) -> Result<Lookups> {
+        let mut look = Lookups::default();
+        if ids.is_empty() {
+            return Ok(look);
         }
-    })
+        let q = EventQuery { kinds: vec![ty::MSG_SENT.into()], reply_to: ids, ..Default::default() };
+        for e in r.events(&q)? {
+            if let (Some(to), Some(by)) = (data(&e, "reply_to"), msg::sender(&e)) {
+                look.replies.entry(to.to_string()).or_default().push((by, e.ts));
+            }
+        }
+        Ok(look)
+    }
+
+    fn handle(&mut self, r: &dyn Reader, session: &str) -> Result<String> {
+        if let Some(h) = self.handles.get(session) {
+            return Ok(h.clone());
+        }
+        let h = msg::handle(r, &Member::main(session))?;
+        self.handles.insert(session.to_string(), h.clone());
+        Ok(h)
+    }
+
+    fn ended(&mut self, r: &dyn Reader, session: &str) -> Result<bool> {
+        if let Some(e) = self.ended.get(session) {
+            return Ok(*e);
+        }
+        let e = r.session(session)?.is_some_and(|s| s.ended_at.is_some());
+        self.ended.insert(session.to_string(), e);
+        Ok(e)
+    }
+
+    /// The transcript a member's context is written to.
+    fn transcript(&mut self, r: &dyn Reader, m: &Member) -> Result<Option<String>> {
+        let key = resident_id(m);
+        if let Some(t) = self.transcripts.get(&key) {
+            return Ok(t.clone());
+        }
+        let t = match &m.agent {
+            Some(a) => r.run_by_agent(a)?.and_then(|run| run.transcript_path),
+            None => {
+                let q = RunQuery { session_id: Some(m.session.clone()), ..Default::default() };
+                let mut runs: Vec<_> = r.runs(&q)?.into_iter().filter(|run| run.kind == RunKind::Session).collect();
+                runs.sort_by_key(|run| run.started_at);
+                runs.pop().and_then(|run| run.transcript_path)
+            }
+        };
+        self.transcripts.insert(key, t.clone());
+        Ok(t)
+    }
+
+    /// When `to` answered letter `id`, if it did.
+    fn answer(&self, id: &str, to: &Member) -> Option<Ts> {
+        self.replies.get(id)?.iter().find(|(by, _)| by == to).map(|(_, at)| *at)
+    }
 }
 
 /// One letter for one recipient, from its `msg.received`.
-pub fn letter(r: &dyn Reader, e: &Event, probe: &mut Transcripts) -> Result<Option<LetterView>> {
+fn letter(r: &dyn Reader, e: &Event, probe: &mut Transcripts, look: &mut Lookups) -> Result<Option<LetterView>> {
     let (Some(id), Some(session)) = (data(e, "msg"), e.to_session.clone()) else { return Ok(None) };
-    // A letter for a helper that had ended goes to its session as `for_agent`: still the helper's letter.
+    if let Some(done) = probe.answered.get(&e.seq) {
+        return Ok(Some(done.clone()));
+    }
+    // Routed to its session for a helper that wasn't running (`for_agent`, recorded as it was delivered): still the
+    // helper's letter, read by its session. How it went is this record's, never the helper's state now.
     let for_agent = data(e, "for_agent");
+    let via_parent = for_agent.is_some();
     let to = Member { session: session.clone(), agent: data(e, "to_agent").or(for_agent).map(str::to_string) };
     let from = match (data(e, "from_session"), data(e, "from_agent")) {
         (Some(s), a) => resident_id(&Member { session: s.into(), agent: a.map(str::to_string) }),
         (None, _) => "owner".into(),
     };
-    let parent = msg::handle(r, &Member::main(&session))?;
-    let session_ended = r.session(&session)?.is_some_and(|s| s.ended_at.is_some());
-    let helper_live = for_agent.is_none() && to.agent.as_deref().is_none_or(|a| msg::live_agent(r, a));
-    let answered = answer(r, id, &to)?;
-    let (state, at, via) = match (answered, e.delivered_at) {
+    let (state, at, via) = match (look.answer(id, &to), e.delivered_at) {
         (Some(at), _) => (LetterState::Answered, at, None),
-        (None, Some(at)) if !helper_live => (LetterState::Proxied, at, Some(format!("{parent} read it for it"))),
+        (None, Some(at)) if via_parent => {
+            (LetterState::Proxied, at, Some(format!("{} read it for it", look.handle(r, &session)?)))
+        }
         (None, Some(at)) => {
-            let confirmed = transcript(r, &to)?.is_some_and(|p| probe.shows(&p, id));
+            let confirmed = look.transcript(r, &to)?.is_some_and(|p| probe.shows(&p, id));
             let state = if confirmed { LetterState::Confirmed } else { LetterState::Offered };
             (state, at, Some("after its next tool call".to_string()))
         }
-        (None, None) if session_ended => (LetterState::Returned, e.ts, Some("its session ended".to_string())),
-        (None, None) if !helper_live => {
-            (LetterState::Parked, e.ts, Some(format!("on its doorstep; {parent} reads it")))
+        (None, None) if look.ended(r, &session)? => {
+            (LetterState::Returned, e.ts, Some("its session ended".to_string()))
+        }
+        (None, None) if via_parent => {
+            (LetterState::Parked, e.ts, Some(format!("on its doorstep; {} reads it", look.handle(r, &session)?)))
         }
         (None, None) => (LetterState::Queued, e.ts, None),
     };
     let text = super::bubble(data(e, "text").unwrap_or_default());
-    Ok(Some(LetterView { id: id.to_string(), to: resident_id(&to), from, state, at, via, text }))
+    let view = LetterView { id: id.to_string(), to: resident_id(&to), from, state, at, via, text };
+    // An answer is final: the letter is never read again.
+    if state == LetterState::Answered {
+        probe.answered.insert(e.seq, view.clone());
+    }
+    Ok(Some(view))
 }
 
-/// When `to` answered letter `id`, if it did.
-fn answer(r: &dyn Reader, id: &str, to: &Member) -> Result<Option<Ts>> {
-    let q = EventQuery { kinds: vec![ty::MSG_SENT.into()], reply_to: vec![id.to_string()], ..Default::default() };
-    Ok(r.events(&q)?.into_iter().find(|e| msg::sender(e).as_ref() == Some(to)).map(|e| e.ts))
-}
-
-/// The letters of the last day not settled, and those settled in the last 15 minutes.
+/// The letters of the last day not settled, those settled in the last 15 minutes, and every letter of the last
+/// week still waiting to be read, however busy the day: a waiting letter never leaves the town unread.
 pub fn open(r: &dyn Reader, ctx: &Ctx, probe: &mut Transcripts) -> Result<BTreeMap<(String, String), LetterView>> {
-    let q = EventQuery {
+    let recent = EventQuery {
         kinds: vec![ty::MSG_RECEIVED.into()],
         since: Some(ctx.now.minus(WINDOW)),
         newest_first: true,
         limit: Some(MOST),
         ..Default::default()
     };
+    let waiting = EventQuery {
+        kinds: vec![ty::MSG_RECEIVED.into()],
+        since: Some(ctx.now.minus(WAITING)),
+        undelivered: true,
+        ..Default::default()
+    };
+    let mut events = r.events(&recent)?;
+    let seen: BTreeSet<i64> = events.iter().map(|e| e.seq).collect();
+    events.extend(r.events(&waiting)?.into_iter().filter(|e| !seen.contains(&e.seq)));
+    let ids: BTreeSet<String> = events.iter().filter_map(|e| data(e, "msg").map(str::to_string)).collect();
+    let mut look = Lookups::with_replies(r, ids.into_iter().collect())?;
+    let read: BTreeSet<i64> = events.iter().map(|e| e.seq).collect();
+    probe.answered.retain(|seq, _| read.contains(seq));
     let mut out = BTreeMap::new();
-    for e in r.events(&q)? {
-        if let Some(l) = letter(r, &e, probe)?.filter(|l| !l.state.settled() || l.at >= ctx.now.minus(SETTLED_FOR)) {
+    for e in &events {
+        let l = letter(r, e, probe, &mut look)?;
+        if let Some(l) = l.filter(|l| !l.state.settled() || l.at >= ctx.now.minus(SETTLED_FOR)) {
             out.entry((l.id.clone(), l.to.clone())).or_insert(l);
         }
     }
@@ -158,9 +238,10 @@ pub fn open(r: &dyn Reader, ctx: &Ctx, probe: &mut Transcripts) -> Result<BTreeM
 pub fn receipts(r: &dyn Reader, id: &str, probe: &mut Transcripts) -> Result<Vec<LetterView>> {
     let sent = msg::original(r, id)?;
     let q = EventQuery { kinds: vec![ty::MSG_RECEIVED.into()], after_seq: Some(sent.seq - 1), ..Default::default() };
+    let mut look = Lookups::with_replies(r, vec![id.to_string()])?;
     let mut out = Vec::new();
     for e in r.events(&q)?.into_iter().filter(|e| data(e, "msg") == Some(id)) {
-        out.extend(letter(r, &e, probe)?);
+        out.extend(letter(r, &e, probe, &mut look)?);
     }
     Ok(out)
 }

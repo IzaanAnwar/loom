@@ -21,7 +21,7 @@ pub enum Model {
 
 impl Model {
     /// The program and its arguments.
-    pub fn command(&self) -> Command {
+    fn command(&self) -> Command {
         let mut c = match self {
             Model::Claude { config_dir } => {
                 let mut c = Command::new("claude");

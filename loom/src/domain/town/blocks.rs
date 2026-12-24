@@ -52,13 +52,14 @@ fn draft(id: &str, kind: BlockKind, title: String, since: Ts) -> Draft {
     }
 }
 
-/// Every block now, chained to its root and sized.
+/// Every block now, chained to its root and sized. `disk_since`: when free disk fell under the floor.
 pub fn derive(
     r: &dyn Reader,
     ctx: &Ctx,
     room: &Room,
     st: &State,
     facts: Option<&Facts>,
+    disk_since: Ts,
 ) -> Result<BTreeMap<String, BlockView>> {
     let mut out: BTreeMap<String, BlockView> = BTreeMap::new();
     let member_of = |session: &Option<String>, run: &Option<String>| -> Result<Option<String>> {
@@ -76,7 +77,7 @@ pub fn derive(
     let waits = lock::queued(r, ctx.now)?;
     if let Some(gb) = free_gb.filter(|gb| *gb < floor) {
         let heavy: Vec<_> = waits.iter().filter(|(w, _, _)| w.domain == "heavy").collect();
-        let mut d = draft("disk", BlockKind::Disk, String::new(), ctx.now);
+        let mut d = draft("disk", BlockKind::Disk, String::new(), disk_since);
         for (w, _, _) in &heavy {
             d.b.stops.extend(member_of(&w.session_id, &w.run_id)?);
             d.b.since = d.b.since.min(w.queued_at);
@@ -120,7 +121,14 @@ pub fn derive(
         let releasing = domain.starts_with("release:");
         d.b.title = format!("{} wait for the {domain} lock", d.b.stops.len());
         if releasing {
-            d.b.clears.push(clear("Open the release queue", "coord.get", json!({}), Act::Prod, Clearer::Owner, None));
+            d.b.clears.push(clear(
+                "Open the release queue",
+                "coord.get",
+                json!({}),
+                Act::Ordinary,
+                Clearer::Owner,
+                None,
+            ));
         }
         out.insert(id, d.b);
     }

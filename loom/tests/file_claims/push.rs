@@ -9,7 +9,7 @@ use loom::store::Store;
 
 use super::bench::S1;
 use super::hooks::{Bench, denied};
-use super::repo::git;
+use super::repo::{commit, git, with_line, write};
 
 /// A synced PR of acme/acme-app from `head` into `base`.
 fn pr(n: u32, head: &str, base: &str, state: PrState) -> Pr {
@@ -112,15 +112,34 @@ fn pushes_and_api_writes_to_a_protected_base_are_denied() {
     }
 }
 
-/// A yard branch stays on this machine: every push that would carry one is refused, to any remote.
+/// A yard branch stays on this machine: every push that would carry one is refused, to any remote, however it is
+/// spelled, and so is a tag on commits only yard branches hold. Both remotes are local, so loom's dry run of the
+/// push reads what git would write.
 #[test]
 fn a_yard_branch_is_never_pushed() {
     let b = Bench::new("push-yard");
+    let bare = |name: &str| {
+        let dir = b.dir.join(name);
+        git(&b.dir, &["init", "-q", "--bare", dir.to_str().unwrap()]);
+        dir
+    };
+    let (home, other) = (bare("home.git"), bare("other.git"));
+    git(
+        &b.repo.root,
+        &["config", &format!("url.{}.pushInsteadOf", home.display()), "https://github.com/acme/acme-app.git"],
+    );
+    git(&b.repo.root, &["push", "-q", home.to_str().unwrap(), "main"]);
     let one = b.repo.branch("item-1-a", "main");
     git(&one, &["branch", "yard/mika/faster-replay"]);
-    git(&one, &["remote", "add", "elsewhere", "https://example.com/other/repo.git"]);
+    git(&one, &["remote", "add", "elsewhere", other.to_str().unwrap()]);
     let plot = b.repo.branch("plot", "main");
     git(&plot, &["checkout", "-q", "-b", "yard/mika/try-it"]);
+    for (dir, cmd) in [(one.as_path(), "git push -u origin item-1-a"), (plot.as_path(), "git push --tags origin")] {
+        assert!(!refused(&b, dir, cmd), "should go through: {cmd}");
+    }
+    write(&plot, &with_line(&plot, 3, "an idea"));
+    commit(&plot, "an idea");
+    git(&plot, &["tag", "v9.9.9"]);
     let refused_forms = [
         (one.as_path(), "git push origin yard/mika/faster-replay"),
         (one.as_path(), "git push origin HEAD:yard/mika/faster-replay"),
@@ -129,11 +148,17 @@ fn a_yard_branch_is_never_pushed() {
         (one.as_path(), "git push --all elsewhere"),
         (plot.as_path(), "git push"),
         (plot.as_path(), "git push -u elsewhere HEAD"),
+        (one.as_path(), "git push origin heads/yard/mika/faster-replay"),
+        (one.as_path(), "git push elsewhere heads/yard/mika/faster-replay"),
+        (one.as_path(), "git push elsewhere 'refs/heads/*:refs/heads/*'"),
+        (one.as_path(), "git push elsewhere '+refs/heads/*'"),
+        (one.as_path(), "git -c 'remote.elsewhere.push=refs/heads/*:refs/heads/*' push elsewhere"),
+        (one.as_path(), "git push --tags origin"),
+        (one.as_path(), "git push origin v9.9.9"),
+        (one.as_path(), "git push --no-verify origin item-1-a"),
     ];
     for (dir, cmd) in refused_forms {
         assert!(refused(&b, dir, cmd), "should be refused: {cmd}");
     }
-    for (dir, cmd) in [(one.as_path(), "git push -u origin item-1-a"), (plot.as_path(), "git push --tags origin")] {
-        assert!(!refused(&b, dir, cmd), "should go through: {cmd}");
-    }
+    assert!(!refused(&b, &one, "git push -u origin item-1-a"), "a normal branch still goes");
 }
