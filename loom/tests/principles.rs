@@ -879,8 +879,8 @@ fn codex_reads_its_rollout_and_never_challenges_blind() {
         item(json!({"type": "function_call_output", "call_id": "c1",
             "output": format!("Process exited with code 70\n{SDK_ERROR}")})),
     ]);
-    let codex_stop = |said: &str, path: Option<&PathBuf>| -> Value {
-        let mut input = json!({"session_id": SID, "hook_event_name": "SubagentStop", "agent_id": AG, "cwd": "/tmp",
+    let codex_stop = |agent: &str, said: &str, path: Option<&PathBuf>| -> Value {
+        let mut input = json!({"session_id": SID, "hook_event_name": "SubagentStop", "agent_id": agent, "cwd": "/tmp",
             "last_assistant_message": said, "stop_hook_active": false});
         if let Some(p) = path {
             input["transcript_path"] = p.display().to_string().into();
@@ -889,16 +889,16 @@ fn codex_reads_its_rollout_and_never_challenges_blind() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
     };
-    assert!(!challenged(&codex_stop(CLAIM, None)), "found by its id, and the failed call is the proof");
+    assert!(!challenged(&codex_stop(AG, CLAIM, None)), "found by its id, and the failed call is the proof");
     let list: Value = serde_json::from_slice(&loom(&env, false, &["--json", "limit", "list"], None).stdout).unwrap();
     assert_eq!(list[0]["auto"], true, "{list}");
     let untried = "You'll need to reach the staging database from here.";
-    assert!(challenged(&codex_stop(untried, Some(&rollout.0))), "nothing in the rollout tried it");
+    assert!(challenged(&codex_stop(AG, untried, Some(&rollout.0))), "nothing in the rollout tried it");
 
     std::fs::remove_file(&rollout.0).unwrap();
     assert!(
-        !challenged(&codex_stop("You'll need to build the docs site on your machine.", None)),
-        "no rollout: no guess"
+        !challenged(&codex_stop("ag-8", "You'll need to build the docs site on your machine.", None)),
+        "another subagent with no rollout: no guess"
     );
     let report = loom(&env, false, &["--json", "principles", "report"], None);
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
