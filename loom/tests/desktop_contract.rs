@@ -1,6 +1,7 @@
 use loom::contract::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 fn round_trip<T: DeserializeOwned + Serialize>(fixture: &str) -> T {
     let expected: Value = serde_json::from_str(fixture).unwrap();
@@ -211,7 +212,6 @@ const REPLACED: &[(&str, &str)] = &[
     ("room.search", NEVER_CALLED),
     ("room.owner", NEVER_CALLED),
     ("shared.jira", NEVER_CALLED),
-    ("changes.poll", NEVER_CALLED),
     ("search.query", "full-text search arrives with the palette's search"),
 ];
 
@@ -219,19 +219,143 @@ const REPLACED: &[(&str, &str)] = &[
 const NOT_YET: &[&str] =
     &["town.route", "town.say", "town.receipts", "town.plaque", "town.laws", "town.law.make", "town.law.revoke", "town.yard"];
 
-/// Every operation the Mac app's Swift sources name, as a quoted string.
-fn named_in_swift(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
+/// The Mac app's typed operation names, generated from `Operation::ALL`.
+const SWIFT_OPS: &str = "../desktop/macos/Sources/Loom/LoomOp.swift";
+const SWIFT_OPS_FILE: &str = "LoomOp.swift";
+
+/// `github.connect.start` as a Swift case name: `githubConnectStart`.
+fn swift_case(op: &str) -> String {
+    let mut out = String::new();
+    for (i, part) in op.split('.').enumerate() {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.extend(if i == 0 { first.to_lowercase().collect::<Vec<_>>() } else { first.to_uppercase().collect() });
+            out.extend(chars);
+        }
+    }
+    out
+}
+
+fn swift_ops() -> String {
+    let mut out = String::from(
+        "// Generated from loom's operation list (loom/src/contract/desktop.rs); do not edit.\n\
+         // LOOM_WRITE_SWIFT=1 cargo test --test desktop_contract writes it again.\n\n\
+         /// An operation loom's core offers the app, by its wire name.\n\
+         nonisolated enum LoomOp: String, Hashable, Sendable {\n",
+    );
+    for op in Operation::ALL {
+        out.push_str(&format!("    case {} = \"{}\"\n", swift_case(op.name()), op.name()));
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// The Swift app calls loom only through `LoomOp`, so a misspelled or retired operation fails to compile.
+#[test]
+fn the_mac_apps_operation_names_are_generated_from_loom() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SWIFT_OPS);
+    let want = swift_ops();
+    if std::env::var_os("LOOM_WRITE_SWIFT").is_some() {
+        std::fs::write(&path, &want).unwrap();
+    }
+    let have = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(have == want, "{SWIFT_OPS} is stale: run LOOM_WRITE_SWIFT=1 cargo test --test desktop_contract");
+}
+
+/// Swift source with its comments and string literals blanked, so only code is left to scan.
+fn swift_code(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let at = |i: usize, s: &str| s.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c));
+    while i < chars.len() {
+        if at(i, "//") {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if at(i, "/*") {
+            let mut depth = 0;
+            while i < chars.len() {
+                if at(i, "/*") {
+                    depth += 1;
+                    i += 2;
+                } else if at(i, "*/") {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push(' ');
+        } else if chars[i] == '#' || chars[i] == '"' {
+            let hashes = chars[i..].iter().take_while(|c| **c == '#').count();
+            if chars.get(i + hashes) != Some(&'"') {
+                out.push(chars[i]);
+                i += 1;
+                continue;
+            }
+            let quotes = if at(i + hashes, "\"\"\"") { 3 } else { 1 };
+            let close: String = "\"".repeat(quotes) + &"#".repeat(hashes);
+            i += hashes + quotes;
+            while i < chars.len() && !at(i, &close) {
+                i += if chars[i] == '\\' && hashes == 0 { 2 } else { 1 };
+            }
+            i += close.chars().count();
+            out.push_str("\"\"");
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The identifiers used after a dot (`.claimRelease`, `LoomOp.claimRelease`), and every other identifier.
+fn swift_names(code: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut dotted, mut bare) = (BTreeSet::new(), BTreeSet::new());
+    let (mut word, mut before, mut last) = (String::new(), ' ', ' ');
+    for c in code.chars().chain([' ']) {
+        if c.is_alphanumeric() || c == '_' {
+            if word.is_empty() {
+                before = last;
+            }
+            word.push(c);
+        } else if !word.is_empty() {
+            let names = if before == '.' { &mut dotted } else { &mut bare };
+            names.insert(std::mem::take(&mut word));
+        }
+        last = c;
+    }
+    (dotted, bare)
+}
+
+/// What the Mac app's Swift code names: identifiers after a dot, and the rest.
+fn named_in_swift(dir: &std::path::Path, names: &mut (BTreeSet<String>, BTreeSet<String>)) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            named_in_swift(&path, found);
-        } else if path.extension().is_some_and(|e| e == "swift") {
-            let text = std::fs::read_to_string(&path).unwrap();
-            for quoted in text.split('"').skip(1).step_by(2) {
-                found.insert(quoted.to_string());
-            }
+            named_in_swift(&path, names);
+        } else if path.extension().is_some_and(|e| e == "swift") && !path.ends_with(SWIFT_OPS_FILE) {
+            let (dotted, bare) = swift_names(&swift_code(&std::fs::read_to_string(&path).unwrap()));
+            names.0.extend(dotted);
+            names.1.extend(bare);
         }
     }
+}
+
+/// A name in a comment or a string is no call; one in code is.
+#[test]
+fn only_code_counts_as_calling_an_operation() {
+    let commented = "/* .claimRelease */ // .claimRelease\nlet a = \".claimRelease \\\" .x\"\n\
+                     let b = \"\"\"\n.claimRelease\n\"\"\"\nlet c = #\".claimRelease\"#\n.help(\"Same as claim.release\")";
+    let (dotted, _) = swift_names(&swift_code(commented));
+    assert!(!dotted.contains("claimRelease"), "{dotted:?}");
+    assert!(dotted.contains("help"));
+    let called = "await model.perform(OwnerAct(operation: .claimRelease, args: [:], done: \"x\"))";
+    assert!(swift_names(&swift_code(called)).0.contains("claimRelease"));
 }
 
 /// Every town operation has an args fixture, and each round-trips through its args type.
@@ -269,20 +393,27 @@ fn town_operation_args_round_trip() {
 
 #[test]
 fn the_mac_app_calls_every_operation_loom_offers_it() {
-    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/macos/Sources/Loom");
-    let mut named = std::collections::BTreeSet::new();
-    named_in_swift(&sources, &mut named);
-    let names: Vec<&str> = Operation::ALL.iter().map(|op| op.name()).collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut names = (BTreeSet::new(), BTreeSet::new());
+    named_in_swift(&root.join("../desktop/macos/Sources/Loom"), &mut names);
+    let (called, other) = names;
+    let ops: Vec<&str> = Operation::ALL.iter().map(|op| op.name()).collect();
+    for op in &ops {
+        let case = swift_case(op);
+        assert!(!other.contains(&case), "{case} names something besides LoomOp.{case}: rename it");
+    }
     for (op, _) in REPLACED {
-        assert!(names.contains(op), "{op} is listed as replaced but loom has no such operation");
-        assert!(!named.contains(*op), "{op} is called by the app again: take it off the replaced list");
+        assert!(ops.contains(op), "{op} is listed as replaced but loom has no such operation");
+        assert!(!called.contains(&swift_case(op)), "{op} is called by the app again: take it off the replaced list");
     }
     for op in NOT_YET {
-        assert!(names.contains(op), "{op} is listed as not yet called but loom has no such operation");
-        assert!(!named.contains(*op), "{op} is called by the app now: take it off the not-yet list");
+        assert!(ops.contains(op), "{op} is listed as not yet called but loom has no such operation");
+        assert!(!called.contains(&swift_case(op)), "{op} is called by the app now: take it off the not-yet list");
     }
-    let missing: Vec<&str> =
-        names.iter().copied().filter(|op| !named.contains(*op) && !REPLACED.iter().any(|(r, _)| r == op) && !NOT_YET.contains(op))
-            .collect();
+    let missing: Vec<&str> = ops
+        .iter()
+        .copied()
+        .filter(|op| !called.contains(&swift_case(op)) && !REPLACED.iter().any(|(r, _)| r == op) && !NOT_YET.contains(op))
+        .collect();
     assert!(missing.is_empty(), "the Mac app no longer calls {missing:?}: restore each, or list what replaces it");
 }

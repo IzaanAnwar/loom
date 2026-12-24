@@ -282,7 +282,7 @@ final class TodayModel {
     func session(named name: String?) -> AgentBoard.LiveSession? { name.flatMap { sessionsByAsker[Need.asker($0)] } }
 
     /// What moved on Work since the owner last looked, and what is stuck.
-    private(set) var workSince: WorkSince?
+    private(set) var sinceLooked: WorkSince?
     /// Why the last read of what moved failed, until one works.
     private(set) var workSinceFailure: String?
     private(set) var agentFilter = AgentFilter.active
@@ -338,7 +338,12 @@ final class TodayModel {
     private(set) var settingsRequests = 0
     /// A document a link asked Docs to show; Docs takes it and clears it.
     var documentRequest: String?
-    private(set) var client: DesktopClient?
+    private(set) var client: (any LoomCalls)?
+
+    /// A window's model; with `client`, one that calls it instead of opening loom's database.
+    init(client: (any LoomCalls)? = nil) {
+        self.client = client
+    }
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var readWanted = false
 
@@ -363,7 +368,7 @@ final class TodayModel {
         var link = (try? LaunchPaths(CommandLine.arguments))?.open
         while !Task.isCancelled {
             do {
-                let client = try self.client ?? DesktopClient()
+                let client: any LoomCalls = try self.client ?? DesktopClient()
                 self.client = client
                 var cursor = try await client.poll(after: -1).nextSeq
                 await loadSpaces()
@@ -424,8 +429,8 @@ final class TodayModel {
         do {
             // One answer for Today and the agent board, from one read of what each session is doing.
             let filter = agentFilter
-            async let read: TodayAnswer = client.call("today.get", arguments: TodayQuery(agents: filter))
-            async let moved: WorkSince = client.call("work.since", arguments: WorkSinceQuery(lookedAt: shell.lookedAt))
+            async let read: TodayAnswer = client.call(.todayGet, arguments: TodayQuery(agents: filter))
+            async let moved: WorkSince = client.call(.workSince, arguments: WorkSinceQuery(lookedAt: shell.lookedAt))
             let answer = try await read
             // A failed read of what moved fails only Since You Looked, which says so; an answer from before the owner
             // looked again is dropped, and the next read asks from the new look.
@@ -433,7 +438,7 @@ final class TodayModel {
                 let since = try await moved
                 if workSinceFailure != nil { workSinceFailure = nil }
                 if !since.reads(from: shell.lookedAt) { readAgain() }
-                else if workSince != since { workSince = since }
+                else if sinceLooked != since { sinceLooked = since }
             } catch {
                 let why = error.localizedDescription
                 if workSinceFailure != why { workSinceFailure = why }
@@ -501,7 +506,7 @@ final class TodayModel {
     func loadTeammates() async {
         guard let client else { return }
         do {
-            teammates = try await client.call("team.list")
+            teammates = try await client.call(.teamList)
             hubLink = .connected
         } catch {
             let why = error.localizedDescription
@@ -512,7 +517,7 @@ final class TodayModel {
     func reloadShared() async {
         guard let client else { return }
         do {
-            let cards: [SharedCard] = try await client.call("shared.list")
+            let cards: [SharedCard] = try await client.call(.sharedList)
             if shared != cards { shared = cards }
             sharedError = nil
         } catch {
@@ -571,7 +576,7 @@ final class TodayModel {
 
     /// The folders Docs may read, as loom names them; none when loom can't be asked.
     func documentFolders() async -> [String] {
-        guard let client, let recent: JSON = try? await client.call("docs.recent") else { return [] }
+        guard let client, let recent: JSON = try? await client.call(.docsRecent) else { return [] }
         return recent["roots"].array.compactMap(\.string)
     }
 
@@ -599,13 +604,13 @@ final class TodayModel {
     }
 
     func answer(_ id: String, _ answer: String) async -> Bool {
-        await act("decision.answer", ["id": .string(id), "answer": .string(answer)], done: "Answer sent")
+        await act(.decisionAnswer, ["id": .string(id), "answer": .string(answer)], done: "Answer sent")
     }
 
     /// Runs a page operation (an answer, done, drop, a room reply); true once loom took it. An ask it closes leaves
     /// the page at once, and the rest is read again behind it.
     @discardableResult
-    func act(_ operation: String, _ args: JSON, done: String? = nil) async -> Bool {
+    func act(_ operation: LoomOp, _ args: JSON, done: String? = nil) async -> Bool {
         // A plan is approved by its item's id; its card is the decision.
         let on = args["decision"].string ?? args["id"].string ?? args["reply_to"].string
         guard let _: JSON = await run(operation, args, on: on) else { return false }
@@ -615,17 +620,17 @@ final class TodayModel {
     }
 
     /// The operations after which their ask is no longer open.
-    private static let closesAsk: Set = ["decision.answer", "decision.done", "decision.drop", "decision.supersede", "plan.approve"]
+    private static let closesAsk: Set<LoomOp> = [.decisionAnswer, .decisionDone, .decisionDrop, .decisionSupersede, .planApprove]
 
     /// Sends one change and returns loom's answer, or nil with the reason said on what it was for. It ends when loom
     /// accepts or refuses it; the page reads the rest again behind it. While one change to a thing runs, another to
     /// the same thing is not sent, and the window says why.
-    func run<Args: Encodable & Sendable, Answer: Decodable & Sendable>(_ operation: String, _ args: Args, on: String?) async -> Answer? {
+    func run<Args: Encodable & Sendable, Answer: Decodable & Sendable>(_ operation: LoomOp, _ args: Args, on: String?) async -> Answer? {
         guard let client else {
             failure = Failure(on: on, text: "loom is still opening its database.")
             return nil
         }
-        let key = on ?? operation
+        let key = on ?? operation.rawValue
         guard acting.insert(key).inserted else {
             notice = "Still saving your last change to it"
             return nil
@@ -650,7 +655,7 @@ final class TodayModel {
     ) async -> String? {
         guard let client else { return "loom is still opening." }
         do {
-            let item: SharedCard = try await client.call("shared.create", arguments: SharedDraft(
+            let item: SharedCard = try await client.call(.sharedCreate, arguments: SharedDraft(
                 title: title, body: body, assignee: assignee, parent: parent, horizon: horizon, labels: labels
             ))
             keep(item)

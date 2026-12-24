@@ -6,19 +6,16 @@ struct PlanChanges: View {
     let model: TodayModel
     let onBoard: Bool
     @State private var roadmap: PageData
-    @State private var planned: PageData
     @State private var isOpen = false
 
     init(model: TodayModel, onBoard: Bool) {
         self.model = model
         self.onBoard = onBoard
         _roadmap = State(initialValue: PageData(PageRead.roadmap, answered: model))
-        _planned = State(initialValue: PageData(PageRead.planned, answered: model))
     }
 
     var body: some View {
         let changes = roadmap.value?["changes"].array ?? []
-        let issues = onBoard ? planned.value?["issues"].count ?? 0 : 0
         VStack(alignment: .leading, spacing: 0) {
             if !changes.isEmpty {
                 FoldRow(isOpen: isOpen) {
@@ -27,7 +24,7 @@ struct PlanChanges: View {
                             withMotion(isOpen ? Motion.shut : Motion.fold) { isOpen.toggle() }
                         }
                         ActionButton("Mark Seen", help: "Every change so far counts as seen") {
-                            if let seq = roadmap.value?["seq"].int { await model.perform(.planSeen(upTo: seq)) }
+                            if let seq = roadmap.value?["seq"].int { await roadmap.perform(.planSeen(upTo: seq), model) }
                         }
                         .buttonStyle(.aside)
                         .padding(.trailing, 8)
@@ -41,6 +38,28 @@ struct PlanChanges: View {
                     }
                 }
             }
+            // The list shows the issues under its lanes; the board only counts them.
+            if onBoard { WaitingIssues(model: model) }
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, changes.isEmpty ? 0 : 8)
+        .keepsFresh(roadmap, model, every: 30)
+    }
+}
+
+/// On the board: how many GitHub issues wait to be planned, with a way to the list that shows them.
+private struct WaitingIssues: View {
+    let model: TodayModel
+    @State private var planned: PageData
+
+    init(model: TodayModel) {
+        self.model = model
+        _planned = State(initialValue: PageData(PageRead.planned, answered: model))
+    }
+
+    var body: some View {
+        let issues = planned.value?["issues"].count ?? 0
+        Group {
             if issues > 0 {
                 HStack(spacing: 8) {
                     Image(systemName: "circle.dashed").foregroundStyle(Ink.tertiary)
@@ -52,12 +71,10 @@ struct PlanChanges: View {
                 .font(TextStyle.callout)
                 .padding(.horizontal, 12)
                 .frame(height: 34)
+                .padding(.top, 8)
             }
         }
-        .padding(.horizontal, 22)
-        .padding(.top, changes.isEmpty && issues == 0 ? 0 : 8)
-        .keepsFresh(roadmap, model, every: 30)
-        .keepsFresh(planned, model, every: 60, key: onBoard ? "board" : "")
+        .keepsFresh(planned, model, every: 60)
     }
 }
 
@@ -105,14 +122,14 @@ struct PlanIssues: View {
                     }
                     if !stale.isEmpty {
                         ActionButton("Park \(plural(stale.count, "Stale Issue"))", help: "Parks the issues untouched on GitHub for a while; one that changes comes back") {
-                            await model.perform(.park([]))
+                            await data.perform(.park([]), model)
                         }
                         .buttonStyle(.aside)
                         .padding(.trailing, 8)
                     }
                 }
                 if isOpen {
-                    ForEach(issues, id: \.["ref"].text) { issue in IssueLine(model: model, issue: issue) }
+                    ForEach(issues, id: \.["ref"].text) { issue in IssueLine(model: model, data: data, issue: issue) }
                 }
             }
         }
@@ -123,6 +140,8 @@ struct PlanIssues: View {
 /// One untriaged issue: its reference and title, then Plan For and Park.
 private struct IssueLine: View {
     let model: TodayModel
+    /// The list it is on, read again once an act is taken, so the issue leaves at once.
+    let data: PageData
     let issue: JSON
     @Environment(\.openURL) private var openURL
 
@@ -134,11 +153,11 @@ private struct IssueLine: View {
             if let url = issue["url"].string.flatMap(URL.init(string:)) {
                 IconButton("arrow.up.right.square", help: "Open \(ref) on GitHub") { openURL(url) }
             }
-            ActionButton("Park", help: "Out of the way until it changes on GitHub") { await model.perform(.park([ref])) }
+            ActionButton("Park", help: "Out of the way until it changes on GitHub") { await data.perform(.park([ref]), model) }
                 .buttonStyle(.aside)
             Menu {
                 ForEach(Lane.allCases) { lane in
-                    Button(lane.title) { Task { await model.perform(.plan(issue: ref, for: lane)) } }
+                    Button(lane.title) { Task { await data.perform(.plan(issue: ref, for: lane), model) } }
                 }
             } label: {
                 Text("Plan For")

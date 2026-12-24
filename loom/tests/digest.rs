@@ -78,3 +78,54 @@ fn the_digest_names_what_shipped_aging_decisions_and_stale_owned_items_and_a_pla
     assert_eq!(burn.done.last(), Some(&1));
     assert_eq!(burn.done.first(), Some(&0), "nothing had shipped on the first day");
 }
+
+/// Each digest line carries an owner note with no loom command, and a gate whose item is done with is no aging ask.
+#[test]
+fn the_owner_reads_plain_notes_and_no_moot_gate() {
+    let mut env = Env::new("digest-owner");
+    env.start_session("s1");
+    let shipped = env.work("Renewal email");
+    let ask = |env: &mut Env, what: &str, gate_for: Option<GateFor>, work_id: Option<String>| {
+        let input = DecisionAsk {
+            kind: DecisionKind::Approval,
+            what: what.into(),
+            ask: format!("{what}?"),
+            unblocks: "the release".into(),
+            options: vec!["Approve".into(), "Hold".into()],
+            gate_for,
+            work_id,
+        };
+        env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
+    };
+    // A gate opened after its item was done with is left open; only Today's rule keeps it from the owner.
+    env.as_(&human(), |tx, ctx| ops::work::cancel(tx, ctx, &shipped, "not needed"));
+    let gate = ask(&mut env, "Release the renewal email", Some(GateFor::Release), Some(shipped.clone()));
+    let open = ask(&mut env, "Pick the renewal day", None, None);
+    env.advance(60 * 24);
+    assert_eq!(env.db_decision(&gate).state, DecisionState::Open, "the gate stays open");
+
+    let digest = ctx_read(&mut env, ops::digest::digest);
+    let aging: Vec<&str> = digest.aging_decisions.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(aging, [open.as_str()], "{digest:?}");
+    assert_eq!(digest.aging_decisions[0].owner_note, "open 1 day");
+    let needs = ctx_read(&mut env, ops::home::needs_me);
+    assert!(needs.decisions.iter().all(|row| row.decision.id != gate), "Today leaves it out too");
+
+    let release = |verified: bool| Release {
+        id: "REL-41".into(),
+        tags: Default::default(),
+        recorded_at: env.now(),
+        verified_at: verified.then(|| env.now()),
+        work_ids: vec![shipped.clone()],
+        merged_into: None,
+        rollback: Default::default(),
+    };
+    let (note, owner) = ops::digest::prod_notes(Some(&release(false)));
+    assert!(note.contains("`loom release verify REL-41`"), "{note}");
+    assert_eq!(owner, "REL-41: prod checks not recorded yet");
+    assert_eq!(ops::digest::prod_notes(Some(&release(true))).1, "REL-41 passed its prod checks");
+    let lines = [&digest.reached_prod, &digest.blocked, &digest.aging_decisions, &digest.stale_owned];
+    for line in lines.into_iter().flatten() {
+        assert!(!line.owner_note.contains('`') && !line.owner_note.contains("loom "), "{line:?}");
+    }
+}

@@ -13,18 +13,35 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case hold = "room.desk.hold"
     case open = "room.open"
     case town = "town.snapshot"
-    case townNext = "town.next"
-    case townPin = "town.pin"
-    case townUnpin = "town.unpin"
-    case townHold = "town.hold"
+    case delta = "town.next"
+    case homePin = "town.pin"
+    case homeUnpin = "town.unpin"
+    case homeHold = "town.hold"
     case prefs = "town.prefs.set"
     case reopen = "town.reopen"
 
     /// The owner's writes: the page reads the room again after one.
-    var writes: Bool { [.pin, .unpin, .hold, .townPin, .townUnpin, .townHold].contains(self) }
+    var writes: Bool { [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold].contains(self) }
+
+    /// The loom operation behind the call; nil for the app's own (`open`, `prefs`, `reopen`).
+    var loom: LoomOp? {
+        switch self {
+        case .snapshot: .roomSnapshot
+        case .events: .roomEvents
+        case .pin: .roomDeskPin
+        case .unpin: .roomDeskUnpin
+        case .hold: .roomDeskHold
+        case .town: .townSnapshot
+        case .delta: .townNext
+        case .homePin: .townPin
+        case .homeUnpin: .townUnpin
+        case .homeHold: .townHold
+        case .open, .prefs, .reopen: nil
+        }
+    }
 
     /// Reads the page keeps one of in flight; a second while one runs is refused, so a page bug can't flood loom.
-    var single: Bool { [.townNext, .events].contains(self) }
+    var single: Bool { [.delta, .events].contains(self) }
 }
 
 /// The reads in flight now, one per kind.
@@ -142,14 +159,14 @@ nonisolated enum OfficeBridge {
             try only(["secs"])
             guard let secs = whole(args["secs"]), (1...holdMax).contains(secs) else { throw refuse("secs is 1 to \(holdMax)") }
             return OfficeCall(id: id, op: op, args: ["secs": .number(Double(secs))])
-        case .townHold:
+        case .homeHold:
             try only(["secs"])
             guard let secs = whole(args["secs"]), (0...holdMax).contains(secs) else { throw refuse("secs is 0 to \(holdMax)") }
             return OfficeCall(id: id, op: op, args: ["secs": .number(Double(secs))])
         case .town, .reopen:
             try only([])
             return OfficeCall(id: id, op: op, args: [:])
-        case .townNext:
+        case .delta:
             try only(["cursor"])
             guard case .object(let cursor)? = args["cursor"] else { throw refuse("a cursor is needed") }
             if let extra = Set(cursor.keys).subtracting(["epoch", "seq", "tick", "v"]).sorted().first { throw refuse("unknown cursor field \(extra)") }
@@ -159,13 +176,13 @@ nonisolated enum OfficeBridge {
             else { throw refuse("the cursor is {epoch, seq, tick, v} as loom gave it") }
             let back: [String: JSON] = ["epoch": .string(epoch), "seq": .number(Double(seq)), "tick": .number(Double(tick)), "v": .number(Double(v))]
             return OfficeCall(id: id, op: op, args: ["cursor": .object(back)])
-        case .townPin:
+        case .homePin:
             try only(["resident", "district", "x", "z"])
             let who = try resident()
             let district = try text("district", max: nameMax, "a district is needed")
             let (x, z) = try place()
             return OfficeCall(id: id, op: op, args: ["resident": who, "district": district, "x": .number(x), "z": .number(z)])
-        case .townUnpin:
+        case .homeUnpin:
             try only(["resident"])
             return OfficeCall(id: id, op: op, args: ["resident": try resident()])
         case .prefs:

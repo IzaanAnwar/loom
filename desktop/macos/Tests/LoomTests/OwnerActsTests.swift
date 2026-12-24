@@ -46,7 +46,7 @@ import Testing
     @Test func eachCallFitsLoomsContract() {
         let calls = Self.acts.map { ($0.operation, $0.args) } + Self.reads.map { ($0.operation, $0.args) }
         for (operation, args) in calls {
-            let example = Self.contract[operation]
+            let example = Self.contract[operation.rawValue]
             #expect(!example.isNull, "\(operation) is a page operation")
             for (key, value) in args.object {
                 #expect(!example[key].isNull, "\(operation) takes \(key)")
@@ -61,8 +61,8 @@ import Testing
         #expect(OwnerAct.comment(on: "ITEM-7", "hi", mirror: false).args == ["id": "ITEM-7", "body_md": "hi", "mirror": false])
         #expect(OwnerAct.comment(on: "ITEM-7", "hi", mirror: true).args["mirror"] == true)
         #expect(OwnerAct.handoff("ITEM-7", "Next").args == ["id": "ITEM-7", "body_md": "Next"])
-        #expect(OwnerAct.linkPR("u", to: "ITEM-7").operation == "work.pr.link")
-        #expect(OwnerAct.dismissPR("u", from: "ITEM-7").operation == "work.pr.dismiss")
+        #expect(OwnerAct.linkPR("u", to: "ITEM-7").operation == .workPrLink)
+        #expect(OwnerAct.dismissPR("u", from: "ITEM-7").operation == .workPrDismiss)
         #expect(OwnerAct.rename(session: "s1", to: "Builder").args == ["id": "s1", "name": "Builder"])
         #expect(OwnerAct.release(claim: "work", "ITEM-7").args == ["kind": "work", "target": "ITEM-7"])
         #expect(OwnerAct.release(area: "app", glob: nil).args == ["repo": "app"], "the whole repo sends no pattern")
@@ -98,7 +98,8 @@ import Testing
 
     @Test func theDigestListsItsSectionsInOrderAndNeverAnAskTodayShows() {
         let digest: JSON = [
-            "reached_prod": [["id": "ITEM-1", "title": "Invoices", "note": "R-4: prod checks not recorded yet (`loom release verify R-4`)"]],
+            "reached_prod": [["id": "ITEM-1", "title": "Invoices", "note": "REL-4: prod checks not recorded yet (`loom release verify REL-4`)",
+                              "owner_note": "REL-4: prod checks not recorded yet"]],
             "verified_waiting": [],
             "blocked": [["id": "ITEM-2", "title": "Export", "note": "waits on ana"]],
             "aging_decisions": [["id": "D-1", "title": "Keep columns?"], ["id": "D-2", "title": "Rename?"]],
@@ -107,7 +108,8 @@ import Testing
         let sections = DigestSections.make(digest, shownAsks: ["D-1"])
         #expect(sections.map(\.title) == ["Reached prod today", "Blocked", "Asks waiting over a day", "Yours, untouched for a week"])
         #expect(sections[2].lines.map(\.["id"].text) == ["D-2"] && sections[2].isAsks)
-        #expect(DigestSections.note(sections[0].lines[0]) == "R-4: prod checks not recorded yet (loom release verify R-4)")
+        #expect(DigestSections.note(sections[0].lines[0]) == "REL-4: prod checks not recorded yet", "the owner's words, no command")
+        #expect(DigestSections.note(sections[1].lines[0]) == "waits on ana")
         #expect(DigestSections.make(nil, shownAsks: []).isEmpty)
     }
 
@@ -125,7 +127,7 @@ import Testing
 
     @Test func holdsAndMirrorsReadAsTheOwnerSaysThem() {
         #expect(SessionHolds.claimTitle(["kind": "pr", "target": "https://github.com/acme/app/pull/7"]) == "Pull request #7")
-        #expect(SessionHolds.claimTitle(["kind": "work", "target": "ITEM-7"]) == "Item ITEM-7")
+        #expect(SessionHolds.claimTitle(["kind": "work", "target": "ITEM-7"], named: { _ in "Billing" }) == "Billing")
         #expect(SessionHolds.areaTitle(["repo": "acme-app", "glob": "src/**"]) == "acme-app · src/**")
         #expect(SessionHolds.releaseArea(["repo": "acme-app", "glob": .null]).args == ["repo": "acme-app"])
         #expect(SessionHolds.releaseClaim(["kind": "branch", "target": "item-7"]).args == ["kind": "branch", "target": "item-7"])
@@ -145,6 +147,54 @@ import Testing
         #expect(summary.headline == "2 of 3 items shipped or verified, 2 working days later than approved")
         #expect(summary.phases.map(\.progress) == ["1 of 2", "1 of 1"])
         #expect(summary.phases.map(\.isDone) == [false, true])
+    }
+
+    /// Earlier answers credit whoever gave each one; only the owner's own say "You said".
+    @Test func anEarlierAnswerNamesWhoGaveIt() {
+        let owner: JSON = ["answer": "By item id", "answered_by": "owner", "answer_from": ["via": "board", "actor": "owner"]]
+        #expect(AnswerCredit.words(owner) == "You said “By item id”")
+        let terminal: JSON = ["answer": "Yes", "answered_by": "owner", "answer_from": ["via": "terminal", "actor": "owner"]]
+        #expect(AnswerCredit.words(terminal) == "You said “Yes”")
+        let throttle: JSON = ["answer": "By item id", "answered_by": "service:loom",
+                              "answer_from": ["via": "session", "actor": "service:loom", "context": "routine (design, the asker's word)"]]
+        #expect(AnswerCredit.words(throttle) == "loom answered (full throttle) “By item id”")
+        let rule: JSON = ["answer": "Keep them", "answered_by": "service:rules",
+                          "answer_from": ["via": "rule", "actor": "service:rules", "context": "R-3: keep export columns"]]
+        #expect(AnswerCredit.words(rule) == "Answered by rule R-3 “Keep them”")
+        let granted: JSON = ["answer": "Merge", "answered_by": "agent:main", "answered_grant": "G-2",
+                             "answer_from": ["via": "session", "actor": "agent:main", "handle": "Kaze"]]
+        #expect(AnswerCredit.words(granted) == "Kaze answered under your grant “Merge”")
+        let relayed: JSON = ["answer": "Later", "answered_by": "agent:main",
+                             "answer_from": ["via": "session", "actor": "agent:main", "handle": "Kaze", "relayed": true]]
+        #expect(AnswerCredit.words(relayed) == "Kaze passed on your answer “Later”")
+        let older: JSON = ["answer": "Ship it", "answered_by": "agent:main"]
+        #expect(AnswerCredit.words(older) == "A session answered “Ship it”", "an answer from before loom kept where it came from")
+        #expect(AnswerCredit.words(["state": "done"]) == "Closed without an answer")
+    }
+
+    /// Planning an issue takes it off the list as soon as loom took it, so a second click can't plan it twice.
+    @Test func planForTakesTheIssueOffTheListAtOnce() async {
+        let loom = StandInLoom(issues: ["acme/app#12", "acme/app#13"])
+        let model = TodayModel(client: loom)
+        let list = PageData(PageRead.planned, answered: model)
+        await list.load(model)
+        #expect(list.value?["issues"].array.count == 2)
+        #expect(await list.perform(.plan(issue: "acme/app#12", for: .next), model))
+        #expect(list.value?["issues"].array.map(\.["ref"].text) == ["acme/app#13"])
+        #expect(model.notice == "acme/app#12 planned for Next")
+        #expect(await list.perform(.park(["acme/app#13"]), model))
+        #expect(list.value?["issues"].array.isEmpty == true)
+    }
+
+    /// Mark Seen empties the plan changes at once.
+    @Test func markSeenClearsThePlanChangesAtOnce() async {
+        let loom = StandInLoom(issues: [])
+        let model = TodayModel(client: loom)
+        let roadmap = PageData(PageRead.roadmap, answered: model)
+        await roadmap.load(model)
+        #expect(roadmap.value?["changes"].array.count == 1)
+        #expect(await roadmap.perform(.planSeen(upTo: 7), model))
+        #expect(roadmap.value?["changes"].array.isEmpty == true)
     }
 
     @Test func planChangesReadAsWhatMoved() {

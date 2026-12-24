@@ -360,7 +360,7 @@ extension TodayModel {
     func loadSpaces() async {
         guard let client else { return }
         do {
-            shell.spaces = try await client.call("spaces.list")
+            shell.spaces = try await client.call(.spacesList)
             if let key = shell.spaceKey, !shell.spaces.contains(where: { $0.key == key }) { shell.spaceKey = nil }
         } catch {
             self.error = error.localizedDescription
@@ -374,8 +374,8 @@ extension TodayModel {
         guard item.id != target else { return }
         let args: [String: JSONArg] = ["id": .string(item.id), "before": .optional(target), "horizon": .string(lane.rawValue)]
         if item.kind == .shared {
-            if let card: SharedCard = await run("shared.order", args, on: item.id) { keep(card) }
-        } else if let work: MovedWork = await run("agent.order", args, on: item.id), let index = agents.firstIndex(where: { $0.id == item.id }) {
+            if let card: SharedCard = await run(.sharedOrder, args, on: item.id) { keep(card) }
+        } else if let work: MovedWork = await run(.agentOrder, args, on: item.id), let index = agents.firstIndex(where: { $0.id == item.id }) {
             agents[index].horizon = work.horizon
             agents[index].planRank = work.planRank
         }
@@ -403,7 +403,7 @@ extension TodayModel {
             await editShared(id, ["title": .string(title)])
         case .agent(let id):
             guard agents.first(where: { $0.id == id })?.title != title,
-                  let _: MovedWork = await run("agent.edit", ["id": JSONArg.string(id), "title": .string(title)], on: id),
+                  let _: MovedWork = await run(.agentEdit, ["id": JSONArg.string(id), "title": .string(title)], on: id),
                   let index = agents.firstIndex(where: { $0.id == id }) else { return }
             agents[index].title = title
         }
@@ -413,7 +413,7 @@ extension TodayModel {
     func editShared(_ id: String, _ fields: [String: JSONArg]) async -> Bool {
         var args = fields
         args["id"] = .string(id)
-        guard let card: SharedCard = await run("shared.edit", args, on: id) else { return false }
+        guard let card: SharedCard = await run(.sharedEdit, args, on: id) else { return false }
         keep(card)
         return true
     }
@@ -427,13 +427,13 @@ extension TodayModel {
 
     func comment(on id: String, text: String) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let card: SharedCard = await run("shared.comment", ["id": JSONArg.string(id), "text": .string(text)], on: id) else { return false }
+        guard !text.isEmpty, let card: SharedCard = await run(.sharedComment, ["id": JSONArg.string(id), "text": .string(text)], on: id) else { return false }
         keep(card)
         return true
     }
 
     func setArchived(_ id: String, _ archived: Bool) async {
-        guard let card: SharedCard = await run("shared.archive", ["id": JSONArg.string(id), "archived": .bool(archived)], on: id) else { return }
+        guard let card: SharedCard = await run(.sharedArchive, ["id": JSONArg.string(id), "archived": .bool(archived)], on: id) else { return }
         keep(card)
         notice = archived ? "Archived" : "Restored"
         if archived, case .shared(id) = selection { select(nil) }

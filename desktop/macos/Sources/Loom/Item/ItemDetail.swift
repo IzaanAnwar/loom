@@ -151,11 +151,11 @@ struct ItemDetail: View {
         do {
             switch selection {
             case .agent(let id):
-                detail = try await client.call("agent.get", args: ["id": id])
+                detail = try await client.call(.agentGet, args: ["id": id])
             case .shared(let id):
                 detail = nil
                 do {
-                    links = try await client.call("shared.links", args: ["id": id])
+                    links = try await client.call(.sharedLinks, args: ["id": id])
                     linksFailure = nil
                 } catch {
                     links = []

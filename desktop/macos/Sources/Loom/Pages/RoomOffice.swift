@@ -176,6 +176,7 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             answer(call.id, .value(["kept": true]))
             return
         }
+        guard let op = call.op.loom else { return }
         guard let client = model.client else {
             answer(call.id, .failure("loom is not open yet"))
             return
@@ -187,7 +188,7 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         Task {
             defer { flights.end(call.op) }
             do {
-                let value: JSON = try await client.call(call.op.rawValue, arguments: call.args)
+                let value: JSON = try await client.call(op, arguments: call.args)
                 answer(call.id, .value(value))
                 if call.op.writes { model.readAgain() }
             } catch {

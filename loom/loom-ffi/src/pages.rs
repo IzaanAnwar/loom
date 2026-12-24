@@ -48,7 +48,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         }),
         DecisionList => arguments::<DecisionListArgs>(args).and_then(|a| {
             let query = DecisionQuery { states: vec![a.state.unwrap_or(DecisionState::Open)], ..Default::default() };
-            read(app, &|r, _| value(latest(decide::list(r, &query)?, a.limit)))
+            read(app, &|r, _| value(decide::latest(decide::list(r, &query)?, a.limit)))
         }),
         DecisionGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| decision_view(r, ctx, &a.id))),
         DecisionCard => {
@@ -343,14 +343,6 @@ pub(crate) fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Resu
     if ask { loom::owner::confirm_action(act, words) } else { Ok(()) }
 }
 
-/// With a limit, the decisions last answered or closed, latest first; else all of them in loom's order.
-fn latest(mut decisions: Vec<loom::domain::model::Decision>, limit: Option<usize>) -> Vec<loom::domain::model::Decision> {
-    let Some(limit) = limit else { return decisions };
-    decisions.sort_by_key(|d| std::cmp::Reverse(d.closed_at.or(d.answered_at).unwrap_or(d.opened_at)));
-    decisions.truncate(limit);
-    decisions
-}
-
 /// One line of an owner's text in a confirm dialog.
 fn line(text: &str) -> String {
     let first = text.lines().next().unwrap_or_default().trim();
@@ -599,25 +591,13 @@ fn coord(app: &mut App) -> Result<Value> {
     })?;
     let mut view = value(coord)?;
     // Every session's claims and areas, each with who holds it: the owner frees one a stopped session left.
-    let (claims, areas) = app.read(|r, ctx| Ok((held_claims(r)?, ops::area::active(r, ctx.now, None)?)))?;
-    view["claims"] = claims;
+    let (claims, areas) = app.read(|r, ctx| Ok((ops::coord::held_claims(r)?, ops::area::active(r, ctx.now, None)?)))?;
+    view["claims"] = value(claims)?;
     view["areas"] = value(areas)?;
     view["facts"] = value(facts)?;
     view["health"] = value(health)?;
     view["guard"] = value(&cfg.guard)?;
     Ok(view)
-}
-
-/// Each claim on a PR, an item or a branch, with the name of the session that holds it.
-fn held_claims(r: &dyn Reader) -> Result<Value> {
-    let mut out = Vec::new();
-    for claim in r.claims(None)? {
-        let holder = ops::msg::handle(r, &ops::msg::Member::main(&claim.session_id))?;
-        let mut row = value(&claim)?;
-        row["session_name"] = json!(holder);
-        out.push(row);
-    }
-    Ok(Value::Array(out))
 }
 
 /// The item page: the item with its proof matrix, lineage (PRs, CI, deploys), thread, handoff, children's progress

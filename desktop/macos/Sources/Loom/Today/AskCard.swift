@@ -101,7 +101,7 @@ struct AskCard: View {
         HStack(spacing: 8) {
             if let plan = ask.plan {
                 primary("Approve and Create \(plural(plan.items.count, "Item"))", symbol: ask.approveSymbol, help: ask.approveHelp) {
-                    await model.act("plan.approve", ["id": .string(plan.parent), "decision": .string(ask.id)],
+                    await model.act(.planApprove, ["id": .string(plan.parent), "decision": .string(ask.id)],
                                     done: "\(plural(plan.items.count, "item")) created")
                 }
             } else if ask.isReadyToMerge {
@@ -136,7 +136,7 @@ struct AskCard: View {
                 if ask.gate != nil || ask.prURL != nil { Divider() }
                 if ask.card["explain_asked"].isNull {
                     Button("Explain in Plainer Words") {
-                        Task { await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation") }
+                        Task { await model.act(.decisionExplain, ["id": .string(ask.id)], done: "Asked for a plainer explanation") }
                     }
                 }
                 if let asker = ask.asker, let session = model.session(named: asker) {
@@ -148,7 +148,7 @@ struct AskCard: View {
                     Button("Already Done") { Task { await finish() } }
                 }
                 Button(role: .destructive) {
-                    Task { await model.act("decision.drop", ["id": .string(ask.id)], done: ask.dropDone) }
+                    Task { await model.act(.decisionDrop, ["id": .string(ask.id)], done: ask.dropDone) }
                 } label: {
                     if let symbol = ask.dropSymbol { Label(ask.dropTitle, systemImage: symbol) } else { Text(ask.dropTitle) }
                 }
@@ -196,7 +196,7 @@ struct AskCard: View {
     }
 
     private func finish() async {
-        await model.act("decision.done", ["id": .string(ask.id)], done: "Marked done")
+        await model.act(.decisionDone, ["id": .string(ask.id)], done: "Marked done")
     }
 
     /// A plan's reply turns it down with what to change. One already answered for the owner gets that answer replaced.
@@ -213,7 +213,7 @@ struct AskCard: View {
         }
         Task {
             let args: JSON = ["id": .string(ask.id), "answer": .string("Change it: \(change)"), "reason": .string(change)]
-            if await model.act("decision.supersede", args, done: "Asked for changes") {
+            if await model.act(.decisionSupersede, args, done: "Asked for changes") {
                 reply = ""
                 replying = false
             }

@@ -147,7 +147,7 @@ struct ItemThread: View {
                     draft = ""
                     mirror = false
                 }
-            } else if await model.act("room.post", ["text": .string(text), "to": .string(ItemReach.address(item.id)), "work": .string(item.id)], done: "Sent to the thread") {
+            } else if await model.act(.roomPost, ["text": .string(text), "to": .string(ItemReach.address(item.id)), "work": .string(item.id)], done: "Sent to the thread") {
                 draft = ""
                 await load()
             }
@@ -157,7 +157,7 @@ struct ItemThread: View {
     private func load() async {
         guard card == nil, !waitsForCard, let client = model.client else { return }
         do {
-            thread = try await client.call("room.thread", arguments: ["id": JSON.string(item.id)])
+            thread = try await client.call(.roomThread, arguments: ["id": JSON.string(item.id)])
             readError = nil
         } catch {
             readError = error.localizedDescription

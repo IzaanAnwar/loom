@@ -21,7 +21,7 @@ struct PageShotsTests {
 
     /// An answer as a page's read would get it from loom.
     private static func answer(_ model: TodayModel, _ read: PageRead, _ value: JSON) {
-        model.answers[["operation": .string(read.operation), "args": read.args]] = value
+        model.answers[["operation": .string(read.operation.rawValue), "args": read.args]] = value
     }
 
     /// Draws a view in a window that is never put on screen, after SwiftUI has settled, and writes it as a PNG.
@@ -71,7 +71,9 @@ struct PageShotsTests {
             "throttle": ["line": "Agents merge their own ready PRs and deploy to QA in your repos without asking you. Prod, money, secrets, deletes, access and failing checks still wait for you.",
                          "until": .string(Self.now.addingTimeInterval(6 * 3600).formatted(.iso8601))],
             "presence": ["away": true, "away_until": .string(Self.now.addingTimeInterval(3 * 3600).formatted(.iso8601))],
-            "decided_for_you": [["id": "D-88", "title": "Keep the old export columns?", "note": "loom chose Keep them, the recommended option", "at": Self.iso(90)]],
+            "decided_for_you": [["id": "D-88", "title": "Keep the old export columns?", "at": Self.iso(90),
+                                 "note": "loom chose \"Keep them\" (routine: design; asked by agent:main)",
+                                 "owner_note": "loom chose “Keep them”, as recommended"]],
             "cards": [[
                 "id": "D-91", "kind": "approval", "gate_for": "release", "what": "Release acme-app 2.14 to prod",
                 "headline": "Release acme-app 2.14 to prod", "ask": "Approve the release of acme-app 2.14: expiry email and the invoice fix.",
@@ -80,12 +82,19 @@ struct PageShotsTests {
                 "needs_proof": ["approve": true, "drop": true],
             ]],
         ])
+        // Each note as loom's digest writes it: `note` for the CLI, `owner_note` for the app.
         Self.answer(model, .digest, [
-            "reached_prod": [["id": "ITEM-120", "title": "Password reset link", "note": "REL-41 reached prod at 10:12", "at": Self.iso(200)]],
-            "verified_waiting": [["id": "ITEM-131", "title": "Expiry email 14 days ahead", "note": "QA verified; waits for the next release", "at": Self.iso(300)]],
-            "blocked": [["id": "ITEM-125", "title": "SSO for teams", "note": "waits on the identity provider's metadata", "at": Self.iso(2000)]],
-            "aging_decisions": [["id": "D-77", "title": "Which plan page layout?", "note": "open 2 days", "at": Self.iso(3000)]],
-            "stale_owned": [["id": "ITEM-99", "title": "Dark mode for emails", "note": "untouched for 9 days", "at": Self.iso(13000)]],
+            "reached_prod": [["id": "ITEM-120", "title": "Password reset link", "at": Self.iso(200),
+                              "note": "REL-41: prod checks not recorded yet (`loom release verify REL-41`)",
+                              "owner_note": "REL-41: prod checks not recorded yet"]],
+            "verified_waiting": [["id": "ITEM-131", "title": "Expiry email 14 days ahead", "at": Self.iso(300),
+                                  "note": "QA verified, waits for a release", "owner_note": "QA verified, waits for a release"]],
+            "blocked": [["id": "ITEM-125", "title": "SSO for teams", "at": Self.iso(2000),
+                         "note": "waits on the owner's release sign-off", "owner_note": "waits on your release sign-off"]],
+            "aging_decisions": [["id": "D-77", "title": "Which plan page layout?", "at": Self.iso(3000),
+                                 "note": "open 2 days", "owner_note": "open 2 days"]],
+            "stale_owned": [["id": "ITEM-99", "title": "Dark mode for emails", "at": Self.iso(13000),
+                             "note": "untouched 9 days: keep, re-plan or drop", "owner_note": "untouched for 9 days"]],
             "decided_for_you": [],
         ])
         try shoot(TodayView(model: model), "850-today", width: 1240, height: 980)
@@ -103,7 +112,8 @@ struct PageShotsTests {
                              ["id": "C-4", "actor_id": "owner", "body_md": "Thanks. Ship it with the next release.", "created_at": Self.iso(30)]],
                 "children": [["id": "ITEM-131", "title": "Expiry email 14 days ahead", "stage": "in_review"],
                              ["id": "ITEM-132", "title": "Expiry banner in the dashboard", "stage": "planned"]],
-                "proposed_prs": [["url": "https://github.com/acme/acme-app/pull/418", "repo": "acme-app", "number": 418, "author": "ana"]],
+                "proposed_prs": [["url": "https://github.com/acme/acme-app/pull/418", "repo": "acme-app", "number": 418, "author": "ana",
+                                  "title": "Show the expiry date on the certificate list"]],
             ],
             "short": "Expiry alerts", "timeline": [],
             "handoff": ["body_md": "Email part is in review on #412. Next: the dashboard banner, then QA on the example tenant.",
@@ -133,7 +143,7 @@ struct PageShotsTests {
             "work": ["id": "ITEM-131", "title": "Expiry email 14 days ahead", "short": "Expiry email", "stage": "in_review"],
         ])
         model.liveSessions = [session]
-        Self.answer(model, PageRead("session.get", AgentPage.args("6f1c2d3e")), [
+        Self.answer(model, PageRead(.sessionGet, AgentPage.args("6f1c2d3e")), [
             "session": ["id": "6f1c2d3e", "name": "Builder"], "messages": [],
             "claims": [["kind": "pr", "target": "https://github.com/acme/acme-app/pull/412", "session_id": "6f1c2d3e", "how": "explicit", "claimed_at": Self.iso(180)],
                        ["kind": "work", "target": "ITEM-131", "session_id": "6f1c2d3e", "how": "explicit", "claimed_at": Self.iso(200)]],

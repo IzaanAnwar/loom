@@ -356,8 +356,7 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let mut decisions = Vec::new();
     let asks = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
     for d in asks {
-        // A shipped or cancelled item's gates are moot.
-        if d.gate_for.is_some() && super::gate::item_shipped(r, d.work_id.as_deref())? {
+        if super::gate::moot(r, &d)? {
             continue;
         }
         let session_name = match &d.asked_by_session {

@@ -4,9 +4,9 @@ import SwiftUI
 /// Mac's sessions, teammates and item threads), the one picked on the right, its message box at the foot.
 struct RoomPage: View {
     let model: TodayModel
-    @State private var who = PageData("room.who")
-    @State private var channels = PageData("room.channels")
-    @State private var waiting = PageData("secret.waiting")
+    @State private var who = PageData(.roomWho)
+    @State private var channels = PageData(.roomChannels)
+    @State private var waiting = PageData(.secretWaiting)
     @State private var target: RoomTarget = .channel("all")
     /// The conversation the list shows as picked. It moves on the click itself; the conversation follows once its
     /// first page is read.
@@ -72,7 +72,7 @@ struct RoomPage: View {
         picked = next
         Task { @MainActor in
             if let args = RoomConversation.streamArgs(next) {
-                await PageData.readAhead(model, "room.stream", args: args)
+                await PageData.readAhead(model, .roomStream, args: args)
             } else {
                 try? await Task.sleep(for: .milliseconds(16))
             }

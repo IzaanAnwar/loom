@@ -273,11 +273,12 @@ private struct SuggestedPR: View {
         HStack(spacing: 10) {
             Text("#\(String(pr.number))").font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Suggested").foregroundStyle(Ink.label)
-                Text([pr.author.map { "By \($0)" }, pr.repo].compactMap { $0 }.joined(separator: " · "))
+                Text(pr.title ?? "Suggested pull request").foregroundStyle(Ink.label).lineLimit(1)
+                Text(["Suggested", pr.author.map { "by \($0)" }, pr.repo].compactMap { $0 }.joined(separator: " · "))
                     .font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .help(pr.title ?? pr.url)
             if let url = URL(string: pr.url) {
                 IconButton("arrow.up.right.square", help: "Open \(pr.url)") { openURL(url) }
             }

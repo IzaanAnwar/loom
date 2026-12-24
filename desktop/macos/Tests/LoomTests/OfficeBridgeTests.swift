@@ -54,7 +54,17 @@ import Testing
     }
 
     @Test func onlyTheDeskOpsWrite() {
-        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .townPin, .townUnpin, .townHold])
+        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold])
+    }
+
+    @Test func eachLoomCallGoesOutUnderItsOwnName() {
+        for op in OfficeOp.allCases {
+            if let loom = op.loom {
+                #expect(loom.rawValue == op.rawValue)
+            } else {
+                #expect([OfficeOp.open, .prefs, .reopen].contains(op))
+            }
+        }
     }
 
     @Test func readsTheTownsOperations() throws {
@@ -62,7 +72,7 @@ import Testing
         #expect(try call(["id": 2, "op": "town.hold", "args": ["secs": 0]]).args == ["secs": 0])
         #expect(try call(["id": 3, "op": "town.pin", "args": ["resident": "s-kai", "district": "loom", "x": -38.25, "z": -14] as Body]).args
             == ["resident": "s-kai", "district": "loom", "x": -38.25, "z": -14])
-        #expect(try call(["id": 4, "op": "town.unpin", "args": ["resident": "s-kai"]]).op == .townUnpin)
+        #expect(try call(["id": 4, "op": "town.unpin", "args": ["resident": "s-kai"]]).op == .homeUnpin)
         let ticked: Body = ["epoch": "e1", "seq": 41, "tick": 9, "v": 1]
         #expect(try call(["id": 5, "op": "town.next", "args": ["cursor": ticked]]).args == ["cursor": ["epoch": "e1", "seq": 41, "tick": 9, "v": 1]])
     }
@@ -87,13 +97,13 @@ import Testing
 
     @Test func keepsOneReadInFlight() {
         var flights = OfficeFlights()
-        let first = flights.begin(.townNext), second = flights.begin(.townNext)
+        let first = flights.begin(.delta), second = flights.begin(.delta)
         #expect(first && !second)
         // another kind, and the owner's writes, are not held back
-        let other = flights.begin(.events), pin = flights.begin(.townPin), pinAgain = flights.begin(.townPin)
+        let other = flights.begin(.events), pin = flights.begin(.homePin), pinAgain = flights.begin(.homePin)
         #expect(other && pin && pinAgain)
-        flights.end(.townNext)
-        let after = flights.begin(.townNext)
+        flights.end(.delta)
+        let after = flights.begin(.delta)
         #expect(after)
     }
 

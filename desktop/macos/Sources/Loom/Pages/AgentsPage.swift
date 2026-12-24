@@ -6,7 +6,7 @@ struct AgentTree: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static let reading = PageRead("agents.list")
+    static let reading = PageRead(.agentsList)
 
     init(model: TodayModel) {
         self.model = model
@@ -121,7 +121,7 @@ private struct RunFacts: View {
     init(model: TodayModel, id: String) {
         self.model = model
         self.id = id
-        _data = State(initialValue: PageData("run.get", args: ["id": .string(id)]))
+        _data = State(initialValue: PageData(.runGet, args: ["id": .string(id)]))
     }
 
     var body: some View {
@@ -170,7 +170,7 @@ struct AgentsCoord: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static let reading = PageRead("coord.get")
+    static let reading = PageRead(.coordGet)
 
     init(model: TodayModel) {
         self.model = model
@@ -230,7 +230,7 @@ struct AgentsCoord: View {
                     }
                 }
                 if !SessionHolds(coord).isEmpty {
-                    HoldsSection(model: model, holds: SessionHolds(coord), namesHolder: true)
+                    HoldsSection(model: model, data: data, holds: SessionHolds(coord), namesHolder: true)
                 }
                 let processes = coord["processes"].array
                 if !processes.isEmpty {
@@ -255,7 +255,7 @@ struct AgentsCapacity: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static let reading = PageRead("capacity.get")
+    static let reading = PageRead(.capacityGet)
 
     init(model: TodayModel) {
         self.model = model
@@ -263,7 +263,7 @@ struct AgentsCapacity: View {
     }
 
     /// loom's people list, so a pool or account goes by its person's name as on every other page.
-    @State private var team = PageData("team.get")
+    @State private var team = PageData(.teamGet)
 
     private var people: [String: String] {
         (team.value?["people"].array ?? []).reduce(into: [:]) { names, person in

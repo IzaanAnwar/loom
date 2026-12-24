@@ -97,10 +97,10 @@ extension Optional where Wrapped == String {
 /// What a page reads first: its operation and arguments. A view and the read-ahead that opens it both take it from
 /// the view's own `reading`, so what is read ahead is the key the view asks for.
 nonisolated struct PageRead: Equatable, Sendable {
-    let operation: String
+    let operation: LoomOp
     let args: JSON
 
-    init(_ operation: String, _ args: JSON = [:]) {
+    init(_ operation: LoomOp, _ args: JSON = [:]) {
         self.operation = operation
         self.args = args
     }
@@ -112,7 +112,7 @@ nonisolated struct PageRead: Equatable, Sendable {
 @MainActor
 @Observable
 final class PageData {
-    let operation: String
+    let operation: LoomOp
     var args: JSON
     private(set) var value: JSON? {
         didSet { revision += 1 }
@@ -129,13 +129,13 @@ final class PageData {
     /// other.
     private var running: Set<JSON> = []
 
-    init(_ operation: String, args: JSON = [:]) {
+    init(_ operation: LoomOp, args: JSON = [:]) {
         self.operation = operation
         self.args = args
     }
 
     /// A page's data with its last answer in place, so a view that comes back, or was read ahead, draws at once.
-    convenience init(_ operation: String, args: JSON = [:], answered model: TodayModel) {
+    convenience init(_ operation: LoomOp, args: JSON = [:], answered model: TodayModel) {
         self.init(operation, args: args)
         if let last = model.answers[Self.key(operation, args)] {
             value = last
@@ -151,7 +151,7 @@ final class PageData {
     /// opens can then draw whole in its first frame, and what is slower than that opens with its loading mark instead
     /// of a blank.
     @discardableResult
-    static func readAhead(_ model: TodayModel, _ operation: String, args: JSON, limit: Duration = .milliseconds(500)) async -> JSON? {
+    static func readAhead(_ model: TodayModel, _ operation: LoomOp, args: JSON, limit: Duration = .milliseconds(500)) async -> JSON? {
         let key = key(operation, args)
         guard model.answers[key] == nil, let client = model.client else { return model.answers[key] }
         // A pointer passing the same row again joins the read already under way rather than sending a second.
@@ -178,7 +178,7 @@ final class PageData {
         shown = args
     }
 
-    private static func key(_ operation: String, _ args: JSON) -> JSON { ["operation": .string(operation), "args": args] }
+    private static func key(_ operation: LoomOp, _ args: JSON) -> JSON { ["operation": .string(operation.rawValue), "args": args] }
 
     /// The reads ahead under way, by what they read.
     private static var readsAhead: [JSON: Task<Void, Never>] = [:]
@@ -203,10 +203,10 @@ final class PageData {
         }
     }
 
-    /// Calls a page operation; true once loom took it. The page reads its answer again behind it.
+    /// Calls a page operation; true once loom took it and the page read its answer again, so it shows what it did.
     @discardableResult
-    func act(_ model: TodayModel, _ operation: String, _ args: JSON, done: String? = nil) async -> Bool {
-        let call: JSON = ["operation": .string(operation), "args": args]
+    func act(_ model: TodayModel, _ operation: LoomOp, _ args: JSON, done: String? = nil) async -> Bool {
+        let call: JSON = ["operation": .string(operation.rawValue), "args": args]
         guard let client = model.client else { return false }
         guard running.insert(call).inserted else {
             model.notice = "Still saving your last change"
@@ -217,8 +217,8 @@ final class PageData {
             let _: JSON = try await client.call(operation, arguments: args)
             error = nil
             if let done { model.notice = done }
-            Task { await load(model) }
             model.readAgain()
+            await load(model)
             return true
         } catch {
             self.error = error.localizedDescription
@@ -229,7 +229,7 @@ final class PageData {
 
     /// Calls an operation and hands back its answer without reloading. A failure is kept in `error` for a sheet to
     /// show in place, and goes to the window's foot.
-    func fetch(_ model: TodayModel, _ operation: String, _ args: JSON) async -> JSON? {
+    func fetch(_ model: TodayModel, _ operation: LoomOp, _ args: JSON) async -> JSON? {
         guard let client = model.client else { return nil }
         do {
             return try await client.call(operation, arguments: args)
