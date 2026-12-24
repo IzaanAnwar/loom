@@ -1,7 +1,7 @@
 //! The yard's push guard: an early warning, never the fence. The fences are a plot's clone, which has no remote and
 //! refuses every transport, and the repo's GitHub ruleset on `yard/**` (`loom yard setup`). Here, in a repo with yard
 //! branches an agent's push is allowed in one plain shape, read from the words alone, and everything else is refused;
-//! a push whose repo can't be read is refused only when it names a `yard/` ref. It never runs anything the command
+//! anywhere, a push naming a `yard/` ref is refused. It never runs anything the command
 //! names: it reads refs and config files, and asks git only fixed questions (`for-each-ref`, `config --get`).
 
 use std::path::{Path, PathBuf};
@@ -34,28 +34,25 @@ const BUILTINS: &[&str] = &[
 /// git commands that write refs to a remote other than `push`.
 const OTHER_PUSHES: &[&str] = &["send-pack", "http-push"];
 
-/// Why an agent's `git` command may not run: a push in a repo with yard branches that isn't the plain shape, or a
-/// push naming a `yard/` ref in a repo the guard can't read.
+/// Why an agent's `git` command may not run: a push naming a `yard/` ref, in any repo, or a push in a repo with
+/// yard branches that isn't the plain shape.
 pub fn deny(words: &[String], dir: &str) -> Option<String> {
     let pre = shell::prefix(words);
     let args = pre.program.get(1..)?;
     let cmd = Command::read(args, Path::new(dir), &pre.assigned)?;
+    let values = cmd.config.iter().map(|(_, v)| v);
+    if let Some(named) = cmd.rest.iter().chain(values).find(|a| names_yard_ref(a)).filter(|_| cmd.may_push()) {
+        return Some(format!(
+            "`{named}` names a yard branch: yard work stays on this machine, so loom never lets it be pushed. To keep \
+             the idea, an owner's item takes it on (`loom yard promote <plot> --work <item>`) on a normal branch."
+        ));
+    }
     let files = match (&cmd.git_dir, cmd.unread) {
         (_, true) => None,
         (Some(d), _) => files_of_git_dir(d),
         (None, _) => Files::of(&cmd.at),
     };
-    let Some(files) = files else {
-        let yard_ref = args.iter().any(|a| a.to_ascii_lowercase().contains(yard::PREFIX));
-        return (cmd.may_push() && yard_ref).then(|| {
-            "this push names a yard/ ref in a repo loom can't read: yard work stays on this machine. Name the repo \
-             by an absolute path if it isn't yard work."
-                .to_string()
-        });
-    };
-    if !has_yard(&files) {
-        return None;
-    }
+    let files = files.filter(has_yard)?;
     let why = match cmd.sub.as_str() {
         "push" => cmd.plain_push(&files),
         s if OTHER_PUSHES.contains(&s) => Some(format!("`git {s}` writes refs to a remote")),
@@ -280,6 +277,12 @@ fn has_yard(files: &Files) -> bool {
     loose || packed
 }
 
+/// Whether a word names a `yard/` ref: a refspec side, an option's or config value's ref, starting with `yard/`,
+/// `heads/yard/` or `refs/heads/yard/` (never `backyard/` or a folder named `vineyard/`).
+fn names_yard_ref(word: &str) -> bool {
+    word.split([':', '=', '+']).any(is_yard)
+}
+
 fn is_yard(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     yard::is_yard(&n) || n.starts_with("refs/heads/yard/") || n.starts_with("heads/yard/")
@@ -392,18 +395,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&wt);
     }
 
-    /// Where the repo can't be read, only a push naming a `yard/` ref is refused.
+    /// A push naming a `yard/` ref is refused in any repo, a yard-free or unreadable one too; `backyard/` and a
+    /// `vineyard/` folder are not yard refs.
     #[test]
-    fn an_unread_repo_refuses_only_yard_refs() {
-        let dir = yard_repo("unread");
-        let here = dir.to_str().unwrap();
-        for cmd in ["git -C $NOWHERE push elsewhere yard/mika/try-it", "GIT_DIR= git push elsewhere yard/mika/x"] {
-            assert!(deny(&words(cmd), here).is_some(), "{cmd}");
+    fn a_yard_ref_is_refused_in_any_repo() {
+        let dir = yard_repo("anywhere");
+        let plain = dir.with_file_name(format!("{}-plain", dir.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&plain);
+        std::fs::create_dir_all(&plain).unwrap();
+        run(&plain, &["init", "-q", "-b", "main"]);
+        let (yard, plain) = (dir.to_str().unwrap(), plain.to_str().unwrap());
+        for cmd in [
+            "git push elsewhere yard/mika/x",
+            "git push elsewhere FETCH_HEAD:refs/heads/yard/mika/x",
+            "git push elsewhere +heads/yard/mika/x",
+            "git -c remote.elsewhere.push=refs/heads/yard/*:refs/heads/yard/* push elsewhere",
+            "git -C $NOWHERE push elsewhere yard/mika/try-it",
+            "GIT_DIR= git push elsewhere yard/mika/x",
+        ] {
+            assert!(deny(&words(cmd), plain).is_some(), "{cmd}");
         }
-        for cmd in ["git -C $NOWHERE push elsewhere item-1-a", "git -C $NOWHERE log yard/mika/try-it"] {
-            assert!(deny(&words(cmd), here).is_none(), "{cmd}");
+        for cmd in [
+            "git push -u origin backyard/fix",
+            "git -C ~/vineyard/app push origin main",
+            "git push origin main",
+            "git log yard/mika/try-it",
+            "git -C $NOWHERE push elsewhere item-1-a item-1-b",
+        ] {
+            assert!(deny(&words(cmd), plain).is_none(), "{cmd}");
         }
-        assert!(deny(&words("git -C $PWD push elsewhere yard/mika/try-it"), here).is_some(), "$PWD is read");
+        // `$PWD` is this yard repo, read as one: two refspecs are no plain push.
+        assert!(deny(&words("git -C $PWD push elsewhere item-1-a item-1-b"), yard).is_some(), "$PWD is read");
     }
 
     /// An exact `HEAD` is the branch checked out: allowed on a normal branch, refused on a yard one or detached.

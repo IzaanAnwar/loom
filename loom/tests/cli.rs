@@ -2062,20 +2062,27 @@ fn a_release_is_never_cut_from_a_yard_branch() {
 }
 
 /// `loom yard setup` prints the yard's GitHub ruleset to anyone; applying it is the owner's, and applying it twice
-/// updates loom's ruleset rather than adding another.
+/// updates loom's ruleset rather than adding another, as the repo owner's own gh account; a plan without rulesets
+/// gets one plain sentence.
 #[cfg(unix)] // a fake gh as a shell script on PATH
 #[test]
 fn the_yard_ruleset_is_printed_to_anyone_and_applied_by_the_owner() {
     let cli = Cli::new("cli-yard-setup");
     let bin = cli.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let (calls, rulesets) = (cli.dir.join("calls"), cli.dir.join("rulesets.json"));
+    let (calls, rulesets, plan) = (cli.dir.join("calls"), cli.dir.join("rulesets.json"), cli.dir.join("no-plan"));
     std::fs::write(&rulesets, "[]").unwrap();
+    // `auth token` gives the owner's own token; the API calls log the token they carry; `no-plan` makes GitHub
+    // refuse rulesets as it does on a private repo on the free plan.
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> {calls}\ncase \"$*\" in\n*--input*) cat >> {calls}; echo >> {calls}; \
-         echo '{{\"id\": 7}}' ;;\n*) cat {rulesets} ;;\nesac\n",
+        "#!/bin/sh\ncase \"$*\" in\n'auth token --hostname github.com --user acme') echo tok-acme; exit 0 ;;\n\
+         auth*) exit 1 ;;\nesac\necho \"token=$GH_TOKEN $*\" >> {calls}\nif [ -e {plan} ]; then echo 'gh: Upgrade \
+         to GitHub Pro or make this repository public to enable this feature. (HTTP 403)' >&2; exit 1; fi\n\
+         case \"$*\" in\n*--input*) cat >> {calls}; echo >> {calls}; echo '{{\"id\": 7}}' ;;\n*) cat {rulesets} \
+         ;;\nesac\n",
         calls = calls.display(),
-        rulesets = rulesets.display()
+        rulesets = rulesets.display(),
+        plan = plan.display()
     );
     std::fs::write(bin.join("gh"), script).unwrap();
     std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -2105,7 +2112,7 @@ fn the_yard_ruleset_is_printed_to_anyone_and_applied_by_the_owner() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&made.stdout).unwrap()["id"], 7);
     let log = std::fs::read_to_string(&calls).unwrap();
-    assert!(log.contains("api -X POST repos/acme/acme-app/rulesets --input -"), "{log}");
+    assert!(log.contains("token=tok-acme api -X POST repos/acme/acme-app/rulesets --input -"), "as acme: {log}");
     assert!(log.contains("\"refs/heads/yard/**\""), "the body went on stdin: {log}");
 
     std::fs::write(&rulesets, json!([{"id": 7, "name": "loom: yard work stays local"}]).to_string()).unwrap();
@@ -2113,6 +2120,12 @@ fn the_yard_ruleset_is_printed_to_anyone_and_applied_by_the_owner() {
     let log = std::fs::read_to_string(&calls).unwrap();
     assert!(log.contains("api -X PUT repos/acme/acme-app/rulesets/7 --input -"), "updated in place: {log}");
     assert_eq!(log.matches("-X POST").count(), 1, "{log}");
+
+    std::fs::write(&plan, "").unwrap();
+    let refused = run(false, &["yard", "setup", "app", "--apply"]);
+    assert_eq!(refused.status.code(), Some(3));
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("GitHub refuses rulesets on this repo's plan; the yard is fenced locally"), "{said}");
 }
 
 /// A Codex session goes through the same hooks and commands as a Claude Code one. Its hook payloads are

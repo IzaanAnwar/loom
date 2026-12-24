@@ -449,8 +449,11 @@ fn the_yard_keeps_its_caps() {
     let second = open(&mut env, "ag-yard-2", "y").unwrap_err();
     assert!(second.message.contains("1 working builder at a time"), "{}", second.message);
 
-    // Its builder rests: after two hours the plot no longer holds the slot.
+    // Its builder works ten minutes and rests: after two hours the plot no longer holds the slot.
+    env.advance(10);
+    work(&mut env, "sa", "ag-yard-1");
     end(&mut env, "sa", "ag-yard-1");
+    let first_drop = env.now().plus(std::time::Duration::from_secs(24 * 3600));
     env.advance(121);
     let other = open(&mut env, "ag-yard-2", "y").unwrap();
     let id = other.id.clone();
@@ -463,8 +466,8 @@ fn the_yard_keeps_its_caps() {
     work(&mut env, "sa", "ag-yard-2");
     let now = env.now();
     let spend = env.db_read(|r| yard::spent(r, now));
-    assert!(spend.over() && spend.minutes == 600, "{spend:?}");
-    assert_eq!(spend.next_drop_at, Some(now.plus(std::time::Duration::from_secs(24 * 3600))));
+    assert!(spend.over() && spend.minutes == 610, "both plots' runs count: {spend:?}");
+    assert_eq!(spend.next_drop_at, Some(first_drop), "the earliest run drops first");
     assert!(env.db_read(|r| Ok(yard::within_budget(r, now).is_err())), "a heavy run on a yard branch waits");
     env.as_(&human(), |tx, ctx| yard::close(tx, ctx, &id));
     let over = open(&mut env, "ag-yard-3", "z").unwrap_err();

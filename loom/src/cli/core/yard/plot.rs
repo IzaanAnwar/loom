@@ -1,6 +1,6 @@
-//! A yard plot on disk: a clone that shares the repo's objects, with no remote, no credentials and every transport
-//! refused, so git itself won't send its branch anywhere, however a push is spelled. The pre-push hook is a second
-//! line for a plot someone gave a remote and a transport back.
+//! A yard plot on disk: a local clone of the repo (its objects hardlinked, never borrowed), with no remote, no
+//! credential helper and every transport refused, so git itself won't send its branch anywhere by any ordinary
+//! spelling of a push. The pre-push hook is a second line for a plot someone gave a remote and a transport back.
 
 use std::path::{Path, PathBuf};
 
@@ -48,7 +48,8 @@ pub fn make(src: &Source, dir: &Path, branch: &str) -> Result<(), String> {
     let parent = dir.parent().ok_or("a plot needs a parent folder")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let (from, to) = (src.main.to_string_lossy(), dir.to_string_lossy());
-    git(parent, &["clone", "--quiet", "--shared", "--no-checkout", &from, &to])?;
+    // A plain local clone hardlinks the objects: the plot owns them, so the repo's gc never takes its base.
+    git(parent, &["clone", "--quiet", "--no-checkout", &from, &to])?;
     fence_off(dir, &src.base, branch).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(dir);
     })
@@ -63,7 +64,7 @@ fn fence_off(dir: &Path, base: &str, branch: &str) -> Result<(), String> {
         ("remote.pushDefault", NO_REMOTE),
         (nowhere.as_str(), ""),
         ("protocol.allow", "never"),
-        // An empty helper clears the ones from the user's config: a plot holds no credentials.
+        // An empty helper clears the ones from the user's config: a plot has no credential helper.
         ("credential.helper", ""),
     ] {
         git(dir, &["config", key, value])?;
@@ -188,7 +189,10 @@ mod tests {
         assert_eq!(dir, root.join("app.yard/mika-try-it"));
         super::make(&src, &dir, "yard/mika/try-it").unwrap();
         assert_eq!(String::from_utf8_lossy(&git(&dir, &["remote"]).stdout).trim(), "", "a plot has no remote");
-        assert!(dir.join(".git/objects/info/alternates").is_file(), "it shares the repo's objects");
+        assert!(!dir.join(".git/objects/info/alternates").exists(), "it owns its objects");
+        let helper = git(&dir, &["config", "--local", "--get-all", "credential.helper"]);
+        assert!(helper.status.success(), "the plot sets its own credential helper");
+        assert_eq!(String::from_utf8_lossy(&helper.stdout).trim(), "", "an empty one, clearing the user's");
         std::fs::write(dir.join("b"), "b").unwrap();
         git(&dir, &["add", "."]);
         assert!(git(&dir, &["commit", "-q", "-m", "idea"]).status.success());
@@ -217,6 +221,27 @@ mod tests {
         let gone = root.join("app.yard/mika-bad");
         assert!(super::make(&bad, &gone, "yard/mika/bad").is_err());
         assert!(!gone.exists(), "a failed plot leaves nothing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A plot keeps its base after the repo deletes the branch it came from and collects its garbage.
+    #[test]
+    fn a_plot_outlives_its_base_branch() {
+        let (root, main, _) = repo_with_remote("gc");
+        git(&main, &["switch", "-q", "-c", "feat"]);
+        std::fs::write(main.join("f"), "f").unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-q", "-m", "feat"]);
+        let base = String::from_utf8_lossy(&git(&main, &["rev-parse", "HEAD"]).stdout).trim().to_string();
+        git(&main, &["switch", "-q", "main"]);
+        let src = super::Source { main: main.clone(), base };
+        let dir = src.plot_dir("yard/mika/gc");
+        super::make(&src, &dir, "yard/mika/gc").unwrap();
+        assert!(git(&main, &["branch", "-q", "-D", "feat"]).status.success());
+        git(&main, &["reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all"]);
+        assert!(git(&main, &["gc", "-q", "--prune=now"]).status.success());
+        assert!(git(&dir, &["fsck", "--full"]).status.success(), "the plot's objects are whole");
+        assert!(git(&dir, &["log", "-q", "--oneline", "yard/mika/gc"]).status.success());
         let _ = std::fs::remove_dir_all(&root);
     }
 

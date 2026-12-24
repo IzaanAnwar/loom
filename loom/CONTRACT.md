@@ -462,34 +462,41 @@ secrets withheld, no inbox item), and `law.revoked` ends it. `loom law list|make
 ### The yard
 
 `loom yard open <slug> --why "<idea>"` gives a named subagent the plot `Y-n` on `yard/<given name>/<slug>`
-(`yard.opened`) and makes its clone at `<main checkout>.yard/<name>-<slug>` (JSON `dir`): `git clone --shared` from the
-repo's main checkout at the caller's commit, with every remote removed, `remote.pushDefault` and an empty-prefix
-`url.<nowhere>.pushInsteadOf` sending every push to a path under `/dev/null`, `protocol.allow=never` (so `send-pack`
-and fetches go nowhere either) and `credential.helper` cleared. So git itself refuses any push from a plot, however
-it is spelled, with hooks off or a remote added back. A plot whose clone can't be made is closed at once. A pre-push
-hook is added in the plot too, only when nothing is at that path and `core.hooksPath` is unset; it refuses any
-`refs/heads/yard/` ref on either side and any ref whose commit only yard branches hold.
+(`yard.opened`) and makes its clone at `<main checkout>.yard/<name>-<slug>` (JSON `dir`): a plain local clone of the
+repo's main checkout (objects hardlinked, so the repo's gc never takes its base) at the caller's commit, with every
+remote removed, `remote.pushDefault` and an empty-prefix `url.<nowhere>.pushInsteadOf` sending every push to a path
+under `/dev/null`, `protocol.allow=never` (so `send-pack` and fetches go nowhere either) and an empty
+`credential.helper` clearing the user's. So git itself refuses any ordinary push from a plot, with hooks off or a
+remote added back. A plot whose clone can't be made is closed at once. A pre-push hook is added in the plot too, only
+when nothing is at that path and `core.hooksPath` is unset; it refuses any `refs/heads/yard/` ref on either side and
+any ref whose commit only yard branches hold.
 
-The server-side fence is a GitHub ruleset that refuses creating or updating `refs/heads/yard/**` for everyone, with no
-bypass: `loom yard setup <repo>` prints it to anyone, and `loom yard setup <repo> --apply` (the owner's, the `merge`
-act) creates it, or updates loom's own by its name, through `gh api repos/<owner>/<name>/rulesets`. It closes the one
-way left: a push to an explicit URL with the owner's own credentials.
+The fences are the plot's own config and loom's guards: the merge check and `loom pr merge` refuse a PR from a yard
+branch, and `loom lock run release:…` refuses to run on one, wherever the branch lands. What still gets a yard ref to
+a remote is deliberate, never a habit: overriding the plot's transport config on the command line or in the
+environment (`-c protocol.allow=always send-pack …`; `-c protocol…` and `-c url….pushInsteadOf` or a `pushurl`, with
+hooks skipped; the same through `GIT_CONFIG_*` or `GIT_ALLOW_PROTOCOL`), unsetting it in the plot, or fetching a
+plot into another repo by its path and pushing from there. `loom yard setup <repo>` prints a GitHub ruleset that
+refuses creating or updating `refs/heads/yard/**` for everyone, with no bypass, a backstop where the repo's plan
+offers rulesets (a public repo or a paid plan). `loom yard setup <repo> --apply` (the owner's, the `merge` act)
+creates it, or updates loom's own by its name, through `gh api repos/<owner>/<name>/rulesets` as the repo owner's
+own gh account when gh is signed in to it. Where the plan has none, GitHub answers 403 and `--apply` says "GitHub
+refuses rulesets on this repo's plan; the yard is fenced locally and by loom's merge guard".
 
 The PreToolUse push guard is an early warning, not a fence. It reads the agent's command and runs nothing it names.
-It expands `~`, `$HOME` and `$PWD`, follows `cd`, `pushd` and `popd`, skips the shell's reserved words (`{ ! if then
-elif else do while until`) and reads a gitfile named by `--git-dir`. In a repo with yard branches an agent's push has
-one plain shape, `git push [-u|--set-upstream] [--force-with-lease[=<branch>[:<sha>]]] <remote> <src>[:<dst>]`, where
-`src` is exactly one local branch or an exact `HEAD` on one (one `git for-each-ref` checks no tag or other ref shadows
-it) and both are plain branch names, not `yard/`. Anything else is refused with that shape: git's own options but `-C`,
+In any repo, a push, alias or external command naming a `yard/` ref is refused: a refspec side, option value or
+`-c` value starting `yard/`, `heads/yard/` or `refs/heads/yard/` (`backyard/` is no yard ref). It expands `~`,
+`$HOME` and `$PWD`, follows `cd`, `pushd` and `popd`, skips the shell's reserved words (`{ ! if then elif else do
+while until`) and reads a gitfile named by `--git-dir`. In a repo with yard branches an agent's push has one plain
+shape, `git push [-u|--set-upstream] [--force-with-lease[=<branch>[:<sha>]]] <remote> <src>[:<dst>]`, where `src` is
+exactly one local branch or an exact `HEAD` on one (one `git for-each-ref` checks no tag or other ref shadows it) and
+both are plain branch names, not `yard/`. Anything else is refused with that shape: git's own options but `-C`,
 `GIT_*` variables (set or exported), any other push option, a refspec with a pattern, `+`, `~`, `^`, `@`, `refs/` or a
 sha, more than one refspec, `send-pack`, `subtree push`, and an alias that pushes or runs a shell (`-c alias.*` or
-configured, read with `git config --get`). From a checkout whose branch is `yard/`, no push goes. Where the guard
-can't read the repo (another variable, an empty `GIT_DIR`), a push, alias or external command naming a `yard/` ref is
-refused and anything else goes on. The merge check refuses a PR from a yard branch, and `loom lock run release:…`
-refuses to run on one.
+configured, read with `git config --get`). From a checkout whose branch is `yard/`, no push goes.
 
 The yard holds one working builder at a time (an open plot opened or with its agent seen in the last two hours) and
-72 builder-minutes a day: a plot agent's run counts its minutes while its plot was open, whole, until a day after the
+72 builder-minutes a day (5% of one builder's day, a fixed maximum): a plot agent's run counts its minutes while its plot was open, whole, until a day after the
 run was last seen (`last_seen_at`, or its end). So the figure moves only when a plot agent runs and when a run leaves
 the day, never with the clock alone. It is checked at open and at every heavy run on a yard branch. A plot is archived
 after 72 h (`yard.closed`, or read as archived). Only its agent or the owner closes a plot, and `loom yard promote Y-n
