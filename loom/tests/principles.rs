@@ -1135,7 +1135,7 @@ fn an_owner_record_lets_a_claim_through() {
     let ask = [
         "decide",
         "ask",
-        "Rotate the deploy key before the release",
+        "From Haru: rotate the deploy key before the release",
         "Rotate the deploy key now or after the release?",
         "the release",
         "--option",
