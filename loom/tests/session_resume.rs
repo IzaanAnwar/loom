@@ -341,7 +341,7 @@ fn a_resumed_session_waits_for_its_person_before_loom_mail() {
 }
 
 /// The real binary as a person at a terminal, on `env`'s database, with a stand-in `osascript` that logs each tab
-/// and fails to open one in a folder named `broken`.
+/// and fails to open one in a folder named `broken`, and a stand-in `open`; both log every call they get.
 struct Person<'a> {
     env: &'a Env,
     home: PathBuf,
@@ -355,12 +355,16 @@ impl Person<'_> {
         std::fs::write(env.dir.join("loom.toml"), config).unwrap();
         let bin = env.dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let stub = bin.join("osascript");
-        let tabs = env.dir.join("tabs");
-        let script =
-            format!("#!/bin/sh\ncase \"$4\" in */broken) exit 1;; esac\nprintf '%s\\n' \"$5\" >> {}\n", tabs.display());
-        std::fs::write(&stub, script).unwrap();
-        Command::new("chmod").args(["755", stub.to_str().unwrap()]).status().unwrap();
+        let (tabs, calls) = (env.dir.join("tabs"), env.dir.join("calls"));
+        let log = format!("printf '%s\\n' \"$0\" >> {}\n", calls.display());
+        let osascript = format!(
+            "#!/bin/sh\n{log}case \"$4\" in */broken) exit 1;; esac\nprintf '%s\\n' \"$5\" >> {}\n",
+            tabs.display()
+        );
+        for (name, script) in [("osascript", osascript), ("open", format!("#!/bin/sh\n{log}"))] {
+            std::fs::write(bin.join(name), script).unwrap();
+            Command::new("chmod").args(["755", bin.join(name).to_str().unwrap()]).status().unwrap();
+        }
         Person { env, home }
     }
 
@@ -390,6 +394,11 @@ impl Person<'_> {
         let log = std::fs::read_to_string(self.env.dir.join("tabs")).unwrap_or_default();
         log.lines().map(str::to_string).collect()
     }
+
+    /// Every opener call so far, tab or not.
+    fn calls(&self) -> usize {
+        std::fs::read_to_string(self.env.dir.join("calls")).unwrap_or_default().lines().count()
+    }
 }
 
 /// Starts session `label` in `cwd` under the default account, seen `lived` minutes after it started.
@@ -408,7 +417,8 @@ fn cut_off(env: &mut Env, label: &str, cwd: &Path, lived: u64) -> String {
     sid
 }
 
-/// Only a person opens sessions, one tab per conversation: a second resume or restore while it opens is refused.
+/// Only a person opens sessions, one tab per conversation: a second resume or restore while it opens is refused, and
+/// a tab that fails runs no other opener and leaves the line to paste.
 #[test]
 fn only_a_person_opens_a_session_and_only_once() {
     let mut env = Env::new("resume-open");
@@ -447,8 +457,10 @@ fn only_a_person_opens_a_session_and_only_once() {
     let done: Value = serde_json::from_slice(&restore.stdout).unwrap();
     assert_eq!(done["opened"][0]["session_id"], two.as_str(), "{done}");
     assert_eq!(done["failed"][0]["session_id"], four.as_str(), "{done}");
+    assert!(done["failed"][0]["paste"].as_str().unwrap().ends_with(&four), "the person gets the line: {done}");
     let tabs = p.tabs();
     assert_eq!(tabs.len(), 2);
+    assert_eq!(p.calls(), 3, "the failed tab ran one opener and nothing after it");
     assert!(tabs[1].ends_with(&two) && !tabs.iter().any(|t| t.ends_with(&three)), "{tabs:?}");
 
     // The tab that failed released its hold; nothing that opened is offered again.
@@ -460,6 +472,15 @@ fn only_a_person_opens_a_session_and_only_once() {
     for sid in [&one, &two, &three] {
         assert_eq!(by(sid)["restore"], false, "{all}");
     }
+
+    // A resume whose tab fails prints the line to paste, runs nothing else, and can be tried again.
+    for _ in 0..2 {
+        let failed = p.run(None, &["session", "resume", &four, "--terminal", "terminal"]);
+        let said = String::from_utf8_lossy(&failed.stdout);
+        assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+        assert!(said.contains("Paste this in your terminal: ") && said.trim_end().ends_with(&four), "{said}");
+    }
+    assert_eq!(p.calls(), 5, "one opener per click");
 }
 
 /// A folder that is an option or holds control characters, a bad account or a malformed id is never a command.
