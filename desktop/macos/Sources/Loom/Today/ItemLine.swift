@@ -45,7 +45,7 @@ struct ItemLine: View {
     var body: some View {
         Button { model.click(item.selection) } label: {
             WorkRow(model: model, item: item, renaming: renaming, finished: finished, showsAgent: showsAgent,
-                    narrow: narrow, note: note, notesColumn: notesColumn)
+                    narrow: narrow, note: note, notesColumn: notesColumn, selected: selected)
                 .padding(.horizontal, 12)
                 .frame(height: 38)
                 .contentShape(Rectangle())

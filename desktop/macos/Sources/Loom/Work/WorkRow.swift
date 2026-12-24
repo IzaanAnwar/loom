@@ -14,13 +14,15 @@ struct WorkRow: View {
     var note: WorkSince.Note?
     /// On Since You Looked, every line keeps a column wide enough for what moved, whether it has a note or not.
     var notesColumn = false
+    /// Picked in the list, so its quiet words step up to stay readable on the picked fill.
+    var selected = false
     @State private var compact: Bool
 
     /// One grid on every line, from the trailing edge: its age, its repo, then its PR or checks; the name gives way first.
     private static let gap: CGFloat = 16, fact: CGFloat = 140, repo: CGFloat = 120, noteWidth: CGFloat = 150, ageWidth: CGFloat = 44
 
     init(model: TodayModel, item: BoardItem, renaming: Bool = false, finished: Bool = false, showsAgent: Bool = true,
-         narrow: Bool = false, note: WorkSince.Note? = nil, notesColumn: Bool = false) {
+         narrow: Bool = false, note: WorkSince.Note? = nil, notesColumn: Bool = false, selected: Bool = false) {
         self.model = model
         self.item = item
         self.renaming = renaming
@@ -28,6 +30,7 @@ struct WorkRow: View {
         self.showsAgent = showsAgent
         self.note = note
         self.notesColumn = notesColumn
+        self.selected = selected
         _compact = State(initialValue: narrow)
     }
 
@@ -61,7 +64,7 @@ struct WorkRow: View {
                 }
                 if !compact && !finished {
                     Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
-                        .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+                        .font(TextStyle.callout).foregroundStyle(Ink.quiet(selected: selected)).lineLimit(1)
                         .frame(width: Self.repo, alignment: .trailing)
                 }
                 trailing
@@ -75,7 +78,7 @@ struct WorkRow: View {
     /// What moved or why it is stuck, else how long it has been where it is, or when it finished.
     @ViewBuilder private var trailing: some View {
         let text = note?.line ?? (finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } : item.since.map { age($0) }) ?? ""
-        let words = Text(text).font(TextStyle.callout).foregroundStyle(note.map { $0.isBad ? Ink.bad : Ink.secondary } ?? Ink.tertiary)
+        let words = Text(text).font(TextStyle.callout).foregroundStyle(note.map { $0.isBad ? Ink.bad : Ink.secondary } ?? Ink.quiet(selected: selected))
             .monospacedDigit().lineLimit(1)
         if notesColumn && !compact {
             words.truncationMode(.tail).frame(width: Self.noteWidth, alignment: .trailing)

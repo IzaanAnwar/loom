@@ -58,9 +58,9 @@ private struct PlaceRow: View {
                     .frame(width: 18)
                 Text(place.title).foregroundStyle(Ink.label)
                 Spacer(minLength: 4)
-                if let count { Text("\(count)").font(TextStyle.callout).foregroundStyle(Ink.tertiary).monospacedDigit() }
+                if let count { Text("\(count)").font(TextStyle.callout).foregroundStyle(Ink.quiet(selected: isCurrent)).monospacedDigit() }
                 if place == .today, model.snapshot?.hidden != nil {
-                    Image(systemName: "lock.fill").font(Glyph.lock).foregroundStyle(Ink.tertiary)
+                    Image(systemName: "lock.fill").font(Glyph.lock).foregroundStyle(Ink.quiet(selected: isCurrent))
                         .help("Your decisions are hidden in this window")
                 }
             }
@@ -138,7 +138,7 @@ private struct LineTwo: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if line.isStopped { Text("Stopped · ").foregroundStyle(Ink.tertiary) }
+            if line.isStopped { Text("Stopped · ").foregroundStyle(Ink.quiet(selected: isCurrent)) }
             Text(line.title)
                 .foregroundStyle(line.age == nil && !isCurrent ? Ink.tertiary : Ink.secondary)
                 .lineLimit(1)
