@@ -160,7 +160,13 @@ export type HallView = {
   laws: LawView[];               // standing laws first, revoked ones last
   throttle: { on: boolean; until?: string };
   builders: { live: number; limit: number; queued: number };
-  yard: { slots: number; used: number; budget_pct: number; spent_pct: number; push: boolean };
+  yard: {
+    slots: number; used: number;
+    spent: number;               // builder-minutes plot agents ran, for runs last seen in the last day
+    budget: number;              // the minutes the yard may spend in a day (72); the page draws spent / budget
+    next_drop_at?: string;       // when the oldest counted run leaves the day and spent drops
+    push: boolean;
+  };
 };
 
 export type LawView = {

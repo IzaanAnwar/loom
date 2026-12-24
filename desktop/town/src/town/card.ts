@@ -3,6 +3,7 @@
 // a field loom sent.
 import { h } from '../dom';
 import { ago, residentMinutes } from './clock';
+import { yardLine } from './yard';
 import type { Target } from './labels';
 import type { TownModel } from './model';
 import type { Clear, ResidentView } from './types';
@@ -93,6 +94,7 @@ export function cardFor(model: TownModel, t: Target, a: CardActions): HTMLElemen
     const plaques = t.id === 'memory' ? [...model.plaques.values()] : [];
     return body(
       head(name, hue, [line]),
+      t.id === 'yard' && model.hall ? h('p', { class: 'p' }, yardLine(model.hall.yard)) : '',
       ...waiting.map((r) => h('button', { type: 'button', class: 'law', onclick: () => a.pick({ kind: 'resident', id: r.id }) }, h('i', { style: `background:${model.districts.get(r.district)?.hue ?? '#9AA0AA'}` }), h('div', {}, h('b', {}, r.name), h('div', { class: 'd' }, r.action ?? r.status)), h('span', { class: 'needpill' }, String(r.needs_you)))),
       ...plaques.map((p) => h('div', { class: 'law' }, h('i', { style: 'background:#8C8478' }), h('div', {}, h('b', {}, p.name), ' ', h('span', { class: 'tert' }, `${p.role}${p.of ? ` of ${p.of}` : ''}`), h('div', { class: 'd' }, `${p.from} – ${p.to} · ${p.built}`)))),
     );

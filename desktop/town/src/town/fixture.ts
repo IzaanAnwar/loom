@@ -68,7 +68,7 @@ function hall(laws: number): HallView {
     laws: Array.from({ length: laws }, (_, i) => ({ id: `L-${i + 1}`, kind: 'config:gh.repos', label: 'Add a repo line to the config', made_at: '20 Dec', uses: i })),
     throttle: { on: false },
     builders: { live: 4, limit: 6, queued: 1 },
-    yard: { slots: 1, used: 0, budget_pct: 5, spent_pct: 0, push: false },
+    yard: { slots: 1, used: 1, spent: 12, budget: 72, next_drop_at: new Date((FIXTURE_AT + 3.5 * 3600) * 1000).toISOString(), push: false },
   };
 }
 
