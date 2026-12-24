@@ -587,11 +587,11 @@ fn search_once(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     }
     let total = cands.len() + usize::from(top.as_ref().is_some_and(|t| t.why == "id"));
     let (suggestion, relax) = if total == 0 {
-        no_results(db, &parsed)?
+        no_results(db, &parsed, req.quick)?
     } else if req.quick {
         (None, None)
     } else {
-        (suggest(db, &parsed)?, None)
+        (suggest(db, &parsed, false)?, None)
     };
     // The owner looking for what they typed ("what is status"): every message of theirs holding the
     // words as typed comes first, newest first, then the rest as ranked.
@@ -1096,17 +1096,19 @@ fn item_state(l: &Live) -> String {
 }
 
 /// "Did you mean" from the index's own words (edit distance 2 at most), or the filter chip to remove.
-fn no_results(db: &SearchDb, p: &Parsed) -> Result<(Option<String>, Option<Chip>)> {
+fn no_results(db: &SearchDb, p: &Parsed, quick: bool) -> Result<(Option<String>, Option<Chip>)> {
     let relax = p.chips.first().cloned();
     if !p.has_words() {
         return Ok((None, relax));
     }
-    Ok((suggest(db, p)?, relax))
+    Ok((suggest(db, p, quick)?, relax))
 }
 
 /// "Did you mean": each word no row holds, or so rare that a word one edit away is far commoner (the owner's own
 /// typo, indexed from their messages), swapped for its nearest common neighbour.
-fn suggest(db: &SearchDb, p: &Parsed) -> Result<Option<String>> {
+/// The quick pass looks only among words sharing a typo's first two letters, at most `QUICK_VOCAB_ROWS` of them, so
+/// it stays fast however large the vocabulary; the full pass, sent right after it, reads every word sharing the first.
+fn suggest(db: &SearchDb, p: &Parsed, quick: bool) -> Result<Option<String>> {
     let mut changed = false;
     let mut out = Vec::with_capacity(p.terms.len());
     for t in &p.terms {
@@ -1127,8 +1129,9 @@ fn suggest(db: &SearchDb, p: &Parsed) -> Result<Option<String>> {
             };
             match limits {
                 Some((max, near, far)) => {
-                    let first = t.chars().next().unwrap_or(' ');
-                    db.typo_candidates(first, n, max, near, far)?
+                    let prefix: String = t.chars().take(if quick { 2 } else { 1 }).collect();
+                    let rows = quick.then_some(QUICK_VOCAB_ROWS);
+                    db.typo_candidates(&prefix, n, max, (near, far), rows)?
                         .into_iter()
                         .filter(|(v, _)| v != t && !v.starts_with(t.as_str()))
                         // A word held by fewer than `far` chunks counts only one edit away.
@@ -1157,6 +1160,8 @@ const TYPO_DOCS: i64 = 20;
 /// A typo's neighbour is offered when it is in this many times as many chunks, and at least `COMMON_DOCS`.
 const COMMONER: i64 = 20;
 const COMMON_DOCS: i64 = 30;
+/// The most indexed words the quick pass reads for one typo.
+const QUICK_VOCAB_ROWS: usize = 20_000;
 
 /// The preview drawer's content: one doc's full stored text, or its section read from the file.
 #[derive(Clone, Debug, Serialize)]

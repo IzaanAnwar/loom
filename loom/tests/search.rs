@@ -1499,6 +1499,10 @@ fn a_typo_of_a_rare_word_finds_it() {
         let d = run("deplyo freeze");
         assert_eq!(d.query, "deploy freeze", "quick {quick}");
         assert!(ids(&d).first().is_some_and(|x| x.starts_with("msg:")), "quick {quick}: {:?}", ids(&d));
+        // The quick pass reads only words sharing the first two letters; the full pass, right after it, the rest.
+        let second = run("kastrel eviction");
+        let fixed = if quick { "kastrel eviction" } else { "kestrel eviction" };
+        assert_eq!(second.query, fixed, "quick {quick}");
     }
 }
 

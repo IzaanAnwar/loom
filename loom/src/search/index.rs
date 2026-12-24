@@ -525,7 +525,8 @@ pub fn forget(path: &Path, target: &str) -> Result<Forgot> {
 const DENY_SCRUBBED: &str = "search.deny_scrubbed";
 
 /// What earlier versions of loom left in the files, cleared once: logged queries that may hold a secret, and the
-/// text of docs they forgot, which lingers in old FTS segments (the keeper's next pass scrubs it).
+/// words of docs they forgot, which linger in old FTS segments (the keeper's next pass merges them out). The text
+/// those versions freed stays in free pages until SQLite reuses them.
 pub fn upgrade(db: &mut SearchDb) -> Result<()> {
     db.scrub_log()?;
     if db.meta(DENY_SCRUBBED)?.is_none() {

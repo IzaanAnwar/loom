@@ -767,24 +767,31 @@ impl SearchDb {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A typo's candidates: indexed words starting with `first` that could be within `max` edits of a word `n`
+    /// A typo's candidates: indexed words starting with `prefix` that could be within `max` edits of a word `n`
     /// characters long and are held by at least `near` chunks; one held by fewer than `far` counts only at one edit,
-    /// so its length must be within one. The length bounds keep the rows read to the few that could be near.
+    /// so its length must be within one. Every word in the prefix's range is read, so a longer prefix and `rows`
+    /// (`None` for no cap) bound the time.
     pub fn typo_candidates(
         &self,
-        first: char,
+        prefix: &str,
         n: usize,
         max: usize,
-        near: i64,
-        far: i64,
+        (near, far): (i64, i64),
+        rows: Option<usize>,
     ) -> Result<Vec<(String, i64)>> {
-        let lo = first.to_string();
-        let hi = char::from_u32(first as u32 + 1).map(|c| c.to_string()).unwrap_or_else(|| "\u{10ffff}".into());
+        let mut hi: Vec<char> = prefix.chars().collect();
+        let hi = match hi.pop().and_then(|c| char::from_u32(c as u32 + 1)) {
+            Some(next) => hi.into_iter().chain([next]).collect::<String>(),
+            None => "\u{10ffff}".into(),
+        };
         let mut st = self.conn.prepare_cached(
-            "SELECT term, doc FROM search_vocab WHERE term >= ?1 AND term < ?2 AND doc >= ?3 \
-             AND length(term) BETWEEN ?4 - ?5 AND ?4 + ?5 AND (doc >= ?6 OR length(term) BETWEEN ?4 - 1 AND ?4 + 1)",
+            "SELECT term, doc FROM (SELECT term, doc FROM search_vocab WHERE term >= ?1 AND term < ?2 LIMIT ?7) \
+             WHERE doc >= ?3 AND length(term) BETWEEN ?4 - ?5 AND ?4 + ?5 \
+             AND (doc >= ?6 OR length(term) BETWEEN ?4 - 1 AND ?4 + 1)",
         )?;
-        let rows = st.query_map(params![lo, hi, near, n as i64, max as i64, far], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let cap = rows.map_or(-1, |r| r as i64);
+        let rows =
+            st.query_map(params![prefix, hi, near, n as i64, max as i64, far, cap], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
