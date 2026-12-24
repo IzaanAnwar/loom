@@ -1177,6 +1177,15 @@ fn index_commits_leave_the_write_lock_free_once_they_held_it_a_while() {
     assert!(paused < 500, "{paused} of 1000 commits paused: a pause after every commit");
 }
 
+/// A hold longer than a waiting writer's shortest first pause may have made it miss that retry, so the gap after it
+/// outlasts the writer's second pause; a short hold gets the usual gap.
+#[test]
+fn a_long_hold_leaves_room_for_a_writers_second_retry() {
+    use loom::store::search::{HOLD_BUDGET, WRITE_GAP, gap_after};
+    assert_eq!(gap_after(HOLD_BUDGET), WRITE_GAP);
+    assert!(gap_after(Duration::from_millis(8)) >= Duration::from_millis(20));
+}
+
 /// A pass that changes nothing never takes the database's write lock, so it never makes a hook wait.
 #[test]
 fn a_pass_that_changes_nothing_takes_no_write_lock() {

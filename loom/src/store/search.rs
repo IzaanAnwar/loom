@@ -25,6 +25,15 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub const WRITE_GAP: Duration = Duration::from_millis(12);
 /// How long index commits may hold the write lock between gaps: under a waiting writer's first pause.
 pub const HOLD_BUDGET: Duration = Duration::from_millis(3);
+/// The shortest first pause of a writer that found the lock taken, and the longest second one (`store::busy`).
+const FIRST_PAUSE_MIN: Duration = Duration::from_millis(5);
+const SECOND_PAUSE_MAX: Duration = Duration::from_millis(20);
+
+/// The gap after commits that held the lock `held`: one longer than a writer's first pause may have made it miss its
+/// first retry, so the gap then outlasts its second.
+pub fn gap_after(held: Duration) -> Duration {
+    if held > FIRST_PAUSE_MIN { SECOND_PAUSE_MAX + Duration::from_millis(2) } else { WRITE_GAP }
+}
 /// Event types that change nothing search shows.
 const UNINDEXED: &str = "('tool.bash', 'run.usage', 'msg.received', 'test.ran', 'lock.acquired', 'lock.released', \
                          'file.changed', 'job.started', 'job.ended')";
@@ -306,11 +315,11 @@ impl SearchDb {
 
     fn tx<T>(&mut self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         if let Some(at) = self.committed {
-            let free = at.elapsed();
-            if free >= WRITE_GAP {
+            let (free, gap) = (at.elapsed(), gap_after(self.held));
+            if free >= gap {
                 self.held = Duration::ZERO;
             } else if self.held >= HOLD_BUDGET {
-                crate::search::embed::sleep_on_time(WRITE_GAP - free);
+                crate::search::embed::sleep_on_time(gap - free);
                 self.held = Duration::ZERO;
             }
         }
