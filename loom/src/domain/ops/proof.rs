@@ -114,7 +114,8 @@ pub fn pr_url(cfg: &Config, s: &str) -> Option<String> {
     cfg.gh.pr_url(&format!("{repo}#{n}")).ok()
 }
 
-const NEEDS: [&str; 5] = ["needs:", "depends on:", "deploy after:", "requires:", "ship after:"];
+/// The line starts that name what must merge or ship first.
+pub const NEEDS: [&str; 5] = ["needs:", "depends on:", "deploy after:", "requires:", "ship after:"];
 
 /// The references on a text's `Needs:` lines: item ids and PRs, as written.
 pub fn needs(text: &str, keys: &ItemKeys) -> Vec<String> {

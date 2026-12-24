@@ -11,21 +11,17 @@ use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{DecisionQuery, Reader, Tx};
 
-/// The PRs a decision asks about: loom's merge line's PR, the PR its why ends naming, and a PR its headline names when
-/// the headline is about merging.
-pub(super) fn asked_prs(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Vec<String>> {
-    let mut out: Vec<String> = merge::line_mark(r, d)?.map(|m| m.pr).into_iter().collect();
-    out.extend(gate::pr_of(&d.unblocks).map(str::to_string));
-    if d.what.to_lowercase().contains("merge") {
-        let words = d.what.split(|c: char| c.is_whitespace() || "()[]{},;\"'`<>".contains(c));
-        out.extend(words.filter(|w| w.contains('#') || w.contains("/pull/")).filter_map(|w| proof::pr_url(cfg, w)));
+/// The PR a decision asks to merge or look at, as recorded when it was asked: loom's own merge or look line's PR, or
+/// the ask's `--pr`. Never read from its words.
+pub(super) fn asked_pr(r: &dyn Reader, d: &Decision) -> Result<Option<String>> {
+    if let Some(m) = merge::line_mark(r, d)? {
+        return Ok(Some(m.pr));
     }
-    out.dedup();
-    Ok(out)
+    Ok(super::rows::extras(r, &d.id)?.pr)
 }
 
-/// Why open decision `d` is stale, or None while it still asks something. A release, prod or done gate outlives its
-/// PR's merge, so only its time can make it stale.
+/// Why open decision `d` is stale, or None while it still asks something: its time passed, or the PR it was asked
+/// about merged or closed after it was asked.
 pub fn stale_why(r: &dyn Reader, cfg: &Config, d: &Decision, now: Ts) -> Result<Option<String>> {
     if d.state != DecisionState::Open || d.kind == DecisionKind::Note {
         return Ok(None);
@@ -35,19 +31,19 @@ pub fn stale_why(r: &dyn Reader, cfg: &Config, d: &Decision, now: Ts) -> Result<
     {
         return Ok(Some(format!("its time passed ({until})")));
     }
+    // A release, prod or done gate outlives its PR's merge: only its time makes it stale.
     if matches!(d.gate_for, Some(GateFor::Release | GateFor::Prod | GateFor::Done)) {
         return Ok(None);
     }
-    for url in asked_prs(r, cfg, d)? {
-        let Some(pr) = r.pr(&url)? else { continue };
-        let label = proof::label(cfg, &pr);
-        match pr.state {
-            PrState::Merged => return Ok(Some(format!("{label} merged"))),
-            PrState::Closed => return Ok(Some(format!("{label} closed without merging"))),
-            _ => {}
-        }
-    }
-    Ok(None)
+    let Some(pr) = asked_pr(r, d)?.map(|url| r.pr(&url)).transpose()?.flatten() else { return Ok(None) };
+    let label = proof::label(cfg, &pr);
+    let ended = match pr.state {
+        PrState::Merged => Some((pr.merged_at, format!("{label} merged"))),
+        PrState::Closed => Some((pr.detail.closed_at, format!("{label} closed without merging"))),
+        _ => None,
+    };
+    // A question asked after the PR ended is about what came after, not about the PR.
+    Ok(ended.filter(|(at, _)| at.is_none_or(|at| d.opened_at <= at)).map(|(_, why)| why))
 }
 
 /// Closes every stale open decision as loom, with a note; returns each closed id with why.

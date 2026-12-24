@@ -44,6 +44,10 @@ pub struct NeedsArgs {
     /// When it stops mattering: a time (2026-12-24T18:00:00Z) or a span from now (2h). Past it, Needs you closes it.
     #[arg(long)]
     pub until: Option<String>,
+    /// The PR it asks to merge or look at (URL, owner/name#N or key#N): Needs you folds it into that PR's Merge row
+    /// and closes it once the PR merges or closes.
+    #[arg(long)]
+    pub pr: Option<String>,
 }
 
 /// `--until`: a timestamp, or a span from `now`.
@@ -395,6 +399,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 minutes: needs.minutes,
                 if_waits: needs.if_waits.clone(),
                 until,
+                pr: needs.pr.clone(),
             };
             let asked = app.write(Source::Cli, |tx, ctx| {
                 let asked = decide::ask_owner(tx, ctx, &input, &extra)?;

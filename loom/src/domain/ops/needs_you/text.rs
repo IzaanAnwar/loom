@@ -67,8 +67,9 @@ pub fn block(list: &NeedsYou, cap: usize) -> String {
         if s.len() + 1 + l.len() > room {
             let mut cut = l.clone();
             // A first line too long for the cap is cut, never dropped.
-            if shown == 0 && s.len() + 2 < room {
-                let mut end = room - s.len() - 2;
+            // The line break and the ellipsis take 4 bytes.
+            if shown == 0 && s.len() + 4 < room {
+                let mut end = room - s.len() - 4;
                 while !cut.is_char_boundary(end) {
                     end -= 1;
                 }

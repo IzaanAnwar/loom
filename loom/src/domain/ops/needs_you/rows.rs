@@ -10,7 +10,8 @@ use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::*;
-use crate::domain::ops::{ask_card, claim, decide, gate, merge, proof, question, throttle, wait};
+use crate::domain::item_key::ItemKeys;
+use crate::domain::ops::{ask_card, claim, decide, merge, proof, question, throttle, wait};
 use crate::error::Result;
 use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, WorkQuery};
 
@@ -99,6 +100,8 @@ pub(super) struct Extras {
     pub minutes: Option<u32>,
     pub if_waits: Option<String>,
     pub until: Option<Ts>,
+    /// The PR it asks to merge or look at (`--pr`).
+    pub pr: Option<String>,
 }
 
 pub(super) fn extras(r: &dyn Reader, id: &str) -> Result<Extras> {
@@ -114,6 +117,7 @@ pub(super) fn extras(r: &dyn Reader, id: &str) -> Result<Extras> {
         minutes: e.data.get("minutes").and_then(|v| v.as_u64()).map(|m| m as u32),
         if_waits: text("if_waits").map(str::to_string),
         until: text("until").and_then(|t| t.parse().ok()),
+        pr: text("pr").map(str::to_string),
     })
 }
 
@@ -188,9 +192,10 @@ fn answer_actions(d: &Decision, chat: Option<&str>) -> Vec<Action> {
     out
 }
 
-/// One row per open decision the owner answers. loom's own "Ready to merge" lines are left to the merge rows, which
-/// say more and carry the button.
-pub(super) fn decision_rows(r: &dyn Reader, cfg: &Config, facts: &Facts) -> Result<Vec<Row>> {
+/// One row per open decision the owner answers. loom's own "Ready to merge" lines give way to the merge rows, and an
+/// ask recorded (`--pr`) about a PR that has a merge row is folded into that row: one row per PR.
+pub(super) fn decision_rows(r: &dyn Reader, cfg: &Config, facts: &Facts, merges: Vec<Row>) -> Result<Vec<Row>> {
+    let mut merges = merges;
     let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
     let mut out = Vec::new();
     for d in r.decisions(&q)?.into_iter().filter(|d| d.kind != DecisionKind::Note) {
@@ -198,27 +203,59 @@ pub(super) fn decision_rows(r: &dyn Reader, cfg: &Config, facts: &Facts) -> Resu
         if mark.as_ref().is_some_and(|m| m.line == merge::Line::Ready) {
             continue;
         }
-        out.push(decision_row(r, cfg, facts, &d, mark.is_some())?);
+        let extras = extras(r, &d.id)?;
+        let asked = mark.as_ref().map(|m| m.pr.clone()).or_else(|| extras.pr.clone());
+        if let Some(row) = merges.iter_mut().find(|m| asked.is_some() && m.pr_url == asked) {
+            row.folded.push(format!("{}: {}", d.id, one_line(&question::named(r, &d.what)?, LINE_CHARS)));
+            for s in waiting_sessions(r, facts, &d)? {
+                push(&mut row.waiting.sessions, &s);
+            }
+            continue;
+        }
+        out.push(decision_row(r, cfg, facts, &d, extras, asked, mark.is_some())?);
     }
+    out.extend(merges);
     Ok(out)
 }
 
-fn decision_row(r: &dyn Reader, cfg: &Config, facts: &Facts, d: &Decision, look: bool) -> Result<Row> {
-    let extras = extras(r, &d.id)?;
-    let pr_url = gate::pr_of(&d.unblocks).map(str::to_string);
+/// The hold on any of `subjects`, first found: what is held and why.
+fn hold_of(r: &dyn Reader, subjects: &[Option<&str>]) -> Result<Option<(String, String)>> {
+    for subject in subjects.iter().flatten() {
+        if let Some(why) = super::held(r, subject)? {
+            return Ok(Some((subject.to_string(), why)));
+        }
+    }
+    Ok(None)
+}
+
+/// The one button a held row has: the owner takes the hold off.
+fn off_hold(subject: &str) -> Action {
+    Action { label: "Off hold".into(), op: super::HOLD_OP.into(), args: json!({"subject": subject}), touch_id: false }
+}
+
+fn decision_row(
+    r: &dyn Reader,
+    cfg: &Config,
+    facts: &Facts,
+    d: &Decision,
+    extras: Extras,
+    pr_url: Option<String>,
+    look: bool,
+) -> Result<Row> {
     let mut unblocks = question::named(r, &d.unblocks)?;
     if look && let Some(facts) = ask_card::merge_facts(r, cfg, d)? {
         unblocks = facts.summary.first().cloned().unwrap_or(unblocks);
     }
-    let hold = match super::held(r, &d.id)? {
-        Some(why) => Some(why),
-        None => pr_url.as_deref().map(|u| super::held(r, u)).transpose()?.flatten(),
-    };
+    let hold = hold_of(r, &[Some(&d.id), pr_url.as_deref()])?;
     let chat = match d.gate_for {
         Some(_) => chat_answer(r, d)?,
         None => None,
     };
-    let missing = merge_missing(r, cfg, facts, d)?;
+    // The owner's look is itself what an agent's merge waits for: only a recorded ask shows the PR's readiness.
+    let missing = match (&pr_url, look) {
+        (Some(url), false) => pr_missing(r, cfg, facts, url)?,
+        _ => Vec::new(),
+    };
     let state = match (&hold, &chat) {
         (Some(_), _) => RowState::OnHold,
         _ if !missing.is_empty() => RowState::NotReady,
@@ -247,20 +284,23 @@ fn decision_row(r: &dyn Reader, cfg: &Config, facts: &Facts, d: &Decision, look:
         kind: kind_of(d, look),
         what: one_line(&question::named(r, &d.what)?, LINE_CHARS),
         unblocks: one_line(&unblocks, LINE_CHARS),
-        if_waits: extras.if_waits.unwrap_or_default(),
+        if_waits: extras.if_waits.map(|w| one_line(&w, LINE_CHARS)).unwrap_or_default(),
         minutes: extras.minutes,
-        actions: match state {
-            RowState::OnHold | RowState::NotReady => Vec::new(),
+        actions: match (&hold, state) {
+            (Some((subject, _)), _) => vec![off_hold(subject)],
+            (None, RowState::NotReady) => Vec::new(),
             _ => answer_actions(d, chat.as_deref()),
         },
         state,
-        hold,
+        hold: hold.map(|(_, why)| why),
         missing,
         chat_answer: chat,
         stakes: Stakes::Normal,
         waiting,
         after: None,
         under: Vec::new(),
+        folded: Vec::new(),
+        progress: None,
         work_id: d.work_id.clone(),
         pr_url,
         opened_at: Some(d.opened_at),
@@ -268,36 +308,74 @@ fn decision_row(r: &dyn Reader, cfg: &Config, facts: &Facts, d: &Decision, look:
     })
 }
 
-/// What an open PR that `d` asks to merge still lacks, each with who clears it; empty when it asks no merge or the
-/// PR is ready. Asking the owner to merge a PR that isn't ready only makes him wait for nothing.
-fn merge_missing(r: &dyn Reader, cfg: &Config, facts: &Facts, d: &Decision) -> Result<Vec<String>> {
-    if !d.what.to_lowercase().contains("merge") || d.gate_for.is_some() {
+/// What open PR `url` still lacks for its merge, each led by who clears it; empty when it is ready or has ended.
+fn pr_missing(r: &dyn Reader, cfg: &Config, facts: &Facts, url: &str) -> Result<Vec<String>> {
+    let Some(pr) = r.pr(url)?.filter(|p| matches!(p.state, PrState::Open | PrState::Draft)) else {
         return Ok(Vec::new());
-    }
-    for url in super::stale::asked_prs(r, cfg, d)? {
-        let Some(pr) = r.pr(&url)?.filter(|p| matches!(p.state, PrState::Open | PrState::Draft)) else { continue };
-        let merger = merge::line_merger(r, cfg, &pr, facts.now)?;
-        let throttled = throttle::covers(r, &pr, facts.now)?;
-        let ready = merge::readiness(r, cfg, &pr, merger, false, throttled)?;
-        if !ready.ready {
-            let label = proof::label(cfg, &pr);
-            let lacks = if ready.stuck.is_empty() { ready.missing } else { ready.stuck };
-            return Ok(lacks.into_iter().map(|m| format!("{label}: {}", one_line(&m, LINE_CHARS))).collect());
-        }
-    }
-    Ok(Vec::new())
+    };
+    let merger = merge::line_merger(r, cfg, &pr, facts.now)?;
+    let throttled = throttle::covers(r, &pr, facts.now)?;
+    let ready = merge::readiness(r, cfg, &pr, merger, false, throttled)?;
+    let label = proof::label(cfg, &pr);
+    let lacks = if ready.stuck.is_empty() { ready.missing } else { ready.stuck };
+    Ok(lacks.into_iter().map(|m| format!("{label}: {}", one_line(&m, LINE_CHARS))).collect())
 }
 
-/// The PR body's first plain line, which says what it does.
+/// The PR body's first plain line that says what it does: not its `Needs:` or `Depends on:` lines.
 fn pr_summary(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
+    let Some(body) = pr_body(r, pr)? else { return Ok(None) };
+    let says = |l: &String| {
+        let lower = l.to_lowercase();
+        !proof::NEEDS.iter().any(|n| lower.starts_with(n))
+    };
+    Ok(ask_card::summary_of(&body).into_iter().find(says))
+}
+
+fn pr_body(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
     let Some(w) = pr.work_id.as_deref() else { return Ok(None) };
     let body = r.thread(w)?.into_iter().find(|t| t.kind == ThreadKind::PrBody && t.parent == pr.url);
-    Ok(body.and_then(|b| ask_card::summary_of(&b.body_md).into_iter().next()))
+    Ok(body.map(|b| b.body_md))
+}
+
+/// What must merge or finish before `pr`: the open PR its branch is stacked on, the open PRs and unfinished items its
+/// body's `Needs:` lines name, and the unfinished items its own item is blocked by or ordered after.
+fn prerequisites(r: &dyn Reader, cfg: &Config, keys: &ItemKeys, facts: &Facts, pr: &Pr) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let open = [PrState::Open, PrState::Draft];
+    if let Some(base) = pr.base.as_deref() {
+        let q = PrQuery { states: open.to_vec(), branch: Some(base.to_string()), ..Default::default() };
+        for below in r.prs(&q)?.into_iter().filter(|p| p.repo == pr.repo && p.url != pr.url) {
+            push(&mut out, &format!("after {}: it is stacked on it", proof::label(cfg, &below)));
+        }
+    }
+    let needs = pr_body(r, pr)?.map(|b| proof::needs(&b, keys)).unwrap_or_default();
+    let mut items: Vec<String> = needs.iter().filter(|n| facts.works.contains_key(*n)).cloned().collect();
+    for n in needs.iter().filter_map(|n| proof::pr_url(cfg, n)) {
+        if let Some(p) = r.pr(&n)?.filter(|p| open.contains(&p.state)) {
+            push(&mut out, &format!("after {}: its body needs it merged first", proof::label(cfg, &p)));
+        }
+    }
+    if let Some(w) = pr.work_id.as_deref().and_then(|w| facts.works.get(w)) {
+        for b in &w.blocked_reasons {
+            if let BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } = b
+                && facts.works.contains_key(work_id)
+            {
+                items.push(work_id.clone());
+            }
+        }
+    }
+    for id in items {
+        let title = facts.works.get(&id).map(|w| one_line(&w.title, 60)).unwrap_or_default();
+        push(&mut out, &format!("after {id} ({title}): it isn't done yet"));
+    }
+    Ok(out)
 }
 
 /// One row per open PR of the owner's that he merges (`merge.agent_repos` doesn't give it to agents and no agent was
-/// handed it) and whose merge checks all pass on its head. No agent asks for it.
+/// handed it) and whose merge checks all pass on its head. No agent asks for it. A PR that must go after another
+/// still open shows what it waits for and no Merge button.
 pub(super) fn merge_rows(r: &dyn Reader, cfg: &Config, facts: &Facts) -> Result<Vec<Row>> {
+    let keys = ItemKeys::load(cfg, r)?;
     let q = PrQuery { states: vec![PrState::Open], author_id: Some(cfg.me.id.clone()), ..Default::default() };
     let mut out = Vec::new();
     for pr in r.prs(&q)? {
@@ -308,12 +386,13 @@ pub(super) fn merge_rows(r: &dyn Reader, cfg: &Config, facts: &Facts) -> Result<
         if !merge::readiness(r, cfg, &pr, merge::Merger::Owner, false, throttled)?.ready {
             continue;
         }
-        out.push(merge_row(r, cfg, facts, &pr)?);
+        let first = prerequisites(r, cfg, &keys, facts, &pr)?;
+        out.push(merge_row(r, cfg, facts, &pr, first)?);
     }
     Ok(out)
 }
 
-fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr) -> Result<Row> {
+fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr, missing: Vec<String>) -> Result<Row> {
     let label = proof::label(cfg, pr);
     let title = pr.title.clone().unwrap_or_default();
     let work = pr.work_id.as_deref().and_then(|w| facts.works.get(w));
@@ -322,7 +401,7 @@ fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr) -> Result<Row
         (None, Some(w)) => format!("{} ({}) can ship", w.title, w.id),
         (None, None) => format!("{title} lands"),
     };
-    let hold = super::held(r, &pr.url)?;
+    let hold = hold_of(r, &[Some(&pr.url)])?;
     let mut waiting = Waiting::default();
     let mut items: Vec<String> = pr.work_id.iter().cloned().collect();
     items.extend(pr.also_work.iter().cloned());
@@ -331,11 +410,20 @@ fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr) -> Result<Row
     if let Some(o) = claim::owner(r, facts.now, ClaimKind::Pr, &pr.url)? {
         push(&mut waiting.sessions, &o.claim.session_id);
     }
-    let merge = Action {
-        label: "Merge".into(),
-        op: MERGE_OP.into(),
-        args: json!({"pr": pr.url, "head": pr.head_sha}),
-        touch_id: true,
+    let state = match (&hold, missing.is_empty()) {
+        (Some(_), _) => RowState::OnHold,
+        (None, false) => RowState::NotReady,
+        (None, true) => RowState::Ready,
+    };
+    let actions = match (&hold, state) {
+        (Some((subject, _)), _) => vec![off_hold(subject)],
+        (None, RowState::Ready) => vec![Action {
+            label: "Merge".into(),
+            op: MERGE_OP.into(),
+            args: json!({"pr": pr.url, "head": pr.head_sha}),
+            touch_id: true,
+        }],
+        _ => Vec::new(),
     };
     Ok(Row {
         id: label.clone(),
@@ -344,15 +432,17 @@ fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr) -> Result<Row
         unblocks: one_line(&unblocks, LINE_CHARS),
         if_waits: String::new(),
         minutes: Some(1),
-        state: if hold.is_some() { RowState::OnHold } else { RowState::Ready },
-        actions: if hold.is_some() { Vec::new() } else { vec![merge] },
-        hold,
-        missing: Vec::new(),
+        state,
+        actions,
+        hold: hold.map(|(_, why)| why),
+        missing,
         chat_answer: None,
         stakes: Stakes::Normal,
         waiting,
         after: None,
         under: Vec::new(),
+        folded: Vec::new(),
+        progress: None,
         work_id: pr.work_id.clone(),
         pr_url: Some(pr.url.clone()),
         opened_at: pr.opened_at,

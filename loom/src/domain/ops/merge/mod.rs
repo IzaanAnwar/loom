@@ -73,23 +73,27 @@ pub fn readiness(
     throttled: bool,
 ) -> Result<Readiness> {
     let (mut missing, mut stuck) = (Vec::new(), Vec::new());
-    let mut hold = |why: String, who: Option<&str>| {
+    let look = match merger {
+        Merger::Agent => open_look(r, pr)?,
+        Merger::Owner => None,
+    };
+    let mut hold = |why: String, who: Option<String>| {
         if let Some(who) = who {
-            stuck.push(format!("{who} clears it: {why}"));
+            stuck.push(format!("{who}: {why}"));
         }
         missing.push(why);
     };
     match pr.state {
         PrState::Open => {}
-        PrState::Draft => hold("the PR is a draft: mark it ready for review".to_string(), Some(AGENT)),
-        s => hold(format!("the PR is {s}"), Some(AGENT)),
+        PrState::Draft => hold("the PR is a draft: mark it ready for review".to_string(), Some(AGENT.into())),
+        s => hold(format!("the PR is {s}"), Some(AGENT.into())),
     }
     let work = pr.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten();
     let council = match &work {
         Some(w) => Some(council::evaluate(r, cfg, pr, w, When::Merge)?),
         None => {
             let why = "no loom item: name one in the branch (`item-n-...`) or a `Work: ITEM-n` line in the PR body";
-            hold(why.into(), Some(AGENT));
+            hold(why.into(), Some(AGENT.into()));
             None
         }
     };
@@ -105,7 +109,7 @@ pub fn readiness(
         };
         if holds {
             let fix = c.fix.as_deref().map(|f| format!("; to clear: {f}")).unwrap_or_default();
-            hold(format!("{}: {}{fix}", c.name, c.why), who_clears(c, pr));
+            hold(format!("{}: {}{fix}", c.name, c.why), who_clears(c, pr, look.as_deref()));
         }
     }
     let label = super::proof::label(cfg, pr);
@@ -123,17 +127,43 @@ pub fn readiness(
 }
 
 /// Who clears a held check that no wait clears.
-const AGENT: &str = "the PR's agent";
+const AGENT: &str = "the PR's agent clears it";
 
-/// Who clears held check `c`, or None when it clears on its own: checks still running on the head finish by
-/// themselves; everything else waits on someone.
-fn who_clears(c: &council::CheckResult, pr: &Pr) -> Option<&'static str> {
-    let running = super::local_proof::ci_start(pr) == super::local_proof::CiStart::Running && !pr.detail.ci_blocked;
+/// How long a new head may show no checks before "no checks ran" stops being a wait: checks register within
+/// seconds of a push.
+const CHECKS_GRACE: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Who clears held check `c`, or None when it clears on its own: checks still running on the head, or none reported
+/// yet on a head pushed (loom's sighting of it, else the PR's opening) less than `CHECKS_GRACE` before its last sync. Everything else waits on someone; the
+/// owner's look names the line that asks him (`look`) and how to wait for it.
+fn who_clears(c: &council::CheckResult, pr: &Pr, look: Option<&str>) -> Option<String> {
+    use super::local_proof::{CiStart, ci_start};
+    let pushed = pr.detail.head_seen_at.or(pr.opened_at);
+    let fresh = pushed.is_none_or(|at| pr.synced_at < at.plus(CHECKS_GRACE));
+    let clears_alone = match ci_start(pr) {
+        CiStart::Running => !pr.detail.ci_blocked,
+        CiStart::NoChecks => fresh,
+        _ => false,
+    };
     match c.kind {
-        CheckKind::CiOnHead if running => None,
-        CheckKind::Owner => Some("the owner"),
-        _ => Some(AGENT),
+        CheckKind::CiOnHead if clears_alone => None,
+        CheckKind::Owner => Some(match look {
+            Some(id) => format!("the owner clears it with his look, {id} on Needs you (`loom wait ask {id}`, then merge again)"),
+            None => "the owner clears it".to_string(),
+        }),
+        _ => Some(AGENT.to_string()),
     }
+}
+
+/// The open look line loom asked the owner for `pr`, if any.
+fn open_look(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
+    let q = crate::store::DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
+    for d in r.decisions(&q)? {
+        if line_mark(r, &d)?.is_some_and(|m| m.line == Line::Look && m.pr == pr.url) {
+            return Ok(Some(d.id));
+        }
+    }
+    Ok(None)
 }
 
 /// The owner's plain look before a merge: the one check full throttle drops.

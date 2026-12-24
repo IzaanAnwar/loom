@@ -16,8 +16,7 @@ use crate::store::{PrQuery, Reader};
 
 /// Words that put prod at stake: whole words, or the start of one with a `*`.
 const PROD_WORDS: [&str; 7] = ["prod", "production", "outage", "incident", "hotfix", "downtime", "rollback"];
-const SECURITY_WORDS: [&str; 9] =
-    ["security", "vulnerab*", "cve*", "exploit*", "advisory", "xss", "csrf", "breach*", "leak*"];
+const SECURITY_WORDS: [&str; 8] = ["security", "vulnerab*", "cve*", "exploit*", "advisory", "xss", "csrf", "breach*"];
 
 fn names(text: &str, words: &[&str]) -> bool {
     let lower = text.to_lowercase();

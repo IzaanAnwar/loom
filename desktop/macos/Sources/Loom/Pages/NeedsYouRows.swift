@@ -14,7 +14,7 @@ struct NeedsYouRows: View {
                 let held = list["on_hold"].int ?? 0
                 PageHeading(title: "Needs you", count: list["count"].int, detail: held > 0 ? "\(held) on hold" : nil)
                 if rows.isEmpty { EmptyLine("Nothing needs you.") }
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                ForEach(rows, id: \.["id"]) { row in
                     NeedsYouRow(row: row, data: data, model: model, depth: 0)
                 }
             } else if let error = data.error {
@@ -58,7 +58,7 @@ private struct NeedsYouRow: View {
             }
             .help(detail)
             .disabled(data.acting)
-            ForEach(Array(row["under"].array.enumerated()), id: \.offset) { _, child in
+            ForEach(row["under"].array, id: \.["id"]) { child in
                 NeedsYouRow(row: child, data: data, model: model, depth: depth + 1)
             }
         }
@@ -82,6 +82,7 @@ private struct NeedsYouRow: View {
         if !items.isEmpty { lines.append("Waiting on it: \(items.joined(separator: ", "))") }
         if let hold = row["hold"].string { lines.append("On hold: \(hold)") }
         lines += row["missing"].array.compactMap(\.string).map { "Missing: \($0)" }
+        lines += row["folded"].array.compactMap(\.string).map { "Also answers: \($0)" }
         return lines.joined(separator: "\n")
     }
 
@@ -94,6 +95,9 @@ private struct NeedsYouRow: View {
     }
 
     @ViewBuilder private var status: some View {
+        if let progress = row["progress"].string {
+            StateChip(progress, tint: progress == "merged" ? .green : progress.hasSuffix("…") ? .blue : .orange)
+        }
         switch state {
         case "on_hold": StateChip("On hold", tint: .orange).help(row["hold"].text)
         case "confirm": StateChip("Answered in chat: \(row["chat_answer"].text)", tint: .blue)
@@ -104,7 +108,7 @@ private struct NeedsYouRow: View {
 
     @ViewBuilder private var buttons: some View {
         let actions = row["actions"].array
-        if state == "on_hold" || state == "not_ready" {
+        if state == "not_ready" || (state == "on_hold" && actions.isEmpty) {
             EmptyView()
         } else if actions.isEmpty {
             TextField("Answer", text: $typed)

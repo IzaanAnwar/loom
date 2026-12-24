@@ -65,6 +65,7 @@ operations! {
     // Needs you: what the owner can act on now, and the Merge button of a ready PR.
     NeedsYouGet => "needs_you.get",
     NeedsYouMerge => "needs_you.merge",
+    NeedsYouHold => "needs_you.hold",
     // Room.
     RoomWho => "room.who",
     RoomNow => "room.now",

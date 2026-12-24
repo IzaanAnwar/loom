@@ -90,6 +90,7 @@ fn page_operation_args_round_trip() {
             PlanApprove => args::<PlanApproveArgs>(name, value),
             PresenceSet => args::<AwayArgs>(name, value),
             NeedsYouMerge => args::<NeedsYouMergeArgs>(name, value),
+            NeedsYouHold => args::<NeedsYouHoldArgs>(name, value),
             RoomStream => args::<StreamArgs>(name, value),
             RoomRead => args::<ReadArgs>(name, value),
             RoomPost => args::<PostArgs>(name, value),

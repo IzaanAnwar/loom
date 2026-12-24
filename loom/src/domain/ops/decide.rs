@@ -150,6 +150,9 @@ pub struct AskContext {
     pub if_waits: Option<String>,
     /// When it stops mattering (`--until`): past this, Needs you closes it as stale.
     pub until: Option<Ts>,
+    /// The PR it asks to merge or look at (`--pr`): Needs you shows that PR's readiness on it, folds it into the PR's
+    /// Merge row, and closes it once the PR merges or closes.
+    pub pr: Option<String>,
 }
 
 const FIELDS_MAX: usize = 12;
@@ -465,6 +468,9 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     }
     if let Some(u) = extra.until {
         data["until"] = u.to_string().into();
+    }
+    if let Some(pr) = extra.pr.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        data["pr"] = ctx.cfg.gh.pr_url(pr)?.into();
     }
     // An agent's routine question is decided now instead of waiting for the owner.
     let decides = sorts && critical_why(input, extra).is_none();

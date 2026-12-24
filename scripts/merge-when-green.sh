@@ -45,11 +45,13 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     fork's branch, or the base of another open PR. The reason a branch is kept is printed.
   - Gives up after MWG_TIMEOUT_MIN minutes (default 90, or MWG_TIMEOUT_SEC seconds); re-run to keep waiting.
     Polls every MWG_POLL_SEC seconds (default 30).
+  - MWG_EXPECT_HEAD pins the head someone confirmed (Needs you's Merge button): any other head is never merged, and
+    a PR behind its base is updated and left for a new confirmation of its new head (exit 6).
 Safe to re-run: an already merged PR exits 0 after finishing any missing branch delete, issue close or local-proof
 note.
 Exit codes: 0 merged · 1 failing check, conflict, blocked, draft, closed, timeout, gh/API or loom error
   · 2 bad arguments · 3 no CI without --no-ci · 4 another author's PR · 5 not ready at the timeout, or not
-  the caller's to merge.
+  the caller's to merge · 6 the head is not the one MWG_EXPECT_HEAD pins.
 Needs gh, jq and loom.
 EOF
 }
@@ -333,6 +335,10 @@ while (( $(date +%s) < deadline )); do
     CLOSED) echo "$repo#$pr is closed without merging." >&2; exit 1;;
   esac
   [[ "$draft" == false ]] || { echo "$repo#$pr is a draft; not merging." >&2; exit 1; }
+  if [[ -n "${MWG_EXPECT_HEAD:-}" && "$head" != "$MWG_EXPECT_HEAD"* && "$MWG_EXPECT_HEAD" != "$head"* ]]; then
+    echo "$repo#$pr moved to ${head:0:7} since ${MWG_EXPECT_HEAD:0:7} was confirmed; not merging. Confirm the new head." >&2
+    exit 6
+  fi
   if ! $gated || $gate_open; then
     gate
     if $stale_head; then sleep 5; continue; fi
@@ -344,6 +350,11 @@ while (( $(date +%s) < deadline )); do
   if (( behind > 0 )) && [[ -n "$local_proof" ]]; then
     echo "$repo#$pr is behind $base: update it, then prove and review the new head (local proof holds for $head only); not merging." >&2
     exit 1
+  fi
+  if (( behind > 0 )) && [[ -n "${MWG_EXPECT_HEAD:-}" ]]; then
+    gh pr update-branch "$pr" -R "$repo" >/dev/null || { echo "Could not update $repo#$pr from $base (a conflict?); not merging." >&2; exit 1; }
+    echo "$repo#$pr was behind $base: updated it; its new head needs its checks and a new confirmation. Not merging." >&2
+    exit 6
   fi
   if (( behind > 0 )); then
     echo "Behind $base; updating the branch and waiting for checks on the new head."

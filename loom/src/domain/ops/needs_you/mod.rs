@@ -5,6 +5,7 @@
 //! row sits under it. A row on hold says so and is never ready. Rows whose PR merged or closed, or whose time passed,
 //! close themselves (`stale`).
 
+mod button;
 mod effect;
 mod hold;
 mod order;
@@ -20,8 +21,9 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::store::Reader;
 
+pub use button::{MergeRun, merge_words};
 pub use effect::{has_effect, no_effect_refusal};
-pub use hold::{HOLD_ON, held, set_hold};
+pub use hold::{held, set_hold};
 pub use stale::{stale_why, sweep};
 pub use text::{BLOCK_CAP, block, fingerprint, stop_reason};
 
@@ -68,6 +70,12 @@ pub struct Row {
     pub after: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub under: Vec<Row>,
+    /// Agents' asks about this same PR, folded into its Merge row ("D-4: Merge app#41?"): merging answers them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<String>,
+    /// A merge started from Needs you: where it stands ("merging…", or why it stopped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
     /// The buttons, the recommended one first. Empty means the row takes a typed answer.
     pub actions: Vec<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,7 +111,7 @@ pub enum RowState {
     OnHold,
     /// The owner answered a gate in chat; it waits for his confirmation.
     Confirm,
-    /// It asks about merging a PR that isn't ready: `missing` says what and who clears it.
+    /// The PR it is about isn't ready, or must go after another: `missing` says what and who clears it.
     NotReady,
 }
 
@@ -173,12 +181,14 @@ pub const STALE_REASON: &str = "stale";
 pub const ANSWER_OP: &str = "decision.answer";
 /// The operation a merge row's button calls.
 pub const MERGE_OP: &str = "needs_you.merge";
+/// The operation a held row's "Off hold" button calls.
+pub const HOLD_OP: &str = "needs_you.hold";
 
 /// Every row the owner can act on now, sorted and nested. Reads only; `sweep` closes stale rows first.
 pub fn list(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<NeedsYou> {
     let facts = rows::Facts::read(r, now)?;
-    let mut all = rows::decision_rows(r, cfg, &facts)?;
-    all.extend(rows::merge_rows(r, cfg, &facts)?);
+    let merges = rows::merge_rows(r, cfg, &facts)?;
+    let all = rows::decision_rows(r, cfg, &facts, merges)?;
     order::arrange(r, cfg, &facts, all)
 }
 

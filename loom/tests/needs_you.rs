@@ -10,6 +10,7 @@ use loom::domain::ops;
 use loom::domain::ops::needs_you::{self, NeedsYou, Row, RowKind, RowState, Stakes};
 use loom::domain::ops::prompt_answer::{self, Answered};
 use loom::gh::node::Response;
+use loom::store::Store;
 use serde_json::json;
 
 const PRS: &str = "https://github.com/acme/acme-app/pull";
@@ -23,14 +24,15 @@ struct Pull<'a> {
     base: &'a str,
     body: &'a str,
     state: &'a str,
-    /// The head's checks: SUCCESS or PENDING.
+    /// The head's checks: SUCCESS, PENDING, or NONE reported yet.
     ci: &'a str,
+    opened: &'a str,
 }
 
 impl<'a> Pull<'a> {
     fn new(number: u32, work: &'a str) -> Pull<'a> {
         let branch = format!("{}-change-{number}", work.to_lowercase());
-        Pull { number, work, branch, base: "main", body: "", state: "OPEN", ci: "SUCCESS" }
+        Pull { number, work, branch, base: "main", body: "", state: "OPEN", ci: "SUCCESS", opened: "2026-11-03T09:00:00Z" }
     }
 
     fn url(&self) -> String {
@@ -48,13 +50,16 @@ fn sync(env: &mut Env, p: &Pull) {
     };
     let check = json!({"name": "build", "status": status, "conclusion": conclusion, "detailsUrl": "https://ci.example/ok",
         "steps": {"totalCount": 4}, "annotations": {"nodes": []}, "checkSuite": {"app": {"slug": "github-actions"}}});
-    let rollup = json!({"state": p.ci, "contexts": {"nodes": [check], "pageInfo": {"hasNextPage": false}}});
+    let rollup = match p.ci {
+        "NONE" => json!(null),
+        state => json!({"state": state, "contexts": {"nodes": [check], "pageInfo": {"hasNextPage": false}}}),
+    };
     let body = if p.body.is_empty() { format!("Work: {}", p.work) } else { format!("Work: {}\n\n{}", p.work, p.body) };
     let node = json!({
         "repository": {"nameWithOwner": "acme/acme-app", "databaseId": 101},
         "id": format!("PR_{}", p.number), "baseRefOid": "ba5e0000",
         "number": p.number, "title": format!("change {}", p.number), "url": p.url(), "state": p.state,
-        "isDraft": false, "createdAt": "2026-11-03T09:00:00Z",
+        "isDraft": false, "createdAt": p.opened,
         "mergedAt": if merged { json!(at) } else { json!(null) },
         "closedAt": if p.state == "OPEN" { json!(null) } else { json!(at) }, "body": body,
         "headRefName": p.branch, "headRefOid": HEAD, "baseRefName": p.base,
@@ -119,6 +124,20 @@ fn ask(env: &mut Env, what: &str, unblocks: &str, work: Option<&str>, gate: Opti
         work_id: work.map(str::to_string),
     };
     env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
+}
+
+/// An agent's ask recorded as being about the PR `pr` (`decide ask --pr`).
+fn ask_about(env: &mut Env, what: &str, unblocks: &str, work: &str, pr: &str) -> String {
+    let input = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: what.into(),
+        ask: format!("{what}?"),
+        unblocks: unblocks.into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: None,
+        work_id: Some(work.into()),
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::ask_with(tx, ctx, &input, json!({"pr": pr}))).id
 }
 
 fn list(env: &mut Env) -> NeedsYou {
@@ -256,19 +275,37 @@ fn a_row_on_hold_is_never_ready() {
     env.as_(&session("s1"), |tx, ctx| needs_you::set_hold(tx, ctx, &url, true, Some("waits for the QA rerun")));
     env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &d, true, Some("finance is choosing")));
     let now = list(&mut env);
-    for id in ["app#560", d.as_str()] {
+    for (id, subject) in [("app#560", url.as_str()), (d.as_str(), d.as_str())] {
         let r = row(&now, id);
         assert_eq!(r.state, RowState::OnHold, "{r:?}");
-        assert!(r.actions.is_empty() && r.hold.is_some(), "{r:?}");
+        assert!(r.hold.is_some(), "{r:?}");
+        let off: Vec<_> = r.actions.iter().map(|a| (a.label.as_str(), a.op.as_str(), a.args.clone())).collect();
+        assert_eq!(off, vec![("Off hold", "needs_you.hold", json!({"subject": subject}))], "only the way off hold");
     }
     assert_eq!(row(&now, "app#560").hold.as_deref(), Some("waits for the QA rerun"));
     assert_eq!(now.on_hold, 2);
     let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| needs_you::set_hold(tx, ctx, &url, true, None));
     assert!(refused.is_err(), "a hold needs its reason");
 
-    env.as_(&session("s1"), |tx, ctx| needs_you::set_hold(tx, ctx, &url, false, None));
+    env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &url, false, None));
     let m = row(&list(&mut env), "app#560");
-    assert_eq!((m.state, m.actions.len()), (RowState::Ready, 1));
+    assert_eq!((m.state, m.actions[0].label.as_str()), (RowState::Ready, "Merge"));
+}
+
+/// Only the owner holds a release gate or a prod or security ask: an agent can't hide its buttons.
+#[test]
+fn an_agent_never_holds_a_critical_ask() {
+    let mut env = Env::new("needs-hold-owner");
+    env.start_session("s1");
+    let w = env.work("Billing export");
+    let gate = ask(&mut env, "Release the billing export", "billing goes out to customers", Some(&w), Some(GateFor::Release));
+    let prod = ask(&mut env, "Approve the prod rollback", "the checkout outage ends", None, None);
+    for id in [&gate, &prod] {
+        let held = env.try_as(&session("s1"), Source::Cli, |tx, ctx| needs_you::set_hold(tx, ctx, id, true, Some("later")));
+        assert!(held.is_err_and(|e| e.message.contains("only the owner")), "{id}");
+    }
+    env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &gate, true, Some("after the audit")));
+    assert_eq!(row(&list(&mut env), &gate).state, RowState::OnHold, "the owner may");
 }
 
 /// Every ready PR the owner merges gets a row with nobody asking, and every open decision is on the list and in the
@@ -349,7 +386,9 @@ fn stale_rows_close_themselves_with_a_note() {
     let w = env.work("Invoice export");
     let p = Pull::new(560, &w);
     ready(&mut env, &p);
-    let about_pr = ask(&mut env, "Merge app#560 first?", "the export goes out today", Some(&w), None);
+    let url = p.url();
+    let about_pr = ask_about(&mut env, "Approve the export copy", "the export goes out today", &w, &url);
+    let by_words = ask(&mut env, "Merge app#560 first?", &format!("the export goes out today ({url})"), Some(&w), None);
     let timed = env.as_(&human(), |tx, ctx| {
         let input = DecisionAsk {
             kind: DecisionKind::Decision,
@@ -384,6 +423,14 @@ fn stale_rows_close_themselves_with_a_note() {
     });
     assert!(note[0].data["reason"].as_str().unwrap().contains("app#560 merged"), "{:?}", note[0].data);
     assert_eq!(env.db_decision(&timed).state, DecisionState::Open);
+    assert_eq!(env.db_decision(&by_words).state, DecisionState::Open, "never closed from its words");
+
+    env.advance(1);
+    let after = "app#560 merged and broke prod checkout: roll back the merge or hotfix?";
+    let incident = ask(&mut env, after, &format!("checkout works again ({url})"), Some(&w), None);
+    let follow_up = ask_about(&mut env, "Roll back app#560?", "checkout works again", &w, &url);
+    let closed = env.as_(&human(), |tx, ctx| needs_you::sweep(tx, ctx));
+    assert!(closed.iter().all(|(id, _)| *id != incident && *id != follow_up), "asked after the merge: {closed:?}");
 
     env.advance(61);
     let closed = env.as_(&human(), |tx, ctx| needs_you::sweep(tx, ctx));
@@ -447,7 +494,7 @@ fn a_merge_that_waiting_cannot_clear_says_so_at_once() {
         !r.ready && r.stuck.iter().any(|m| m.starts_with("the PR's agent clears it: ") && m.contains("review")),
         "{r:?}"
     );
-    let asked = ask(&mut env, "Merge app#560 now?", "the export goes out today", Some(&w), None);
+    let asked = ask_about(&mut env, "Merge app#560 now?", "the export goes out today", &w, &url);
     let row = row(&list(&mut env), &asked);
     assert_eq!(row.state, RowState::NotReady, "{row:?}");
     assert!(row.actions.is_empty() && row.missing.iter().any(|m| m.contains("clears it: ")), "{row:?}");
@@ -456,4 +503,96 @@ fn a_merge_that_waiting_cannot_clear_says_so_at_once() {
     ready(&mut env, &Pull { ci: "PENDING", ..Pull::new(560, &w) });
     let r = readiness(&mut env);
     assert!(!r.ready && r.stuck.is_empty(), "running checks clear on their own: {r:?}");
+}
+
+/// A head just pushed, with no checks reported yet, is waited for; only past the grace period does it need someone.
+#[test]
+fn a_fresh_head_with_no_checks_yet_is_waited_for() {
+    let mut env = Env::new("needs-fresh-head");
+    env.start_session("s1");
+    let w = env.work("Invoice export");
+    let opened = env.now().to_string();
+    let p = Pull { ci: "NONE", opened: &opened, ..Pull::new(560, &w) };
+    ready(&mut env, &p);
+    let (cfg, url) = (env.cfg.clone(), p.url());
+    let readiness = |env: &mut Env| {
+        let (cfg, url) = (cfg.clone(), url.clone());
+        env.db_read(move |r| {
+            let pr = r.pr(&url)?.unwrap();
+            ops::merge::readiness(r, &cfg, &pr, ops::merge::Merger::Owner, false, false)
+        })
+    };
+    let r = readiness(&mut env);
+    assert!(!r.ready && r.stuck.is_empty(), "checks register within seconds of a push: {r:?}");
+    env.advance(4);
+    sync(&mut env, &p);
+    let r = readiness(&mut env);
+    assert!(r.stuck.iter().any(|m| m.contains("no checks ran")), "past the grace period: {r:?}");
+}
+
+/// An agent's ask about a PR that has a Merge row folds into that row: one row per PR.
+#[test]
+fn an_ask_about_a_ready_pr_folds_into_its_merge_row() {
+    let mut env = Env::new("needs-fold");
+    env.start_session("s1");
+    let w = env.work("Invoice export");
+    let url = ready(&mut env, &Pull::new(560, &w));
+    let asked = ask_about(&mut env, "Merge app#560 now?", "the export goes out today", &w, &url);
+    let now = list(&mut env);
+    let rows: Vec<&Row> = now.flat().filter(|r| r.pr_url.as_deref() == Some(url.as_str())).collect();
+    assert_eq!(rows.len(), 1, "{now:?}");
+    assert_eq!(rows[0].kind, RowKind::Merge);
+    assert!(rows[0].folded.iter().any(|f| f.starts_with(&format!("{asked}: "))), "{:?}", rows[0]);
+}
+
+/// A ready PR that must go after another still open shows what it waits for and no Merge button, even when the
+/// first has no row.
+#[test]
+fn a_pr_after_an_unready_one_never_offers_merge() {
+    let mut env = Env::new("needs-prereq");
+    env.start_session("s1");
+    let first = env.work("Schema change");
+    let second = env.work("Use the new column");
+    let one = Pull::new(560, &first);
+    sync(&mut env, &one);
+    let stacked_on = one.branch.clone();
+    ready(&mut env, &Pull { base: &stacked_on, ..Pull::new(561, &second) });
+    let body = "Reads the new column.\nNeeds: app#560";
+    ready(&mut env, &Pull { body, ..Pull::new(562, &second) });
+    let now = list(&mut env);
+    assert!(now.flat().all(|r| r.id != "app#560"), "the first isn't ready: {now:?}");
+    for id in ["app#561", "app#562"] {
+        let r = row(&now, id);
+        assert_eq!(r.state, RowState::NotReady, "{r:?}");
+        assert!(r.actions.is_empty() && r.missing.iter().any(|m| m.starts_with("after app#560")), "{r:?}");
+    }
+    assert_eq!(row(&now, "app#562").unblocks, "Reads the new column.", "a Needs: line is no effect");
+}
+
+/// The Merge button confirms only a ready row at exactly the head it showed; a merge in flight hides the button.
+#[test]
+fn the_merge_button_pins_the_head_it_showed() {
+    let mut env = Env::new("needs-merge-words");
+    env.start_session("s1");
+    let w = env.work("Invoice export");
+    let url = ready(&mut env, &Pull::new(560, &w));
+    let words = |env: &mut Env, head: &str| {
+        let (cfg, now, url, head) = (env.cfg.clone(), env.now(), url.clone(), head.to_string());
+        env.db.read(move |r| needs_you::merge_words(r, &cfg, now, &url, &head))
+    };
+    let said = words(&mut env, HEAD).unwrap();
+    assert!(said.starts_with("Merge app#560 (change 560) at 1234567 into main"), "{said}");
+    for head in ["", "89abcdef0123"] {
+        let e = words(&mut env, head).unwrap_err();
+        assert!(e.message.contains("moved since Needs you showed it"), "{head}: {}", e.message);
+    }
+    env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &url, true, Some("waits for QA")));
+    assert!(words(&mut env, HEAD).unwrap_err().message.contains("on hold"));
+    env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &url, false, None));
+
+    let mut now = list(&mut env);
+    let runs = [(url.clone(), needs_you::MergeRun { running: true, said: "merging…".into() })].into();
+    now.show_merges(&runs);
+    let m = row(&now, "app#560");
+    assert!(m.actions.is_empty() && m.progress.as_deref() == Some("merging…"), "{m:?}");
 }

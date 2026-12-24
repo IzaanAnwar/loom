@@ -1264,8 +1264,7 @@ fn a_sync_records_the_old_path_of_a_rename() {
     assert!(!pr.detail.renamed, "its old path was read");
 }
 
-/// F9: loom knows its lines by the mark on their asked fact: an agent's own "Ready to merge" decision is no line of
-/// loom's; it closes only as stale once its PR closes.
+/// F9: loom knows its lines by the mark on their asked fact: an agent's own "Ready to merge" decision is left alone.
 #[test]
 fn an_agents_own_ready_line_is_not_looms() {
     let mut env = Env::new("merge-line-mark");
@@ -1283,11 +1282,7 @@ fn an_agents_own_ready_line_is_not_looms() {
     let own = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
     sync(&mut env, &w, Pull { rollup: "FAILURE", failed: &["lint"], ..Pull::default() });
     sync(&mut env, &w, Pull { state: "CLOSED", ..Pull::default() });
-    // Not retired as loom's line: closed as stale, since the PR it asks about closed.
-    let q = EventQuery { decision_id: Some(own.id.clone()), kinds: vec!["decision.dropped".into()], ..Default::default() };
-    let dropped = env.db_read(|r| r.events(&q));
-    assert_eq!(dropped.len(), 1);
-    assert_eq!(dropped[0].data["stale"], json!(true), "{:?}", dropped[0].data);
+    assert_eq!(env.db_decision(&own.id).state, DecisionState::Open, "not dropped as loom's");
     let (cfg, d) = (env.cfg.clone(), env.db_decision(&own.id));
     assert!(env.db_read(|r| ops::ask_card::merge_facts(r, &cfg, &d)).is_none(), "no merge card for it");
 }
