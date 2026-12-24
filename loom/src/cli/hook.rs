@@ -643,8 +643,7 @@ fn owner_prompt_answers(app: &mut App, input: &Input) -> String {
     else {
         return String::new();
     };
-    if ops::cockpit::is_loom_prompt(prompt) || only_mail_prompt(prompt) || ops::prompt_answer::sent_by_a_program(prompt)
-    {
+    if ops::cockpit::is_loom_prompt(prompt) || only_mail_prompt(prompt) {
         return String::new();
     }
     let attempts = ops::prompt_answer::attempts(prompt);
