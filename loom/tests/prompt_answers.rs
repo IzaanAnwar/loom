@@ -169,6 +169,20 @@ fn only_the_owners_own_answer_lines_record() {
     assert_eq!(recorded, vec![(plain, "Approve".to_string()), (merge, "Merge now".to_string())], "{got:?}");
 }
 
+/// Two answers on one line answer neither, and the note says to put one per line.
+#[test]
+fn two_answers_on_one_line_get_a_one_per_line_note() {
+    let mut env = Env::new("prompt-one-per-line");
+    env.start_session("s1");
+    let first = ask(&mut env, "Rotate the staging key", &[]);
+    let second = ask(&mut env, "Clean the cache", &[]);
+    let got = typed(&mut env, &format!("{first} yes, {second} no"));
+    assert!(matches!(&got[..], [Answered::Refused { why, .. }] if why.contains("one answer per line")), "{got:?}");
+    assert!(prompt_answer::note(&got).contains("one answer per line"));
+    assert_eq!(decision(&mut env, &first).state, DecisionState::Open);
+    assert_eq!(decision(&mut env, &second).state, DecisionState::Open);
+}
+
 /// A gate is never passed by typing.
 #[test]
 fn a_typed_approve_never_passes_a_gate() {
