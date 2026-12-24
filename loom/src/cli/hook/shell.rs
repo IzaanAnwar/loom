@@ -141,6 +141,8 @@ const WRAPPERS: &[Wrapper] = &[
     Wrapper { name: "stdbuf", value_flags: &["-i", "-o", "-e"], leading_words: 0 },
 ];
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
+/// Shell words that open a compound command; the program comes after them (`if git push …`, `{ git push …; }`).
+const RESERVED: &[&str] = &["{", "!", "if", "then", "elif", "else", "do", "while", "until"];
 const CLEAR_ENV: &[&str] = &["-i", "-", "--ignore-environment"];
 
 fn is_assignment(word: &str) -> bool {
@@ -183,6 +185,10 @@ pub fn prefix(cmd: &[String]) -> Prefix<'_> {
     let mut i = 0;
     while i < cmd.len() {
         let w = cmd[i].as_str();
+        if RESERVED.contains(&w) {
+            i += 1;
+            continue;
+        }
         if is_assignment(w) {
             p.assigned.push(assignment(w));
             i += 1;
@@ -217,6 +223,36 @@ pub fn prefix(cmd: &[String]) -> Prefix<'_> {
     }
     p.program = &cmd[i.min(cmd.len())..];
     p
+}
+
+/// A folder word as the shell would read it, from `pwd`: `~`, `$HOME` and `$PWD` expanded. `None` when it holds
+/// anything else the shell would expand.
+pub fn expand_dir(word: &str, pwd: &str) -> Option<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let word = match word.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+        Some(_) => return None,
+        None => word.to_string(),
+    };
+    let word = word.replace("${HOME}", &home).replace("${PWD}", pwd);
+    let word = replace_var(&replace_var(&word, "HOME", &home), "PWD", pwd);
+    (!word.contains(['$', '`'])).then_some(word)
+}
+
+/// `$name` replaced where the name ends there (not `$HOMEDIR`).
+fn replace_var(word: &str, name: &str, value: &str) -> String {
+    let token = format!("${name}");
+    let mut out = String::new();
+    let mut rest = word;
+    while let Some(at) = rest.find(&token) {
+        let after = &rest[at + token.len()..];
+        let ends = !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        out.push_str(&rest[..at]);
+        out.push_str(if ends { value } else { &token });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The words from the program on.

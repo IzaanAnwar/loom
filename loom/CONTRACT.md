@@ -361,7 +361,13 @@ type HallView = {
   laws: LawView[];               // standing laws first, revoked ones last
   throttle: { on: boolean; until?: string };
   builders: { live: number; limit: number; queued: number };
-  yard: { slots: number; used: number; budget_pct: number; spent_pct: number; push: boolean };
+  yard: {
+    slots: number; used: number;
+    spent: number;               // builder-minutes plot agents ran, for runs last seen in the last day
+    budget: number;              // the minutes the yard may spend in a day (72); the page draws spent / budget
+    next_drop_at?: string;       // when the oldest counted run leaves the day and spent drops
+    push: boolean;
+  };
 };
 
 type LawView = {
@@ -447,8 +453,8 @@ matched on the kind loom records with the ask (`law_kind`), never on its words. 
 `config:gh.repos@<github owner>` (agents add `[gh.repos]` lines for that owner's repos, never changing or removing
 one; neither made nor honoured while `merge.agent_repos` is `*`, since a repo added would then be agents' to merge)
 and `config:guard.min_disk_gb` (raise only: an agent may set the free-disk floor above the one in force, never
-lower and never under 5 GB; a lowering still asks the owner). Every other kind is refused in core, before any proof, naming
-why: prod, other gates, money, secrets, deletes, legal, critical keys, runtime settings, and anything unlisted
+lower, never under 5 GB and never over 500 GB, a finite number; a lowering still asks the owner). Every other kind is
+refused in core, before any proof, naming why: prod, other gates, money, secrets, deletes, legal, critical keys, runtime settings, and anything unlisted
 (`gh.owner`, `team.*`, `decide.*`, a bare prefix). Making one is the `grant` act, so the owner's proof every time;
 the asks of its kind named in `from` are answered with it. Each use writes `law.used` (`{kind, what}` with likely
 secrets withheld, no inbox item), and `law.revoked` ends it. `loom law list|make|revoke` are the terminal's.
@@ -456,24 +462,38 @@ secrets withheld, no inbox item), and `law.revoked` ends it. `loom law list|make
 ### The yard
 
 `loom yard open <slug> --why "<idea>"` gives a named subagent the plot `Y-n` on `yard/<given name>/<slug>`
-(`yard.opened`). `loom yard open` adds a pre-push hook where git reads the plot repo's hooks (`git rev-parse
---git-path hooks`), only when nothing is at that path and `core.hooksPath` is unset; otherwise it says why and goes
-on. The hook refuses any `refs/heads/yard/` ref on either side and any ref whose commit only yard branches hold. The
-push guard reads the agent's command and runs nothing it names: in a repo with yard branches an agent's push has one
-plain shape, `git push [-u|--set-upstream] [--force-with-lease[=<branch>[:<sha>]]] <remote> <src>[:<dst>]`, where
-`src` is exactly one local branch (one `git for-each-ref` checks no tag or other ref shadows it) and both are plain
-branch names, not `yard/`. Anything else is refused with that shape: git's own options but `-C`, `GIT_*` variables
-(set or exported), any other push option, a refspec with a pattern, `+`, `~`, `^`, `@`, `refs/` or a sha, more than
-one refspec, `send-pack`, `subtree push`, and an alias that pushes or runs a shell (`-c alias.*` or configured,
-read with `git config --get`). From a checkout whose branch is `yard/`, no push goes. Anywhere, a push with a
-`--no-v…` option or its own `-c core.hooksPath` is refused. The fence holds for agents that push with git; it isn't
-a fence against a deliberate escape (`curl` to the GitHub API, a script git runs): that needs a server-side ruleset
-on `yard/*`. The merge check refuses a PR from a yard branch, and `loom lock
-run release:…` refuses to run on one. The yard holds one working builder at a time (an open plot opened or with its
-agent seen in the last two hours) and at most 5% of the last day's run time (plot agents' minutes while their plot
-is open, over all runs'), checked at open and at every heavy run on a yard branch; a plot is archived after 72 h
-(`yard.closed`, or read as archived). Only its agent or the owner closes a plot, and `loom yard promote Y-n --work
-<item>` is the owner's.
+(`yard.opened`) and makes its clone at `<main checkout>.yard/<name>-<slug>` (JSON `dir`): `git clone --shared` from the
+repo's main checkout at the caller's commit, with every remote removed, `remote.pushDefault` and an empty-prefix
+`url.<nowhere>.pushInsteadOf` sending every push to a path under `/dev/null`, `protocol.allow=never` (so `send-pack`
+and fetches go nowhere either) and `credential.helper` cleared. So git itself refuses any push from a plot, however
+it is spelled, with hooks off or a remote added back. A plot whose clone can't be made is closed at once. A pre-push
+hook is added in the plot too, only when nothing is at that path and `core.hooksPath` is unset; it refuses any
+`refs/heads/yard/` ref on either side and any ref whose commit only yard branches hold.
+
+The server-side fence is a GitHub ruleset that refuses creating or updating `refs/heads/yard/**` for everyone, with no
+bypass: `loom yard setup <repo>` prints it to anyone, and `loom yard setup <repo> --apply` (the owner's, the `merge`
+act) creates it, or updates loom's own by its name, through `gh api repos/<owner>/<name>/rulesets`. It closes the one
+way left: a push to an explicit URL with the owner's own credentials.
+
+The PreToolUse push guard is an early warning, not a fence. It reads the agent's command and runs nothing it names.
+It expands `~`, `$HOME` and `$PWD`, follows `cd`, `pushd` and `popd`, skips the shell's reserved words (`{ ! if then
+elif else do while until`) and reads a gitfile named by `--git-dir`. In a repo with yard branches an agent's push has
+one plain shape, `git push [-u|--set-upstream] [--force-with-lease[=<branch>[:<sha>]]] <remote> <src>[:<dst>]`, where
+`src` is exactly one local branch or an exact `HEAD` on one (one `git for-each-ref` checks no tag or other ref shadows
+it) and both are plain branch names, not `yard/`. Anything else is refused with that shape: git's own options but `-C`,
+`GIT_*` variables (set or exported), any other push option, a refspec with a pattern, `+`, `~`, `^`, `@`, `refs/` or a
+sha, more than one refspec, `send-pack`, `subtree push`, and an alias that pushes or runs a shell (`-c alias.*` or
+configured, read with `git config --get`). From a checkout whose branch is `yard/`, no push goes. Where the guard
+can't read the repo (another variable, an empty `GIT_DIR`), a push, alias or external command naming a `yard/` ref is
+refused and anything else goes on. The merge check refuses a PR from a yard branch, and `loom lock run release:…`
+refuses to run on one.
+
+The yard holds one working builder at a time (an open plot opened or with its agent seen in the last two hours) and
+72 builder-minutes a day: a plot agent's run counts its minutes while its plot was open, whole, until a day after the
+run was last seen (`last_seen_at`, or its end). So the figure moves only when a plot agent runs and when a run leaves
+the day, never with the clock alone. It is checked at open and at every heavy run on a yard branch. A plot is archived
+after 72 h (`yard.closed`, or read as archived). Only its agent or the owner closes a plot, and `loom yard promote Y-n
+--work <item>` is the owner's. `loom yard list --json` gives `{plots, spent, budget, next_drop_at}`.
 
 ### Zero tokens
 

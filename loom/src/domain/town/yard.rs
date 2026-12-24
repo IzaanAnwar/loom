@@ -30,11 +30,13 @@ pub fn plots(r: &dyn crate::store::Reader, ctx: &Ctx) -> Result<BTreeMap<String,
 
 pub fn budget(r: &dyn crate::store::Reader, ctx: &Ctx) -> Result<YardBudget> {
     let used = yard::plots(r, ctx.now)?.values().filter(|p| p.state == yard::PlotState::Open).count() as u32;
+    let spend = yard::spent(r, ctx.now)?;
     Ok(YardBudget {
         slots: yard::SLOTS,
         used,
-        budget_pct: yard::BUDGET_PCT,
-        spent_pct: yard::spent_pct(r, ctx.now)?,
+        spent: spend.minutes,
+        budget: yard::BUDGET_MINUTES,
+        next_drop_at: spend.next_drop_at,
         push: false,
     })
 }
