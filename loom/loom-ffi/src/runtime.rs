@@ -580,10 +580,13 @@ mod tests {
         dir
     }
 
+    #[cfg(not(target_os = "linux"))]
     static DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     /// The words the last system check showed.
+    #[cfg(not(target_os = "linux"))]
     static SHOWN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+    #[cfg(not(target_os = "linux"))]
     fn counted(words: &str) -> bool {
         DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *SHOWN.lock().unwrap() = words.to_string();
@@ -596,12 +599,7 @@ mod tests {
     #[test]
     fn only_critical_desktop_acts_ask_for_touch_id() {
         use loom::domain::model::{DecisionKind, GateFor};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static DIALOGS: AtomicUsize = AtomicUsize::new(0);
-        fn counted(_: &str) -> bool {
-            DIALOGS.fetch_add(1, Ordering::SeqCst);
-            true
-        }
+        use std::sync::atomic::Ordering;
         let dir = scratch("critical-only");
         let mut app = App::open_embedded(
             Config::layered("", "test").unwrap(),
