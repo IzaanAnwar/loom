@@ -16,7 +16,7 @@ use super::reflog::{self, Entry, Files};
 use super::{By, IN_FLIGHT, Ledger, Proposal, Skip, Who, repo_of_slug, subject};
 use crate::domain::event::ty;
 use crate::domain::model::{ClaimKind, ClaimsVerdict, Pr, PrState};
-use crate::domain::ops::{Ctx, emit};
+use crate::domain::ops::{Ctx, emit, overlap};
 use crate::error::Result;
 use crate::store::{EventQuery, PrQuery, Reader, Tx};
 
@@ -449,7 +449,13 @@ fn post_merge(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
         }
         let (Some(head), Some(merge)) = (pr.head_sha.clone(), pr.merge_sha.clone()) else { continue };
         let owner = l.read(|r, ctx| pr_owner(r, ctx, &pr.url))?;
-        let skip = Skip { branch: pr.branch.as_deref(), pr: Some(&pr.url), owner: owner.as_deref(), onto: None };
+        let skip = Skip {
+            branch: pr.branch.as_deref(),
+            pr: Some(&pr.url),
+            owner: owner.as_deref(),
+            base: pr.base.as_deref(),
+            onto: None,
+        };
         let named =
             Proposal { repo: repo.clone(), tree: named_tree(files, &pr, &head), by: By::Commit, tool_use: None };
         if !super::has_rivals(l, &named, None, skip)? {
@@ -518,6 +524,28 @@ fn record_gate(tx: &mut dyn Tx, ctx: &Ctx, url: &str, head: &str, after: bool, u
     emit(tx, ctx, ev).map(drop)
 }
 
+/// A conflict the gate refused.
+struct Refused<'a> {
+    p: &'a Proposal,
+    url: &'a str,
+    path: &'a str,
+    theirs: &'a Who,
+    /// The session holding the PR, which the refusal is recorded for when known.
+    owner: Option<&'a str>,
+    /// Its dedupe key: once per PR head and rival.
+    once: &'a str,
+}
+
+/// Records a refusal of the gate so `loom coord ack` settles the pair it names, by the PR's owner or the rival's.
+fn record_refusal(tx: &mut dyn Tx, ctx: &Ctx, f: &Refused) -> Result<()> {
+    let p = f.p;
+    let data = json!({"repo": p.repo, "branch": p.tree.branch, "path": f.path, "by": "gate", "reason": "conflict",
+        "theirs": made::who_value(f.theirs), "pr": f.url});
+    let session = f.owner.or(ctx.session_id.as_deref());
+    let ev = ctx.event(ty::CLAIM_REFUSED).session(session).run(None).subject(subject(&p.repo, f.path)).data(data);
+    emit(tx, ctx, ev.dedupe(f.once.to_string())).map(drop)
+}
+
 /// A proposal naming only a PR's synced files: enough to find its rivals without git.
 fn named_tree(files: &Files, pr: &Pr, head: &str) -> git::Tree {
     let paths = pr.detail.files.iter().chain(&pr.detail.previous_files);
@@ -551,10 +579,13 @@ pub fn gate(
 ) -> Result<Option<ClaimsVerdict>> {
     let Some(pr) = l.read(|r, _| r.pr(url))? else { return Ok(None) };
     let Some(head) = head.map(str::to_string).or_else(|| pr.head_sha.clone()) else { return Ok(None) };
-    let base = base.map(str::to_string).or_else(|| pr.base.clone()).unwrap_or_else(|| "main".into());
+    let given = base.map(overlap::branch_name);
+    // Where the PR lands, for passing over rivals that land elsewhere: unknown judges every rival.
+    let lands = given.or(pr.base.as_deref());
+    let base = given.map(str::to_string).or_else(|| pr.base.clone()).unwrap_or_else(|| "main".into());
     let repo = l.read(|_, ctx| Ok(repo_of_slug(ctx, &pr.repo)))?;
     let owner = l.read(|r, ctx| pr_owner(r, ctx, url))?;
-    let skip = Skip { branch: pr.branch.as_deref(), pr: Some(url), owner: owner.as_deref(), onto: None };
+    let skip = Skip { branch: pr.branch.as_deref(), pr: Some(url), owner: owner.as_deref(), base: lands, onto: None };
     let clone = clone_of(l, &repo, &pr.repo, cwd, b)?;
     let here = clone.clone().unwrap_or_else(|| Files {
         top: cwd.to_path_buf(),
@@ -633,14 +664,17 @@ pub fn gate(
     }
     let skip = Skip { onto: tip.as_deref(), ..skip };
     let v = super::judge_made(l, &p, None, skip, b)?;
-    if let Some((path, who, _)) = v.conflicts.first() {
+    if let Some((path, who, key)) = v.conflicts.first() {
+        let mine = l.read(|r, ctx| Ok(p.work(r, ctx)))?;
         let text = format!(
-            "loom: {url} changes {path}, which git can't merge with {}. Settle it first: stack one on the other (a PR \
-             into the other's branch), order the work (`loom work order`), or agree with them who lands first ({}). \
-             The gate stays shut while both are live.",
+            "loom: {url} changes {path}, which git can't merge with {}. Settle it first: {}. The gate stays shut \
+             while both are live.",
             super::label(who),
-            super::talk(who)
+            super::settle_ways(&p, who, mine.as_deref())
         );
+        let once = format!("claim-gate-refused:{url}@{head}:{key}");
+        let refused = Refused { p: &p, url, path, theirs: who, owner: owner.as_deref(), once: &once };
+        l.write(|tx, ctx| record_refusal(tx, ctx, &refused))?;
         return Ok(Some(ClaimsVerdict {
             reason: "conflict".into(),
             path: Some(path.clone()),
