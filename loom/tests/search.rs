@@ -1583,6 +1583,34 @@ fn in_files(fx: &Fixture, token: &[u8]) -> bool {
         .any(|f| std::fs::read(fx.env.dir.join(f)).is_ok_and(|b| b.windows(token.len()).any(|w| w == token)))
 }
 
+/// A pending scrub run on a fresh connection, as the keeper runs one, takes a removed word out of the full-text index
+/// and zeroes the pages it frees. The index keeps words lower-cased and may share a word's head with the word before
+/// it, so the lower-cased tail is the index's copy.
+#[test]
+fn a_pending_scrub_takes_removed_words_out_of_the_index() {
+    use loom::search::model::Kind;
+    use loom::store::search::{SCRUB_PENDING, Scrub};
+    let fx = fixture("search-scrub-fresh");
+    index(&fx, fx.env.now());
+    let path = db_path(&fx);
+    let key = "doc:/notes/pasted.md#a";
+    let mut db = SearchDb::open(&path, false).unwrap();
+    let filler: Vec<_> = (0..500)
+        .map(|n| doc(&format!("doc:/notes/{n}.md#a"), Kind::Doc, "Notes", None, &format!("Ordinary note {n}.")))
+        .collect();
+    db.put(&filler).unwrap();
+    db.put(&[doc(key, Kind::Doc, "Pasted", None, "The vault code is NumbatSecretXyz for now.")]).unwrap();
+    db.remove(&[key.to_string()]).unwrap();
+    db.set_meta(SCRUB_PENDING, "merge").unwrap();
+    drop(db);
+    assert!(in_files(&fx, b"secretxyz"), "the index still holds the removed word");
+    let mut keeper = SearchDb::open(&path, false).unwrap();
+    assert_eq!(keeper.scrub().unwrap(), Scrub::Done);
+    drop(keeper);
+    assert!(!in_files(&fx, b"secretxyz"), "the scrub took the word out of the index and zeroed its pages");
+    assert_eq!(reader_meta(&path, SCRUB_PENDING), None);
+}
+
 /// A forget while another connection holds a read transaction removes the doc at once and says its bytes wait;
 /// the keeper scrubs them once the reader closes, and never claims a scrub that did not happen.
 #[test]

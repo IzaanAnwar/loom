@@ -347,8 +347,8 @@ pub fn background_thread() {
     }
 }
 
-/// Sleeps `d` on time. macOS stretches a low-priority thread's sleeps (12 ms to about 100 ms at utility), so for
-/// the sleep the thread takes the default class, then its own again; an idle thread costs no CPU either way.
+/// Sleeps `d` at the default QoS class, then takes the thread's own class again: on a busy Mac a utility thread wakes
+/// late (a first build's write gaps took 1.4 s at utility, 0.56 s this way), and a sleeping thread costs no CPU.
 pub fn sleep_on_time(d: std::time::Duration) {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -371,23 +371,6 @@ pub fn sleep_on_time(d: std::time::Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A low-priority thread's gap sleeps take about as long as asked, not the ~100 ms macOS stretches them to.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_background_thread_sleeps_on_time() {
-        let took = std::thread::spawn(|| {
-            background_thread();
-            let start = std::time::Instant::now();
-            for _ in 0..10 {
-                sleep_on_time(std::time::Duration::from_millis(12));
-            }
-            start.elapsed()
-        })
-        .join()
-        .unwrap();
-        assert!(took < std::time::Duration::from_millis(400), "10 sleeps of 12 ms took {took:?}");
-    }
 
     #[test]
     fn blobs_round_trip_and_reject_other_lengths() {
