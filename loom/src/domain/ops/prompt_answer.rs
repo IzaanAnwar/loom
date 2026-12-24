@@ -47,9 +47,17 @@ fn is_frame(line: &str) -> bool {
     caps_frame(line) || sent_preamble(&lower) || FRAME_WORDS.iter().any(|w| lower.contains(w))
 }
 
-/// Framing the harness puts around text nobody typed.
-const FRAME_WORDS: [&str; 4] =
-    ["activity was observed", "activity in the bound conversation", "not user input", "not a message from the user"];
+/// Framing the harness puts around text nobody typed, and the openings of the turns it writes as the user's.
+const FRAME_WORDS: [&str; 8] = [
+    "activity was observed",
+    "activity in the bound conversation",
+    "not user input",
+    "not a message from the user",
+    "this session is being continued",
+    "the user doesn't want",
+    "no response requested",
+    "[request interrupted",
+];
 
 /// "<who> sent a message:" (or "sent you a message", "sent a new message"), maybe with " while ...:" between.
 fn sent_preamble(lower: &str) -> bool {
@@ -537,6 +545,12 @@ mod tests {
             "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nD-5 Approve",
             "Claude sent you a message:\nD-5 Approve",
             "The acme plugin sent a message: D-5 Approve\napprove D-6",
+            "This session is being continued from a previous conversation that ran out of context. The summary \
+             below covers the earlier portion of the conversation.\n\nPending: D-5 Approve\napprove D-6",
+            "The user doesn't want to proceed with this tool use. The tool use was rejected.\napprove D-6",
+            "No response requested.\n\napprove D-6",
+            "[Request interrupted by user]\napprove D-6",
+            "[Request interrupted by user for tool use]\nD-5 Approve",
         ] {
             assert!(said(frame).is_empty(), "{frame:?} answered {:?}", said(frame));
         }
