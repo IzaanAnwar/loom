@@ -7,14 +7,21 @@ use std::path::Path;
 /// pid → (parent pid, command line).
 type Table = HashMap<u32, (u32, String)>;
 
-/// The process table and whether its rows hold whole command lines; unreadable is `None`. Windows names programs
-/// only. Test builds given `LOOM_TEST_PROCESSES` read it from that file (`ps -o pid=,ppid=,args=` rows).
+/// The process table and whether its rows hold whole command lines; unreadable (or `ps` past the deadline) is
+/// `None`. Windows names programs only. Test builds given `LOOM_TEST_PROCESSES` read it from that file (`ps -o pid=,ppid=,args=` rows).
 fn table() -> Option<(Table, bool)> {
     #[cfg(any(test, feature = "test-fault"))]
     if let Some(p) = std::env::var_os("LOOM_TEST_PROCESSES").filter(|p| !p.is_empty()) {
         return std::fs::read_to_string(p).ok().map(|t| (crate::sys::parse_ps(&t), true));
     }
-    crate::sys::process_table(true).map(|t| (t, cfg!(unix)))
+    #[cfg(unix)]
+    {
+        let rows =
+            super::command::run_for(None, "ps", &["-A", "-ww", "-o", "pid=,ppid=,args="], super::command::DEADLINE);
+        rows.ok().map(|t| (crate::sys::parse_ps(&t), true))
+    }
+    #[cfg(not(unix))]
+    crate::sys::process_table(true).map(|t| (t, false))
 }
 
 const UNREADABLE: &str = "the process table could not be read";

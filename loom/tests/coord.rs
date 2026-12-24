@@ -1353,14 +1353,14 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
     assert!(first.wait().unwrap().success());
 }
 
-/// Low disk cleans what is safe first (an orphaned build folder here) and blocks only if that
-/// isn't enough.
 /// Dates everything under `dir` years back, so `clean.build_idle` holds for it.
 #[cfg(unix)] // find and touch
 fn age(dir: &std::path::Path) {
     let _ = Command::new("find").arg(dir).args(["-exec", "touch", "-t", "202001010000", "{}", "+"]).status();
 }
 
+/// Low disk cleans what is safe first (an orphaned build folder here) and blocks only if that
+/// isn't enough.
 #[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]
 fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {

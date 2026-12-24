@@ -81,9 +81,11 @@ fn kill<T>(group: u32, exited: &mpsc::Receiver<T>, output: &mpsc::Receiver<Strin
 
 /// What cleanup may do in this build. A release build cleans. A test build cleans only for a loom under the test
 /// stand-in, which sets `LOOM_TEST_CLEANUP_LOG`: to a file, where the prunes are recorded instead of run, or to
-/// `run`, which runs them (the stand-in's fake tools). A loom a test started without it never touches the machine.
+/// `run`, which runs only the stand-in's fake tools. A loom a test started without it never touches the machine.
 pub(in crate::cli::core) enum Cleanup {
     Run,
+    #[cfg(any(test, feature = "test-fault"))]
+    Fakes,
     #[cfg(any(test, feature = "test-fault"))]
     Record(std::path::PathBuf),
     #[cfg(any(test, feature = "test-fault"))]
@@ -95,7 +97,7 @@ pub(in crate::cli::core) fn cleanup() -> Cleanup {
     {
         match std::env::var_os("LOOM_TEST_CLEANUP_LOG").filter(|v| !v.is_empty()) {
             None => Cleanup::Refused,
-            Some(v) if v == "run" => Cleanup::Run,
+            Some(v) if v == "run" => Cleanup::Fakes,
             Some(log) => Cleanup::Record(log.into()),
         }
     }
@@ -117,10 +119,24 @@ pub(in crate::cli::core) fn prune(prog: &str, args: &[&str]) -> Ran {
     match cleanup() {
         Cleanup::Run => run_for(None, prog, args, DEADLINE),
         #[cfg(any(test, feature = "test-fault"))]
+        Cleanup::Fakes => match stand_in_fake(prog) {
+            Some(fake) => run_for(None, &fake.to_string_lossy(), args, DEADLINE),
+            None => Ran::Failed,
+        },
+        #[cfg(any(test, feature = "test-fault"))]
         Cleanup::Record(log) => record(&log, prog, args),
         #[cfg(any(test, feature = "test-fault"))]
         Cleanup::Refused => Ran::Failed,
     }
+}
+
+/// `prog` as `PATH` finds it, only when that is the stand-in's fake: in `bin` beside the stand-in's `HOME`.
+#[cfg(any(test, feature = "test-fault"))]
+fn stand_in_fake(prog: &str) -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let bin = std::fs::canonicalize(home.parent()?.join("bin")).ok()?;
+    let found = std::fs::canonicalize(on_path(prog)?).ok()?;
+    (found.parent() == Some(bin.as_path())).then_some(found)
 }
 
 /// Appends the command, as the program it resolves to on `PATH`, to `log`; runs nothing.
@@ -174,12 +190,20 @@ mod tests {
         let _ = std::fs::remove_file(pid_file);
     }
 
-    /// A command that exits but leaves a child holding its output is cut at the deadline, not waited on.
+    /// A command that exits but leaves a child holding its output is cut at the deadline, and the child is killed.
     #[test]
     fn a_child_left_holding_the_output_is_cut_too() {
-        let tool = script("orphan", "tail -f /dev/null &\necho done");
+        let pid_file = std::env::temp_dir().join(format!("loom-clean-cmd-orphan-pid-{}", std::process::id()));
+        let tool = script("orphan", &format!("tail -f /dev/null &\necho $! > {}\necho done", pid_file.display()));
         let ran = run_for(None, &tool.display().to_string(), &[], Duration::from_millis(500));
         assert_eq!(ran, Ran::Cut(Duration::from_millis(500)));
+        let orphan = std::fs::read_to_string(&pid_file).unwrap();
+        let _ = std::fs::remove_file(pid_file);
+        let left = alive(orphan.trim());
+        if left {
+            let _ = Command::new("kill").args(["-9", orphan.trim()]).status();
+        }
+        assert!(!left, "the child holding the output is gone");
     }
 
     /// A command that finishes in time gives its output; one that fails gives none.

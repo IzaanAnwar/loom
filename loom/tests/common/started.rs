@@ -48,7 +48,8 @@ impl Drop for Started {
     }
 }
 
-/// SIGTERM first, which loom passes on to its command's group; SIGKILL if it hasn't exited within `GRACE`.
+/// SIGTERM first, which loom passes on to its command's group; SIGKILL if it hasn't exited within `GRACE`. A loom
+/// that ignores SIGTERM that long leaves its command running.
 #[cfg(unix)]
 fn stop(mut child: Child) {
     if !matches!(child.try_wait(), Ok(None)) {
@@ -62,7 +63,8 @@ fn stop(mut child: Child) {
         let _ = tx.send(child.wait());
     });
     if exited.recv_timeout(GRACE).is_err() {
-        // SAFETY: as above; the waiter thread has not reaped it.
+        // SAFETY: kill(2) only sends a signal. The waiter may have reaped loom just now; a pid reused that fast is
+        // not a real risk.
         unsafe { libc::kill(pid, libc::SIGKILL) };
         let _ = exited.recv_timeout(GRACE);
     }
