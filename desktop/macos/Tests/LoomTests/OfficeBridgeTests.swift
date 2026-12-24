@@ -54,13 +54,12 @@ import Testing
     }
 
     @Test func onlyTheDeskOpsWrite() {
-        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .townPin, .townUnpin])
+        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .townPin, .townUnpin, .townHold])
     }
 
     @Test func readsTheTownsOperations() throws {
         #expect(try call(["id": 1, "op": "town.snapshot"]) == OfficeCall(id: 1, op: .town, args: [:]))
-        let cursor: Body = ["epoch": "e1", "seq": 41, "v": 1]
-        #expect(try call(["id": 2, "op": "town.next", "args": ["cursor": cursor]]).args == ["cursor": ["epoch": "e1", "seq": 41, "v": 1]])
+        #expect(try call(["id": 2, "op": "town.hold", "args": ["secs": 0]]).args == ["secs": 0])
         #expect(try call(["id": 3, "op": "town.pin", "args": ["resident": "s-kai", "district": "loom", "x": -38.25, "z": -14] as Body]).args
             == ["resident": "s-kai", "district": "loom", "x": -38.25, "z": -14])
         #expect(try call(["id": 4, "op": "town.unpin", "args": ["resident": "s-kai"]]).op == .townUnpin)
@@ -76,11 +75,47 @@ import Testing
         #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": 0, "v": 1, "all": true] as Body]]) == "town.next: unknown cursor field all")
         #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": 0.5, "v": 1] as Body]]) != nil)
         #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": 0, "tick": -1, "v": 1] as Body]]) != nil)
+        // the core's staleness check reads the tick, so a cursor without one is not the core's
+        #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": 41, "v": 1] as Body]]) == "town.next: the cursor is {epoch, seq, tick, v} as loom gave it")
+        #expect(refused(["id": 1, "op": "town.hold", "args": ["secs": 601]]) == "town.hold: secs is 0 to 600")
         #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "x": 0, "z": 0] as Body]) == "town.pin: a district is needed")
         #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "district": "loom", "x": 0, "z": 250] as Body]) != nil)
         #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "district": String(repeating: "d", count: 65), "x": 0, "z": 0] as Body]) != nil)
         #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "district": "loom", "x": 0, "z": 0, "session": "Kai"] as Body]) == "town.pin: unknown argument session")
         #expect(refused(["id": 1, "op": "town.unpin", "args": ["resident": ""]]) == "town.unpin: a resident is needed")
+    }
+
+    @Test func keepsOneReadInFlight() {
+        var flights = OfficeFlights()
+        let first = flights.begin(.townNext), second = flights.begin(.townNext)
+        #expect(first && !second)
+        // another kind, and the owner's writes, are not held back
+        let other = flights.begin(.events), pin = flights.begin(.townPin), pinAgain = flights.begin(.townPin)
+        #expect(other && pin && pinAgain)
+        flights.end(.townNext)
+        let after = flights.begin(.townNext)
+        #expect(after)
+    }
+
+    @Test func reloadsACrashedPageThreeTimesInTenMinutes() {
+        var crashes = OfficeCrashes()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let three = (0..<3).map { crashes.reload(at: t0.addingTimeInterval(Double($0) * 60)) }
+        let fourth = crashes.reload(at: t0.addingTimeInterval(240))
+        // ten minutes after the first crashes, the page may load again
+        let later = crashes.reload(at: t0.addingTimeInterval(15 * 60))
+        #expect(three == [true, true, true] && !fourth && later)
+        crashes = OfficeCrashes()
+        for i in 0..<4 { _ = crashes.reload(at: t0.addingTimeInterval(Double(i))) }
+        crashes.reset()
+        let afterReset = crashes.reload(at: t0.addingTimeInterval(5))
+        #expect(afterReset)
+    }
+
+    @Test func aStoppedPageSaysSo() throws {
+        #expect(OfficeFiles.page(night: false, reduced: false, stopped: true).absoluteString.hasSuffix("&stopped=1"))
+        #expect(!OfficeFiles.page(night: false, reduced: false).absoluteString.contains("stopped"))
+        #expect(try call(["id": 3, "op": "town.reopen"]).op == .reopen)
     }
 
     @Test func refusesOtherOperations() {
@@ -190,5 +225,14 @@ import Testing
         #expect(OfficeFiles.policy.contains("connect-src 'none'"))
         #expect(OfficeFiles.policy.contains("script-src 'self'"))
         #expect(!OfficeFiles.policy.contains("unsafe-eval"))
+    }
+
+    /// The page's own `<meta>` copy of the policy says exactly what the app's header says.
+    @Test func thePagesPolicyCopyMatchesTheHeader() throws {
+        let page = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "../town/index.html").standardized
+        let html = try String(contentsOf: page, encoding: .utf8)
+        let meta = try #require(html.firstMatch(of: /http-equiv="Content-Security-Policy" content="([^"]*)"/))
+        #expect(String(meta.1) == OfficeFiles.policy)
     }
 }

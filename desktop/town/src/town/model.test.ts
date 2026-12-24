@@ -3,22 +3,25 @@ import { smallTown, bigTown } from './fixture';
 import { layoutOf, seatAt } from './layout';
 import { TownModel } from './model';
 import { PickGrid } from './pick';
+import type { ResidentView } from './types';
 import { BAND, FAR_M, MAX_FULL, NEAR_M, diff, specOf, tierOf, type ViewState } from './spec';
 
 const view = (x: number, y: number, z: number, selected: string | null = null): ViewState => ({ cam: { x, y, z }, selected, tiers: new Map() });
-const cursor = (seq: number) => ({ epoch: 'fixture', seq, v: 1 });
+const cursor = (seq: number) => ({ epoch: 'fixture', seq, tick: seq, v: 1 });
+/** A new helper as loom sends it. */
+const helper = (id: string, name: string, parent: string, district: string, seat: number): ResidentView => ({ id, kind: 'helper', name, full_name: name, handle: `${parent}/${name}`, parent, district, seat, status: 'busy', look_seed: 1 });
 
 describe('the town model follows loom op by op', () => {
   it('a resident arrives, changes and leaves', () => {
     const m = new TownModel(smallTown());
     const v = m.version;
-    m.apply({ cursor: cursor(2), ops: [{ op: 'res+', r: { id: 's-kai/new', kind: 'helper', name: 'Noa', parent: 's-kai', district: 'beacon', seat: 3, status: 'busy' } }] });
+    m.apply({ cursor: cursor(2), ops: [{ op: 'res+', r: helper('s-kai/new', 'Noa', 's-kai', 'beacon', 3) }] });
     expect(m.helpersOf('s-kai').map((h) => h.name)).toEqual(['Dara', 'Fenn', 'Lio', 'Noa']);
     m.apply({ cursor: cursor(3), ops: [{ op: 'res~', id: 's-kai/new', f: { status: 'idle', id: 'hijack' } }] });
     expect(m.residents.get('s-kai/new')?.status).toBe('idle');
     expect(m.residents.has('hijack')).toBe(false);
     expect(m.residents.get('s-kai/new')?.id).toBe('s-kai/new');
-    m.apply({ cursor: cursor(4), ops: [{ op: 'res-', id: 's-kai/new', why: 'parked' }] });
+    m.apply({ cursor: cursor(4), ops: [{ op: 'res-', id: 's-kai/new', why: 'gone' }] });
     expect(m.helpersOf('s-kai')).toHaveLength(3);
     expect(m.version).toBe(v + 3);
     expect(m.cursor.seq).toBe(4);
@@ -35,9 +38,43 @@ describe('the town model follows loom op by op', () => {
   it('cues are acted out, not kept', () => {
     const m = new TownModel(smallTown());
     const v = m.version;
-    const out = m.apply({ cursor: cursor(2), ops: [{ op: 'cue', c: { k: 'talk', from: 's-haru', to: 's-haru/bram', id: 'M-1', text: 'hi' } }] });
-    expect(out).toEqual({ changed: false, cues: [{ k: 'talk', from: 's-haru', to: 's-haru/bram', id: 'M-1', text: 'hi' }], resynced: false });
+    const out = m.apply({ cursor: cursor(2), ops: [{ op: 'cue', c: { k: 'talk', from: 's-haru', to: 's-haru/bram', id: 'M-1', kind: 'request', text: 'hi' } }] });
+    expect(out).toEqual({ changed: false, cues: [{ k: 'talk', from: 's-haru', to: 's-haru/bram', id: 'M-1', kind: 'request', text: 'hi' }], resynced: false });
     expect(m.version).toBe(v);
+  });
+
+  it('a repo that leaves takes its district and its street with it', () => {
+    const m = new TownModel(smallTown());
+    const out = m.apply({ cursor: cursor(2), ops: [{ op: 'dist-', id: 'weft' }] });
+    expect(out.changed).toBe(true);
+    expect(m.districts.has('weft')).toBe(false);
+    expect(m.find('s-kaze')).toBeUndefined();
+    expect(m.apply({ cursor: cursor(3), ops: [{ op: 'dist-', id: 'weft' }] }).changed).toBe(false);
+  });
+
+  it('a home with no lot leaves the street instead of moving to the origin', () => {
+    const m = new TownModel(smallTown());
+    m.apply({ cursor: cursor(2), ops: [{ op: 'lot', id: 's-kai', district: 'beacon', x: null, z: null, pinned: false }] });
+    expect(m.residents.get('s-kai')?.lot).toBeUndefined();
+    expect(m.homesIn('beacon').map((r) => r.id)).not.toContain('s-kai');
+  });
+
+  it('a patch with null takes the field away, as the core sends a dropped one', () => {
+    const m = new TownModel(smallTown());
+    m.apply({ cursor: cursor(2), ops: [{ op: 'res~', id: 's-kai', f: { action: null, needs_you: null, status: 'idle' } }, { op: 'sum', s: { disk_free_gb: null } }] });
+    const kai = m.residents.get('s-kai')!;
+    expect(['action' in kai, 'needs_you' in kai, kai.status, kai.id]).toEqual([false, false, 'idle', 's-kai']);
+    expect('disk_free_gb' in m.summary).toBe(false);
+  });
+
+  it('removals delete what they name', () => {
+    const m = new TownModel(smallTown());
+    const letter = { id: 'M-1', to: 's-kai', from: 'owner', state: 'offered' as const, at: '10:31', text: 'hi' };
+    m.apply({ cursor: cursor(2), ops: [{ op: 'mail', m: letter }, { op: 'yard', p: { id: 'Y-1', repo: 'loom', branch: 'yard/ada/x', by: 'Ada', opened_at: '09:00', expires_at: '09:00', state: 'open' } }] });
+    expect([m.letters.size, m.yard.size]).toEqual([1, 1]);
+    const out = m.apply({ cursor: cursor(3), ops: [{ op: 'mail-', id: 'M-1', to: 's-kai' }, { op: 'yard-', id: 'Y-1' }, { op: 'plaque-', id: 'p-ash' }] });
+    expect([m.letters.size, m.yard.size, m.plaques.has('p-ash')]).toEqual([0, 0, false]);
+    expect(out.changed).toBe(true);
   });
 
   it('a resync replaces the whole town', () => {
@@ -123,7 +160,7 @@ describe('the scene from the model', () => {
   it('the diff adds, updates and removes by key', () => {
     const m = town();
     const a = specOf(m, places(), view(0, 200, 100));
-    m.apply({ cursor: cursor(2), ops: [{ op: 'res~', id: 's-sora', f: { status: 'idle' } }, { op: 'res-', id: 's-sora/ilse', why: 'parked' }, { op: 'res+', r: { id: 's-shiro/eve', kind: 'helper', name: 'Eve', parent: 's-shiro', district: 'beacon', seat: 0, status: 'busy' } }] });
+    m.apply({ cursor: cursor(2), ops: [{ op: 'res~', id: 's-sora', f: { status: 'idle' } }, { op: 'res-', id: 's-sora/ilse', why: 'gone' }, { op: 'res+', r: helper('s-shiro/eve', 'Eve', 's-shiro', 'beacon', 0) }] });
     const b = specOf(m, places(), view(0, 200, 100));
     const p = diff(a.residents, b.residents);
     expect(p.add.map((n) => n.key)).toEqual(['res:s-shiro/eve']);

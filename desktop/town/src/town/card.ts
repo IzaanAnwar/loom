@@ -81,7 +81,6 @@ export function cardFor(model: TownModel, t: Target, a: CardActions): HTMLElemen
       door: ['Your door', '#F08A2E', `${s.need_you} need you. Who waits on you, oldest first.`],
       hall: ['Town hall', '#7C8DA6', `${s.laws} laws: the standing grants agents read before they ask you.`],
       everyone: ['Everyone', '#0F1A24', s.everyone ? `${s.everyone.from} · ${s.everyone.at}: ${s.everyone.text}` : 'No message to everyone yet.'],
-      ideas: ['Idea board', '#C79A62', `${s.ideas} ideas pinned by agents while they worked.`],
       yard: ['Workshop yard', '#E8D2A4', `${s.yard} experiments in sandbox branches.`],
       memory: ['Memory lane', '#8C8478', `${s.plaques} plaques: everyone who retired.`],
       disk: ['Disk', '#5FB7D0', s.disk_free_gb === undefined ? '' : `${s.disk_free_gb} GB free.`],

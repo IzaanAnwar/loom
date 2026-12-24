@@ -7,6 +7,24 @@ export const DAWN = 6;
 
 export const isNightHour = (hour: number) => hour >= DUSK || hour < DAWN;
 
+/** The light's phases through a day: the town relights only when the hour crosses into another one. */
+export type LightPhase = 'dawn' | 'day' | 'golden' | 'dusk' | 'night';
+
+/** Where the sun is gold (low) or high, as the light reads it: gold until 8:30, high until 17:00, gold to 18:30. */
+export function phaseOf(hour: number): LightPhase {
+  const h = ((hour % 24) + 24) % 24;
+  if (isNightHour(h)) return 'night';
+  if (h < 8.5) return 'dawn';
+  if (h < 17) return 'day';
+  return h < 18.5 ? 'golden' : 'dusk';
+}
+
+/** The top bar's clock from the device ("Thu 24 Dec · 10:30"), in the owner's locale. */
+export function clockLine(d: Date, locale?: string): string {
+  const day = d.toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '');
+  return `${day} · ${d.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })}`;
+}
+
 /** The local hour now, as a fraction. */
 export const hourNow = (d = new Date()) => d.getHours() + d.getMinutes() / 60;
 

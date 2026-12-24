@@ -3,14 +3,15 @@
 // snapshot, then one `town.next` at a time; it stops reading and drawing while hidden.
 import { h } from '../dom';
 import { cardFor } from './card';
-import { isNightHour, skyMark } from './clock';
+import { clockLine, isNightHour, skyMark } from './clock';
 import type { Target } from './labels';
 import { TownModel } from './model';
 import type { LookName } from './look';
 import type { TierName } from './pipeline';
 import { DEFAULT_PREFS, nextAmbient, type Prefs } from './prefs';
 import type { Ambient, Power, TierChoice, TownStage, View } from './stage';
-import { explainTown, type TownTransport } from './transport';
+import { ReadPacer } from '../pacer';
+import { NEEDS_TOWN, beforeTown, explainTown, type TownTransport } from './transport';
 import { TownTree } from './tree';
 import type { Clear, Cue, ResidentView, TownDelta } from './types';
 
@@ -32,6 +33,10 @@ export interface TownPageOptions {
   /** The local hour (0 to 24) and the power state at load. */
   hour?: number;
   power?: Power;
+  /** The page's process died too often: it is the list, with a Reopen that asks the app to load the town again. */
+  reopen?: () => void;
+  /** The time now, from the device: the top bar's clock (tests fix it). */
+  now?: () => Date;
 }
 
 export interface StageHooks {
@@ -62,6 +67,9 @@ export class TownPage {
   stage: TownStage | null = null;
   private tree: TownTree;
   private running = false;
+  // the office's pacer: one read in flight, at most two a second, a safety read every 30 s, none while paused
+  private readonly pacer = new ReadPacer(() => this.read());
+  private unsubscribe: (() => void) | null = null;
   private hidden = false;
   private prefs: Prefs;
   private hour: number;
@@ -126,6 +134,7 @@ export class TownPage {
     }
     // without WebGL the list is the town
     if (!this.stage) this.setList(true);
+    if (opts.reopen) this.showStopped(opts.reopen);
     this.renderTools();
     document.addEventListener('keydown', this.onKey);
     window.addEventListener('resize', this.onResize);
@@ -140,41 +149,45 @@ export class TownPage {
     } catch (e) {
       return this.fail(e);
     }
+    this.unsubscribe = this.opts.transport.subscribe(() => this.pacer.wake());
     this.show();
     this.run();
   }
 
   /** Draws and reads while shown. */
   private run() {
-    if (this.running || this.hidden || !this.model) return;
+    // inside a home the office has the canvas and its own feed; the town reads again when it comes back
+    if (this.running || this.hidden || !this.model || this.leaveInside) return;
     this.running = true;
-    void this.pull();
+    this.pacer.start();
+    // shown again: catch up at once (wakes while hidden were dropped)
+    this.pacer.wake();
     // the stage draws on its own schedule, and only when something changed or moves
     this.stage?.pause(false);
   }
 
   private pause() {
     this.running = false;
+    this.pacer.stop();
     this.stage?.pause(true);
   }
 
-  private pulls = 0;
-
-  private async pull() {
-    // one reader at a time: a reader from before a pause stops when it wakes
-    const mine = ++this.pulls;
-    while (this.running && this.model && mine === this.pulls) {
-      let d: TownDelta;
-      try {
-        d = await this.opts.transport.next(this.model.cursor);
-      } catch (e) {
-        this.running = false;
-        return this.fail(e);
-      }
-      // a delta that lands while hidden is dropped; the cursor stays, so it is asked for again
-      if (!this.running || mine !== this.pulls) return;
-      this.applyDelta(d);
+  /** One `town.next`: the pacer asks only on a wake, one at a time, at most twice a second. */
+  private async read() {
+    const m = this.model;
+    if (!m) return;
+    let d: TownDelta;
+    try {
+      d = await this.opts.transport.next(m.cursor);
+    } catch (e) {
+      // a failing loom is not asked again until the page starts over
+      this.running = false;
+      this.pacer.stop();
+      this.fail(e);
+      return;
     }
+    // a delta that lands while hidden is dropped; the cursor stays, so it is asked for again
+    if (this.running && this.model === m) this.applyDelta(d);
   }
 
   /** Applies a delta from the feed and redraws what changed. */
@@ -205,6 +218,9 @@ export class TownPage {
     }
   }
 
+  private topKey = '';
+  private barKey = '';
+
   private renderTop() {
     const m = this.model!,
       s = m.summary;
@@ -212,9 +228,14 @@ export class TownPage {
     const clouds = [...m.blocks.values()].filter((b) => b.kind === 'ci').length;
     const weather = storm ? `Storm${s.disk_free_gb !== undefined ? ` · disk ${s.disk_free_gb} GB` : ''}` : clouds ? `Clear · ${clouds} ${clouds === 1 ? 'cloud' : 'clouds'}` : `Clear${s.disk_free_gb !== undefined ? ` · disk ${s.disk_free_gb} GB` : ''}`;
     const mark = skyMark({ storm, clouds, night: this.night, hour: this.hour });
+    const clock = clockLine((this.opts.now ?? (() => new Date()))());
+    // the bar is built again only when what it says changed, so a delta leaves it (and any focus in it) alone
+    const key = [clock, weather, mark, storm, s.homes, s.helpers, s.need_you].join('|');
+    if (key === this.topKey) return;
+    this.topKey = key;
     this.parts.top.replaceChildren(
       h('h1', {}, h('i', { 'aria-hidden': 'true' }), 'loom town'),
-      h('span', { class: 'muted num' }, m.clock),
+      h('span', { class: 'muted num' }, clock),
       h('span', { class: 'sep', 'aria-hidden': 'true' }),
       h('span', { class: `wx${storm ? ' storm' : ''}`, 'data-sky': mark }, h('i', { class: `sky sky-${mark}`, 'aria-hidden': 'true' }), weather),
       h('span', { class: 'muted' }, `${s.homes} homes · ${s.helpers} helpers`),
@@ -262,11 +283,15 @@ export class TownPage {
     this.stage?.setPower(power);
     const night = this.dark || isNightHour(hour);
     if (!this.nightByHand && night !== this.night) this.setLook(night, this.calm);
-    else if (this.model) this.renderTop();
+    // the minute turned: the clock and the relative times in the overlay, never a frame
+    else if (this.model) {
+      this.renderTop();
+      if (this.pick) this.renderCard();
+    }
   }
 
   private setList(on: boolean) {
-    this.list = on || !this.stage;
+    this.list = on || !this.stage || !this.model;
     this.el.classList.toggle('listing', this.list);
     this.renderTools();
   }
@@ -280,6 +305,9 @@ export class TownPage {
       const r = m.residents.get(v.id);
       path.push(' › ', m.districts.get(r?.district ?? '')?.name ?? '', ' › ', h('b', {}, r ? `${r.name}’s ${r.kind === 'helper' ? 'stall' : 'home'}` : v.id));
     }
+    const barKey = JSON.stringify([v, path.map((p) => (typeof p === 'string' ? p : p.textContent)), !!this.stage]);
+    if (barKey === this.barKey) return;
+    this.barKey = barKey;
     const zoom = (label: string, key: string, kind: View['kind'], go: () => void) => h('button', { type: 'button', 'aria-pressed': v.kind === kind ? 'true' : 'false', onclick: go }, label, ' ', h('kbd', {}, key));
     this.parts.bar.replaceChildren(
       h('span', { class: 'c' }, ...path),
@@ -373,7 +401,7 @@ export class TownPage {
       // a drag left open (a lost pointer) ends by itself; loom's hold ends at the same time
       this.carryTimer = window.setTimeout(() => this.stage?.cancelCarry(), CARRY_MAX_MS);
       this.toast('Drop the home on a lot of its street. Esc cancels.');
-    }
+    } else void this.opts.transport.hold(0).catch(() => {});
   }
 
   private async drop(resident: string, district: string, x: number, z: number) {
@@ -386,7 +414,7 @@ export class TownPage {
     } catch (e) {
       this.toast(explainTown(e));
     } finally {
-      void this.opts.transport.hold(1).catch(() => {});
+      void this.opts.transport.hold(0).catch(() => {});
     }
   }
 
@@ -420,7 +448,19 @@ export class TownPage {
     this.parts.live.textContent = text;
   }
 
+  /** After repeated crashes: the list, and one button to try the 3D town again. */
+  private showStopped(reopen: () => void) {
+    const note = h('div', { class: 'glass stopped', role: 'status' }, h('span', {}, 'The town stopped. '), h('button', { type: 'button', class: 'btn', onclick: reopen }, 'Reopen'));
+    this.el.append(note);
+  }
+
   private fail(e: unknown) {
+    // a loom from before the town shows the list with the news, never an error
+    if (beforeTown(e)) {
+      this.setList(true);
+      this.tree.notice(NEEDS_TOWN);
+      return;
+    }
     this.parts.error.replaceChildren(h('div', { class: 'glass error' }, explainTown(e)));
   }
 
@@ -541,6 +581,7 @@ export class TownPage {
 
   dispose() {
     this.pause();
+    this.unsubscribe?.();
     clearTimeout(this.carryTimer);
     clearTimeout(this.toastTimer);
     this.leaveInside?.();

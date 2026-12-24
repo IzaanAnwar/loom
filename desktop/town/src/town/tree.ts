@@ -25,11 +25,22 @@ export function residentLabel(r: ResidentView, helpers: number): string {
   parts.push(STATUS[r.status] ?? r.status);
   if (r.action) parts.push(r.action);
   if (r.needs_you) parts.push(`${r.needs_you} ${r.needs_you === 1 ? 'question waits' : 'questions wait'} on you`);
-  if (r.unread) parts.push(`${r.unread} letters`);
+  if (r.letters) parts.push(`${r.letters} ${r.letters === 1 ? 'letter' : 'letters'}`);
   if (r.kind === 'session') parts.push(`${helpers} ${helpers === 1 ? 'helper' : 'helpers'}`);
   if (r.lot?.pinned) parts.push('pinned by you');
   return parts.join(', ');
 }
+
+/** One row the tree wants: what it says and its rows below. */
+interface Row {
+  key: string;
+  label: string;
+  text: string;
+  level: number;
+  kids: Row[];
+}
+
+const row = (key: string, label: string, text: string, kids: Row[], level: number): Row => ({ key, label, text, kids, level });
 
 export class TownTree {
   readonly el = h('nav', { class: 'town-tree', 'aria-label': 'The town' });
@@ -38,6 +49,8 @@ export class TownTree {
   private focusKey: string | null = null;
   private shape = '';
   private blockAt = 0;
+  /** The rows on screen by key, kept across changes so a branch stays open and focus stays put. */
+  private rows = new Map<string, HTMLElement>();
   model: TownModel | null = null;
 
   constructor(private readonly act: TreeActions) {
@@ -45,51 +58,89 @@ export class TownTree {
     this.list.addEventListener('keydown', (e) => this.key(e));
   }
 
-  /** Rebuilds the tree when the model changed; keeps the focused item. */
+  /** No town to list yet: one line saying why. */
+  notice(text: string) {
+    this.shape = '';
+    this.rows.clear();
+    this.list.replaceChildren(h('li', { role: 'none', class: 'notice' }, h('p', { role: 'status' }, text)));
+  }
+
+  /** Brings the tree to the model when it changed, touching only the rows that did; keeps the focused item. */
   sync(model: TownModel) {
     this.model = model;
     const shape = `${model.version}`;
     if (shape === this.shape) return;
     this.shape = shape;
     const had = this.focusKey ?? (document.activeElement as HTMLElement | null)?.dataset?.key ?? null;
-    this.list.replaceChildren();
+    const top: Row[] = [];
     for (const d of [...model.districts.values()].sort((a, b) => a.name.localeCompare(b.name))) {
       const homes = model.homesIn(d.id);
       const kids = homes.map((r) => {
         const helpers = model.helpersOf(r.id);
-        return this.item(`resident:${r.id}`, residentLabel(r, helpers.length), r.name, helpers.map((x) => this.item(`resident:${x.id}`, residentLabel(x, 0), x.name, [], 3)), 2);
+        return row(`resident:${r.id}`, residentLabel(r, helpers.length), r.name, helpers.map((x) => row(`resident:${x.id}`, residentLabel(x, 0), x.name, [], 3)), 2);
       });
-      this.list.append(this.item(`district:${d.id}`, `${d.name} district, ${d.shipped} shipped this month, ${d.review} in review${d.landed ? `, ${d.landed} landed overnight` : ''}, ${homes.length} ${homes.length === 1 ? 'home' : 'homes'}`, d.name, kids, 1));
+      top.push(row(`district:${d.id}`, `${d.name} district, ${d.shipped} shipped this month, ${d.review} in review${d.landed ? `, ${d.landed} landed overnight` : ''}, ${homes.length} ${homes.length === 1 ? 'home' : 'homes'}`, d.name, kids, 1));
     }
     const s = model.summary;
     const places: [string, string, string][] = [
       ['door', 'Your door', `${s.need_you} need you`],
       ['hall', 'Town hall', `${s.laws} laws`],
-      ['ideas', 'Idea board', `${s.ideas} ideas`],
       ['yard', 'Workshop yard', `${s.yard} experiments`],
       ['memory', 'Memory lane', `${s.plaques} plaques`],
     ];
     if (s.disk_free_gb !== undefined) places.push(['disk', 'Disk', `${s.disk_free_gb} GB free`]);
-    const blocks = [...model.blocks.values()].map((b) => this.item(`block:${b.id}`, `Roadblock: ${b.title}, since ${b.since}, ${b.severity === 'stops' ? 'stops' : 'slows'} ${b.blast.residents} ${b.blast.residents === 1 ? 'resident' : 'residents'}`, b.title, [], 2));
-    if (blocks.length) this.list.append(this.item('group:blocks', `Roadblocks, ${blocks.length}`, 'Roadblocks', blocks, 1));
-    this.list.append(this.item('group:places', 'Places', 'Places', places.map(([id, name, v]) => this.item(`place:${id}`, `${name}, ${v}`, name, [], 2)), 1));
+    const blocks = [...model.blocks.values()].map((b) => row(`block:${b.id}`, `Roadblock: ${b.title}, since ${b.since}, ${b.severity === 'stops' ? 'stops' : 'slows'} ${b.blast.residents} ${b.blast.residents === 1 ? 'resident' : 'residents'}`, b.title, [], 2));
+    if (blocks.length) top.push(row('group:blocks', `Roadblocks, ${blocks.length}`, 'Roadblocks', blocks, 1));
+    top.push(row('group:places', 'Places', 'Places', places.map(([id, name, v]) => row(`place:${id}`, `${name}, ${v}`, name, [], 2)), 1));
+    if (this.list.querySelector(':scope > .notice')) this.list.replaceChildren();
+    this.place(this.list, top);
     const items = this.items();
     const keep = items.find((i) => i.dataset.key === had) ?? items[0];
     items.forEach((i) => (i.tabIndex = i === keep ? 0 : -1));
     if (had && keep && this.el.contains(document.activeElement)) keep.focus();
   }
 
-  private item(key: string, label: string, text: string, kids: HTMLElement[], level: number): HTMLElement {
-    const li = h('li', { role: 'treeitem', 'aria-label': label, 'aria-level': level, tabindex: -1, 'data-key': key }, h('span', { class: 'row' }, text));
+  /** Puts `wanted` under `parent` in order, reusing each row by key and changing only what differs. */
+  private place(parent: HTMLElement, wanted: Row[]) {
+    wanted.forEach((w, i) => {
+      const li = this.rows.get(w.key) ?? this.item(w);
+      if (li.getAttribute('aria-label') !== w.label) li.setAttribute('aria-label', w.label);
+      const text = li.firstElementChild as HTMLElement;
+      if (text.textContent !== w.text) text.textContent = w.text;
+      let group = li.querySelector<HTMLElement>(':scope > ul');
+      if (w.kids.length) {
+        if (!group) {
+          li.setAttribute('aria-expanded', w.level === 1 ? 'true' : 'false');
+          li.append((group = h('ul', { role: 'group' })));
+        }
+        this.place(group, w.kids);
+      } else if (group) {
+        this.drop(group);
+        group.remove();
+        li.removeAttribute('aria-expanded');
+      }
+      if (parent.children[i] !== li) parent.insertBefore(li, parent.children[i] ?? null);
+    });
+    while (parent.children.length > wanted.length) {
+      const gone = parent.lastElementChild as HTMLElement;
+      this.drop(gone);
+      gone.remove();
+    }
+  }
+
+  /** Forgets the rows in `el`, itself included. */
+  private drop(el: HTMLElement) {
+    for (const li of [el, ...el.querySelectorAll<HTMLElement>('[role=treeitem]')]) if (li.dataset.key && this.rows.get(li.dataset.key) === li) this.rows.delete(li.dataset.key);
+  }
+
+  private item(w: Row): HTMLElement {
+    const li = h('li', { role: 'treeitem', 'aria-label': w.label, 'aria-level': w.level, tabindex: -1, 'data-key': w.key }, h('span', { class: 'row' }, w.text));
     li.addEventListener('click', (e) => {
       e.stopPropagation();
       this.focus(li);
       this.choose(li);
     });
-    if (kids.length) {
-      li.setAttribute('aria-expanded', level === 1 ? 'true' : 'false');
-      li.append(h('ul', { role: 'group' }, ...kids));
-    }
+    this.rows.set(w.key, li);
     return li;
   }
 

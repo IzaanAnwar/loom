@@ -78,6 +78,8 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private let files = OfficeSchemeHandler()
     private var tick: Timer?
     private var power: (any NSObjectProtocol)?
+    private var flights = OfficeFlights()
+    private var crashes = OfficeCrashes()
     /// Where the owner's town settings are kept.
     var store: UserDefaults = .standard
 
@@ -102,14 +104,16 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         tick = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.sendClock() }
         }
+        // the minute need not be exact: macOS may group the wake with others
+        tick?.tolerance = 5
         power = NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.sendClock() }
         }
         return web
     }
 
-    private func page(night: Bool, reduced: Bool) -> URL {
-        OfficeFiles.page(night: night, reduced: reduced, prefs: OfficePrefs(store: store), clock: Self.clock())
+    private func page(night: Bool, reduced: Bool, stopped: Bool = false) -> URL {
+        OfficeFiles.page(night: night, reduced: reduced, prefs: OfficePrefs(store: store), clock: Self.clock(), stopped: stopped)
     }
 
     /// The hour now and the power state: on battery when the Mac draws from its battery.
@@ -159,6 +163,13 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             if let session = call.args["session"].string { open(session) }
             return
         }
+        // the owner reopens a town that stopped after its process died too often
+        if call.op == .reopen {
+            crashes.reset()
+            let look = look ?? (false, false)
+            web?.load(URLRequest(url: page(night: look.night, reduced: look.reduced)))
+            return
+        }
         // the town's settings stay in the app; loom's core never sees them
         if call.op == .prefs {
             OfficePrefs.keep(call.args, in: store)
@@ -169,7 +180,12 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             answer(call.id, .failure("loom is not open yet"))
             return
         }
+        guard flights.begin(call.op) else {
+            answer(call.id, .failure("\(call.op.rawValue): one call at a time"))
+            return
+        }
         Task {
+            defer { flights.end(call.op) }
             do {
                 let value: JSON = try await client.call(call.op.rawValue, arguments: call.args)
                 answer(call.id, .value(value))
@@ -185,10 +201,12 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         action.request.url?.scheme == OfficeFiles.scheme ? .allow : .cancel
     }
 
-    /// The page's process died (memory pressure or a crash): load the office again, with the current look.
+    /// The page's process died (memory pressure or a crash): load the town again, with the current look, at most
+    /// three times in ten minutes; after that it opens stopped, as the list with a Reopen button.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         let look = look ?? (false, false)
-        webView.load(URLRequest(url: page(night: look.night, reduced: look.reduced)))
+        let again = crashes.reload(at: .now)
+        webView.load(URLRequest(url: page(night: look.night, reduced: look.reduced, stopped: !again)))
     }
 
     private func answer(_ id: Int, _ answer: OfficeAnswer) {

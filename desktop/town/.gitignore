@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-harness/
+dist-h*/
 test-results/
 playwright-report/
 shots/

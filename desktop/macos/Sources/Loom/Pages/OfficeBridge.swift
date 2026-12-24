@@ -16,10 +16,50 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case townNext = "town.next"
     case townPin = "town.pin"
     case townUnpin = "town.unpin"
+    case townHold = "town.hold"
     case prefs = "town.prefs.set"
+    case reopen = "town.reopen"
 
     /// The owner's writes: the page reads the room again after one.
-    var writes: Bool { [.pin, .unpin, .hold, .townPin, .townUnpin].contains(self) }
+    var writes: Bool { [.pin, .unpin, .hold, .townPin, .townUnpin, .townHold].contains(self) }
+
+    /// Reads the page keeps one of in flight; a second while one runs is refused, so a page bug can't flood loom.
+    var single: Bool { [.townNext, .events].contains(self) }
+}
+
+/// The reads in flight now, one per kind.
+nonisolated struct OfficeFlights: Sendable {
+    private var running: Set<OfficeOp> = []
+
+    /// Takes the slot for `op`; false when one of its kind is already in flight.
+    mutating func begin(_ op: OfficeOp) -> Bool {
+        guard op.single else { return true }
+        return running.insert(op).inserted
+    }
+
+    mutating func end(_ op: OfficeOp) {
+        running.remove(op)
+    }
+}
+
+/// How often the page may be loaded again after its process died: past the cap it stays stopped until the owner
+/// reopens it, so a page that dies while it loads can't reload all day.
+nonisolated struct OfficeCrashes: Sendable {
+    static let cap = 3
+    static let window: TimeInterval = 10 * 60
+    private var at: [Date] = []
+
+    /// Records a crash at `now`; true when the page may load again.
+    mutating func reload(at now: Date) -> Bool {
+        at = at.filter { now.timeIntervalSince($0) < Self.window }
+        at.append(now)
+        return at.count <= Self.cap
+    }
+
+    /// The owner chose Reopen: the count starts again.
+    mutating func reset() {
+        at = []
+    }
 }
 
 /// One call the office made: its id comes back with the answer.
@@ -102,7 +142,11 @@ nonisolated enum OfficeBridge {
             try only(["secs"])
             guard let secs = whole(args["secs"]), (1...holdMax).contains(secs) else { throw refuse("secs is 1 to \(holdMax)") }
             return OfficeCall(id: id, op: op, args: ["secs": .number(Double(secs))])
-        case .town:
+        case .townHold:
+            try only(["secs"])
+            guard let secs = whole(args["secs"]), (0...holdMax).contains(secs) else { throw refuse("secs is 0 to \(holdMax)") }
+            return OfficeCall(id: id, op: op, args: ["secs": .number(Double(secs))])
+        case .town, .reopen:
             try only([])
             return OfficeCall(id: id, op: op, args: [:])
         case .townNext:
@@ -110,13 +154,10 @@ nonisolated enum OfficeBridge {
             guard case .object(let cursor)? = args["cursor"] else { throw refuse("a cursor is needed") }
             if let extra = Set(cursor.keys).subtracting(["epoch", "seq", "tick", "v"]).sorted().first { throw refuse("unknown cursor field \(extra)") }
             guard case .string(let epoch)? = cursor["epoch"], !epoch.isEmpty, epoch.count <= nameMax,
-                  let seq = whole(cursor["seq"]), seq >= 0, let v = whole(cursor["v"]), v >= 0
+                  let seq = whole(cursor["seq"]), seq >= 0, let tick = whole(cursor["tick"]), tick >= 0,
+                  let v = whole(cursor["v"]), v >= 0
             else { throw refuse("the cursor is {epoch, seq, tick, v} as loom gave it") }
-            var back: [String: JSON] = ["epoch": .string(epoch), "seq": .number(Double(seq)), "v": .number(Double(v))]
-            if cursor["tick"] != nil {
-                guard let tick = whole(cursor["tick"]), tick >= 0 else { throw refuse("the cursor is {epoch, seq, tick, v} as loom gave it") }
-                back["tick"] = .number(Double(tick))
-            }
+            let back: [String: JSON] = ["epoch": .string(epoch), "seq": .number(Double(seq)), "tick": .number(Double(tick)), "v": .number(Double(v))]
             return OfficeCall(id: id, op: op, args: ["cursor": .object(back)])
         case .townPin:
             try only(["resident", "district", "x", "z"])
@@ -189,14 +230,15 @@ nonisolated enum OfficeFiles {
     /// The bundle's folder in the app: `Contents/Resources/Room`.
     static var root: URL? { Bundle.main.resourceURL?.appending(path: "Room", directoryHint: .isDirectory) }
 
-    /// The page to load: the look it starts in, the owner's town settings, and the hour and power state.
-    static func page(night: Bool, reduced: Bool, prefs: OfficePrefs = OfficePrefs(), clock: OfficeClock? = nil) -> URL {
+    /// The page to load: the look it starts in, the owner's town settings, and the hour and power state. `stopped`:
+    /// its process died too often, so it opens as the list with a Reopen button and no WebGL.
+    static func page(night: Bool, reduced: Bool, prefs: OfficePrefs = OfficePrefs(), clock: OfficeClock? = nil, stopped: Bool = false) -> URL {
         var parts = URLComponents()
         parts.scheme = scheme
         parts.host = host
         parts.path = "/index.html"
         parts.queryItems = [URLQueryItem(name: "theme", value: night ? "dark" : "light"), URLQueryItem(name: "rm", value: reduced ? "1" : "0")]
-            + prefs.queryItems + (clock?.queryItems ?? [])
+            + prefs.queryItems + (clock?.queryItems ?? []) + (stopped ? [URLQueryItem(name: "stopped", value: "1")] : [])
         return parts.url!
     }
 

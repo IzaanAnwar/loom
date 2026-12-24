@@ -50,8 +50,14 @@ settings in its own preferences, never in loom: `look` is `blocks|smooth`, `tier
 `call` as the owner and answers with `window.loomRoom.reply({id, ok, value | error})`; when loom changes it calls
 `window.loomRoom.wake()`. `window.loomOffice.look(night, reduced)` follows the window's appearance and reduce-motion
 setting, and `window.loomOffice.clock(hour, battery, lowPower)` runs once a minute and when the power state changes;
-the page's address carries the same at load (`theme`, `rm`, `look`, `tier`, `ambient`, `hour`, `power`, `lp`). The page carries the same policy as a `<meta>` copy. The town keeps one `town.next` in flight and asks
-again only after applying the answer; every number it shows (homes, helpers, who needs you, shipped, in review,
+the page's address carries the same at load (`theme`, `rm`, `look`, `tier`, `ambient`, `hour`, `power`, `lp`). The page carries the same policy as a `<meta>` copy. The town reads loom only when woken: the app calls
+`window.loomRoom.wake()` when loom's change counter moves, the page then calls `town.next` with at most one in
+flight and at most two a second (wakes in between are folded into one read), plus one safety read every 30 s while
+it is shown, and none while hidden or minimized. `town.hold {secs}` (0–600, 0 lets go) holds the layout while the
+owner drags a home. A page whose web process crashed is reloaded at most 3 times in 10 minutes; after that it
+loads with `stopped=1` and shows the list with "The town stopped" and Reopen, which calls `town.reopen` (the app
+resets the count and loads the town again). Until the core answers `town.*`, the page shows the list with "The town
+arrives with the next loom update", never an error. Every number it shows (homes, helpers, who needs you, shipped, in review,
 laws, plaques, disk) is a field loom sent, never counted by the page. The office keeps no count of its own either:
 the raised hand and each desk's action come from `room.snapshot`, read again on a `needs_you` event, after a message
 to or from the owner, and every 30 s. A hidden page reads and draws nothing, and a page at rest draws nothing (gentle motion runs at 30 fps for 20 s after
@@ -242,19 +248,21 @@ type TownDelta = {
   dropped?: { cues: number };    // cues coalesced away under load ("+14 messages")
 };
 
+type Patch<T> = { [K in keyof T]?: T[K] | null };      // the fields that changed; null: the field is gone
+
 type TownOp =
   | { op: 'res+'; r: ResidentView }                       // born, resumed, or came into view
-  | { op: 'res~'; id: string; f: Partial<ResidentView> }  // fields that changed, merged field by field
+  | { op: 'res~'; id: string; f: Patch<ResidentView> }    // fields that changed, merged field by field
   | { op: 'res-'; id: string; why: 'retired' | 'gone' }   // retired (a plaque follows) or out of view
   | { op: 'lot'; id: string; district: string; x: number | null; z: number | null; pinned: boolean } // null: no lot
   | { op: 'dist'; d: DistrictView }
   | { op: 'dist-'; id: string }
   | { op: 'blk+'; b: BlockView }
-  | { op: 'blk~'; id: string; f: Partial<BlockView> }
+  | { op: 'blk~'; id: string; f: Patch<BlockView> }
   | { op: 'blk-'; id: string; why: 'cleared' | 'resolved' }
   | { op: 'mail'; m: LetterView }                         // a letter's state changed
   | { op: 'mail-'; id: string; to: string }               // a letter left the town (settled, or out of its window)
-  | { op: 'sum'; s: Partial<Summary> }
+  | { op: 'sum'; s: Patch<Summary> }
   | { op: 'plaque'; p: PlaqueView }
   | { op: 'plaque-'; id: string }                         // past the newest 200
   | { op: 'hall'; h: HallView }
