@@ -109,6 +109,7 @@ pub fn plots(r: &dyn Reader, now: Ts) -> Result<BTreeMap<String, Plot>> {
                 if let Some(p) = out.get_mut(&id).filter(|p| p.state == PlotState::Open) {
                     p.state = PlotState::Promoted;
                     p.work = e.work_id.clone();
+                    p.expires_at = p.expires_at.min(e.ts);
                 }
             }
         }

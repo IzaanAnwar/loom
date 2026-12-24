@@ -87,6 +87,16 @@ fn a_page_that_applies_every_delta_holds_the_cores_town() {
     let mika = helper(&mut env, "sa", "ag-feed-1");
     let ops = follow(&mut env, &mut t, &mut page, &mut cursor);
     assert!(ops.iter().any(|o| matches!(o, Op::ResAdd { r } if r.id == mika.id && r.name == mika.name)));
+    use loom::domain::town::view::Status;
+    assert_eq!(page.residents[&mika.id].status, Status::Busy, "a running helper is busy");
+    let as_mika =
+        Caller { actor_id: Some("agent:builder".into()), agent_id: Some("ag-feed-1".into()), ..session("sa") };
+    let asked = ask_owner(&mut env, &as_mika, "Go ahead with the cache?");
+    follow(&mut env, &mut t, &mut page, &mut cursor);
+    assert_eq!(page.residents[&mika.id].status, Status::Waiting, "a helper waiting on the owner waits");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &asked.id, "yes"));
+    follow(&mut env, &mut t, &mut page, &mut cursor);
+    assert_eq!(page.residents[&mika.id].status, Status::Busy, "answered, it works again");
 
     env.as_(&session("sb"), |tx, ctx| {
         msg::post(
@@ -195,11 +205,22 @@ fn a_letter_reaches_each_kind_of_recipient_once() {
     assert_eq!(state_of(&snap, &to_live), vec![LetterState::Offered], "its helper read it, though it ended since");
     assert!(snap.letters.iter().any(|l| l.id == to_live && l.via.as_deref() == Some("after its next tool call")));
 
+    // Sent while its helper lived, unread when it ended: it waits for the session, which reads it for it.
+    let late = helper(&mut env, "sa", "ag-letter-late");
+    let to_late = say(&mut env, &late.full_name);
+    end(&mut env, "sa", "ag-letter-late");
+    let snap = snapshot(&mut env, &mut t);
+    assert_eq!(state_of(&snap, &to_late), vec![LetterState::Parked], "its helper ended before reading it");
+
     let parent = Member::main("sa");
     let read_by_parent = env.as_(&human(), |tx, ctx| msg::mark_seen(tx, ctx, &parent, &[]));
     assert!(read_by_parent.contains(&to_gone), "the parent reads an ended helper's letter: {read_by_parent:?}");
+    assert!(read_by_parent.contains(&to_late), "and the one its helper left unread: {read_by_parent:?}");
     let snap = snapshot(&mut env, &mut t);
     assert_eq!(state_of(&snap, &to_gone), vec![LetterState::Proxied]);
+    assert_eq!(state_of(&snap, &to_late), vec![LetterState::Proxied], "read by its session, for it");
+    let via = snap.letters.iter().find(|l| l.id == to_late).and_then(|l| l.via.clone()).unwrap_or_default();
+    assert!(via.ends_with("read it for it"), "{via}");
     let plan = read(&mut env, |r, ctx| town::letters::route(r, ctx, &gone.id));
     assert_eq!(plan.path.first(), Some(&LetterState::Parked), "the cost shown before sending: {plan:?}");
 }
@@ -264,9 +285,8 @@ fn cold_start_at_two_hundred_residents() {
 
     // A busy day's 480 letters, then the page's idle pulls at the app's cadence (a wake every 350 ms): every pull
     // with nothing new is skipped, and the minute's turn reads the town again.
-    let handles: Vec<String> = (0..20)
-        .map(|s| env.db_read(|r| msg::handle(r, &Member::main(&format!("s{s:02}")))))
-        .collect();
+    let handles: Vec<String> =
+        (0..20).map(|s| env.db_read(|r| msg::handle(r, &Member::main(&format!("s{s:02}"))))).collect();
     for n in 0..480 {
         let post = Post {
             kind: Kind::Fyi,
@@ -335,7 +355,7 @@ fn the_never_a_law_classes_are_refused() {
 }
 
 fn repo_line(key: &str, owner: &str) -> law::Touch {
-    law::Touch { key: format!("gh.repos.{key}"), added: true, repo_owner: Some(owner.into()) }
+    law::Touch { key: format!("gh.repos.{key}"), added: true, repo_owner: Some(owner.into()), number: None }
 }
 
 /// A repo law is one GitHub owner's, adds only, answers the open asks of its kind, is listed with its receipts,
@@ -366,7 +386,7 @@ fn a_law_covers_its_kind_until_revoked() {
     assert!(covers(&mut env, vec![repo_line("weft", "WeftCo")]));
     assert!(!covers(&mut env, vec![repo_line("other", "otherco")]), "a law for one owner doesn't cover another");
     assert!(!covers(&mut env, vec![law::Touch { added: false, ..repo_line("weft", "weftco") }]), "add-only");
-    let owner = law::Touch { key: "gh.owner".into(), added: false, repo_owner: None };
+    let owner = law::Touch { key: "gh.owner".into(), ..Default::default() };
     assert!(!covers(&mut env, vec![owner]), "another kind is not covered");
     let inbox_before =
         env.db_read(|r| r.events(&loom::store::EventQuery { undelivered: true, ..Default::default() })).len();
@@ -565,4 +585,47 @@ fn the_disk_block_dates_from_when_disk_fell_low() {
     assert!(quiet.ops.is_empty(), "nothing moved: {:?}", quiet.ops);
     let fine = loom::domain::health::Facts { disk_free_bytes: Some(900_000_000_000), ..Default::default() };
     assert_eq!(since(&read(&mut env, |r, ctx| t.snapshot(r, ctx, Some(&fine)))), None, "cleared");
+}
+
+/// Time alone moves the town: with nothing written, an ended helper retires from the plaza after its day.
+#[test]
+fn a_quiet_day_still_moves_the_town() {
+    let (mut env, mut t) = town("town-feed-clock", 1);
+    let snap = snapshot(&mut env, &mut t);
+    let (mut page, mut cursor) = (snap.state(), snap.cursor.clone());
+    let mika = helper(&mut env, "sa", "ag-clock-1");
+    end(&mut env, "sa", "ag-clock-1");
+    follow(&mut env, &mut t, &mut page, &mut cursor);
+    assert_eq!(page.residents[&mika.id].status, loom::domain::town::view::Status::Parked);
+    let last = env.db_read(|r| r.last_seq());
+    env.advance(25 * 60);
+    let ops = follow(&mut env, &mut t, &mut page, &mut cursor);
+    assert_eq!(env.db_read(|r| r.last_seq()), last, "nothing was written");
+    assert!(!ops.is_empty(), "the day passing alone changes the town");
+    assert!(page.residents.get(&mika.id).is_none_or(|r| r.status != loom::domain::town::view::Status::Parked));
+}
+
+/// The core sends facts and the page writes time: with nothing written, every pull across minute turns is empty,
+/// though a resident's last action and a block's loss age on the page.
+#[test]
+fn a_quiet_town_sends_nothing_as_minutes_pass() {
+    let (mut env, mut t) = town("town-feed-still", 2);
+    env.emit(&session("sa"), Source::Hook, |ctx| {
+        ctx.event(loom::domain::event::ty::TOOL_BASH).subject("cargo test").outcome("ok")
+    });
+    helper(&mut env, "sb", "ag-still-1");
+    ask_owner(&mut env, &session("sa"), "Ship the cache?");
+    let snap = snapshot(&mut env, &mut t);
+    let (mut page, mut cursor) = (snap.state(), snap.cursor.clone());
+    let sa = &page.residents["s_sa"];
+    assert!(sa.action.as_deref().is_some_and(|a| !a.contains("ago")), "no age in the words: {:?}", sa.action);
+    assert!(sa.action_at.is_some(), "the action's time is a fact the page ages");
+    let ask = page.blocks.values().find(|b| b.id.starts_with("ask:")).expect("an ask block").blast;
+    assert!(ask.stopped > 0 && ask.since > 0, "{ask:?}");
+    for minute in 1..=5 {
+        env.advance(1);
+        let ops = follow(&mut env, &mut t, &mut page, &mut cursor);
+        assert!(ops.is_empty(), "minute {minute}: nothing was written, nothing is sent: {ops:?}");
+    }
+    assert!(ask.resident_minutes(env.now()) >= 5, "the loss still grows, counted where it is shown");
 }

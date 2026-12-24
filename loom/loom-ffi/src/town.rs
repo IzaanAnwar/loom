@@ -129,8 +129,8 @@ impl Place {
             }
             TownLawMake => {
                 let a: TownLawMakeArgs = arguments(args)?;
-                // Refused before the dialog when it can never be a law; else the owner's proof every time.
-                let (_, words) = law::proposal(&a.kind)?;
+                // Refused before the dialog when it can't be a law now; else the owner's proof every time.
+                let (_, words) = app.read(|r, ctx| law::offer(r, ctx.cfg, &a.kind))?;
                 crate::pages::confirm(app, loom::owner::Act::Grant, &words)?;
                 let made = app.write(Source::Ui, |tx, ctx| {
                     require_owner(ctx)?;
@@ -168,12 +168,20 @@ mod tests {
     use loom::clock::SystemClock;
     use loom::config::Config;
 
+    fn dir(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("loom-ffi-town-{name}-{:?}", std::thread::current().id()))
+    }
+
     fn app(name: &str, caller: Caller) -> App {
-        let dir = std::env::temp_dir().join(format!("loom-ffi-town-{name}-{:?}", std::thread::current().id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir(name));
+        std::fs::create_dir_all(dir(name)).unwrap();
+        reopen(name, caller)
+    }
+
+    /// The same database as another caller.
+    fn reopen(name: &str, caller: Caller) -> App {
         let cfg = Config::layered("", "test config").unwrap();
-        App::open_embedded(cfg, &dir.join("loom.db"), caller, Box::new(SystemClock)).unwrap()
+        App::open_embedded(cfg, &dir(name).join("loom.db"), caller, Box::new(SystemClock)).unwrap()
     }
 
     fn laws(app: &mut App) -> usize {
@@ -192,6 +200,12 @@ mod tests {
         let made = place.dispatch(&mut owner, Operation::TownLawMake, json!({"kind": "config:guard.min_disk_gb"}));
         assert_eq!(made.unwrap()["kind"], "config:guard.min_disk_gb");
         assert_eq!(laws(&mut owner), 1);
+        let again = place.dispatch(&mut owner, Operation::TownLawMake, json!({"kind": "config:guard.min_disk_gb"}));
+        assert!(again.unwrap_err().message.contains("a law already"), "refused before any dialog");
+        let mut agent_here = reopen("law-owner", Caller { session_id: Some("s1".into()), ..Default::default() });
+        let again =
+            place.dispatch(&mut agent_here, Operation::TownLawMake, json!({"kind": "config:guard.min_disk_gb"}));
+        assert!(again.unwrap_err().message.contains("a law already"), "checked before the confirm, whoever asks");
 
         let mut agent = app("law-agent", Caller { session_id: Some("s1".into()), ..Default::default() });
         let refused = place.dispatch(&mut agent, Operation::TownLawMake, json!({"kind": "config:guard.min_disk_gb"}));

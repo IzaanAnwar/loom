@@ -89,8 +89,19 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
             return Some(reason);
         }
     }
+    // `export GIT_DIR=…` earlier in the command reaches a later `git push` as if typed before it.
+    let exported: Vec<String> = simples
+        .iter()
+        .filter(|s| s.words.first().is_some_and(|w| w == "export"))
+        .flat_map(|s| s.words[1..].iter().filter(|w| w.starts_with("GIT_")))
+        .map(|w| if w.contains('=') { w.clone() } else { format!("{w}=") })
+        .collect();
     for (simple, dir) in super::coord::walk(&simples, cwd) {
-        if let Some(reason) = super::push::deny(cfg, &simple.words, &dir, authors) {
+        let mut words = simple.words.clone();
+        if !exported.is_empty() && shell::split_program(&words).is_some_and(|(p, _)| p == "git") {
+            words.splice(0..0, exported.iter().cloned());
+        }
+        if let Some(reason) = super::push::deny(cfg, &words, &dir, authors) {
             return Some(reason);
         }
     }

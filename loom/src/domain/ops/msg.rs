@@ -1514,7 +1514,7 @@ pub fn mark_seen(tx: &mut dyn Tx, ctx: &Ctx, m: &Member, ids: &[String]) -> Resu
     let unread = list_for(&*tx, ctx.now, m, false)?;
     let picked: Vec<&Message> = unread.iter().filter(|u| ids.is_empty() || ids.contains(&u.id)).collect();
     let seqs: Vec<i64> = picked.iter().filter_map(|u| u.seq).collect();
-    tx.set_delivered(&seqs, &m.session, ctx.now)?;
+    tx.set_delivered_to(&seqs, &m.session, m.agent.as_deref(), ctx.now)?;
     Ok(picked.iter().map(|u| u.id.clone()).collect())
 }
 

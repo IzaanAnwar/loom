@@ -19,6 +19,8 @@ const LEGAL_WORDS: [&str; 9] =
 const SECRET_WORDS: [&str; 6] = ["secret", "token", "password", "vault", "credential", "key_file"];
 /// The free-disk floor builds wait for.
 pub const DISK_FLOOR: &str = "guard.min_disk_gb";
+/// A disk-floor law never sets the floor under this many GB.
+pub const LOWEST_FLOOR: f64 = 5.0;
 const REPOS: &str = "gh.repos";
 
 /// The only kinds of ask a law may cover; every other kind is refused (`refusal`).
@@ -104,13 +106,15 @@ fn never_key(key: &str) -> Option<Never> {
 }
 
 /// One key an agent's config change touches, as a law reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Touch {
     pub key: String,
     /// The key is new: the change adds it, changing and removing nothing.
     pub added: bool,
     /// For a `[gh.repos]` line, the GitHub owner of the repo it names.
     pub repo_owner: Option<String>,
+    /// For a number: its value in force now and the one asked for.
+    pub number: Option<(f64, f64)>,
 }
 
 impl Kind {
@@ -140,11 +144,11 @@ impl Kind {
             Some(owner) => Kind::Repos(owner.to_ascii_lowercase()),
             None => Kind::DiskFloor,
         };
-        kind.covers(touches).then_some(kind)
+        kind.matches(touches).then_some(kind)
     }
 
-    /// Whether this kind covers every key of a change.
-    pub fn covers(&self, touches: &[Touch]) -> bool {
+    /// Whether every key of a change is of this kind.
+    fn matches(&self, touches: &[Touch]) -> bool {
         !touches.is_empty()
             && touches.iter().all(|t| match self {
                 Kind::Repos(owner) => {
@@ -156,6 +160,15 @@ impl Kind {
             })
     }
 
+    /// Whether a law of this kind lets a change through: a disk floor only goes up, and never under the lowest.
+    pub fn covers(&self, touches: &[Touch]) -> bool {
+        self.matches(touches)
+            && touches.iter().all(|t| match self {
+                Kind::Repos(_) => true,
+                Kind::DiskFloor => t.number.is_some_and(|(now, to)| to > now && to >= LOWEST_FLOOR),
+            })
+    }
+
     /// What the law lets agents do, in the owner's words.
     pub fn label(&self) -> String {
         match self {
@@ -163,7 +176,10 @@ impl Kind {
                 "Agents may add repos of {owner} to what loom syncs, a new [gh.repos] line each; they never change or \
                  remove one"
             ),
-            Kind::DiskFloor => format!("Agents may set the free-disk floor builds wait for ({DISK_FLOOR})"),
+            Kind::DiskFloor => format!(
+                "Agents may raise the free-disk floor builds wait for ({DISK_FLOOR}), raise only: never lower it, and \
+                 never under {LOWEST_FLOOR} GB"
+            ),
         }
     }
 }
@@ -224,7 +240,7 @@ pub fn all(r: &dyn Reader) -> Result<Vec<Law>> {
 /// The standing law covering every key of an agent's change, if one does. A repo law covers nothing while agents
 /// merge every repo: the new repo's merges would go to them too.
 pub fn covering(r: &dyn Reader, cfg: &crate::config::Config, touches: &[Touch]) -> Result<Option<Law>> {
-    let Some(kind) = Kind::of_change(touches) else { return Ok(None) };
+    let Some(kind) = Kind::of_change(touches).filter(|k| k.covers(touches)) else { return Ok(None) };
     if matches!(kind, Kind::Repos(_)) && agents_merge_all(r, cfg)? {
         return Ok(None);
     }
@@ -242,20 +258,27 @@ pub fn proposal(kind: &str) -> Result<(Kind, String)> {
     Ok((kind, words))
 }
 
-/// The owner makes `kind` a law: refused for what can never be one, and a critical act, so his proof every time.
-/// `answers` are the open asks of that kind the law settles now.
-pub fn make(tx: &mut dyn Tx, ctx: &Ctx, kind: &str, answers: &[String]) -> Result<Law> {
+/// A kind the owner may make a law now, checked before his proof is asked: on the list, not a law already, and
+/// for a repo law, not while agents merge every repo.
+pub fn offer(r: &dyn Reader, cfg: &crate::config::Config, kind: &str) -> Result<(Kind, String)> {
     let (kind, words) = proposal(kind)?;
-    if all(&*tx)?.iter().any(|l| l.revoked_at.is_none() && l.kind == kind) {
+    if all(r)?.iter().any(|l| l.revoked_at.is_none() && l.kind == kind) {
         return Err(Error::refused(format!("{} is a law already", kind.as_string())));
     }
-    if matches!(kind, Kind::Repos(_)) && agents_merge_all(&*tx, ctx.cfg)? {
+    if matches!(kind, Kind::Repos(_)) && agents_merge_all(r, cfg)? {
         return Err(Error::refused(format!(
             "agents merge every repo ({} = \"*\"), so a repo they add would be theirs to merge too: a repo law \
              would grant more than syncing, so it isn't offered while that holds",
             super::merge::AGENT_REPOS
         )));
     }
+    Ok((kind, words))
+}
+
+/// The owner makes `kind` a law: refused for what can never be one, and a critical act, so his proof every time.
+/// `answers` are the open asks of that kind the law settles now.
+pub fn make(tx: &mut dyn Tx, ctx: &Ctx, kind: &str, answers: &[String]) -> Result<Law> {
+    let (kind, words) = offer(&*tx, ctx.cfg, kind)?;
     let owner = ctx.as_owner_for(Act::Grant, &words, "only the owner makes a law")?;
     let n = events(&*tx, &[ty::LAW_MADE])?.len() + 1;
     let id = format!("L-{n}");
@@ -308,7 +331,7 @@ mod tests {
     use super::*;
 
     fn touch(key: &str, added: bool, owner: Option<&str>) -> Touch {
-        Touch { key: key.into(), added, repo_owner: owner.map(str::to_string) }
+        Touch { key: key.into(), added, repo_owner: owner.map(str::to_string), number: None }
     }
 
     #[test]
@@ -342,6 +365,19 @@ mod tests {
         }
         assert_eq!(refusal("config:gh.repos@acme"), None);
         assert_eq!(refusal("config:guard.min_disk_gb"), None);
+    }
+
+    #[test]
+    fn a_disk_floor_law_only_raises_the_floor() {
+        let to = |now: f64, to: f64| Touch { number: Some((now, to)), ..touch(DISK_FLOOR, false, None) };
+        assert!(Kind::DiskFloor.covers(&[to(10.0, 12.0)]));
+        assert!(Kind::DiskFloor.covers(&[to(3.0, 5.0)]), "up to the lowest floor");
+        assert!(!Kind::DiskFloor.covers(&[to(10.0, 8.0)]), "never lower");
+        assert!(!Kind::DiskFloor.covers(&[to(10.0, 3.0)]), "never lower, nor under the lowest");
+        assert!(!Kind::DiskFloor.covers(&[to(10.0, 10.0)]), "the same is no raise");
+        assert!(!Kind::DiskFloor.covers(&[to(2.0, 4.0)]), "never under the lowest floor");
+        assert!(!Kind::DiskFloor.covers(&[touch(DISK_FLOOR, false, None)]), "a value that isn't a number");
+        assert_eq!(Kind::of_change(&[to(10.0, 3.0)]), Some(Kind::DiskFloor), "a lowering is still that kind of ask");
     }
 
     #[test]

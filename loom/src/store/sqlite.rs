@@ -2770,14 +2770,15 @@ impl Tx for SqliteTx<'_> {
         Ok(event)
     }
 
-    fn set_delivered(&mut self, seqs: &[i64], session_id: &str, at: Ts) -> Result<Vec<i64>> {
+    fn set_delivered_to(&mut self, seqs: &[i64], session_id: &str, agent: Option<&str>, at: Ts) -> Result<Vec<i64>> {
         let mut done = Vec::new();
         for &seq in seqs {
             let waiting = self.raw_event(seq)?.as_ref().and_then(crate::domain::rollup::inbox_key);
             let n = self.c.execute(
-                "UPDATE event SET delivered_at = ? WHERE seq = ? AND notify = 1 AND to_session = ? \
-                 AND delivered_at IS NULL",
-                params![at, seq, session_id],
+                "UPDATE event SET delivered_at = ?, data = CASE WHEN type = 'msg.received' \
+                 THEN json_set(data, '$.delivered_to', ?) ELSE data END \
+                 WHERE seq = ? AND notify = 1 AND to_session = ? AND delivered_at IS NULL",
+                params![at, agent, seq, session_id],
             )?;
             if n > 0 {
                 done.push(seq);

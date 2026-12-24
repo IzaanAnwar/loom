@@ -57,6 +57,14 @@ impl Transcripts {
         }
         ids.contains(letter)
     }
+
+    /// Forgets the transcripts and letters no longer in the town; where each kept transcript was read to stays.
+    fn keep(&mut self, paths: &BTreeSet<String>, letters: &BTreeSet<String>) {
+        self.seen.retain(|path, _| paths.contains(path));
+        for (_, ids) in self.seen.values_mut() {
+            ids.retain(|id| letters.contains(id));
+        }
+    }
 }
 
 /// Every `M-<digits>` in a line.
@@ -96,6 +104,7 @@ fn data<'a>(e: &'a Event, k: &str) -> Option<&'a str> {
 struct Lookups {
     handles: BTreeMap<String, String>,
     ended: BTreeMap<String, bool>,
+    agents_ended: BTreeMap<String, bool>,
     transcripts: BTreeMap<String, Option<String>>,
     replies: BTreeMap<String, Vec<(Member, Ts)>>,
 }
@@ -123,6 +132,16 @@ impl Lookups {
         let h = msg::handle(r, &Member::main(session))?;
         self.handles.insert(session.to_string(), h.clone());
         Ok(h)
+    }
+
+    /// Whether a helper's run is over: a fact of its past, recorded when it ended.
+    fn agent_ended(&mut self, r: &dyn Reader, agent: &str) -> Result<bool> {
+        if let Some(e) = self.agents_ended.get(agent) {
+            return Ok(*e);
+        }
+        let e = r.run_by_agent(agent)?.is_some_and(|run| !run.exec_state.is_live());
+        self.agents_ended.insert(agent.to_string(), e);
+        Ok(e)
     }
 
     fn ended(&mut self, r: &dyn Reader, session: &str) -> Result<bool> {
@@ -165,18 +184,27 @@ fn letter(r: &dyn Reader, e: &Event, probe: &mut Transcripts, look: &mut Lookups
     if let Some(done) = probe.answered.get(&e.seq) {
         return Ok(Some(done.clone()));
     }
-    // Routed to its session for a helper that wasn't running (`for_agent`, recorded as it was delivered): still the
-    // helper's letter, read by its session. How it went is this record's, never the helper's state now.
+    // A helper's letter stays the helper's; who read it is recorded at delivery (`delivered_to`: the helper, or
+    // null when its session read it), and a letter routed to its session at send time says so (`for_agent`).
     let for_agent = data(e, "for_agent");
-    let via_parent = for_agent.is_some();
-    let to = Member { session: session.clone(), agent: data(e, "to_agent").or(for_agent).map(str::to_string) };
+    let helper = data(e, "to_agent").or(for_agent);
+    let to = Member { session: session.clone(), agent: helper.map(str::to_string) };
+    let read_by_session = match e.data.get("delivered_to") {
+        Some(v) => v.is_null(),
+        None => for_agent.is_some(),
+    };
+    let proxied = helper.is_some() && read_by_session;
+    let parked = match helper {
+        Some(a) => for_agent.is_some() || look.agent_ended(r, a)?,
+        None => false,
+    };
     let from = match (data(e, "from_session"), data(e, "from_agent")) {
         (Some(s), a) => resident_id(&Member { session: s.into(), agent: a.map(str::to_string) }),
         (None, _) => "owner".into(),
     };
     let (state, at, via) = match (look.answer(id, &to), e.delivered_at) {
         (Some(at), _) => (LetterState::Answered, at, None),
-        (None, Some(at)) if via_parent => {
+        (None, Some(at)) if proxied => {
             (LetterState::Proxied, at, Some(format!("{} read it for it", look.handle(r, &session)?)))
         }
         (None, Some(at)) => {
@@ -187,7 +215,7 @@ fn letter(r: &dyn Reader, e: &Event, probe: &mut Transcripts, look: &mut Lookups
         (None, None) if look.ended(r, &session)? => {
             (LetterState::Returned, e.ts, Some("its session ended".to_string()))
         }
-        (None, None) if via_parent => {
+        (None, None) if parked => {
             (LetterState::Parked, e.ts, Some(format!("on its doorstep; {} reads it", look.handle(r, &session)?)))
         }
         (None, None) => (LetterState::Queued, e.ts, None),
@@ -231,6 +259,8 @@ pub fn open(r: &dyn Reader, ctx: &Ctx, probe: &mut Transcripts) -> Result<BTreeM
             out.entry((l.id.clone(), l.to.clone())).or_insert(l);
         }
     }
+    let paths: BTreeSet<String> = look.transcripts.values().flatten().cloned().collect();
+    probe.keep(&paths, &out.keys().map(|(id, _)| id.clone()).collect());
     Ok(out)
 }
 

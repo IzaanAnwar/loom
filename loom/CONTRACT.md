@@ -187,7 +187,13 @@ closed or hidden page costs nothing. No town operation calls a model, writes an 
 commit, shown disk figure or minute moved, a pull reads nothing and answers no ops. The page keeps
 one call in flight and asks again only after it applied the last answer, on the host's change wake (`changes.poll`)
 or at most once a second while visible, and stops asking while hidden. A page that asks slowly gets fewer, larger
-deltas, never a queue. The page treats `cursor` as opaque and sends back the last one it got.
+deltas, never a queue. The page treats `cursor` as opaque and sends back the last one it got. The core sends
+facts and the page writes time: no field carries an age or a running total, so a town where nothing was written
+answers every pull with no ops, across minute turns; time alone changes it only through a real change of state (a
+letter settling past its 15 minutes, a helper retiring after its day, a session going quiet, the light). Inputs outside the
+database move the town only when one of those does, so they can be up to a minute stale: a transcript's
+confirmation of a letter, `loom.toml` (laws' guards, the yard's caps) and the free-disk figure (read in 100 MB steps,
+shown to 0.1 GB).
 
 A clear on a roadblock names an existing operation (`Clear.op`, `Clear.args`); the page calls that operation, under
 its own rules and act class. The town adds no power of its own.
@@ -201,8 +207,7 @@ type TownCursor = { epoch: string; seq: number; tick: number; v: number };
 
 type TownSnapshot = {
   cursor: TownCursor;
-  clock: string;                 // the owner's local time as loom reads it ("Thu 24 Dec · 10:30")
-  summary: Summary;
+  summary: Summary;              // no clock: the page keeps its own from the device
   districts: DistrictView[];
   residents: ResidentView[];     // the living and the parked; the retired are plaques
   blocks: BlockView[];
@@ -219,19 +224,21 @@ type TownDelta = {
   dropped?: { cues: number };    // cues coalesced away under load ("+14 messages")
 };
 
+type Patch<T> = { [K in keyof T]?: T[K] | null };      // the fields that changed; null: the field is gone
+
 type TownOp =
   | { op: 'res+'; r: ResidentView }                       // born, resumed, or came into view
-  | { op: 'res~'; id: string; f: Partial<ResidentView> }  // fields that changed, merged field by field
+  | { op: 'res~'; id: string; f: Patch<ResidentView> }    // fields that changed, merged field by field
   | { op: 'res-'; id: string; why: 'retired' | 'gone' }   // retired (a plaque follows) or out of view
   | { op: 'lot'; id: string; district: string; x: number | null; z: number | null; pinned: boolean } // null: no lot
   | { op: 'dist'; d: DistrictView }
   | { op: 'dist-'; id: string }
   | { op: 'blk+'; b: BlockView }
-  | { op: 'blk~'; id: string; f: Partial<BlockView> }
+  | { op: 'blk~'; id: string; f: Patch<BlockView> }
   | { op: 'blk-'; id: string; why: 'cleared' | 'resolved' }
   | { op: 'mail'; m: LetterView }                         // a letter's state changed
   | { op: 'mail-'; id: string; to: string }               // a letter left the town (settled, or out of its window)
-  | { op: 'sum'; s: Partial<Summary> }
+  | { op: 'sum'; s: Patch<Summary> }
   | { op: 'plaque'; p: PlaqueView }
   | { op: 'plaque-'; id: string }                         // past the newest 200
   | { op: 'hall'; h: HallView }
@@ -263,8 +270,8 @@ type ResidentView = {
   seat?: number;                 // a helper's bench at its session's workshop, 0 up, by arrival
   status: ResidentStatus;
   since?: string;
-  action?: string;               // its last tool call in plain words
-  action_at?: string;
+  action?: string;               // its last tool call in plain words, never its age ("ran the tests")
+  action_at?: number;            // when that began, epoch seconds: the page writes "1 min ago"
   work?: string;                 // the item it works on
   needs_you?: number;            // a session's open questions for the owner, its helpers' included; loom's count
   letters?: number;              // letters for it not yet confirmed
@@ -295,7 +302,9 @@ type BlockView = {
   root: string;                  // the chain's root block id (itself when none)
   since: string;
   severity: 'stops' | 'slows';
-  blast: { residents: number; resident_minutes: number };  // this block and everything it causes downstream
+  blast: { residents: number; stopped: number; since: number };  // this block and all it causes downstream
+  // residents: each once. stopped: stops summed over the chain. since: their mean start, epoch seconds.
+  // The page shows resident-minutes as stopped × (now − since) / 60, so the core sends nothing as they grow.
   district?: string;             // where its barrier stands; none means the town gate
   facts: number[];               // event seqs that prove it
   clears: Clear[];               // the root's clear first
@@ -381,6 +390,7 @@ type Summary = {
   laws: number; plaques: number; yard: number;
   disk_free_gb?: number;
   everyone?: { from: string; text: string; at: string };  // the last letter to everyone
+  light: 'night' | 'dawn' | 'day' | 'dusk';  // from the owner's local hour (5, 8, 17, 20); sent when it changes
 };
 ```
 
@@ -410,10 +420,12 @@ resident takes the session's name. `msg::resolve` reads a name, `<session>/<name
 
 A letter's state is read from loom's own delivery facts, so no hook pays for it: `queued` (its `msg.received` is
 not delivered), `offered` (delivered: the hook gave it as context), `confirmed` (the recipient's transcript holds the
-hook's `hook_additional_context` record naming it), `answered` (a reply from that recipient), `parked` (routed to its
-session for a helper that wasn't running, unread), `proxied` (so routed, and its session read it), `returned` (its
-session ended unread). How a letter went is its own record (`for_agent` on its `msg.received`, written as it was
-delivered), never the recipient's state now: a letter its helper read stays read after the helper ends. `held` (a
+hook's `hook_additional_context` record naming it), `answered` (a reply from that recipient), `parked` (a helper's
+letter, unread, whose helper wasn't running when it was sent or has ended since: its session reads it), `proxied`
+(a helper's letter its session read for it), `returned` (its session ended unread). Who read a letter is recorded as
+it is delivered (`delivered_to` on its `msg.received`: the helper's agent id, or null when its session read it; a
+letter sent to its session for a helper that wasn't running carries `for_agent`), never read from the recipient's
+state now: a letter its helper read stays read after the helper ends. `held` (a
 mailbox nobody has taken yet) shows only in `town.route`. A letter is delivered at most once: delivery is the
 `delivered_at` loom sets once. The town holds the day's newest 500 letters, settled ones for 15 minutes, and every
 letter of the last week still unread; one that leaves is sent as `mail-`, so the page holds exactly the core's.
@@ -434,7 +446,8 @@ A law (`law.made`, subject `L-n`, data `{kind, label, answers}`) is the owner's 
 matched on the kind loom records with the ask (`law_kind`), never on its words. Only these kinds can be one:
 `config:gh.repos@<github owner>` (agents add `[gh.repos]` lines for that owner's repos, never changing or removing
 one; neither made nor honoured while `merge.agent_repos` is `*`, since a repo added would then be agents' to merge)
-and `config:guard.min_disk_gb` (the free-disk floor). Every other kind is refused in core, before any proof, naming
+and `config:guard.min_disk_gb` (raise only: an agent may set the free-disk floor above the one in force, never
+lower and never under 5 GB; a lowering still asks the owner). Every other kind is refused in core, before any proof, naming
 why: prod, other gates, money, secrets, deletes, legal, critical keys, runtime settings, and anything unlisted
 (`gh.owner`, `team.*`, `decide.*`, a bare prefix). Making one is the `grant` act, so the owner's proof every time;
 the asks of its kind named in `from` are answered with it. Each use writes `law.used` (`{kind, what}` with likely
@@ -443,10 +456,19 @@ secrets withheld, no inbox item), and `law.revoked` ends it. `loom law list|make
 ### The yard
 
 `loom yard open <slug> --why "<idea>"` gives a named subagent the plot `Y-n` on `yard/<given name>/<slug>`
-(`yard.opened`) and adds a pre-push hook to the checkout (unless it has one of its own). The push guard judges a
-push by the refs git would write (`git push --dry-run --porcelain`, run only in a repo with yard branches): any
-`refs/heads/yard/` ref on either side, or a tag on commits only yard branches hold, is refused, to any remote, and an
-agent's `git push --no-verify` is refused anywhere. The merge check refuses a PR from a yard branch, and `loom lock
+(`yard.opened`). `loom yard open` adds a pre-push hook where git reads the plot repo's hooks (`git rev-parse
+--git-path hooks`), only when nothing is at that path and `core.hooksPath` is unset; otherwise it says why and goes
+on. The hook refuses any `refs/heads/yard/` ref on either side and any ref whose commit only yard branches hold. The
+push guard reads the agent's command and runs nothing it names: in a repo with yard branches an agent's push has one
+plain shape, `git push [-u|--set-upstream] [--force-with-lease[=<branch>[:<sha>]]] <remote> <src>[:<dst>]`, where
+`src` is exactly one local branch (one `git for-each-ref` checks no tag or other ref shadows it) and both are plain
+branch names, not `yard/`. Anything else is refused with that shape: git's own options but `-C`, `GIT_*` variables
+(set or exported), any other push option, a refspec with a pattern, `+`, `~`, `^`, `@`, `refs/` or a sha, more than
+one refspec, `send-pack`, `subtree push`, and an alias that pushes or runs a shell (`-c alias.*` or configured,
+read with `git config --get`). From a checkout whose branch is `yard/`, no push goes. Anywhere, a push with a
+`--no-v…` option or its own `-c core.hooksPath` is refused. The fence holds for agents that push with git; it isn't
+a fence against a deliberate escape (`curl` to the GitHub API, a script git runs): that needs a server-side ruleset
+on `yard/*`. The merge check refuses a PR from a yard branch, and `loom lock
 run release:…` refuses to run on one. The yard holds one working builder at a time (an open plot opened or with its
 agent seen in the last two hours) and at most 5% of the last day's run time (plot agents' minutes while their plot
 is open, over all runs'), checked at open and at every heavy run on a yard branch; a plot is archived after 72 h

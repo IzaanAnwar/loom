@@ -27,6 +27,9 @@ pub struct Card {
     pub item: Option<WorkRef>,
     /// What it does now ("running the tests"), or did last ("ran the tests, 12 min ago") when not working.
     pub doing: String,
+    /// `doing` without its age ("ran the tests"), for a reader that writes the age itself.
+    #[serde(skip)]
+    pub bare: String,
     /// When that action began.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_at: Option<Ts>,
@@ -586,13 +589,15 @@ pub fn cards_of(r: &dyn Reader, ctx: &Ctx, room: &room::Room) -> Result<Vec<Card
                 })
             })
             .collect::<Result<_>>()?;
-        let doing = if status == "working" {
-            match subs.len() {
+        let (doing, bare) = if status == "working" {
+            let doing = match subs.len() {
                 0 => words,
                 n => format!("{words} · {n} subagent{}", if n == 1 { "" } else { "s" }),
-            }
+            };
+            (doing.clone(), doing)
         } else {
-            format!("{}, {}", past(&words), ago(ctx.now, m.since.unwrap_or(m.last_seen_at)))
+            let bare = past(&words);
+            (format!("{bare}, {}", ago(ctx.now, m.since.unwrap_or(m.last_seen_at))), bare)
         };
         let waiting_on = owner_wait.map(|w| owner(w)).or_else(|| m.waiting_on.first().cloned());
         let builder = subs.iter().filter(|s| s.kind == "builder").filter_map(|s| s.since).min();
@@ -617,6 +622,7 @@ pub fn cards_of(r: &dyn Reader, ctx: &Ctx, room: &room::Room) -> Result<Vec<Card
             status: status.into(),
             item,
             doing,
+            bare,
             action_at,
             waiting_on,
             eta,
@@ -762,6 +768,7 @@ mod tests {
             status: "working".into(),
             item: None,
             doing: "running the Rust tests | and more".into(),
+            bare: String::new(),
             action_at: None,
             waiting_on: None,
             eta: Some("~4 min".into()),
