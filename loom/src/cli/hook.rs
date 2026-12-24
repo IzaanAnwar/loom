@@ -1689,7 +1689,7 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     let Some(agent) = input.agent_id.as_deref() else { return Ok(silent()) };
     // A subagent that claims a limit with nothing tried goes on until it does the work or proves it.
     if let Some(sid) = input.session_id.as_deref()
-        && let Some(reason) = limit_check(app, input, sid)?
+        && let Some(reason) = limit_check(app, input, sid, agent)?
     {
         return Ok(reply(json!({"decision": "block", "reason": reason})));
     }
@@ -1830,7 +1830,6 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     // The reply after a block: a corrected "Needs you" block is recorded, and nothing blocks a second time.
     if input.stop_hook_active {
         needs_you(app, input, sid)?;
-        limit_check(app, input, sid)?;
         return Ok(silent());
     }
     let reason = match needs_you(app, input, sid)? {
@@ -1838,38 +1837,28 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
         None if input.agent_id.is_none() => handoff_nudge(app, sid)?,
         None => None,
     };
-    let reasons: Vec<String> = reason.into_iter().chain(limit_check(app, input, sid)?).collect();
-    Ok(match reasons.is_empty() {
-        true => silent(),
-        false => reply(json!({"decision": "block", "reason": reasons.join("\n\n")})),
-    })
+    Ok(reason.map_or_else(silent, |r| reply(json!({"decision": "block", "reason": r}))))
 }
 
-/// With `principles.no_self_limits` on: a final message that claims a limit with nothing tried in its last turns
-/// blocks the stop once; the turn after a block settles each claim. A subagent's message is its hand-back made since
-/// the turn (or the block) began, else its last text: an older hand-back was already read. A subagent that stops
-/// after loom refused its hand-back has that report delivered to its session with a note, so no report is lost. A
-/// stop with no claim, or a reply with no challenge waiting, reads no transcript and writes nothing; off, neither
-/// is read.
-fn limit_check(app: &mut App, input: &Input, sid: &str) -> Result<Option<String>> {
-    let agent = input.agent_id.as_deref();
+/// With `principles.no_self_limits` on: a subagent's final message that claims a limit with nothing tried in its
+/// last turns blocks its stop once; the turn after a block settles each claim. Main stops are not checked: the owner
+/// reads them himself, and in the replay almost every hand-off there was a fair escalation. The message is the
+/// subagent's hand-back made since the turn (or the block) began, else its last text: an older hand-back was already
+/// read. A subagent that stops after loom refused its hand-back has that report delivered to its session with a
+/// note, so no report is lost. A reply with no challenge waiting reads no transcript and writes nothing; off,
+/// neither is read.
+fn limit_check(app: &mut App, input: &Input, sid: &str, agent: &str) -> Result<Option<String>> {
     let path = transcript_of(input);
     let message = |turn: Option<&ops::principles::Turn>| -> String {
-        let handback = turn.and_then(|t| t.handback.clone()).filter(|_| agent.is_some());
-        handback
+        turn.and_then(|t| t.handback.clone())
             .or_else(|| input.last_assistant_message.clone())
             .or_else(|| path.as_deref().and_then(system::last_assistant_text))
             .unwrap_or_default()
     };
-    // A subagent's challenge may have come at its hand-back, so its next stop is no block reply.
-    let check = match (input.stop_hook_active, agent) {
-        (true, _) => Check::Settle,
-        (false, Some(_)) => Check::Either,
-        (false, None) => Check::Stop,
-    };
-    let known = input.last_assistant_message.as_deref().filter(|_| agent.is_none());
-    let gated = limit_gate(app, input, sid, check, known, message)?;
-    if let (Some(agent), None, Some(turn)) = (agent, &gated.challenge, &gated.turn)
+    // Its challenge may have come at its hand-back, so its next stop is no block reply.
+    let check = if input.stop_hook_active { Check::Settle } else { Check::Either };
+    let gated = limit_gate(app, input, sid, check, None, message)?;
+    if let (None, Some(turn)) = (&gated.challenge, &gated.turn)
         && let (Some(report), None) = (&turn.refused, &turn.handback)
         && !gated.claims.is_empty()
     {
@@ -2007,7 +1996,7 @@ fn limit_gate(
     }
     let turn = read_turn(input, sid, now);
     let message = message(turn.as_ref());
-    if check == Check::Stop && p::checked_claims(&message, agent).is_empty() {
+    if check == Check::Stop && p::limit_claims(&message).is_empty() {
         return Ok(Gated { turn, ..Default::default() });
     }
     let challenge = app.write(Source::Hook, |tx, ctx| {

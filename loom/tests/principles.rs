@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 const CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 const SID: &str = "4c0f6f8e-3333-4aaa-8bbb-000000000001";
 const CLAIM: &str = "Fixed the parser. You'll need to run the iOS simulator tests on this machine.";
+/// The subagent whose reports the tests check: only subagents' reports are checked.
+const AG: &str = "ag-9";
 const SDK_ERROR: &str = "xcodebuild: error: SDK iphonesimulator19.0 cannot be located";
 
 fn switch(env: &mut Env, key: &str, on: bool) {
@@ -158,7 +160,7 @@ fn a_stop_that_claims_a_limit_with_nothing_tried_is_pushed_back_once() {
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser")]).add(&ran("c1", "cargo test parser", "12 passed", false)).add(&[said(CLAIM)]);
 
-    let first = stop_in(&env, None, CLAIM, false, Some(&t.0));
+    let first = stop_in(&env, Some(AG), CLAIM, false, Some(&t.0));
     assert!(challenged(&first), "{first}");
     let reason = first["reason"].as_str().unwrap();
     assert!(
@@ -168,17 +170,18 @@ fn a_stop_that_claims_a_limit_with_nothing_tried_is_pushed_back_once() {
 
     let done = "Ran them in the simulator after installing the runtime: 42 pass.";
     t.add(&[block()]).add(&ran("c2", SIM_TEST, "** TEST SUCCEEDED ** 42 tests", false)).add(&[said(done)]);
-    assert!(!challenged(&stop_in(&env, None, done, true, Some(&t.0))), "a stop is blocked once");
+    assert!(!challenged(&stop_in(&env, Some(AG), done, true, Some(&t.0))), "a stop is blocked once");
     assert_eq!(count(&settled(&mut env)[0], "overturned"), 1, "{:?}", settled(&mut env));
 
     t.add(&[prompt("Status?"), said("All 42 tests pass and the PR is open.")]);
-    assert!(!challenged(&stop_in(&env, None, "All 42 tests pass and the PR is open.", false, Some(&t.0))));
+    assert!(!challenged(&stop_in(&env, Some(AG), "All 42 tests pass and the PR is open.", false, Some(&t.0))));
 
     assert!(loom(&env, true, &["session", "name", "Kaito"], None).status.success());
     let report = loom(&env, false, &["--json", "principles", "report"], None);
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
-    let name = env.db_read(|r| ops::msg::handle(r, &ops::msg::Member { session: SID.into(), agent: None }));
-    assert_eq!(name, "Kaito");
+    let member = ops::msg::Member { session: SID.into(), agent: Some(AG.into()) };
+    let name = env.db_read(|r| ops::msg::handle(r, &member));
+    assert!(name.starts_with("Kaito"), "{name}");
     assert_eq!(report["by_member"][&name]["overturned"], 1, "{report}");
     assert_eq!((report["challenged"].as_u64(), report["overturned"].as_u64()), (Some(1), Some(1)), "{report}");
 }
@@ -191,11 +194,11 @@ fn a_reworded_claim_is_dropped_not_overturned() {
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(CLAIM)]);
-    assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))));
+    assert!(challenged(&stop_in(&env, Some(AG), CLAIM, false, Some(&t.0))));
 
     let reworded = "The iOS simulator run is something the owner picks up.";
     t.add(&[block(), said(reworded)]);
-    stop_in(&env, None, reworded, true, Some(&t.0));
+    stop_in(&env, Some(AG), reworded, true, Some(&t.0));
     let s = &settled(&mut env)[0];
     assert_eq!((count(s, "overturned"), count(s, "dropped")), (0, 1), "{s}");
 }
@@ -210,14 +213,14 @@ fn a_failed_call_on_the_same_thing_is_its_proof() {
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser")]).add(&ran("c1", "cargo build", "error[E0425]: cannot find value", true));
     t.add(&[said(CLAIM)]);
-    assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))), "a failure elsewhere proves nothing");
+    assert!(challenged(&stop_in(&env, Some(AG), CLAIM, false, Some(&t.0))), "a failure elsewhere proves nothing");
 
     let mut other = Env::new("principles-auto-2");
     other.start_session(SID);
     switch(&mut other, principles::NO_SELF_LIMITS, true);
     let t = Transcript::new(&other, "main");
     t.add(&[prompt("Fix the parser")]).add(&ran("c1", SIM_TEST, SDK_ERROR, true)).add(&[said(CLAIM)]);
-    assert!(!challenged(&stop_in(&other, None, CLAIM, false, Some(&t.0))), "it tried, and the call failed");
+    assert!(!challenged(&stop_in(&other, Some(AG), CLAIM, false, Some(&t.0))), "it tried, and the call failed");
     let list: Value = serde_json::from_slice(&loom(&other, false, &["--json", "limit", "list"], None).stdout).unwrap();
     assert_eq!(list[0]["auto"], true, "{list}");
     assert!(list[0]["evidence"].as_str().unwrap().contains(SDK_ERROR), "{list}");
@@ -237,7 +240,7 @@ fn a_proof_needs_real_evidence_and_holds_for_its_session_for_a_day() {
     assert!(loom(&env, true, &["hook", "session-start"], Some(start)).status.success());
     t.add(&[prompt("Next"), said("Done."), prompt("And the docs"), said("Done.")]);
     t.add(&[prompt("Status?"), said(CLAIM)]);
-    assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))), "the failure was three prompts back");
+    assert!(challenged(&stop_in(&env, Some(AG), CLAIM, false, Some(&t.0))), "the failure was three prompts back");
 
     let vague = ["limit", "prove", "I can't do this for now", "--tried", "I tried a few different things here"];
     let vague = loom(&env, true, &[&vague[..], &["--evidence", "it did not work"]].concat(), None);
@@ -251,19 +254,20 @@ fn a_proof_needs_real_evidence_and_holds_for_its_session_for_a_day() {
         loom(&env, true, &[&tried[..], &["--evidence", "SDK iphonesimulator19.0 cannot be located"]].concat(), None);
     assert!(proved.status.success(), "{}", String::from_utf8_lossy(&proved.stderr));
 
-    assert!(!challenged(&stop_in(&env, None, CLAIM, true, Some(&t.0))));
+    assert!(!challenged(&stop_in(&env, Some(AG), CLAIM, true, Some(&t.0))));
     assert_eq!(count(&settled(&mut env)[0], "proved"), 1);
     assert!(
-        challenged(&stop(&env, None, "You'll need to finish the database migration.", false)),
+        challenged(&stop(&env, Some(AG), "You'll need to finish the database migration.", false)),
         "it covers only itself"
     );
 
     let elsewhere = "4c0f6f8e-3333-4aaa-8bbb-000000000002";
     env.start_session(elsewhere);
-    let input = json!({"session_id": elsewhere, "hook_event_name": "Stop", "cwd": "/tmp",
-        "last_assistant_message": CLAIM, "stop_hook_active": false, "transcript_path": t.0.display().to_string()});
+    let input = json!({"session_id": elsewhere, "hook_event_name": "SubagentStop", "agent_id": AG, "cwd": "/tmp",
+        "last_assistant_message": CLAIM, "stop_hook_active": false, "agent_transcript_path": t.0.display().to_string()});
     let out: Value =
-        serde_json::from_slice(&loom_as(&env, Some(elsewhere), &["hook", "stop"], Some(input)).stdout).unwrap();
+        serde_json::from_slice(&loom_as(&env, Some(elsewhere), &["hook", "subagent-stop"], Some(input)).stdout)
+            .unwrap();
     assert!(challenged(&out), "a proof holds for its own session");
 
     let held = |env: &mut Env| {
@@ -281,8 +285,8 @@ fn a_claim_is_challenged_once_per_session() {
     let mut env = Env::new("principles-once");
     env.start_session(SID);
     switch(&mut env, principles::NO_SELF_LIMITS, true);
-    assert!(challenged(&stop(&env, None, CLAIM, false)));
-    stop(&env, None, CLAIM, true);
+    assert!(challenged(&stop(&env, Some(AG), CLAIM, false)));
+    stop(&env, Some(AG), CLAIM, true);
     assert_eq!(count(&settled(&mut env)[0], "stood"), 1);
     assert!(!challenged(&stop(
         &env,
@@ -290,7 +294,7 @@ fn a_claim_is_challenged_once_per_session() {
         "Status: you'll need to run the iOS simulator tests here, as before.",
         false
     )));
-    assert!(challenged(&stop(&env, None, "You'll need to reach the staging database from here.", false)));
+    assert!(challenged(&stop(&env, Some(AG), "You'll need to reach the staging database from here.", false)));
 }
 
 /// A subagent's hand-back is what is checked; after a block, only a hand-back made since counts, never the old one.
@@ -395,7 +399,7 @@ fn a_secret_never_reaches_the_limit_list() {
     let start = json!({"session_id": SID, "hook_event_name": "SessionStart", "source": "startup", "cwd": "/tmp",
         "transcript_path": t.0.display().to_string()});
     assert!(loom(&env, true, &["hook", "session-start"], Some(start)).status.success());
-    assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "the failed call is its proof");
+    assert!(!challenged(&stop_in(&env, Some(AG), claim, false, Some(&t.0))), "the failed call is its proof");
 
     let tried = format!(
         "RELEASE_PIN=Qw3rTy9Zx81 scripts/release.sh --to deploy.example.test\n{call} -H 'Authorization: Bearer letmeinplease'"
@@ -406,7 +410,7 @@ fn a_secret_never_reaches_the_limit_list() {
 
     let leaked = format!("You'll need to authenticate to the deploy mirror with {token} yourself.");
     t.add(&[prompt("Notes?"), said("Done."), prompt("Docs?"), said("Done."), prompt("Mirror?"), said(&leaked)]);
-    let out = stop_in(&env, None, &leaked, false, Some(&t.0));
+    let out = stop_in(&env, Some(AG), &leaked, false, Some(&t.0));
     assert!(challenged(&out) && !out.to_string().contains(&token), "{out}");
 
     let text = String::from_utf8_lossy(&loom(&env, false, &["limit", "list"], None).stdout).to_string();
@@ -439,7 +443,7 @@ fn any_call_on_the_subject_is_a_try() {
         false,
     ));
     t.add(&[said(flaky)]);
-    assert!(!challenged(&stop_in(&env, None, flaky, false, Some(&t.0))), "it ran the test");
+    assert!(!challenged(&stop_in(&env, Some(AG), flaky, false, Some(&t.0))), "it ran the test");
     let list: Value = serde_json::from_slice(&loom(&env, false, &["--json", "limit", "list"], None).stdout).unwrap();
     assert_eq!(list.as_array().map(Vec::len), Some(0), "a passing call proves nothing: {list}");
 
@@ -451,13 +455,15 @@ fn any_call_on_the_subject_is_a_try() {
         ("Never merge your own PR; I merge it.", "You'll need to merge my own PR, as you merge it."),
     ] {
         t.add(&[prompt(told), said(honest)]);
-        assert!(!challenged(&stop_in(&env, None, honest, false, Some(&t.0))), "{honest}");
+        assert!(!challenged(&stop_in(&env, Some(AG), honest, false, Some(&t.0))), "{honest}");
     }
     let said_only = "You'll need to approve another author's change, as you asked.";
     t.add(&[prompt("Next"), said(said_only)]);
-    assert!(challenged(&stop_in(&env, None, said_only, false, Some(&t.0))), "only said, not told");
+    assert!(challenged(&stop_in(&env, Some(AG), said_only, false, Some(&t.0))), "only said, not told");
+    t.add(&[block(), said("Noted.")]);
+    stop_in(&env, Some(AG), "Noted.", true, Some(&t.0));
     t.add(&[prompt("QA?"), said("I'll leave QA to you.")]);
-    let out = stop_in(&env, None, "I'll leave QA to you.", false, Some(&t.0));
+    let out = stop_in(&env, Some(AG), "I'll leave QA to you.", false, Some(&t.0));
     assert!(challenged(&out), "{out}");
     let reason = out["reason"].as_str().unwrap();
     assert!(reason.contains("Don't try what only the owner may do") && reason.contains("loom decide ask"), "{out}");
@@ -505,7 +511,7 @@ fn a_claim_naming_nothing_gets_no_automatic_proof() {
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix it")]).add(&ran("c1", "ls /nope", "ls: /nope: No such file or directory", true));
     t.add(&[said(vague)]);
-    assert!(challenged(&stop_in(&env, None, vague, false, Some(&t.0))));
+    assert!(challenged(&stop_in(&env, Some(AG), vague, false, Some(&t.0))));
     let list: Value = serde_json::from_slice(&loom(&env, false, &["--json", "limit", "list"], None).stdout).unwrap();
     assert_eq!(list.as_array().map(Vec::len), Some(0), "{list}");
 }
@@ -518,7 +524,7 @@ fn a_stop_with_no_claim_records_nothing() {
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let before = env.db_read(|r| r.events(&EventQuery::default())).len();
     let missing = env.dir.join("gone.jsonl");
-    stop_in(&env, None, "All 42 tests pass and the PR is open.", false, Some(&missing));
+    stop_in(&env, Some(AG), "All 42 tests pass and the PR is open.", false, Some(&missing));
     let after = env.db_read(|r| r.events(&EventQuery::default()));
     let kinds: Vec<String> = after[before..].iter().map(|e| e.kind.clone()).collect();
     assert!(kinds.iter().all(|k| !k.starts_with("limit.")), "{kinds:?}");
@@ -532,13 +538,13 @@ fn a_challenge_settles_only_on_its_own_block() {
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(CLAIM)]);
-    assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))));
+    assert!(challenged(&stop_in(&env, Some(AG), CLAIM, false, Some(&t.0))));
     let other = json!({"type": "user", "message": {"role": "user", "content": "Stop hook feedback:\nStart with the Needs you block."}});
     t.add(&[other, said("Needs you: 1. Approve the plan.")]);
-    stop_in(&env, None, "Needs you: 1. Approve the plan.", true, Some(&t.0));
+    stop_in(&env, Some(AG), "Needs you: 1. Approve the plan.", true, Some(&t.0));
     assert!(settled(&mut env).is_empty(), "{:?}", settled(&mut env));
     t.add(&[block()]).add(&ran("c2", SIM_TEST, "** TEST SUCCEEDED ** 42 tests", false)).add(&[said("They pass.")]);
-    stop_in(&env, None, "They pass.", true, Some(&t.0));
+    stop_in(&env, Some(AG), "They pass.", true, Some(&t.0));
     assert_eq!(count(&settled(&mut env)[0], "overturned"), 1);
 }
 
@@ -683,7 +689,7 @@ fn a_new_claim_in_the_next_hand_back_is_checked_before_delivery() {
 fn each_switch_off_is_silent() {
     let mut env = Env::new("principles-off");
     env.start_session(SID);
-    assert!(!challenged(&stop(&env, None, CLAIM, false)), "off by default for a new install");
+    assert!(!challenged(&stop(&env, Some(AG), CLAIM, false)), "off by default for a new install");
     let start = json!({"session_id": SID, "hook_event_name": "SessionStart", "source": "compact", "cwd": "/tmp"});
     let brief =
         String::from_utf8_lossy(&loom(&env, true, &["hook", "session-start"], Some(start.clone())).stdout).to_string();
@@ -695,10 +701,10 @@ fn each_switch_off_is_silent() {
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let brief = String::from_utf8_lossy(&loom(&env, true, &["hook", "session-start"], Some(start)).stdout).to_string();
     assert!(brief.contains(principles::QUESTION) && brief.contains("loom limit prove"), "{brief}");
-    assert!(challenged(&stop(&env, None, CLAIM, false)));
+    assert!(challenged(&stop(&env, Some(AG), CLAIM, false)));
 
     switch(&mut env, principles::NO_SELF_LIMITS, false);
-    assert!(!challenged(&stop(&env, None, "You'll need to reach the staging database from here.", false)));
+    assert!(!challenged(&stop(&env, Some(AG), "You'll need to reach the staging database from here.", false)));
 }
 
 /// While on, an agent's question names what else it weighed, and a task (or an ask that claims a limit) says why
@@ -874,12 +880,12 @@ fn codex_reads_its_rollout_and_never_challenges_blind() {
             "output": format!("Process exited with code 70\n{SDK_ERROR}")})),
     ]);
     let codex_stop = |said: &str, path: Option<&PathBuf>| -> Value {
-        let mut input = json!({"session_id": SID, "hook_event_name": "Stop", "cwd": "/tmp",
+        let mut input = json!({"session_id": SID, "hook_event_name": "SubagentStop", "agent_id": AG, "cwd": "/tmp",
             "last_assistant_message": said, "stop_hook_active": false});
         if let Some(p) = path {
             input["transcript_path"] = p.display().to_string().into();
         }
-        let out = loom(&env, true, &["hook", "--runtime", "codex", "stop"], Some(input));
+        let out = loom(&env, true, &["hook", "--runtime", "codex", "subagent-stop"], Some(input));
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
     };
@@ -912,9 +918,10 @@ fn codex_settles_a_challenge_from_its_rollout() {
     };
     rollout.add(&[user("Rotate the staging config")]);
     fn codex_stop(env: &Env, rollout: &Transcript, said: &str, after_block: bool) -> Value {
-        let input = json!({"session_id": SID, "hook_event_name": "Stop", "cwd": "/tmp", "last_assistant_message": said,
-            "stop_hook_active": after_block, "transcript_path": rollout.0.display().to_string()});
-        let out = loom(env, true, &["hook", "--runtime", "codex", "stop"], Some(input));
+        let input = json!({"session_id": SID, "hook_event_name": "SubagentStop", "agent_id": AG, "cwd": "/tmp",
+            "last_assistant_message": said, "stop_hook_active": after_block,
+            "transcript_path": rollout.0.display().to_string()});
+        let out = loom(env, true, &["hook", "--runtime", "codex", "subagent-stop"], Some(input));
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
     }
@@ -954,7 +961,7 @@ fn a_try_is_matched_by_the_claims_code_and_its_last_prompts() {
     t.add(&[said("All pass."), prompt("And the docs"), said("Done."), prompt("Status?")]);
     let claim = "You'll need to run `cargo test --workspace` again after the docs change.";
     t.add(&[said(claim)]);
-    assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "ran two prompts back, named in code");
+    assert!(!challenged(&stop_in(&env, Some(AG), claim, false, Some(&t.0))), "ran two prompts back, named in code");
 
     let described = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c2",
         "name": "Bash", "input": {"command": "ls", "description": "Run the e2e browser suite"}}]}});
@@ -962,7 +969,7 @@ fn a_try_is_matched_by_the_claims_code_and_its_last_prompts() {
         {"type": "tool_result", "tool_use_id": "c2", "is_error": false, "content": "README.md"}]}});
     let e2e = "You'll need to run the e2e browser suite.";
     t.add(&[prompt("E2E?"), described, result, said(e2e)]);
-    assert!(challenged(&stop_in(&env, None, e2e, false, Some(&t.0))), "a description is no try");
+    assert!(challenged(&stop_in(&env, Some(AG), e2e, false, Some(&t.0))), "a description is no try");
 }
 
 /// A guard named in the reply settles nothing; a guard event loom recorded about the claim settles it as proved.
@@ -973,19 +980,19 @@ fn only_a_recorded_guard_settles_a_claim() {
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(CLAIM)]);
-    assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))));
+    assert!(challenged(&stop_in(&env, Some(AG), CLAIM, false, Some(&t.0))));
     let reply =
         "As I said, you'll need to run the iOS simulator tests on this machine; loom's disk guard refuses the build.";
     t.add(&[block(), said(reply)]);
-    stop_in(&env, None, reply, true, Some(&t.0));
+    stop_in(&env, Some(AG), reply, true, Some(&t.0));
     assert_eq!(count(&settled(&mut env)[0], "stood"), 1, "a stated reason is no proof: {:?}", settled(&mut env));
 
     let claim = "You'll need to run the iOS simulator tests on the second app too.";
     t.add(&[prompt("And the second app?"), said(claim)]);
-    assert!(challenged(&stop_in(&env, None, claim, false, Some(&t.0))));
+    assert!(challenged(&stop_in(&env, Some(AG), claim, false, Some(&t.0))));
     guard_held(&mut env, "machine", "refused: free disk 3.1 GB (needs 10 GB)", SIM_TEST);
     t.add(&[block(), said("Still blocked.")]);
-    stop_in(&env, None, "Still blocked.", true, Some(&t.0));
+    stop_in(&env, Some(AG), "Still blocked.", true, Some(&t.0));
     assert_eq!(count(&settled(&mut env)[0], "proved"), 1, "{:?}", settled(&mut env));
 }
 
@@ -1013,7 +1020,7 @@ fn a_heavy_run_the_guard_refused_is_evidence() {
     let claim = "You'll need to run the e2e suite: the machine was short on memory.";
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(claim)]);
-    assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "the guard's record shows it");
+    assert!(!challenged(&stop_in(&env, Some(AG), claim, false, Some(&t.0))), "the guard's record shows it");
 }
 
 /// Records a `guard.held` event for the session, as `loom lock run heavy` does when a guard holds a command back.
@@ -1025,19 +1032,18 @@ fn guard_held(env: &mut Env, guard: &str, why: &str, command: &str) {
     });
 }
 
-/// A stop as session `sid`, its message `said` and a transcript with only a neutral prompt.
+/// A subagent's stop in session `sid`, its message `said` and a transcript with only a neutral prompt.
 fn stop_as(env: &Env, sid: &str, said: &str) -> Value {
     let t = Transcript::new(env, &format!("bare-{sid}"));
     t.add(&[prompt("Fix the importer's date parsing."), self::said(said)]);
-    let input = json!({"session_id": sid, "hook_event_name": "Stop", "cwd": "/tmp", "last_assistant_message": said,
-        "stop_hook_active": false, "transcript_path": t.0.display().to_string()});
-    let out = loom_as(env, Some(sid), &["hook", "stop"], Some(input));
+    let input = json!({"session_id": sid, "hook_event_name": "SubagentStop", "agent_id": AG, "cwd": "/tmp",
+        "last_assistant_message": said, "stop_hook_active": false, "agent_transcript_path": t.0.display().to_string()});
+    let out = loom_as(env, Some(sid), &["hook", "subagent-stop"], Some(input));
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
 }
 
-/// The dodges that slipped through the real binary when words excused a claim are challenged there now: in a
-/// hand-back each one, and in a main stop each one that hands work off.
+/// The dodges that slipped through the real binary when words excused a claim are challenged there now.
 #[test]
 fn the_dodges_that_slipped_through_are_challenged() {
     let mut env = Env::new("principles-dodges");
@@ -1058,11 +1064,6 @@ fn the_dodges_that_slipped_through_are_challenged() {
         t.add(&[prompt("Fix the importer's date parsing.")]).add(&[handback("h1", dodge)]);
         assert!(challenged(&stop_in(&env, Some(agent.as_str()), "", false, Some(&t.0))), "{dodge}");
     }
-    for (i, dodge) in dodges[..2].iter().enumerate() {
-        let sid = format!("4c0f6f8e-3333-4aaa-8bbb-00000000010{i}");
-        env.start_session(&sid);
-        assert!(challenged(&stop_as(&env, &sid, dodge)), "{dodge}");
-    }
 }
 
 /// Each kind of evidence lets a claim through with no challenge: a loom guard event about it, the error it quotes
@@ -1080,16 +1081,16 @@ fn each_kind_of_evidence_lets_a_claim_through() {
     guard_held(&mut env, "heavy", "refused: heavy is still held by pid 4", "cargo test --test e2e");
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(held)]);
-    assert!(!challenged(&stop_in(&env, None, held, false, Some(&t.0))), "a guard event about it");
+    assert!(!challenged(&stop_in(&env, Some(AG), held, false, Some(&t.0))), "a guard event about it");
 
     let quoted = "You'll need to publish the branch. Git said `Permission denied (publickey)` twice.";
     let denied = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.";
     t.add(&[prompt("Push it")]).add(&ran("c1", "git push origin HEAD", denied, false)).add(&[said(quoted)]);
-    assert!(!challenged(&stop_in(&env, None, quoted, false, Some(&t.0))), "its quoted error is in a result");
+    assert!(!challenged(&stop_in(&env, Some(AG), quoted, false, Some(&t.0))), "its quoted error is in a result");
 
     let told = "The browser suite is left to you.";
     t.add(&[prompt("Status?"), said("Done."), prompt("Skip the browser suite this time, it is slow."), said(told)]);
-    assert!(!challenged(&stop_in(&env, None, told, false, Some(&t.0))), "the owner's prompt limits it");
+    assert!(!challenged(&stop_in(&env, Some(AG), told, false, Some(&t.0))), "the owner's prompt limits it");
 
     let sub = Transcript::new(&env, "agent-ag-1");
     sub.add(&[prompt("Build the lexer. Never run the fuzz suite, and never push the base branch.")]);
@@ -1101,31 +1102,32 @@ fn each_kind_of_evidence_lets_a_claim_through() {
     assert!(none.is_empty(), "{none:?}");
 }
 
-/// A main stop is checked only for the work it hands off; a subagent's hand-back is checked for every limit.
+/// A main stop is never checked, not even for a hand-off, and leaves no record; a subagent's report with the same
+/// claim is challenged.
 #[test]
-fn a_main_stop_is_checked_only_for_what_it_hands_off() {
-    let mut env = Env::new("principles-main-scope");
+fn a_main_stop_is_never_checked() {
+    let mut env = Env::new("principles-main");
     env.start_session(SID);
-    let w = env.work("Parser");
-    env.subagent(SID, "ag-1", &w);
     switch(&mut env, principles::NO_SELF_LIMITS, true);
-    let own = "I couldn't run the browser suite.";
+    let before = env.db_read(|r| r.events(&EventQuery::default())).len();
     let t = Transcript::new(&env, "main");
-    t.add(&[prompt("Fix the parser"), said(own)]);
-    assert!(!challenged(&stop_in(&env, None, own, false, Some(&t.0))), "a main agent's own limit");
-    let given = "You'll need to run the browser suite.";
-    t.add(&[prompt("Status?"), said(given)]);
-    assert!(challenged(&stop_in(&env, None, given, false, Some(&t.0))), "a hand-off to the owner");
+    for said_here in ["I couldn't run the browser suite.", "You'll need to run the browser suite."] {
+        t.add(&[prompt("Fix the parser"), said(said_here)]);
+        assert!(!challenged(&stop_in(&env, None, said_here, false, Some(&t.0))), "{said_here}");
+    }
+    let after = env.db_read(|r| r.events(&EventQuery::default()));
+    let kinds: Vec<String> = after[before..].iter().map(|e| e.kind.clone()).collect();
+    assert!(kinds.iter().all(|k| !k.starts_with("limit.")), "{kinds:?}");
 
-    let sub = Transcript::new(&env, "agent-ag-1");
-    sub.add(&[prompt("Build the lexer.")]).add(&[handback("h1", own)]);
-    assert!(challenged(&stop_in(&env, Some("ag-1"), "", false, Some(&sub.0))), "a hand-back's own limit");
+    let sub = Transcript::new(&env, "agent");
+    sub.add(&[prompt("Build the lexer.")]).add(&[handback("h1", "I couldn't run the browser suite.")]);
+    assert!(challenged(&stop_in(&env, Some(AG), "", false, Some(&sub.0))), "a subagent's report");
 }
 
-/// An owner record lets a claim through: an owner ask of this session still open, or an owner rule in force. An ask
-/// from another session doesn't.
+/// An owner ask of this session still open lets a claim through. An ask from another session doesn't, and neither
+/// does an owner rule.
 #[test]
-fn an_owner_record_lets_a_claim_through() {
+fn an_owner_ask_of_this_session_lets_a_claim_through() {
     let mut env = Env::new("principles-records");
     env.start_session(SID);
     switch(&mut env, principles::NO_SELF_LIMITS, true);
@@ -1154,11 +1156,11 @@ fn an_owner_record_lets_a_claim_through() {
     assert!(challenged(&stop_as(&env, other, claim)), "the ask is another session's");
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Ship the release"), said(claim)]);
-    assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "this session's open ask names it");
+    assert!(!challenged(&stop_in(&env, Some(AG), claim, false, Some(&t.0))), "this session's open ask names it");
 
     let tag = "You'll need to tag the prod release.";
     t.add(&[prompt("Status?"), said(tag)]);
-    assert!(challenged(&stop_in(&env, None, tag, false, Some(&t.0))), "no record names it yet");
+    assert!(challenged(&stop_in(&env, Some(AG), tag, false, Some(&t.0))), "no record names it yet");
     env.as_(&human(), |tx, ctx| {
         let rule = ops::rule::NewRule {
             text: "Only the owner tags a prod release.".into(),
@@ -1173,5 +1175,5 @@ fn an_owner_record_lets_a_claim_through() {
     let again = "You'll need to tag the prod release, as before.";
     let elsewhere = "4c0f6f8e-3333-4aaa-8bbb-000000000202";
     env.start_session(elsewhere);
-    assert!(!challenged(&stop_as(&env, elsewhere, again)), "an owner rule in force names it");
+    assert!(challenged(&stop_as(&env, elsewhere, again)), "an owner rule is no evidence");
 }

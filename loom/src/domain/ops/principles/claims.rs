@@ -237,18 +237,6 @@ fn names_you(words: &str) -> bool {
     words.split_whitespace().any(|w| w == "you" || w.starts_with("you'") || w.starts_with("your"))
 }
 
-/// Whether a claim hands work to someone else rather than stating a limit of the agent's own: its limit phrase
-/// names who gets it (you, the owner, a human) or leaves it ("I'll leave"), or it says "you" can do it manually.
-pub fn hands_off(claim: &str) -> bool {
-    let words = padded(&said_text(claim));
-    let given = |p: &str| {
-        let p = padded(p);
-        names_you(&p) || p.split_whitespace().any(|w| ["owner", "human", "leave", "left"].contains(&w))
-    };
-    let manual = words.contains(" manually ") && names_you(&words);
-    manual || LIMIT_PHRASES.iter().any(|p| given(p) && says_limit(&words, p))
-}
-
 /// The sentences of a prompt, uncut, for `instructs`.
 pub fn prompt_sentences(text: &str) -> Vec<String> {
     sentences(text, usize::MAX)
@@ -613,6 +601,7 @@ mod tests {
             "I didn't verify the release build.",
             "The search page was not tested.",
             "Please run it yourself.",
+            "You can apply the patch manually.",
             "I still can't run the e2e suite here.",
         ] {
             assert_eq!(limit_claims(text).len(), 1, "{text}");
@@ -640,28 +629,6 @@ mod tests {
     }
 
     /// Only not knowing whether something holds is uncertainty; "I couldn't find" or "confirm the fix" is a claim.
-    #[test]
-    fn a_hand_off_names_who_gets_the_work() {
-        for text in [
-            "You'll need to run the migration.",
-            "I'll leave the release to you.",
-            "The owner needs to rotate the key.",
-            "Tell me if you want me to start the import.",
-            "Run it yourself with the token.",
-            "You can apply the patch manually.",
-        ] {
-            let c = limit_claims(text);
-            assert_eq!(c.len(), 1, "{text}");
-            assert!(hands_off(&c[0]), "{text}");
-        }
-        for text in ["I couldn't run the browser suite.", "I didn't test the GKE target.", "I can't approve my own PR."]
-        {
-            let c = limit_claims(text);
-            assert_eq!(c.len(), 1, "{text}");
-            assert!(!hands_off(&c[0]), "{text}");
-        }
-    }
-
     #[test]
     fn only_not_knowing_whether_is_no_claim() {
         for text in [

@@ -2,8 +2,8 @@
 //! `principles.first_principles` keeps an inherited practice only with why it is right (plans, reviews, owner
 //! asks), and `principles.no_self_limits` lets an agent claim a limit only with something loom can see behind it:
 //! a call on it in its last few prompts, a loom guard that held it, the error quoted from a tool result, an
-//! instruction in the owner's or its lead's prompt, or an owner ask or rule on it (`shown`). No word in the claim
-//! counts.
+//! instruction in the owner's or its lead's prompt, or an owner ask of its session on it (`shown`). No word in the
+//! claim counts. Only subagents' reports are checked: the owner reads main stops himself.
 
 pub mod claims;
 
@@ -291,7 +291,7 @@ pub enum Shown {
     Quoted(String),
     /// A prompt in the window (the owner's, or the lead's to a subagent) says not to do it or to leave it.
     Told(String),
-    /// An owner record names it: an owner ask of this session still open or answered, or an owner rule in force.
+    /// An owner ask of this session, still open or answered, names it.
     Recorded(String),
 }
 
@@ -326,14 +326,12 @@ pub fn shown(
     records.iter().find(|r| claims::names(r, claim)).map(|r| Shown::Recorded(r.clone()))
 }
 
-/// The owner's records a claim may rest on: this session's owner asks still open or answered, and the owner's
-/// rules in force for the repo.
-fn records(r: &dyn Reader, cfg: &Config, session: &str, repo: Option<&str>) -> Result<Vec<String>> {
+/// The owner asks a claim may rest on: this session's, still open or answered. Owner rules don't count: matched by
+/// subject, a rule that asks for a run ("run targeted tests locally") would excuse skipping it.
+fn records(r: &dyn Reader, session: &str) -> Result<Vec<String>> {
     let q = DecisionQuery { states: vec![DecisionState::Open, DecisionState::Answered], ..Default::default() };
     let asks = r.decisions(&q)?.into_iter().filter(|d| d.asked_by_session.as_deref() == Some(session));
-    let mut out: Vec<String> = asks.map(|d| format!("{} {} {}", d.what, d.ask, d.unblocks)).collect();
-    out.extend(super::rule::in_force(r, cfg, repo)?.into_iter().map(|x| x.text));
-    Ok(out)
+    Ok(asks.map(|d| format!("{} {} {}", d.what, d.ask, d.unblocks)).collect())
 }
 
 /// The loom guards that hold an agent back, as events: a heavy-lock wait, a guard that held or refused a command
@@ -354,14 +352,6 @@ fn guards(r: &dyn Reader, session: &str, since: Ts) -> Result<Vec<String>> {
 /// How far back guards are looked for when the transcript gives no prompt time.
 const GUARD_WINDOW: Duration = Duration::from_secs(3600);
 
-/// The claims a stop is checked for. A subagent's hand-back is checked for every limit it claims; a main stop, which
-/// the owner reads, only for the work it hands off (to "you", the owner or a human, or left), since most limits a
-/// main agent states to the owner are its matters to decide.
-pub fn checked_claims(message: &str, agent: Option<&str>) -> Vec<String> {
-    let all = limit_claims(message);
-    all.into_iter().filter(|c| agent.is_some() || claims::hands_off(c)).collect()
-}
-
 /// At a stop: the challenge that blocks it, when its final message claims a limit loom sees nothing behind. A claim
 /// passes when a proof covers it, when `shown` finds a call, guard, quoted error, instruction or owner record behind
 /// it (a failed call is recorded as its proof), or when it was already challenged in this session. With no
@@ -375,7 +365,7 @@ pub fn stop_check(
     message: &str,
     turn: Option<&Turn>,
 ) -> Result<Option<String>> {
-    let claims: Vec<String> = checked_claims(message, agent).iter().map(|c| masked(c, usize::MAX)).collect();
+    let claims: Vec<String> = limit_claims(message).iter().map(|c| masked(c, usize::MAX)).collect();
     if claims.is_empty() {
         return Ok(None);
     }
@@ -398,7 +388,7 @@ pub fn stop_check(
         return Ok(None);
     };
     let held = guards(&*tx, session, t.since.unwrap_or_else(|| ctx.now.minus(GUARD_WINDOW)))?;
-    let owned = records(&*tx, ctx.cfg, session, repo)?;
+    let owned = records(&*tx, session)?;
     let mut open = Vec::new();
     for claim in fresh {
         // A failed call on it is its proof; any call on it is a try, which is all the owner asks.
@@ -423,11 +413,10 @@ fn challenge_text(claims: &[String]) -> String {
     let quoted: Vec<String> = claims.iter().map(|c| format!("\"{c}\"")).collect();
     format!(
         "{CHALLENGE_MARK}: you said {}, and loom sees nothing behind it: no call on it in your last turns, no loom \
-         guard that held it, no error from a tool result quoted, no instruction in your prompt, no owner ask or rule \
-         on it. Try it, or quote the \
-         error its call returned. Don't try what only the owner may do (prod, money, secrets, others' work): ask \
-         with `loom decide ask`. A real limit you already hit: `loom limit prove \"<the limit>\" --tried \"<what you \
-         ran>\" --evidence \"<its exact output, copied from the tool result>\"`.",
+         guard that held it, no error from a tool result quoted, no instruction in your prompt, no owner ask on it. \
+         Try it, or quote the error its call returned. Don't try what only the owner may do (prod, money, secrets, \
+         others' work): ask with `loom decide ask`. A real limit you already hit: `loom limit prove \"<the limit>\" \
+         --tried \"<what you ran>\" --evidence \"<its exact output, copied from the tool result>\"`.",
         quoted.join(" and ")
     )
 }
@@ -468,7 +457,7 @@ pub fn after_block(
     let seen: &[Attempt] = turn.map_or(&[], |t| &t.attempts);
     let prompts: &[String] = turn.map_or(&[], |t| &t.prompts);
     let held = guards(&*tx, session, at)?;
-    let owned = records(&*tx, ctx.cfg, session, repo)?;
+    let owned = records(&*tx, session)?;
     let mut s = Settled::default();
     for q in pending {
         // Settled only by what loom sees, as at the stop: never by a reason the reply gives.
@@ -637,8 +626,8 @@ pub fn reminder(r: &dyn Reader, cfg: &Config, now: Ts, repo: Option<&str>) -> Re
     if limits {
         let w = report(r, now, Duration::from_secs(7 * 24 * 3600))?.total;
         lines.push(format!(
-            "loom principle: try before you claim a limit; a stop that claims one with nothing tried is pushed back \
-             (a real one: `loom limit prove`). This week: {} claims challenged, {} proved, {} overturned.",
+            "loom principle: try before you claim a limit; a subagent's report that claims one with nothing tried is \
+             pushed back (a real one: `loom limit prove`). This week: {} claims challenged, {} proved, {} overturned.",
             w.challenged, w.proved, w.overturned
         ));
     }

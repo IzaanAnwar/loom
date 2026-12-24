@@ -337,8 +337,8 @@ pub enum Command {
     /// its classes (classes, class) and per-area counts (areas).
     #[command(subcommand)]
     Mistake(core::mistake::MistakeCmd),
-    /// Prove a limit real (`limit prove`), or list the proved ones: a stop that claims one without proof is pushed
-    /// back while `principles.no_self_limits` is on.
+    /// Prove a limit real (`limit prove`), or list the proved ones: a subagent's report that claims one without proof
+    /// is pushed back while `principles.no_self_limits` is on.
     #[command(subcommand)]
     Limit(core::principles::LimitCmd),
     /// What the first-principles and no-self-limits checks caught (`principles report`).
