@@ -7,7 +7,6 @@
 # LOOM_UPDATE_PUBLIC_KEY repository variable, base64 DER SubjectPublicKeyInfo, written beside the exe as
 # release-key.txt), and signs a manifest naming the version and the zip's SHA-256. The app installs only what that
 # signed manifest names. Builds are not code-signed yet.
-# Adapted from OpenBoard's .github/workflows/windows.yml (MIT). See THIRD_PARTY_NOTICES.md.
 name: desktop-windows
 
 on:

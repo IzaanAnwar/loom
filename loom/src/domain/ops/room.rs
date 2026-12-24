@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::msg::{self, HandoffDetail, Kind, Member, Message, Post, Sent, To};
-use super::{Ctx, artefact, call, claim, decide, emit, live_states, pin};
+use super::{Ctx, Quiet, artefact, call, claim, decide, emit, live_states, pin};
 use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::input::DecisionAsk;
@@ -272,7 +272,7 @@ impl RoomMember {
 /// Everyone in the room now: live sessions (orchestrator first, then by last sign of life) each followed by its
 /// live subagents; with `messages`, the last day's traffic too.
 pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
-    let quiet_after = ctx.cfg.lost_after()?.as_secs() as i64;
+    let quiet = Quiet::of(ctx)?;
     let waits = Waits::read(r, ctx)?;
     let me = msg::me(r, ctx)?;
     let calls = call::in_flight(r, None)?;
@@ -309,7 +309,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
         let work =
             on.of_session(claimed.into_iter().collect(), session_run.and_then(|run| run.work_id.clone()), &s.id)?;
         let (status, since) = match presence(r, &s.id)? {
-            _ if ctx.now.secs_since(s.last_seen_at) > quiet_after => ("quiet".to_string(), Some(s.last_seen_at)),
+            _ if quiet.holds(ctx.now, s.last_seen_at) => ("quiet".to_string(), Some(s.last_seen_at)),
             Some((state, since)) => (state, Some(since)),
             None => ("live".to_string(), None),
         };

@@ -88,6 +88,13 @@ public class ContractFixtureTests
     }
 
     [Fact]
+    public void A_decision_row_carries_looms_words_for_who_answered()
+    {
+        using var row = JsonDocument.Parse(Fixture("decision-row.json"));
+        Assert.Equal("Kaze answered under your grant “Merge”", row.RootElement.Str("answered_words"));
+    }
+
+    [Fact]
     public void Github_status_repo_and_teammates()
     {
         var status = Read<GithubStatus>("github-status.json");
@@ -122,7 +129,7 @@ public class ContractFixtureTests
         var operations = JsonSerializer.Deserialize<List<string>>(Fixture("operations.json"))!;
         string[] called =
         [
-            "today.get", "agent.list", "team.list", "agent.get", "shared.list", "shared.create", "shared.order",
+            "today.get", "agent.list", "agent.link", "team.list", "agent.get", "shared.list", "shared.create", "shared.order",
             "decision.answer", "settings.set", "changes.poll", "github.status", "github.connect.start",
             "github.connect.poll", "github.disconnect", "github.repos", "github.repos.pick",
         ];
@@ -367,7 +374,8 @@ public class NativeTests
         Assert.Equal(database, core.DatabasePath);
         var today = core.Call<TodaySnapshot>("today.get");
         Assert.False(string.IsNullOrEmpty(today.Date));
-        Assert.Empty(core.Call<List<AgentCard>>("agent.list", new { done = false }));
+        Assert.Empty(core.Call<AgentBoard>("agent.list", new { done = false }).Items);
+        Assert.Empty(today.Cards);
         var start = core.Poll(-1);
         Assert.True(start.NextSeq >= 0);
         Assert.False(core.Poll(start.NextSeq).HasMore);
@@ -394,6 +402,28 @@ public class ItemLinkTests
         Assert.Equal("shared:01ARZ3NDEKTSV4RRFFQ69G5FAV", ItemLink.SharedId("loom://item/shared:01ARZ3NDEKTSV4RRFFQ69G5FAV"));
         Assert.Equal("shared:01ARZ3NDEKTSV4RRFFQ69G5FAV", ItemLink.FromArguments(["--db", "x", "loom://item/shared:01arz3ndektsv4rrffq69g5fav/"]));
     }
+
+    [Fact]
+    public void Every_link_the_app_copies_opens_what_it_names()
+    {
+        Assert.Equal(new ItemLink.Target(ItemLink.Kinds.Shared, "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV"), ItemLink.Parse("loom://work/shared:01arz3ndektsv4rrffq69g5fav"));
+        Assert.Equal(new ItemLink.Target(ItemLink.Kinds.Work, "LM-212"), ItemLink.Parse("loom://work/lm-212/"));
+        Assert.Equal(new ItemLink.Target(ItemLink.Kinds.Decision, "D-1712"), ItemLink.Parse("loom://decision/D-1712"));
+        Assert.Equal(new ItemLink.Target(ItemLink.Kinds.Session, "Kaze/builder-2"), ItemLink.Parse("loom://session/Kaze/builder-2"));
+        Assert.Equal(new ItemLink.Target(ItemLink.Kinds.Place, "agents"), ItemLink.Parse("loom://Agents"));
+        Assert.Equal(new ItemLink.Target(ItemLink.Kinds.Settings, "settings"), ItemLink.Parse("loom://settings"));
+        Assert.Equal(ItemLink.Kinds.Work, ItemLink.TargetFromArguments(["--db", "x", "loom://work/ENG-1"])!.Kind);
+    }
+
+    [Theory]
+    [InlineData("loom://work/ENG-1?x=1")]
+    [InlineData("loom://work/../ENG-1")]
+    [InlineData("loom://session/../etc")]
+    [InlineData("loom://session/a..b")]
+    [InlineData("loom://decision/1712")]
+    [InlineData("loom://nowhere")]
+    [InlineData("https://hub.example/work/ENG-1")]
+    public void A_malformed_link_opens_nothing(string link) => Assert.Null(ItemLink.Parse(link));
 
     [Theory]
     [InlineData("loom://item/shared:01ARZ3NDEKTSV4RRFFQ69G5FA")]

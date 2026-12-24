@@ -1,16 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use time::macros::format_description;
 use time::{Date, OffsetDateTime};
 
-use super::{Ctx, home, msg, need_work, question};
-use crate::clock::Ts;
+use super::doing::{Ask, Doing, Health, Place};
+use super::{Ctx, epic_rows, home, msg, need_work, question};
+use crate::clock::{DAY_MS, Ts};
 use crate::contract::{AgentItemLink, AgentPart, SharedId};
 use crate::domain::model::{CiState, Horizon, LimitStatus, Pr, PrState, Stage, Work, WorkState};
 use crate::domain::{project, stage};
 use crate::error::{Error, Result};
-use crate::store::{EventQuery, PrQuery, Reader, RunQuery, Tx, WorkQuery};
+use crate::store::{EventQuery, PrQuery, Reader, Tx, WorkQuery};
 
 const DATE: &[time::format_description::FormatItem<'static>] = format_description!("[year]-[month]-[day]");
 const SNOOZE: &str = "today.snooze.";
@@ -47,6 +48,18 @@ pub struct Row {
     /// The session running it now, else the person accountable for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+    /// The item as people call it.
+    pub short: String,
+    /// Where it sits; nothing for a planned or finished item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    /// The open ask on it: the owner's reading only.
+    #[serde(flatten)]
+    pub ask: Option<Ask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<Health>,
+    /// When it finished (`finished_at`); null while it has not.
+    pub finished_at: Option<Ts>,
 }
 
 impl std::ops::Deref for Row {
@@ -61,39 +74,49 @@ impl std::ops::Deref for Row {
 pub struct RowPr {
     pub repo: String,
     pub number: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub url: String,
     pub state: PrState,
     pub ci: CiState,
 }
 
-/// Builds rows: the live sessions are read once, each item's PRs as it comes.
-struct Rows {
-    live: BTreeMap<String, String>,
+/// One row: what is going on is read once for all of them, each item's PRs as it comes.
+fn row(r: &dyn Reader, ctx: &Ctx, doing: &Doing, work: Work) -> Result<Row> {
+    let prs = r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?;
+    let pr = prs
+        .into_iter()
+        .filter(|pr| pr.state != PrState::Closed)
+        .max_by_key(|pr| (pr.state != PrState::Merged, pr.opened_at, pr.number));
+    let health = doing.health(&work.id).cloned();
+    Ok(Row {
+        finished_at: finished_at(&work),
+        short: epic_rows::short_name(&work.title),
+        place: doing.place(&work, pr.as_ref(), ctx.now),
+        ask: doing.ask(&work.id).cloned(),
+        on: health.as_ref().map(|h| h.session.clone()).or_else(|| work.accountable_id.clone()),
+        health,
+        pr: pr.map(|pr| RowPr {
+            repo: pr.repo,
+            number: pr.number,
+            title: pr.title,
+            url: pr.url,
+            state: pr.state,
+            ci: pr.ci,
+        }),
+        work,
+    })
 }
 
-impl Rows {
-    fn new(r: &dyn Reader) -> Result<Self> {
-        let mut live = BTreeMap::new();
-        for run in r.runs(&RunQuery { states: super::live_states(), newest_first: true, ..Default::default() })? {
-            if let (Some(work), Some(session)) = (run.work_id, run.session_id)
-                && !live.contains_key(&work)
-                && let Some(session) = r.session(&session)?
-            {
-                live.insert(work, msg::session_label(&session));
-            }
-        }
-        Ok(Self { live })
-    }
-
-    fn row(&self, r: &dyn Reader, work: Work) -> Result<Row> {
-        let prs = r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?;
-        let pr = prs
-            .into_iter()
-            .filter(|pr| pr.state != PrState::Closed)
-            .max_by_key(|pr| (pr.state != PrState::Merged, pr.opened_at, pr.number))
-            .map(|pr| RowPr { repo: pr.repo, number: pr.number, url: pr.url, state: pr.state, ci: pr.ci });
-        let on = self.live.get(&work.id).cloned().or_else(|| work.accountable_id.clone());
-        Ok(Row { work, pr, on })
+/// When an item finished: when it became done, else when its stage shipped (verified on QA or in prod, as Home's
+/// shipped list counts it); nothing while it has done neither.
+pub fn finished_at(work: &Work) -> Option<Ts> {
+    if work.state == WorkState::Done {
+        work.state_since
+    } else if work.stage.is_shipped() {
+        work.stage_since
+    } else {
+        None
     }
 }
 
@@ -154,11 +177,9 @@ impl TodayBoard {
     }
 }
 
-const DAY_MS: i64 = 86_400_000;
-
 /// The local calendar day `at` falls in, and the instant it began. `offset_at` gives minutes east of UTC at an
 /// instant; it is read again at the day's start, so a daylight-saving change since midnight moves the start with it.
-fn day_start(at: Ts, offset_at: impl Fn(Ts) -> i16) -> (Date, Ts) {
+pub(super) fn day_start(at: Ts, offset_at: impl Fn(Ts) -> i16) -> (Date, Ts) {
     let east = |t: Ts| i64::from(offset_at(t)) * 60_000;
     let midnight = (at.unix_ms() + east(at)).div_euclid(DAY_MS) * DAY_MS;
     let day = OffsetDateTime::from_unix_timestamp(midnight / 1000).expect("date in range").date();
@@ -166,15 +187,30 @@ fn day_start(at: Ts, offset_at: impl Fn(Ts) -> i16) -> (Date, Ts) {
     (day, Ts::from_unix_ms(midnight - east(guess)))
 }
 
+/// The moment today began, as Today counts days.
+pub fn today_start(ctx: &Ctx) -> Ts {
+    day_start(ctx.now, offset_at(ctx.cfg.today.utc_offset_minutes)).1
+}
+
 /// Today's day starts at `[today] utc_offset_minutes` when set, else at this computer's local midnight.
 fn offset_at(configured: Option<i16>) -> impl Fn(Ts) -> i16 {
     move |t: Ts| configured.unwrap_or_else(|| crate::sys::local_offset_minutes(t.unix_ms().div_euclid(1000)))
 }
 
+/// Whether the reader is the owner, who alone sees what waits on the owner.
+pub fn reads_as_owner(ctx: &Ctx) -> bool {
+    ctx.is_human() && ctx.actor.id == ctx.cfg.me.id
+}
+
 pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
+    read_with(r, ctx, &Doing::read(r, ctx, reads_as_owner(ctx))?)
+}
+
+/// Today from what is going on now, read once by the caller and shared with what else it shows in the same answer.
+pub fn read_with(r: &dyn Reader, ctx: &Ctx, doing: &Doing) -> Result<TodayBoard> {
     let (day, start) = day_start(ctx.now, offset_at(ctx.cfg.today.utc_offset_minutes));
     let mut board = TodayBoard::new(day);
-    board.owner = ctx.is_human() && ctx.actor.id == ctx.cfg.me.id;
+    board.owner = reads_as_owner(ctx);
     if board.owner {
         let needs = home::needs_me(r, ctx)?;
         board.decisions = needs
@@ -196,14 +232,13 @@ pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
         .filter(|(_, date)| Date::parse(date, DATE).is_ok_and(|until| day < until))
         .filter_map(|(key, _)| key.strip_prefix(SNOOZE).map(str::to_owned))
         .collect();
-    let rows = Rows::new(r)?;
     for work in r.works(&WorkQuery { horizons: vec![Horizon::Now], done_since: Some(start), ..Default::default() })? {
         if snoozed.contains(&work.id) {
             continue;
         }
         let touched = touched.contains(&work.id) || (start..=ctx.now).contains(&work.created_at);
         if let Some(slot) = TodayBoard::slot(&work, &ctx.actor.id, touched, start, ctx.now) {
-            let row = rows.row(r, work)?;
+            let row = row(r, ctx, doing, work)?;
             board.list(slot).push(row);
         }
     }
@@ -223,22 +258,30 @@ pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
     Ok(board)
 }
 
-/// The agent board: items still being worked on, or with `done` the newest finished ones; newest first.
-pub fn agent_board(r: &dyn Reader, done: bool) -> Result<Vec<Row>> {
-    let states = if done {
-        vec![WorkState::Done, WorkState::Cancelled]
-    } else {
-        vec![WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview]
+/// Which of the agent board's items to list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentFilter {
+    /// Still being worked on.
+    Open,
+    /// The newest finished.
+    Done,
+}
+
+/// The agent board's items, newest first.
+pub fn agent_board(r: &dyn Reader, ctx: &Ctx, doing: &Doing, filter: AgentFilter) -> Result<Vec<Row>> {
+    let states = match filter {
+        AgentFilter::Done => vec![WorkState::Done, WorkState::Cancelled],
+        AgentFilter::Open => vec![WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview],
     };
     let mut works = r.works(&WorkQuery { states, ..Default::default() })?;
     works.sort_by(|a, b| {
         (b.state_since.unwrap_or(b.created_at), &b.id).cmp(&(a.state_since.unwrap_or(a.created_at), &a.id))
     });
-    if done {
+    if filter == AgentFilter::Done {
         works.truncate(DONE_SHOWN);
     }
-    let rows = Rows::new(r)?;
-    works.into_iter().map(|work| rows.row(r, work)).collect()
+    works.into_iter().map(|work| row(r, ctx, doing, work)).collect()
 }
 
 pub fn snooze(tx: &mut dyn Tx, ctx: &Ctx, id: &str, until: &str) -> Result<Date> {
@@ -405,6 +448,27 @@ pub fn rollup(parts: &[AgentPart]) -> (Stage, BTreeMap<Stage, usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Done is finished when it became done; a shipped stage when it shipped, done or not; anything else not yet.
+    #[test]
+    fn an_item_finished_when_it_became_done_or_shipped() {
+        let base: Work = serde_json::from_str(include_str!("../../../fixtures/cli/work.json")).unwrap();
+        let (state_at, stage_at): (Ts, Ts) =
+            ("2026-12-10T09:00:00Z".parse().unwrap(), "2026-12-09T09:00:00Z".parse().unwrap());
+        let table = [
+            (WorkState::Done, Stage::InProd, Some(state_at)),
+            (WorkState::Done, Stage::Merged, Some(state_at)),
+            (WorkState::InReview, Stage::InProd, Some(stage_at)),
+            (WorkState::InReview, Stage::QaVerified, Some(stage_at)),
+            (WorkState::InReview, Stage::OnQa, None),
+            (WorkState::InProgress, Stage::Building, None),
+            (WorkState::Cancelled, Stage::Cancelled, None),
+        ];
+        for (state, stage, want) in table {
+            let work = Work { state, stage, state_since: Some(state_at), stage_since: Some(stage_at), ..base.clone() };
+            assert_eq!(finished_at(&work), want, "{state:?} {stage:?}");
+        }
+    }
 
     /// With no `[today]` offset set, the day starts at this computer's midnight. At 01:30 on 8 Dec in UTC+5:30, an
     /// item done at 15:30 on 7 Dec is not done today (UTC midnight said it was).

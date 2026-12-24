@@ -1,4 +1,3 @@
-// The new item sheet, adapted from OpenBoard's TaskSheet.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 

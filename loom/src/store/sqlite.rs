@@ -733,8 +733,21 @@ impl SqliteTx<'_> {
         }
         let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
         f.any_of("kind", &kinds);
+        for (kind, verb) in &q.except {
+            f.raw("NOT (kind = ? AND verb = ?)", [SqlValue::Text(kind.clone()), SqlValue::Text(verb.clone())]);
+        }
         if let Some(w) = &q.work_id {
             f.raw("id IN (SELECT feed_id FROM feed_work WHERE work_id = ?)", [SqlValue::Text(w.clone())]);
+        }
+        let works: Vec<&str> = q.work_ids.iter().map(String::as_str).collect();
+        if !works.is_empty() {
+            let marks = vec!["?"; works.len()].join(", ");
+            let linked = if q.newest_per_work {
+                format!("w.work_id IN ({marks})")
+            } else {
+                format!("id IN (SELECT feed_id FROM feed_work WHERE work_id IN ({marks}))")
+            };
+            f.raw(&linked, works.iter().map(|w| SqlValue::Text(w.to_string())));
         }
         f.eq("repo", q.repo.as_deref());
         f.eq("branch", q.branch.as_deref());
@@ -743,7 +756,19 @@ impl SqliteTx<'_> {
         if q.sessioned {
             f.raw("session_id IS NOT NULL", []);
         }
-        let sql = format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit));
+        // Each item's newest row is the first of its rows by (at, id), its rows read through `feed_work_by`; a row
+        // newest for several items is read once.
+        let sql = if q.newest_per_work {
+            format!(
+                "SELECT {FEED_COLS} FROM feed WHERE id IN (SELECT feed_id FROM (SELECT w.feed_id, row_number() \
+                 OVER (PARTITION BY w.work_id ORDER BY f.at DESC, f.id DESC) AS nth \
+                 FROM feed_work w JOIN feed f ON f.id = w.feed_id{}) WHERE nth = 1) ORDER BY at DESC, id DESC{}",
+                f.sql(),
+                limit(q.limit)
+            )
+        } else {
+            format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit))
+        };
         self.many(&sql, params_from_iter(f.args), feed_row)
     }
 
@@ -2528,6 +2553,18 @@ impl Reader for SqliteTx<'_> {
         Ok(rows.into_iter().collect())
     }
 
+    fn newest_at(&self, work_id: &str, kinds: &[&str]) -> Result<Option<Ts>> {
+        if kinds.is_empty() {
+            return Ok(None);
+        }
+        let marks = vec!["?"; kinds.len()].join(", ");
+        let sql = format!(
+            "SELECT ts FROM event WHERE seq = (SELECT max(seq) FROM event WHERE work_id = ? AND type IN ({marks}))"
+        );
+        let args = std::iter::once(work_id).chain(kinds.iter().copied());
+        Ok(self.many(&sql, params_from_iter(args), |r| r.get::<_, Ts>(0))?.pop())
+    }
+
     fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>> {
         let rows = self.many("SELECT work_id, fact_seq FROM work_activity WHERE fact_seq IS NOT NULL", [], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
@@ -2591,6 +2628,14 @@ impl Reader for SqliteTx<'_> {
         let others: i64 = self.c.pragma_query_value(None, "data_version", |r| r.get(0))?;
         let own: i64 = self.c.query_row("SELECT total_changes()", [], |r| r.get(0))?;
         Ok((others, own))
+    }
+
+    fn event_kinds(&self, after_seq: i64, limit: usize) -> Result<Vec<(i64, String)>> {
+        self.many(
+            "SELECT seq, type FROM event WHERE seq > ? ORDER BY seq LIMIT ?",
+            params![after_seq, limit as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     fn run_activity(&self, run_ids: &[String]) -> Result<Vec<RunActivity>> {

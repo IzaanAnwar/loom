@@ -173,7 +173,7 @@ fn every_login_of_a_person_is_one_identity() {
         .db
         .read(|r| {
             let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
-            ops::progress::team(r, &ctx)
+            ops::progress::team(r, &ctx, None)
         })
         .unwrap();
     let cy = team.people.iter().find(|p| p.id == "cy").unwrap();
@@ -395,6 +395,14 @@ fn the_feed_filters_and_pages_without_loading_everything() {
         next = page.next;
     }
     assert_eq!(seen, only(&all), "pages are the whole feed, each line once, newest first");
+    let cut: loom::clock::Ts = at(2).parse().unwrap();
+    let recent = feed(&mut env, FeedFilter { since: Some(cut), limit: Some(2), ..Default::default() });
+    let want: Vec<String> = all.rows.iter().filter(|r| r.at >= cut).map(|r| r.id.clone()).collect();
+    assert!(want.len() > 2 && want.len() < all.rows.len(), "{want:?}");
+    assert_eq!(only(&recent), want[..2], "the read stops at its time, newest first");
+    let rest = feed(&mut env, FeedFilter { since: Some(cut), before: recent.next.clone(), ..Default::default() });
+    assert_eq!([only(&recent), only(&rest)].concat(), want, "the next page keeps to the time");
+    assert_eq!(rest.next, None);
     let latest = all.rows.iter().map(|r| r.upd_seq).max().unwrap();
     let changed = feed(&mut env, FeedFilter { changed_after: Some(latest), ..Default::default() });
     assert!(changed.rows.is_empty(), "nothing changed since the newest line");

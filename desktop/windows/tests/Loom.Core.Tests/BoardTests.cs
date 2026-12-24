@@ -97,6 +97,56 @@ public class BoardTests
     }
 
     [Fact]
+    public void Agent_rows_show_their_session_not_an_owner_and_copy_as_a_brief()
+    {
+        var item = BoardItem.From(new AgentCard
+        {
+            Id = "ACME-9", Title = "Export invoices", Stage = "in_pr", Horizon = "now", On = "Tide", AccountableId = "owner",
+            Ask = "merge_gate", Health = new SessionHealth { Session = "Tide", State = "quiet", Minutes = 38 },
+            SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        });
+        Assert.Null(item.Assignee);
+        Assert.Equal("Tide quiet 38 min", item.Health!.Words);
+        Assert.Equal("Waits on you", BoardItem.AskWords(item.Ask!));
+        var brief = item.AgentBrief();
+        Assert.Contains("**ACME-9**: Export invoices", brief);
+        Assert.Contains("- Stage: In PR (from facts)", brief);
+        Assert.Contains("- Link: loom://work/ACME-9", brief);
+        Assert.Contains("- Carries out: shared:01ARZ3NDEKTSV4RRFFQ69G5FAV", brief);
+        Assert.Equal(("Verified", "someday"), (Stages.Name("qa_verified"), Stages.Name("someday")));
+    }
+
+    [Fact]
+    public void The_stage_block_says_what_moved_it_and_what_it_waits_on()
+    {
+        Assert.Equal("when PR #418 opened", StageWords.Cause(new StageCause { Kind = "pr.opened" }, 418));
+        Assert.Equal("when a PR merged", StageWords.Cause(new StageCause { Kind = "pr.merged" }, null));
+        Assert.Equal("when a release took it", StageWords.Cause(new StageCause { Kind = "release.recorded" }, 1));
+        Assert.Null(StageWords.Cause(new StageCause { Kind = "work.edited" }, 1));
+        Assert.Equal("Next: CI and review pass, then a merge.", StageWords.WaitsFor("in_pr"));
+        Assert.Equal("Shipped.", StageWords.WaitsFor("in_prod"));
+    }
+
+    [Fact]
+    public void The_list_groups_by_module_closest_to_shipping_first_and_archived_is_a_filter()
+    {
+        var items = new[]
+        {
+            BoardItem.From(Card("shared:a") with { Parent = "shared:m", Stage = "building" }),
+            BoardItem.From(Card("shared:b") with { Parent = "shared:m", Stage = "in_prod" }),
+            BoardItem.From(Card("shared:c") with { Stage = "in_pr" }),
+        };
+        var groups = GroupProgress.ByModule(items, id => id == "shared:m" ? "Billing" : null);
+        Assert.Equal(["Billing", "No module"], groups.Select(g => g.Title));
+        Assert.Equal((1, 2), (groups[0].Done, groups[0].Total));
+        Assert.Equal(["shared:b", "shared:a"], groups[0].Items.Select(i => i.Id));
+        var filter = new BoardFilter { ShowsArchived = true };
+        Assert.True(filter.HasFilters);
+        filter.Clear();
+        Assert.False(filter.ShowsArchived);
+    }
+
+    [Fact]
     public void An_edit_sends_only_what_changed_and_null_clears()
     {
         var item = Card("shared:e", assignee: "alex", labels: ["release"]) with { Body = "b", Parent = "shared:p" };

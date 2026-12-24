@@ -45,9 +45,10 @@ pub fn stored(r: &dyn Reader, decision_id: &str) -> Result<Option<(PlanFile, Str
     Ok(Some((serde_json::from_value(plan.clone())?, sha.to_string())))
 }
 
-fn table(items: &[PlanItem]) -> String {
+/// `items` are `plan`'s, in its order. "After" names them by key: they have no ids until the plan is applied.
+fn table(plan: &PlanFile, items: &[PlanItem]) -> String {
     let mut t = vec!["| Key | Title | Type | Repo | After |".to_string(), "|---|---|---|---|---|".to_string()];
-    for i in items {
+    for (i, planned) in items.iter().zip(&plan.items) {
         let cell = |s: &str| s.replace('|', "\\|");
         t.push(format!(
             "| {} | {} | {} | {} | {} |",
@@ -55,7 +56,7 @@ fn table(items: &[PlanItem]) -> String {
             cell(&i.title),
             i.kind,
             i.repo.as_deref().unwrap_or("-"),
-            if i.blocked_by.is_empty() { "-".to_string() } else { i.blocked_by.join(", ") }
+            if planned.blocked_by.is_empty() { "-".to_string() } else { planned.blocked_by.join(", ") }
         ));
     }
     t.join("\n")
@@ -106,6 +107,66 @@ pub fn report_text(r: &Report) -> String {
     out.join("\n")
 }
 
+/// A proposed plan as its card shows it: what saying yes creates, and what to know first.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct PlanCard {
+    pub parent: String,
+    pub items: Vec<PlanCardItem>,
+    pub forecast: String,
+    pub notes: Vec<String>,
+    /// Who passed on the owner's yes, while the owner's own still has to create the items.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relayed_by: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct PlanCardItem {
+    pub key: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: WorkType,
+    pub repo: Option<String>,
+    pub owner: Option<String>,
+    /// The keys (or ids of existing items) it comes after.
+    pub after: Vec<String>,
+}
+
+/// The card of plan decision `d`, None when it carries no plan or no longer waits on the owner.
+pub fn plan_card(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<Option<PlanCard>> {
+    let Some((plan, _)) = stored(r, &d.id)? else { return Ok(None) };
+    let Some(parent) = d.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten() else { return Ok(None) };
+    if !waits_on_owner(r, ctx, d, &parent)? {
+        return Ok(None);
+    }
+    let (plan, report) = planned(r, ctx, &parent.id, &plan)?;
+    let items = plan
+        .items
+        .iter()
+        .map(|i| PlanCardItem {
+            key: i.key.clone(),
+            title: i.title.clone(),
+            kind: i.kind.unwrap_or(parent.kind),
+            repo: i.repo.clone().or(parent.repo.clone()),
+            owner: i.accountable.clone().or(parent.accountable_id.clone()),
+            after: i.blocked_by.clone(),
+        })
+        .collect();
+    let (likely, latest) = (report.forecast.p50.round().max(1.0), report.forecast.p85.ceil().max(1.0));
+    let days = if likely == 1.0 { "day" } else { "days" };
+    let by = if latest > likely { format!(", {latest} at the latest") } else { String::new() };
+    let relayed_by = (d.state != DecisionState::Open).then(|| {
+        let from = d.answer_from.as_ref();
+        from.and_then(|f| f.handle.clone()).unwrap_or_else(|| "An agent".into())
+    });
+    Ok(Some(PlanCard {
+        parent: parent.id,
+        items,
+        forecast: format!("Likely {likely} working {days}{by}"),
+        notes: report.findings.iter().filter(|f| !f.accepted).map(|f| f.text.clone()).collect(),
+        relayed_by,
+    }))
+}
+
 /// Asks the owner to approve `plan` for `parent_id`; an earlier open proposal on it is dropped as replaced. A plan
 /// with blocking findings is refused: the planner fixes them (or the owner accepts one in `[plan] accepted`) first.
 pub fn propose(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, plan: &PlanFile) -> Result<Decision> {
@@ -128,7 +189,7 @@ pub fn propose(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, plan: &PlanFile) -> 
         &DecisionAsk {
             kind: DecisionKind::Approval,
             what: format!("Plan for {parent_id}: {n} {}", if n == 1 { "item" } else { "items" }),
-            ask: format!("{}\n\n{}", table(&dry.items), report_text(&report)),
+            ask: format!("{}\n\n{}", table(plan, &dry.items), report_text(&report)),
             unblocks: format!("creating the {n} children of {parent_id} (`loom work decompose --apply --approved-by`)"),
             options: vec![APPROVE.into(), CHANGE.into()],
             gate_for: None,

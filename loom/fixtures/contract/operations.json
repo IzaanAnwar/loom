@@ -1,5 +1,6 @@
 [
   "today.get",
+  "work.since",
   "agent.list",
   "team.list",
   "agent.get",
@@ -13,6 +14,7 @@
   "shared.links",
   "agent.order",
   "agent.edit",
+  "agent.link",
   "spaces.list",
   "decision.answer",
   "settings.set",

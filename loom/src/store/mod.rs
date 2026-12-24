@@ -181,7 +181,14 @@ pub struct FeedQuery {
     /// Only rows some event changed after this seq: what is new since a live client's last read.
     pub changed_after: Option<i64>,
     pub kinds: Vec<String>,
+    /// Rows left out by kind and verb, as `("ci", "passed")`.
+    pub except: Vec<(String, String)>,
     pub work_id: Option<String>,
+    /// Only rows linked to one of these items.
+    pub work_ids: Vec<String>,
+    /// Only each linked item's newest row, of the `work_ids` items when some are named; a row newest for two items
+    /// comes once.
+    pub newest_per_work: bool,
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub person: Option<String>,
@@ -312,6 +319,9 @@ pub trait Reader {
     fn last_seq(&self) -> Result<i64>;
     /// Moves on every commit to the database, by this connection or another (a hook's delivery included).
     fn data_mark(&self) -> Result<(i64, i64)>;
+    /// The seq and kind of each event after `after_seq`, oldest first, at most `limit`: what happened, never the
+    /// events' data.
+    fn event_kinds(&self, after_seq: i64, limit: usize) -> Result<Vec<(i64, String)>>;
     /// An event with this dedupe key exists.
     fn has_dedupe(&self, key: &str) -> Result<bool>;
     fn issue(&self, reference: &str) -> Result<Option<GhIssue>>;
@@ -353,6 +363,9 @@ pub trait Reader {
     fn run_cache(&self, key: &str) -> Result<Option<CachedRun>>;
     /// Each work item's newest event time.
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>>;
+    /// When an item's newest event of these kinds happened, read from the (work, kind) index and that event's time
+    /// alone, never its data.
+    fn newest_at(&self, work_id: &str, kinds: &[&str]) -> Result<Option<Ts>>;
     /// Each item's newest fact's seq (`truth::FACT_KINDS` less echoes), from the `work_activity` rollup.
     fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>>;
     /// Each work item's newest act by an agent or a person (seq, time): no sync, import, usage, claim or

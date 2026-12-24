@@ -1,4 +1,3 @@
-// Settings tabs, adapted from OpenBoard's SettingsWindow.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Text.Json;
 using Loom.Core;
 using Microsoft.UI.Text;
@@ -77,14 +76,18 @@ public sealed class SettingsPage : Page
     {
         foreach (var box in new FrameworkElement[] { key, value, feedback }) if (box.Parent is Panel panel) panel.Children.Remove(box);
         var apply = Ui.Button("Apply", () => _ = ApplyAsync(), accent: true).Id("setting-apply");
-        var column = Ui.Column(12, Ui.Caption("Owner settings ask Windows Hello first, showing loom's words for the exact change."),
+        var column = Ui.Column(12, Today(), Advanced(), Ui.Heading("Loom settings"),
+            Ui.Caption(settings.Any(s => s.Bool("needs_proof"))
+                ? "Owner settings ask Windows Hello first, showing loom's words for the exact change."
+                : "Changes apply at once."),
             Ui.Columns("*, *, auto", key, value, apply.Align(HorizontalAlignment.Left, VerticalAlignment.Bottom)), feedback);
         column.Children.Add(Ui.Heading("Runtime settings", settings.Count));
         foreach (var setting in settings)
         {
             var name = setting.Str("key") ?? "";
             var row = Ui.Subtle(Ui.Column(2,
-                Ui.Columns("*, auto", Ui.Text(name, 14, FontWeights.SemiBold), Ui.Mono(setting.Str("value") ?? "", Ui.TextPrimary)),
+                Ui.Columns("*, auto", Ui.Text(setting.Bool("needs_proof") ? $"{name} (asks for Windows Hello)" : name, 14, FontWeights.SemiBold),
+                    Ui.Mono(setting.Str("value") ?? "", Ui.TextPrimary)),
                 Ui.Prose(setting.Str("about") ?? "", Ui.TextSecondary, 12),
                 Ui.Caption(setting.Str("from") == "set" ? $"set by {setting.Str("set_by")} · default {setting.Str("default")}" : "default")),
                 () => { key.Text = name; value.Text = setting.Str("value") ?? ""; });
@@ -92,6 +95,44 @@ public sealed class SettingsPage : Page
         }
         column.Padding = new Thickness(24, 0, 24, 24);
         body.Content = column;
+    }
+
+    /// <summary>Today's limit: Building plus In review per person, and how long merged work may wait to ship.</summary>
+    private FrameworkElement Today()
+    {
+        var view = Shell.Settings.Current;
+        var limit = new NumberBox { Header = "Warn past this many building and in review per person", Value = view.FlightLimit, Minimum = 1, Maximum = 20, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline }.Id("setting-flight-limit");
+        var days = new NumberBox { Header = "Nudge when merged work waits more than this many days", Value = view.ShipDays, Minimum = 1, Maximum = 30, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline }.Id("setting-ship-days");
+        void Save()
+        {
+            var flight = (int)Math.Clamp(double.IsNaN(limit.Value) ? 4 : limit.Value, 1, 20);
+            var ship = (int)Math.Clamp(double.IsNaN(days.Value) ? 2 : days.Value, 1, 30);
+            Shell.Settings.Save(v => v with { FlightLimit = flight, ShipDays = ship });
+            Model.FlightLimit = flight;
+            Model.ShipDays = ship;
+            _ = Model.RefreshAsync();
+        }
+        limit.ValueChanged += (_, _) => Save();
+        days.ValueChanged += (_, _) => Save();
+        return Ui.Column(8, Ui.Heading("Today"), limit, days, Ui.Caption("Merged work never counts against the limit; it gets its own nudge."));
+    }
+
+    /// <summary>Customisation, off by default: repo themes over Mica, and the card look.</summary>
+    private FrameworkElement Advanced()
+    {
+        var view = Shell.Settings.Current;
+        var themes = new ToggleSwitch { Header = "Tint the window with the repo’s theme", IsOn = view.SpaceThemes }.Id("setting-space-themes");
+        themes.Toggled += (_, _) =>
+        {
+            Shell.Settings.Save(v => v with { SpaceThemes = themes.IsOn });
+            Shell.ApplySpaceTheme();
+        };
+        var edit = Ui.Button("Edit the repo’s theme…", Shell.EditSpaceTheme).Id("setting-edit-theme");
+        var solid = new ToggleSwitch { Header = "Solid cards", IsOn = view.SolidCards }.Id("setting-solid-cards");
+        solid.Toggled += (_, _) => Shell.ToggleView(compact: false);
+        var compact = new ToggleSwitch { Header = "Compact cards", IsOn = view.Compact }.Id("setting-compact");
+        compact.Toggled += (_, _) => Shell.ToggleView(compact: true);
+        return Ui.Column(8, Ui.Heading("Advanced"), themes, edit, solid, compact);
     }
 
     private async Task ApplyAsync()
@@ -108,8 +149,7 @@ public sealed class SettingsPage : Page
             Ui.Columns("140, *", Ui.Caption("Version"), Ui.Text(updates.Current)),
             Ui.Columns("140, *", Ui.Caption("Database"), Ui.Prose(paths.Str("database") ?? "")),
             Ui.Columns("140, *", Ui.Caption("Config"), Ui.Prose(paths.Str("config") ?? "loom's built-in defaults")),
-            Ui.Columns("140, *", Ui.Caption("Opened with"), Ui.Prose(paths.Bool("pinned") ? "--db (a pinned database: nothing else is read)" : "your loom setup")),
-            Ui.Prose("Loom adapts parts of OpenBoard (MIT); see THIRD_PARTY_NOTICES.md beside the app.", Ui.TextSecondary, 12));
+            Ui.Columns("140, *", Ui.Caption("Opened with"), Ui.Prose(paths.Bool("pinned") ? "--db (a pinned database: nothing else is read)" : "your loom setup")));
         column.Padding = new Thickness(24, 0, 24, 24);
         return column.Id("settings-about");
     }

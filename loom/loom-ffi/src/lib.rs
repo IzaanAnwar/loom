@@ -10,6 +10,7 @@ mod c_abi_launch;
 mod pages;
 mod runtime;
 mod town;
+mod views;
 
 use runtime::{Paths, Runtime};
 
