@@ -164,7 +164,15 @@ impl LocalCheck {
 
     /// Short, for a PR comment.
     fn shown(&self) -> String {
-        let program = self.argv.first().map(|p| p.rsplit('/').next().unwrap_or(p)).unwrap_or_default();
+        // The program's own name, on Windows too: no folder, no `.exe`.
+        let program = self
+            .argv
+            .first()
+            .map(|p| {
+                let name = std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
+                name.strip_suffix(".exe").unwrap_or(name)
+            })
+            .unwrap_or_default();
         let words: Vec<&str> = std::iter::once(program).chain(self.argv.iter().skip(1).map(String::as_str)).collect();
         match self.folder() {
             "" => format!("`{}`", words.join(" ")),
