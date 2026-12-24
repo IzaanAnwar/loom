@@ -147,7 +147,8 @@ fn refresh_with_stand_ins(
             .env("LOOM_CONFIG", dir.join("loom.toml"))
             .env("LOOM_NOW", T0)
             .env("HOME", &home)
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+            .env("PATH", stand_in::path_with(&dir, format!("{}:/usr/bin:/bin", bin.display())));
+        stand_in::apply(&mut c, &dir);
         for v in
             ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_PID", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]
         {

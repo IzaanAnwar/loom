@@ -89,7 +89,7 @@ pub fn guard_wait(g: &GuardConfig) -> std::time::Duration {
 
 /// Builders take the shared lock as a directory (`mkdir`) or as a `lockf` file; a file is held when a
 /// zero-wait `lockf -k` (which keeps the file) can't take it.
-fn shared_lock_held(path: &Path) -> bool {
+pub(crate) fn shared_lock_held(path: &Path) -> bool {
     if path.is_dir() {
         return true;
     }

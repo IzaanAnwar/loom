@@ -11,7 +11,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use common::skill_world::World;
-use common::{T0, temp_dir};
+use common::{T0, stand_in, temp_dir};
 
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 
@@ -53,7 +53,6 @@ impl Bin {
         all.extend_from_slice(args);
         let out = Command::new(env!("CARGO_BIN_EXE_loom"))
             .args(&all)
-            .env("HOME", &self.world.home)
             .env("LOOM_DB", self.db())
             .env("LOOM_CONFIG", self.dir.join("loom.toml"))
             .env("LOOM_NOW", T0)
@@ -65,6 +64,8 @@ impl Bin {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
+            .envs(stand_in::envs(&self.dir))
+            .env("HOME", &self.world.home)
             .output()
             .unwrap();
         let v = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);

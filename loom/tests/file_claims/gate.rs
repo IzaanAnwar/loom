@@ -65,7 +65,7 @@ fn gate_on(b: &Bench, n: u32, head: &str, base: &str) -> (i32, serde_json::Value
 /// The gate run by session `sid`, or from the owner's terminal.
 fn gate_as(b: &Bench, sid: Option<&str>, n: u32, head: &str, base: &str) -> (i32, serde_json::Value) {
     let mut c = Command::new(BIN);
-    b.env(&mut c);
+    b.stand_in(&mut c);
     if let Some(sid) = sid {
         c.env("LOOM_SESSION", sid);
     }
@@ -194,7 +194,7 @@ fn a_rival_that_merged_the_pr_and_moved_on_is_no_conflict() {
 /// Session `sid` claims PR `n`, as a builder that opened it does.
 fn claim_pr(b: &Bench, sid: &str, n: u32) {
     let mut c = Command::new(BIN);
-    b.env(&mut c);
+    b.stand_in(&mut c);
     let url = format!("https://github.com/acme/acme-app/pull/{n}");
     c.current_dir(&b.repo.root).env("LOOM_NOW", b.clock.borrow().as_str()).env("LOOM_SESSION", sid);
     let out = c.args(["session", "claim", "pr", &url]).output().unwrap();
@@ -503,7 +503,7 @@ fn a_rival_behind_the_base_is_charged_only_its_own_change() {
 /// The gate with no `--base`: the PR's own base, when loom knows it.
 fn gate_no_base(b: &Bench, n: u32, head: &str) -> (i32, serde_json::Value) {
     let mut c = Command::new(BIN);
-    b.env(&mut c);
+    b.stand_in(&mut c);
     let url = format!("https://github.com/acme/acme-app/pull/{n}");
     c.current_dir(&b.repo.root).env("LOOM_NOW", b.clock.borrow().as_str());
     let out = c.args(["--json", "gate", "check", "--before", "merge", "--pr", &url, "--head", head]).output().unwrap();
