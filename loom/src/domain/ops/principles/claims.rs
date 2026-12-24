@@ -170,7 +170,7 @@ pub fn limit_claims(text: &str) -> Vec<String> {
 fn claims_a_limit(sentence: &str) -> bool {
     let words = padded(sentence);
     let first = words.split_whitespace().next().unwrap_or_default();
-    let manual = words.contains(" manually ") && (words.contains(" you ") || words.contains(" your "));
+    let manual = words.contains(" manually ") && names_you(&words);
     manual || OPENINGS.contains(&first) || LIMIT_PHRASES.iter().any(|p| says_limit(&words, p))
 }
 
@@ -232,15 +232,20 @@ pub fn names(text: &str, claim: &str) -> bool {
     named > 0 && named * 2 >= want.len()
 }
 
+/// Whether `words` name the reader: you, your, yourself, you'll, you're.
+fn names_you(words: &str) -> bool {
+    words.split_whitespace().any(|w| w == "you" || w.starts_with("you'") || w.starts_with("your"))
+}
+
 /// Whether a claim hands work to someone else rather than stating a limit of the agent's own: its limit phrase
 /// names who gets it (you, the owner, a human) or leaves it ("I'll leave"), or it says "you" can do it manually.
 pub fn hands_off(claim: &str) -> bool {
     let words = padded(&said_text(claim));
     let given = |p: &str| {
         let p = padded(p);
-        [" you ", " your ", " yourself ", " owner ", " human ", " leave ", " left "].iter().any(|w| p.contains(w))
+        names_you(&p) || p.split_whitespace().any(|w| ["owner", "human", "leave", "left"].contains(&w))
     };
-    let manual = words.contains(" manually ") && (words.contains(" you ") || words.contains(" your "));
+    let manual = words.contains(" manually ") && names_you(&words);
     manual || LIMIT_PHRASES.iter().any(|p| given(p) && says_limit(&words, p))
 }
 
