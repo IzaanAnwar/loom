@@ -1128,11 +1128,13 @@ fn suggest(db: &SearchDb, p: &Parsed) -> Result<Option<String>> {
             match limits {
                 Some((max, near, far)) => {
                     let first = t.chars().next().unwrap_or(' ');
-                    db.vocab_counts(first, near)?
+                    db.typo_candidates(first, n, max, near, far)?
                         .into_iter()
                         .filter(|(v, _)| v != t && !v.starts_with(t.as_str()))
-                        .filter_map(|(v, docs)| distance(t, &v, max).map(|d| (d, std::cmp::Reverse(docs), v)))
-                        .filter(|(d, docs, _)| *d <= 1 || docs.0 >= far)
+                        // A word held by fewer than `far` chunks counts only one edit away.
+                        .filter_map(|(v, docs)| {
+                            distance(t, &v, if docs >= far { max } else { 1 }).map(|d| (d, std::cmp::Reverse(docs), v))
+                        })
                         .min()
                         .map(|(_, _, v)| v)
                 }

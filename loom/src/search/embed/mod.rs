@@ -347,9 +347,47 @@ pub fn background_thread() {
     }
 }
 
+/// Sleeps `d` on time. macOS stretches a low-priority thread's sleeps (12 ms to about 100 ms at utility), so for
+/// the sleep the thread takes the default class, then its own again; an idle thread costs no CPU either way.
+pub fn sleep_on_time(d: std::time::Duration) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use libc::qos_class_t::{QOS_CLASS_BACKGROUND, QOS_CLASS_DEFAULT, QOS_CLASS_UNSPECIFIED, QOS_CLASS_UTILITY};
+        let (mut class, mut relative) = (QOS_CLASS_UNSPECIFIED, 0);
+        libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative);
+        let low = matches!(class, QOS_CLASS_UTILITY | QOS_CLASS_BACKGROUND);
+        if low {
+            libc::pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0);
+        }
+        std::thread::sleep(d);
+        if low {
+            libc::pthread_set_qos_class_self_np(class, relative);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    std::thread::sleep(d);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A low-priority thread's gap sleeps take about as long as asked, not the ~100 ms macOS stretches them to.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_background_thread_sleeps_on_time() {
+        let took = std::thread::spawn(|| {
+            background_thread();
+            let start = std::time::Instant::now();
+            for _ in 0..10 {
+                sleep_on_time(std::time::Duration::from_millis(12));
+            }
+            start.elapsed()
+        })
+        .join()
+        .unwrap();
+        assert!(took < std::time::Duration::from_millis(400), "10 sleeps of 12 ms took {took:?}");
+    }
 
     #[test]
     fn blobs_round_trip_and_reject_other_lengths() {

@@ -7,7 +7,7 @@ use std::collections::BinaryHeap;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter};
 
-use super::{COUNTS, Scope, SearchDb, marks, scope_sql, stale_counts};
+use super::{Scope, SearchDb, Shift, keep_counts, kept_counts, marks, scope_sql, shift_counts, stale_counts};
 use crate::error::Result;
 use crate::search::embed::{self, BLOB_LEN};
 
@@ -85,22 +85,18 @@ impl SearchDb {
     }
 
     fn kept_counts(&self) -> Result<Option<(i64, i64)>> {
-        Ok(self.meta(COUNTS)?.and_then(|v| {
-            let (e, w) = v.split_once(' ')?;
-            Some((e.parse().ok()?, w.parse().ok()?))
-        }))
+        Ok(kept_counts(&self.conn)?)
     }
 
-    /// Counts the chunks again when a write dropped the kept counts; inside the write transaction, so no write can
-    /// land between the count and its store.
+    /// Counts the chunks when none are kept (a new index, a model change, another version of loom); inside the write
+    /// transaction, so no write can land between the count and its store. Every write after shifts them.
     pub fn keep_embed_counts(&mut self) -> Result<()> {
         if self.kept_counts()?.is_some() {
             return Ok(());
         }
         self.tx(|c| {
             let (e, w) = counted(c)?;
-            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [COUNTS, &format!("{e} {w}")])?;
-            Ok(())
+            keep_counts(c, e, w)
         })
     }
 
@@ -116,10 +112,14 @@ impl SearchDb {
     /// skipped.
     pub fn set_embeddings(&mut self, rows: &[(i64, Vec<u8>)]) -> Result<()> {
         self.tx(|c| {
+            let mut shift = Shift::default();
             for (id, blob) in rows {
-                c.execute("UPDATE search_chunk SET emb = ? WHERE id = ? AND emb IS NULL", params![blob, id])?;
+                if c.execute("UPDATE search_chunk SET emb = ? WHERE id = ? AND emb IS NULL", params![blob, id])? == 1 {
+                    shift.waiting -= 1;
+                    shift.embedded += i64::from(blob.len() == BLOB_LEN);
+                }
             }
-            stale_counts(c)
+            shift_counts(c, shift)
         })
     }
 

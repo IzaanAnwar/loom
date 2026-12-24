@@ -17,7 +17,7 @@ use crate::clock::{Clock, Ts};
 use crate::config::Config;
 use crate::error::Result;
 use crate::gh::glob::glob_match;
-use crate::store::search::{AllIds, SearchDb};
+use crate::store::search::{AllIds, SCRUB_PENDING, Scrub, SearchDb};
 
 pub const CURSOR: &str = "search.cursor";
 pub const GH_THREAD_AT: &str = "search.gh_thread_at";
@@ -494,11 +494,13 @@ impl<'a> Indexer<'a> {
     }
 }
 
-/// What `forget` did: the docs removed, and how many keys and targets are kept out now.
+/// What `forget` did: the docs removed, how many keys and targets are kept out now, and whether their text is
+/// already gone from the files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Forgot {
     pub removed: usize,
     pub denied: usize,
+    pub scrub: Scrub,
 }
 
 /// Takes `target` and every doc a click on it opens out of the index at `path`, its text with them, and keeps them
@@ -515,8 +517,24 @@ pub fn forget(path: &Path, target: &str) -> Result<Forgot> {
             deny.push(k.to_string());
         }
     }
-    let removed = db.forget(&keys, DENY, &serde_json::to_string(&deny)?)?;
-    Ok(Forgot { removed, denied: deny.len() })
+    let (removed, scrub) = db.forget(&keys, DENY, &serde_json::to_string(&deny)?)?;
+    Ok(Forgot { removed, denied: deny.len(), scrub })
+}
+
+/// Set once this version of loom has scrubbed the files of what was forgotten before it scrubbed on forget.
+const DENY_SCRUBBED: &str = "search.deny_scrubbed";
+
+/// What earlier versions of loom left in the files, cleared once: logged queries that may hold a secret, and the
+/// text of docs they forgot, which lingers in old FTS segments (the keeper's next pass scrubs it).
+pub fn upgrade(db: &mut SearchDb) -> Result<()> {
+    db.scrub_log()?;
+    if db.meta(DENY_SCRUBBED)?.is_none() {
+        if !deny_list(db)?.is_empty() && db.meta(SCRUB_PENDING)?.is_none() {
+            db.set_meta(SCRUB_PENDING, "merge")?;
+        }
+        db.set_meta(DENY_SCRUBBED, "1")?;
+    }
+    Ok(())
 }
 
 /// The keys and targets `loom search forget` keeps out.
@@ -583,7 +601,7 @@ const EMBED_BATCH: usize = 8;
 const EMBED_PAUSE: Duration = Duration::from_millis(30);
 const INDEX_EVERY: Duration = Duration::from_secs(5);
 /// The keeper's slice while it builds an index never built: longer than a reader's, as nobody can search it yet.
-const BUILD_SLICE: Duration = Duration::from_secs(1);
+pub const BUILD_SLICE: Duration = Duration::from_secs(1);
 
 /// A doc's first chunk counts its title too, so an item with no body still has a meaning.
 fn worth_embedding(title: &str, body: &str, n: i64) -> bool {
@@ -646,29 +664,51 @@ pub fn embed_step(db: &mut SearchDb, e: &dyn Passages, turn: Option<&Path>) -> R
     Ok(out.len())
 }
 
-/// One keeper pass: loom's rows a slice at a time on the writer turn, pausing between slices so readers get it,
-/// then the files on the turn when due, then the `indexed_at` mark.
+/// One keeper pass: loom's rows a slice at a time until caught up, then the files on the turn when due, then a
+/// scrub a forget left pending, then the `indexed_at` mark.
 fn keeper_pass(ix: &mut Indexer<'_>, path: &Path, files: bool, now: Ts, state: &KeeperState) -> Result<()> {
-    loop {
-        {
-            let Some(_turn) = super::fresh::Writer::take(path, super::fresh::WAIT)? else { break };
-            let built = ix.db.meta(CURSOR)?.is_some();
-            let slice = if built { super::fresh::KEEPER_SLICE } else { BUILD_SLICE };
-            ix.loom_pass_until(Some(Instant::now() + slice))?;
-        }
-        // An index not yet built goes on in slices back to back, as a backlog does, yielding the turn between them.
-        let done = match ix.db.meta(CURSOR)?.and_then(|c| c.parse::<i64>().ok()) {
-            Some(c) => ix.db.behind(c, 1)?.0 == 0,
-            None => false,
-        };
-        if done || super::fresh::nap(super::fresh::KEEPER_YIELD, state) {
-            break;
-        }
-    }
+    ix.rows_in_slices(path, BUILD_SLICE, &|| state.stopping())?;
     if files && let Some(_turn) = super::fresh::Writer::take(path, super::fresh::WAIT)? {
         ix.files_pass(now)?;
     }
+    if ix.db.meta(SCRUB_PENDING)?.is_some()
+        && let Some(_turn) = super::fresh::Writer::take(path, super::fresh::WAIT)?
+        && ix.db.scrub()? == Scrub::Pending
+    {
+        crate::errln!("loom: search forget: open readers still hold the WAL; the scrub is tried again next pass");
+    }
     ix.mark(now)
+}
+
+impl Indexer<'_> {
+    /// loom's rows on the writer turn, a slice at a time until caught up; returns how many slices it took.
+    /// An index never built goes on in `build`-long slices back to back with no pause, as no reader catches up an
+    /// index never built; a built one in `KEEPER_SLICE` turns with a pause after each, so a waiting reader gets in.
+    /// Either way the commits leave the write lock free for hooks once they have held it `HOLD_BUDGET`.
+    pub fn rows_in_slices(&mut self, path: &Path, build: Duration, stop: &dyn Fn() -> bool) -> Result<usize> {
+        let mut slices = 0;
+        loop {
+            let built = {
+                let Some(_turn) = super::fresh::Writer::take(path, super::fresh::WAIT)? else { break };
+                let built = self.db.meta(CURSOR)?.is_some();
+                let slice = if built { super::fresh::KEEPER_SLICE } else { build };
+                self.loom_pass_until(Some(Instant::now() + slice))?;
+                slices += 1;
+                built
+            };
+            let done = match self.db.meta(CURSOR)?.and_then(|c| c.parse::<i64>().ok()) {
+                Some(c) => self.db.behind(c, 1)?.0 == 0,
+                None => false,
+            };
+            if done || stop() {
+                break;
+            }
+            if built {
+                std::thread::sleep(super::fresh::KEEPER_YIELD);
+            }
+        }
+        Ok(slices)
+    }
 }
 
 /// The keeper's indexer thread at a low priority until `state` stops it: loom rows every 5 s, files (unless `files`
@@ -696,6 +736,9 @@ pub fn run(
             return;
         }
     };
+    if let Err(e) = upgrade(&mut ix.db) {
+        crate::errln!("loom: search index: {}", e.message);
+    }
     let mut tick: u64 = 0;
     let mut last: Option<Instant> = None;
     let mut embed_error: Option<String> = None;

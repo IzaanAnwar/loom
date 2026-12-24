@@ -222,10 +222,16 @@ fn forget(app: &mut App, target: &str) -> Result<Out> {
     let refusal = "`loom search forget` is the owner's";
     app.write(Source::Cli, |_, ctx| ctx.as_owner_for(crate::owner::Act::Delete, &words, refusal).map(|_| ()))?;
     let f = crate::search::index::forget(app.db.path(), target)?;
-    Out::new(
-        &json!({ "removed": f.removed, "denied": f.denied }),
-        format!("forgot {} doc(s); kept out from now on", f.removed),
-    )
+    let scrubbed = f.scrub == crate::store::search::Scrub::Done;
+    let line = if scrubbed {
+        format!("forgot {} doc(s); kept out from now on", f.removed)
+    } else {
+        format!(
+            "forgot {} doc(s): removed from search and kept out; its bytes are scrubbed once open readers close",
+            f.removed
+        )
+    };
+    Out::new(&json!({ "removed": f.removed, "denied": f.denied, "scrubbed": scrubbed }), line)
 }
 
 fn reindex(app: &mut App) -> Result<Out> {

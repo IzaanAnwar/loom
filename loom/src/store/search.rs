@@ -19,9 +19,12 @@ pub use log::{KEEP_DAYS, LogEntry, LogStats, REPHRASE_S};
 pub use vectors::{Near, Pending, Spread};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the write lock stays free after each commit: a waiting writer's busy handler retries at 1, 3, 8 and 18 ms,
-/// so one of those retries lands in the gap and back-to-back index writes never starve it.
+/// How long the write lock stays free once index commits have held it `HOLD_BUDGET`: a waiting writer's busy handler
+/// retries at 1, 3, 8 and 18 ms, so one of those retries lands in the gap and back-to-back index writes never starve
+/// it. The gap is slept on time even on a low-priority thread, whose sleeps macOS otherwise stretches.
 pub const WRITE_GAP: Duration = Duration::from_millis(12);
+/// How long index commits may hold the write lock between gaps, so a hook waits at most about this plus one retry.
+pub const HOLD_BUDGET: Duration = Duration::from_millis(5);
 /// Event types that change nothing search shows.
 const UNINDEXED: &str = "('tool.bash', 'run.usage', 'msg.received', 'test.ran', 'lock.acquired', 'lock.released', \
                          'file.changed', 'job.started', 'job.ended')";
@@ -29,7 +32,29 @@ const UNINDEXED: &str = "('tool.bash', 'run.usage', 'msg.received', 'test.ran', 
 pub struct SearchDb {
     conn: Connection,
     committed: Option<std::time::Instant>,
+    /// How long this connection's commits have held the write lock since the last gap.
+    held: Duration,
+    commits: u64,
 }
+
+/// What a forget's scrub of the files did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scrub {
+    /// The text is gone from loom.db and its WAL.
+    Done,
+    /// Open readers held the WAL; the keeper finishes the scrub once they close.
+    Pending,
+}
+
+/// Set by a forget until its scrub of the files is done: `merge` while the FTS index still holds old segments,
+/// `checkpoint` once only the WAL is left, which open readers can hold.
+pub const SCRUB_PENDING: &str = "search.scrub_pending";
+const SCRUB_CHECKPOINT: &str = "checkpoint";
+/// FTS pages one slice of the scrub rewrites, so each of its transactions holds the write lock briefly.
+const SCRUB_PAGES: i64 = 64;
+/// How often a forget retries a checkpoint that open readers block, and how long it waits on each try.
+const CHECKPOINT_TRIES: [Duration; 3] =
+    [Duration::from_millis(50), Duration::from_millis(150), Duration::from_millis(450)];
 
 impl SearchDb {
     /// The database file this index lives in.
@@ -258,17 +283,31 @@ impl SearchDb {
             conn.pragma_update(None, "foreign_keys", "ON")?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
         }
-        Ok(SearchDb { conn, committed: None })
+        Ok(SearchDb { conn, committed: None, held: Duration::ZERO, commits: 0 })
+    }
+
+    /// How many transactions this connection has committed.
+    pub fn commits(&self) -> u64 {
+        self.commits
     }
 
     fn tx<T>(&mut self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
-        if let Some(left) = self.committed.and_then(|at| WRITE_GAP.checked_sub(at.elapsed())) {
-            std::thread::sleep(left);
+        if let Some(at) = self.committed {
+            let free = at.elapsed();
+            if free >= WRITE_GAP {
+                self.held = Duration::ZERO;
+            } else if self.held >= HOLD_BUDGET {
+                crate::search::embed::sleep_on_time(WRITE_GAP - free);
+                self.held = Duration::ZERO;
+            }
         }
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let start = std::time::Instant::now();
         let out = f(&tx)?;
         tx.commit()?;
         self.committed = Some(std::time::Instant::now());
+        self.held += start.elapsed();
+        self.commits += 1;
         Ok(out)
     }
 
@@ -304,6 +343,7 @@ impl SearchDb {
         }
         self.tx(|c| {
             let mut changed = 0;
+            let mut shift = Shift::default();
             for (doc, h) in changed_docs {
                 let old: Option<(i64, String)> = c
                     .query_row("SELECT id, hash FROM search_doc WHERE key = ?", [&doc.key], |r| {
@@ -315,7 +355,7 @@ impl SearchDb {
                     continue;
                 }
                 if let Some((id, _)) = old {
-                    drop_doc(c, id)?;
+                    shift -= drop_doc(c, id)?;
                 }
                 c.execute(
                     "INSERT INTO search_doc (key, kind, target, title, work_id, session_id, repo, actor_id, at, hash) \
@@ -355,11 +395,11 @@ impl SearchDb {
                 for r in &doc.refs {
                     c.execute("INSERT OR IGNORE INTO search_ref (ref, doc_id) VALUES (?, ?)", params![r, doc_id])?;
                 }
+                // New chunks wait for their vectors.
+                shift.waiting += doc.chunks.len() as i64;
                 changed += 1;
             }
-            if changed > 0 {
-                stale_counts(c)?;
-            }
+            shift_counts(c, shift)?;
             Ok(changed)
         })
     }
@@ -378,18 +418,16 @@ impl SearchDb {
             return Ok(0);
         }
         self.tx(|c| {
-            let mut n = 0;
+            let (mut n, mut shift) = (0, Shift::default());
             for k in keys {
                 if let Some(id) =
                     c.query_row("SELECT id FROM search_doc WHERE key = ?", [k], |r| r.get(0)).optional()?
                 {
-                    drop_doc(c, id)?;
+                    shift -= drop_doc(c, id)?;
                     n += 1;
                 }
             }
-            if n > 0 {
-                stale_counts(c)?;
-            }
+            shift_counts(c, shift)?;
             Ok(n)
         })
     }
@@ -412,28 +450,64 @@ impl SearchDb {
     }
 
     /// Deletes the docs at `keys` and stores `deny` under `deny_key` in one transaction, with freed pages zeroed,
-    /// then rewrites the FTS index and empties the WAL, so their text is gone from the files as well as from search.
-    /// Returns how many docs went.
-    pub fn forget(&mut self, keys: &[String], deny_key: &str, deny: &str) -> Result<usize> {
+    /// then scrubs the files (`scrub`), so their text is gone from loom.db and its WAL as well as from search.
+    /// Returns how many docs went, and whether the scrub finished or waits for open readers.
+    pub fn forget(&mut self, keys: &[String], deny_key: &str, deny: &str) -> Result<(usize, Scrub)> {
         self.conn.pragma_update(None, "secure_delete", "ON")?;
         let removed = self.tx(|c| {
-            let mut n = 0;
+            let (mut n, mut shift) = (0, Shift::default());
             for k in keys {
                 if let Some(id) =
                     c.query_row("SELECT id FROM search_doc WHERE key = ?", [k], |r| r.get(0)).optional()?
                 {
-                    drop_doc(c, id)?;
+                    shift -= drop_doc(c, id)?;
                     n += 1;
                 }
             }
             c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [deny_key, deny])?;
-            stale_counts(c)?;
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'merge')", [SCRUB_PENDING])?;
+            shift_counts(c, shift)?;
             Ok(n)
         })?;
-        // The deleted rows' words linger in older FTS segments until they are merged into one.
-        self.tx(|c| c.execute("INSERT INTO search_fts(search_fts) VALUES('optimize')", []))?;
+        Ok((removed, self.scrub()?))
+    }
+
+    /// Rewrites the FTS index into one segment a slice at a time, each its own short transaction with freed pages
+    /// zeroed, so deleted rows' words leave the older segments; then empties the WAL. Open readers can hold the
+    /// WAL past a few tries: the scrub is then left pending for the keeper, and says so.
+    pub fn scrub(&mut self) -> Result<Scrub> {
+        self.conn.pragma_update(None, "secure_delete", "ON")?;
+        if self.meta(SCRUB_PENDING)?.as_deref() != Some(SCRUB_CHECKPOINT) {
+            // Bounded however the index grows: each slice rewrites up to SCRUB_PAGES pages.
+            for _ in 0..1_000_000 {
+                let before = self.conn.total_changes();
+                self.tx(|c| c.execute("INSERT INTO search_fts(search_fts, rank) VALUES('merge', ?)", [-SCRUB_PAGES]))?;
+                // The command alone counts one change; more means it rewrote pages.
+                if self.conn.total_changes() - before < 2 {
+                    break;
+                }
+            }
+            self.tx(|c| c.execute("UPDATE meta SET value = ? WHERE key = ?", [SCRUB_CHECKPOINT, SCRUB_PENDING]))?;
+        }
+        let mut done = false;
+        for wait in CHECKPOINT_TRIES {
+            self.conn.busy_timeout(wait)?;
+            let busy: i64 = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if busy == 0 {
+                done = true;
+                break;
+            }
+            std::thread::sleep(wait);
+        }
+        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.pragma_update(None, "secure_delete", "OFF")?;
+        if !done {
+            return Ok(Scrub::Pending);
+        }
+        self.tx(|c| c.execute("DELETE FROM meta WHERE key = ?", [SCRUB_PENDING]))?;
+        // That delete's own frame leaves the WAL too.
         self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(removed)
+        Ok(Scrub::Done)
     }
 
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
@@ -507,8 +581,9 @@ impl SearchDb {
                 "DELETE FROM search_ref; DELETE FROM search_chunk; DELETE FROM search_doc; DELETE FROM search_source; \
                  DELETE FROM search_fts; \
                  DELETE FROM meta WHERE key IN ('search.cursor', 'search.gh_thread_at', 'search.indexed_at', \
-                 'search.files_at', 'search.embed_counts');",
-            )
+                 'search.files_at');",
+            )?;
+            keep_counts(c, 0, 0)
         })
     }
 
@@ -689,6 +764,27 @@ impl SearchDb {
         let mut st =
             self.conn.prepare("SELECT term, doc FROM search_vocab WHERE term >= ? AND term < ? AND doc >= ?")?;
         let rows = st.query_map(params![lo, hi, min_docs], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A typo's candidates: indexed words starting with `first` that could be within `max` edits of a word `n`
+    /// characters long and are held by at least `near` chunks; one held by fewer than `far` counts only at one edit,
+    /// so its length must be within one. The length bounds keep the rows read to the few that could be near.
+    pub fn typo_candidates(
+        &self,
+        first: char,
+        n: usize,
+        max: usize,
+        near: i64,
+        far: i64,
+    ) -> Result<Vec<(String, i64)>> {
+        let lo = first.to_string();
+        let hi = char::from_u32(first as u32 + 1).map(|c| c.to_string()).unwrap_or_else(|| "\u{10ffff}".into());
+        let mut st = self.conn.prepare_cached(
+            "SELECT term, doc FROM search_vocab WHERE term >= ?1 AND term < ?2 AND doc >= ?3 \
+             AND length(term) BETWEEN ?4 - ?5 AND ?4 + ?5 AND (doc >= ?6 OR length(term) BETWEEN ?4 - 1 AND ?4 + 1)",
+        )?;
+        let rows = st.query_map(params![lo, hi, near, n as i64, max as i64, far], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1150,19 +1246,69 @@ pub enum AllIds {
     Message,
 }
 
-/// The embedded and waiting chunk counts, kept so an answer's footer needs no scan; dropped by every chunk write.
+/// The embedded and waiting chunk counts, kept so an answer's footer needs no scan. Every chunk write shifts them in
+/// its own transaction; a stamp from another version of loom, or none, means they are counted again.
 pub(crate) const COUNTS: &str = "search.embed_counts";
+const COUNTS_STAMP: &str = concat!("1 ", env!("CARGO_PKG_VERSION"));
 
+/// A change to the kept counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Shift {
+    pub embedded: i64,
+    pub waiting: i64,
+}
+
+impl std::ops::SubAssign for Shift {
+    fn sub_assign(&mut self, o: Shift) {
+        self.embedded -= o.embedded;
+        self.waiting -= o.waiting;
+    }
+}
+
+/// The kept counts, when this version of loom wrote them.
+pub(crate) fn kept_counts(c: &Connection) -> rusqlite::Result<Option<(i64, i64)>> {
+    let v: Option<String> = c.query_row("SELECT value FROM meta WHERE key = ?", [COUNTS], |r| r.get(0)).optional()?;
+    Ok(v.and_then(|v| {
+        let (stamp, counts) = v.split_once('|')?;
+        let (e, w) = counts.split_once(' ')?;
+        (stamp == COUNTS_STAMP).then_some((e.parse().ok()?, w.parse().ok()?))
+    }))
+}
+
+pub(crate) fn keep_counts(c: &Connection, embedded: i64, waiting: i64) -> rusqlite::Result<()> {
+    let value = format!("{COUNTS_STAMP}|{embedded} {waiting}");
+    c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params![COUNTS, value]).map(|_| ())
+}
+
+/// Moves the kept counts by `s`; with none kept there is nothing to move, and the keeper counts them.
+pub(crate) fn shift_counts(c: &Connection, s: Shift) -> rusqlite::Result<()> {
+    if s == Shift::default() {
+        return Ok(());
+    }
+    match kept_counts(c)? {
+        Some((e, w)) => keep_counts(c, e + s.embedded, w + s.waiting),
+        None => Ok(()),
+    }
+}
+
+/// Drops the kept counts, for a write whose change is not known without a scan.
 pub(crate) fn stale_counts(c: &Connection) -> rusqlite::Result<()> {
     c.execute("DELETE FROM meta WHERE key = ?", [COUNTS]).map(|_| ())
 }
 
-fn drop_doc(c: &Connection, id: i64) -> rusqlite::Result<()> {
+/// Deletes a doc and everything of it; returns what its chunks held, so the kept counts can move.
+fn drop_doc(c: &Connection, id: i64) -> rusqlite::Result<Shift> {
+    let gone = c.query_row(
+        "SELECT count(*) FILTER (WHERE length(emb) = ?2), count(*) FILTER (WHERE emb IS NULL) FROM search_chunk \
+         WHERE doc_id = ?1",
+        params![id, crate::search::embed::BLOB_LEN as i64],
+        |r| Ok(Shift { embedded: r.get(0)?, waiting: r.get(1)? }),
+    )?;
     c.execute("DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_chunk WHERE doc_id = ?)", [id])?;
     c.execute("DELETE FROM search_chunk WHERE doc_id = ?", [id])?;
     c.execute("DELETE FROM search_ref WHERE doc_id = ?", [id])?;
     c.execute("DELETE FROM search_doc WHERE id = ?", [id])?;
-    Ok(())
+    Ok(gone)
 }
 
 fn scope_sql(scope: &Scope, sql: &mut String, args: &mut Vec<SqlValue>) {
