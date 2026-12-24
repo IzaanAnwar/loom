@@ -649,7 +649,7 @@ fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases,
         return Ok(true);
     }
     let after = |a: &str| super::work::ordered_after(r, a);
-    Ok(after(&mine)?.as_deref() == Some(other.as_str()) || after(&other)?.as_deref() == Some(mine.as_str()))
+    Ok(after(&mine)?.contains(&other) || after(&other)?.contains(&mine))
 }
 
 /// Reserves each file of `p`, pending until its tool or commit settles it; the old path of a rename is reserved as

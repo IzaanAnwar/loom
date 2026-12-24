@@ -335,6 +335,51 @@ fn windows_table() -> Option<HashMap<u32, (u32, String)>> {
 }
 
 /// This process's parent.
+/// The exact arguments process `pid` was started with, unescaped; `None` where the system doesn't say.
+pub fn process_argv(pid: u32) -> Option<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_argv(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        Some(nul_separated(raw.strip_suffix(&[0]).unwrap_or(&raw), usize::MAX))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// `KERN_PROCARGS2`: the argument count, the executable's path, padding, then the arguments, each NUL-ended.
+#[cfg(target_os = "macos")]
+fn macos_argv(pid: u32) -> Option<Vec<String>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, i32::try_from(pid).ok()?];
+    let mut size: libc::size_t = 0;
+    let null = std::ptr::null_mut();
+    // SAFETY: a size query: the kernel writes only `size`.
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, null, &mut size, null, 0) } != 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` holds `size` bytes; the kernel writes at most that many and sets `size` to what it wrote.
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, null, 0) } != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    let argc = usize::try_from(i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?)).ok()?;
+    let after_path = &buf[4 + buf[4..].iter().position(|b| *b == 0)?..];
+    let args = &after_path[after_path.iter().position(|b| *b != 0)?..];
+    Some(nul_separated(args, argc))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn nul_separated(raw: &[u8], most: usize) -> Vec<String> {
+    raw.split(|b| *b == 0).take(most).map(|a| String::from_utf8_lossy(a).into_owned()).collect()
+}
+
 pub fn parent_pid() -> u32 {
     #[cfg(unix)]
     {
@@ -524,6 +569,13 @@ pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A process's arguments read back exactly as it was started.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_process_reads_back_its_own_arguments() {
+        assert_eq!(process_argv(std::process::id()), Some(std::env::args().collect::<Vec<_>>()));
+    }
 
     /// A terminal that can't turn its echo off would show the secret as it is typed, so nothing is asked or read.
     #[test]

@@ -55,6 +55,28 @@ pub fn ancestor_commands(stop: Option<u32>) -> Vec<String> {
     lines
 }
 
+/// The exact arguments of the shell the agent runtime (`runtime`, `CLAUDE_PID`) started for this tool call: the
+/// ancestor whose parent is the runtime. `None` when this process is that child itself, or when the walk never
+/// reaches the runtime, as for a process left running after its call ended.
+pub fn tool_shell(runtime: u32) -> Option<Vec<String>> {
+    let table = crate::sys::process_table(false)?;
+    let mut pid = crate::sys::parent_pid();
+    if pid == runtime {
+        return None;
+    }
+    for _ in 0..MAX_HOPS {
+        let (ppid, _) = table.get(&pid)?;
+        if *ppid == runtime {
+            return crate::sys::process_argv(pid);
+        }
+        if *ppid <= 1 || *ppid == pid {
+            return None;
+        }
+        pid = *ppid;
+    }
+    None
+}
+
 /// A configured name matches a process's: Linux keeps only the first 15 bytes of a program's name (`comm`), so a
 /// longer name matches its cut (the suites ran on Linux for the first time).
 fn same_program(name: &str, comm: &str) -> bool {

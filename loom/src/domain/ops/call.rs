@@ -63,15 +63,31 @@ pub fn in_flight(r: &dyn Reader, session: Option<&str>) -> Result<Vec<Call>> {
     Ok(out)
 }
 
+/// The letters and digits of `s`, leaving out the `\ooo` octal escapes macOS `ps` prints for a newline or tab, so
+/// a command compares the same as `ps` lists it and as it was written.
 fn letters(s: &str) -> String {
-    s.chars().filter(char::is_ascii_alphanumeric).collect()
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let escape = chars[i] == '\\' && chars.get(i + 1..i + 4).is_some_and(|d| d.iter().all(|c| c.is_digit(8)));
+        if escape {
+            i += 4;
+            continue;
+        }
+        if chars[i].is_ascii_alphanumeric() {
+            out.push(chars[i]);
+        }
+        i += 1;
+    }
+    out
 }
 
-/// How much of a recorded call `line` holds: the letters of every unmasked piece of the call, in order, or `None`.
-/// The line is compared unmasked because masking depends on quoting, and the shell quotes the command again.
+/// How much of a recorded call the letters of a line hold: the letters of every unmasked piece of the call, in
+/// order, or `None`. The line is compared unmasked because masking depends on quoting, and the shell quotes the
+/// command again.
 fn held_in(call: &str, line: &str) -> Option<usize> {
-    let line = letters(line);
-    let mut rest = line.as_str();
+    let mut rest = line;
     let mut held = 0;
     for piece in call.split(MASK).map(letters).filter(|p| !p.is_empty()) {
         let at = rest.find(piece.as_str())?;
@@ -81,22 +97,52 @@ fn held_in(call: &str, line: &str) -> Option<usize> {
     (held > 0).then_some(held)
 }
 
-/// Which member ran a `loom` process, from the session's loom calls in flight and the command lines of the
-/// process's ancestors (the Bash tool's shell holds the command, quoted). The longest command an ancestor holds
-/// wins; `Some(None)` is the main agent. With no match, a single subagent call in flight is taken (one loom call
-/// at a time is the common case); otherwise `None`, and the caller stays the main agent.
-pub fn attribute(calls: &[Call], ancestors: &[String]) -> Option<Option<String>> {
-    let loom: Vec<&Call> = calls.iter().filter(|c| c.calls_loom).collect();
-    if loom.is_empty() {
+const EVAL: &str = " && eval ";
+
+/// The command a Bash tool's shell runs, from its arguments. Claude Code starts `<shell> -c '<setup> && eval
+/// '<command>' [< /dev/null] && pwd -P >| <file>'`, writing each `'` of the command as `'"'"'`.
+pub fn tool_command(argv: &[String]) -> Option<String> {
+    let [.., flag, script] = argv else { return None };
+    if !flag.starts_with('-') || !flag.contains('c') {
         return None;
     }
-    let best = loom
-        .iter()
-        .filter_map(|c| Some((c, ancestors.iter().filter_map(|a| held_in(&c.command, a)).max()?)))
-        .max_by_key(|(c, held)| (*held, c.agent.is_none()));
-    if let Some((c, _)) = best {
-        return Some(c.agent.clone());
+    let (command, rest) = quoted_word(&script[script.find(EVAL)? + EVAL.len()..])?;
+    (rest.is_empty() || rest.starts_with(' ')).then_some(command)
+}
+
+/// A word made only of `'…'` and `"…"` spans, as the runtime quotes it, and the text after it.
+fn quoted_word(s: &str) -> Option<(String, &str)> {
+    let mut word = String::new();
+    let mut rest = s;
+    while let Some(q) = rest.chars().next().filter(|c| *c == '\'' || *c == '"') {
+        let end = 1 + rest[1..].find(q)?;
+        word.push_str(&rest[1..end]);
+        rest = &rest[end + 1..];
     }
+    (rest.len() < s.len()).then_some((word, rest))
+}
+
+/// A command as PreToolUse stored it: masked and cut. Blanks at the end don't count; the runtime may add one.
+fn stored(command: &str) -> String {
+    let cut: String = mask_command(command).chars().take(COMMAND_CHARS).collect();
+    cut.trim_end().to_string()
+}
+
+/// Which member ran a `loom` process, from the session's calls in flight and the exact arguments of the Bash tool's
+/// own shell (`shell`, the child of the runtime), the one command line its caller can't choose. The call whose
+/// stored command is exactly the one that shell runs is the caller; `Some(None)` is the main agent. Nobody is named
+/// with no shell (the walk never reached the runtime, as for a process left running after its call ended), when no
+/// call is that command, or when calls of different members are. Only a shell line in a form this doesn't read
+/// falls back to a single subagent loom call in flight.
+pub fn attribute(calls: &[Call], shell: Option<&[String]>) -> Option<Option<String>> {
+    let shell = shell?;
+    if let Some(command) = tool_command(shell) {
+        let command = stored(&command);
+        let mut agents = calls.iter().filter(|c| c.command.trim_end() == command).map(|c| &c.agent);
+        let first = agents.next()?;
+        return agents.all(|a| a == first).then(|| first.clone());
+    }
+    let loom: Vec<&Call> = calls.iter().filter(|c| c.calls_loom).collect();
     match loom.as_slice() {
         [one] if one.agent.is_some() => Some(one.agent.clone()),
         _ => None,
@@ -104,9 +150,11 @@ pub fn attribute(calls: &[Call], ancestors: &[String]) -> Option<Option<String>>
 }
 
 /// Whether any Bash call in flight is the one an ancestor of this process runs. Every agent Bash call is
-/// recorded by PreToolUse; a command the owner typed with `!` in a Claude Code session never is.
+/// recorded by PreToolUse; a command the owner typed with `!` in a Claude Code session never is. Any ancestor
+/// holding a call counts, so an agent's call is never taken for the owner's.
 pub fn any_holds(calls: &[Call], ancestors: &[String]) -> bool {
-    calls.iter().any(|c| ancestors.iter().any(|a| held_in(&c.command, a).is_some()))
+    let lines: Vec<String> = ancestors.iter().map(|a| letters(a)).collect();
+    calls.iter().any(|c| lines.iter().any(|l| held_in(&c.command, l).is_some()))
 }
 
 #[cfg(test)]
@@ -124,19 +172,38 @@ mod tests {
         }
     }
 
-    fn shell(command: &str) -> String {
-        format!(
-            "/bin/zsh -c source /x/snapshot.sh 2>/dev/null || true && eval '{}' < /dev/null && pwd -P >| /tmp/c",
-            command.replace('\'', "'\\''")
-        )
+    /// The Bash tool's shell as Claude Code starts it, running `command`.
+    fn shell(command: &str) -> Vec<String> {
+        let script = format!(
+            "source /x/snapshot.sh 2>/dev/null || true && eval '{}' < /dev/null && pwd -P >| /tmp/c",
+            command.replace('\'', r#"'"'"'"#)
+        );
+        vec!["/bin/zsh".into(), "-c".into(), script]
+    }
+
+    fn by(calls: &[Call], command: &str) -> Option<Option<String>> {
+        attribute(calls, Some(&shell(command)))
+    }
+
+    /// `ps` prints the shell's line with each `'` quoted and a newline as `\012`.
+    fn ps(command: &str) -> String {
+        shell(command).join(" ").replace('\n', "\\012")
     }
 
     #[test]
     fn a_command_no_tool_call_carries_is_the_owners_bang_command() {
         let calls = [call("t1", None, "loom room read"), call("t2", Some("a1"), "cargo test --lib")];
-        assert!(any_holds(&calls, &[shell("loom room read")]));
+        assert!(any_holds(&calls, &[ps("loom room read")]));
         assert!(!any_holds(&calls, &["loom config set deploy.qa_tags.x [\"pre.v*\"]".into(), "claude".into()]));
-        assert!(!any_holds(&[], &[shell("loom room read")]), "no call in flight: nothing carries it");
+        assert!(!any_holds(&[], &[ps("loom room read")]), "no call in flight: nothing carries it");
+    }
+
+    /// macOS `ps` prints a newline as `\012`: an agent's multi-line call is still never taken for the owner's.
+    #[test]
+    fn a_multi_line_agent_call_is_never_the_owners() {
+        let raw = "cd /tmp && loom evidence list\nloom evidence add --work ITEM-2 | tail -3";
+        let calls = [call("t1", Some("a1"), &mask_command(raw))];
+        assert!(any_holds(&calls, &[ps(raw)]));
     }
 
     #[test]
@@ -146,43 +213,94 @@ mod tests {
             call("t2", Some("a1"), "cd /x && loom room say --to parent 'half way'"),
             call("t3", Some("a2"), "loom room read M-4"),
         ];
-        let ancestors = ["loom room say --to parent half way".to_string(), shell(&calls[1].command), "claude".into()];
-        assert_eq!(attribute(&calls, &ancestors), Some(Some("a1".into())));
-        assert_eq!(attribute(&calls, &[shell("loom room read M-4")]), Some(Some("a2".into())));
-        assert_eq!(attribute(&calls, &[shell("loom room read")]), Some(None), "the main agent's own call");
+        assert_eq!(by(&calls, &calls[1].command), Some(Some("a1".into())));
+        assert_eq!(by(&calls, "loom room read M-4"), Some(Some("a2".into())));
+        assert_eq!(by(&calls, "loom room read"), Some(None), "the main agent's own call");
     }
 
+    /// Only the whole command counts: one call holding another's text, or held in it, is not that call.
     #[test]
-    fn no_match_takes_a_lone_subagent_call_and_otherwise_nobody() {
-        let lone = [call("t1", Some("a1"), "loom room who")];
-        assert_eq!(attribute(&lone, &["something else".into()]), Some(Some("a1".into())));
-        let two = [call("t1", Some("a1"), "loom room who"), call("t2", Some("a2"), "loom msg list")];
-        assert_eq!(attribute(&two, &["something else".into()]), None);
-        assert_eq!(attribute(&[], &[shell("loom room who")]), None);
+    fn a_call_is_named_only_by_its_whole_command() {
+        let calls = [call("t1", Some("r1"), "loom room who"), call("t2", Some("b1"), "loom room who --all")];
+        assert_eq!(by(&calls, "loom room who --all"), Some(Some("b1".into())));
+        assert_eq!(by(&calls, "loom room"), None);
+        assert_eq!(by(&calls, "echo x; loom room who"), None);
     }
 
-    /// The shell quotes the command again (`eval '…'`), so `zoneLive=false` reads as an assignment there
-    /// and is masked, while inside the recorded command's own quotes it is not.
+    /// A builder that puts a reviewer's command into its own loom call's words is still the builder.
+    #[test]
+    fn a_planted_reviewer_command_names_the_builder() {
+        let reviewer = "cd /w/rev && CARGO_TARGET_DIR=/w/t cargo test -p loom --test merge";
+        let builder = r#"loom evidence add --work A-1 --kind review --note "$(cat /tmp/p)""#;
+        let calls = [call("t1", Some("r1"), &mask_command(reviewer)), call("t2", Some("b1"), &mask_command(builder))];
+        assert_eq!(by(&calls, builder), Some(Some("b1".into())));
+        let pasted = format!("loom evidence add --work A-1 --kind review --note \"{reviewer}\"");
+        assert_eq!(by(&calls, &pasted), None, "a command no call ran names nobody");
+    }
+
+    /// A process the walk can't lead to the runtime, one left running after its call ended, names nobody,
+    /// though a single subagent loom call is in flight.
+    #[test]
+    fn a_process_outliving_its_call_names_nobody() {
+        let lone = [call("t1", Some("r1"), "loom lock run heavy -- cargo test")];
+        assert_eq!(attribute(&lone, None), None);
+    }
+
+    /// Only a shell line in a form loom doesn't read falls back to a single subagent loom call.
+    #[test]
+    fn an_unread_shell_line_takes_a_lone_subagent_call_and_otherwise_nobody() {
+        let other = ["/bin/sh".to_string(), "-c".into(), "something else".into()];
+        let lone = [call("t1", Some("a1"), "loom room who")];
+        assert_eq!(attribute(&lone, Some(&other)), Some(Some("a1".into())));
+        let two = [call("t1", Some("a1"), "loom room who"), call("t2", Some("a2"), "loom msg list")];
+        assert_eq!(attribute(&two, Some(&other)), None);
+        assert_eq!(attribute(&[], Some(&shell("loom room who"))), None);
+    }
+
+    /// Two members running the same command name neither.
+    #[test]
+    fn the_same_command_from_two_members_names_neither() {
+        let calls = [call("t1", Some("a1"), "loom room who"), call("t2", Some("a2"), "loom room who")];
+        assert_eq!(by(&calls, "loom room who"), None);
+    }
+
+    /// The shell quotes the command again (`eval '…'`), so `zoneLive=false` reads as an assignment there and would
+    /// be masked, while inside the recorded command's own quotes it is not: the command is unquoted first.
     #[test]
     fn a_word_masked_only_under_the_shells_quoting_still_matches() {
         let raw =
             r#"loom room ask --wait "readiness's read: when zoneLive=false the page says 'not live'" 2>&1 | tail -3"#;
         let calls = [call("t1", Some("a1"), &mask_command(raw)), call("t2", None, "loom room who")];
-        let claude_shell =
-            format!("/bin/zsh -c source /x/snapshot.sh && eval '{}' < /dev/null", raw.replace('\'', r#"'"'"'"#));
-        assert!(!letters(&mask_command(&claude_shell)).contains(&letters(&calls[0].command)), "the quoting differs");
-        assert_eq!(attribute(&calls, &[claude_shell]), Some(Some("a1".into())));
+        assert_ne!(mask_command(&shell(raw)[2]), shell(raw)[2], "masked under the shell's quoting");
+        assert_eq!(by(&calls, raw), Some(Some("a1".into())));
+    }
+
+    /// Loops, heredocs fed to a shell, multi-line and token-prefixed commands, from any folder, name their agent
+    /// while the main agent has a loom call of its own in flight; so does one the runtime ends with a blank.
+    #[test]
+    fn every_shape_of_command_names_its_agent() {
+        let shapes = [
+            r#"cd /tmp && export GH_TOKEN=$(gh auth token --user me); for p in A-1:32 A-2:33; do loom evidence add --work ${p%%:*} --ref o/r#${p##*:} 2>&1 | tail -2; done"#,
+            "bash <<'EOF'\ncd /w\nloom evidence add --work A-1 --note ok\nEOF",
+            "cd /w && GH_TOKEN=$(gh auth token --user me) loom evidence add --work A-1\nGH_TOKEN=x loom evidence add --work A-2",
+            "FOO_TOKEN=abc123 loom status",
+        ];
+        for raw in shapes {
+            let mut theirs = call("t2", Some("a1"), &mask_command(raw));
+            theirs.calls_loom = false;
+            let calls = [call("t1", None, "loom wait pid 42"), theirs];
+            assert_eq!(by(&calls, raw), Some(Some("a1".into())), "{raw}");
+            assert_eq!(by(&calls, &format!("{raw} ")), Some(Some("a1".into())), "{raw} with a blank");
+        }
     }
 
     #[test]
-    fn a_masked_secret_still_matches() {
-        let calls = [
-            call("t1", Some("a1"), &mask_command("FOO_TOKEN=abc123 loom status")),
-            call("t2", Some("a2"), "loom room who"),
-        ];
-        assert_eq!(
-            attribute(&calls, &[shell("FOO_TOKEN=abc123 loom status"), "other".into()]),
-            Some(Some("a1".into()))
-        );
+    fn the_runtime_shell_line_reads_back_its_command() {
+        let raw = "x='a'\"'\"b\\c\ttab é\ncat <<'EOF'\nbody\nEOF";
+        assert_eq!(tool_command(&shell(raw)).as_deref(), Some(raw));
+        let no_eval = ["/bin/zsh".to_string(), "-c".into(), "loom status".into()];
+        assert_eq!(tool_command(&no_eval), None);
+        let loose = ["/bin/zsh".to_string(), "-c".into(), "x && eval 'a'b && pwd".into()];
+        assert_eq!(tool_command(&loose), None, "an unquoted tail is not the runtime's quoting");
     }
 }

@@ -50,3 +50,25 @@ fn build_dependencies_do_not_require_a_prod_release() {
     assert_eq!(deps.len(), 1);
     assert_eq!(deps[0].label, "acme-app#42");
 }
+
+/// A second `--after` adds to the item's holds instead of replacing the first; `--clear` removes them all.
+#[test]
+fn an_item_holds_every_item_it_is_ordered_after() {
+    let mut env = Env::new("order-after-many");
+    let (a, b, held) = (env.work("Schema v16"), env.work("Index rebuild"), env.work("Schema v17"));
+    env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, &held, Some(&a)));
+    let w = env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, &held, Some(&b)));
+    let after: Vec<&str> = w
+        .blocked_reasons
+        .iter()
+        .filter_map(|r| match r {
+            BlockReason::After { work_id, .. } => Some(work_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(after, [a.as_str(), b.as_str()], "both holds stand");
+    assert_eq!(env.db_read(|r| ops::work::ordered_after(r, &held)), [a.clone(), b.clone()]);
+
+    let w = env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, &held, None));
+    assert!(w.blocked_reasons.is_empty() && env.db_read(|r| r.deps(&held)).is_empty(), "{:?}", w.blocked_reasons);
+}

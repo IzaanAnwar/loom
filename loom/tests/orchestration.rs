@@ -1895,3 +1895,356 @@ fn a_prompt_no_person_typed_answers_nothing() {
     assert_eq!(state(&one), "open");
     assert_eq!(state(&two), "open", "a subagent's prompt is not the owner's");
 }
+
+/// Two spawns of one agent type started in the other order: each run takes the kind and item its own prompt
+/// names by its first tool call, though SubagentStart (no prompt, no transcript yet) matched them crosswise.
+#[test]
+fn spawns_started_out_of_order_each_get_their_own_kind_and_item() {
+    let b = Bin::new("orch-spawn-pairing");
+    let app = b.clone_dir("acme-app");
+    b.start("s1", &app);
+    let s1 = [("LOOM_SESSION", "s1")];
+    let item = |title: &str| {
+        let made = b.json(&["work", "new", title, "--repo", "app", "--type", "feature"], &s1);
+        made.pointer("/work/id").or(made.get("id")).and_then(Value::as_str).unwrap().to_string()
+    };
+    let (build, review) = (item("Invoice export"), item("Receipts page"));
+    let session_transcript = b.dir.join("s1.jsonl");
+    let prompts = [
+        ("tu-build", "ag-build", format!("Work: {build}\n\nBuild the invoice export and open a PR.")),
+        ("tu-review", "ag-review", format!("Work: {review}\nKind: reviewer\n\nReview the receipts page PR.")),
+    ];
+    for (tool_use, _, prompt) in &prompts {
+        b.hook(
+            "pre-agent",
+            json!({"session_id": "s1", "cwd": app, "hook_event_name": "PreToolUse", "tool_name": "Agent",
+                   "tool_use_id": tool_use, "tool_input": {"subagent_type": "general-purpose", "prompt": prompt,
+                   "description": "spawn"}}),
+        );
+    }
+    for (_, agent, prompt) in prompts.iter().rev() {
+        b.hook(
+            "subagent-start",
+            json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose", "cwd": app,
+                   "transcript_path": session_transcript, "hook_event_name": "SubagentStart"}),
+        );
+        let path = b.dir.join(format!("s1/subagents/agent-{agent}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lines = [
+            json!({"type": "attachment", "agentId": agent, "isSidechain": true}),
+            json!({"type": "user", "agentId": agent, "message": {"role": "user", "content": prompt}}),
+        ];
+        std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    }
+    for (tool_use, agent, _) in &prompts {
+        b.hook(
+            "pre-bash",
+            json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose", "cwd": app,
+                   "transcript_path": session_transcript, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_use_id": format!("{tool_use}-ls"), "tool_input": {"command": "ls"}}),
+        );
+    }
+    let runs = b.json(&["run", "list"], &[]);
+    let of = |agent: &str| {
+        let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == agent).unwrap();
+        (run["kind"].as_str().unwrap().to_string(), run["work_id"].as_str().unwrap_or_default().to_string())
+    };
+    assert_eq!(of("ag-build"), ("builder".to_string(), build));
+    assert_eq!(of("ag-review"), ("reviewer".to_string(), review));
+}
+
+/// Two spawns whose subagents start in the other order, so each start takes the other's spawn.
+struct Crossed {
+    b: Bin,
+    app: PathBuf,
+    build: String,
+    review: String,
+}
+
+impl Crossed {
+    fn new(name: &str) -> Crossed {
+        let b = Bin::new(name);
+        let app = b.clone_dir("acme-app");
+        b.start("s1", &app);
+        let s1 = [("LOOM_SESSION", "s1")];
+        let item = |title: &str| {
+            let made = b.json(&["work", "new", title, "--repo", "app", "--type", "feature"], &s1);
+            made.pointer("/work/id").or(made.get("id")).and_then(Value::as_str).unwrap().to_string()
+        };
+        let (build, review) = (item("Invoice export"), item("Receipts page"));
+        Crossed { b, app, build, review }
+    }
+
+    /// Spawns `(tool use, agent, prompt)` in order, starts them in reverse, writes each transcript from `lines` and,
+    /// with `meta`, the `.meta.json` naming its Agent call, then runs one tool call each; each agent's (kind, item).
+    fn run(&self, spawns: &[(&str, &str, String)], lines: &dyn Fn(&str, &str) -> Vec<Value>, meta: bool) -> Runs {
+        self.start(spawns, lines, meta);
+        for (tool_use, agent, _) in spawns {
+            self.call(agent, &format!("{tool_use}-ls"));
+        }
+        Runs(self.b.json(&["run", "list"], &[]))
+    }
+
+    /// The spawns and starts of `run`, without their first tool calls.
+    fn start(&self, spawns: &[(&str, &str, String)], lines: &dyn Fn(&str, &str) -> Vec<Value>, meta: bool) {
+        let (b, app) = (&self.b, &self.app);
+        let session_transcript = b.dir.join("s1.jsonl");
+        for (tool_use, _, prompt) in spawns {
+            b.hook(
+                "pre-agent",
+                json!({"session_id": "s1", "cwd": app, "hook_event_name": "PreToolUse", "tool_name": "Agent",
+                       "tool_use_id": tool_use, "tool_input": {"subagent_type": "general-purpose", "prompt": prompt,
+                       "description": "spawn"}}),
+            );
+        }
+        for (tool_use, agent, prompt) in spawns.iter().rev() {
+            b.hook(
+                "subagent-start",
+                json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose", "cwd": app,
+                       "transcript_path": session_transcript, "hook_event_name": "SubagentStart"}),
+            );
+            let path = b.dir.join(format!("s1/subagents/agent-{agent}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text: String = lines(agent, prompt).iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(&path, text).unwrap();
+            if meta {
+                let meta = json!({"agentType": "general-purpose", "toolUseId": tool_use});
+                std::fs::write(path.with_extension("meta.json"), meta.to_string()).unwrap();
+            }
+        }
+    }
+
+    /// `agent`'s Bash call `ls` as PreToolUse sees it; the hook's answer.
+    fn call(&self, agent: &str, tool_use: &str) -> Value {
+        self.b.hook(
+            "pre-bash",
+            json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose", "cwd": self.app,
+                   "transcript_path": self.b.dir.join("s1.jsonl"), "hook_event_name": "PreToolUse",
+                   "tool_name": "Bash", "tool_use_id": tool_use, "tool_input": {"command": "ls"}}),
+        )
+    }
+
+    fn spawns(&self, review: String) -> Vec<(&'static str, &'static str, String)> {
+        let build = format!("Work: {}\n\nBuild the invoice export and open a PR.", self.build);
+        vec![("tu-build", "ag-build", build), ("tu-review", "ag-review", review)]
+    }
+}
+
+struct Runs(Value);
+
+impl Runs {
+    fn of(&self, agent: &str) -> (String, String) {
+        let run = self.0.as_array().unwrap().iter().find(|r| r["agent_id"] == agent).unwrap();
+        (run["kind"].as_str().unwrap().to_string(), run["work_id"].as_str().unwrap_or_default().to_string())
+    }
+}
+
+fn said(agent: &str, content: Value) -> Value {
+    json!({"type": "user", "agentId": agent, "message": {"role": "user", "content": content}})
+}
+
+fn attachment(agent: &str) -> Value {
+    json!({"type": "attachment", "agentId": agent, "isSidechain": true})
+}
+
+/// A run is paired with its own spawn by the Agent call id in its `.meta.json`, though its transcript has no prompt.
+#[test]
+fn the_agent_call_id_pairs_a_run_exactly() {
+    let c = Crossed::new("orch-pair-exact");
+    let spawns = c.spawns(format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review));
+    let runs = c.run(&spawns, &|agent, _| vec![attachment(agent)], true);
+    assert_eq!(runs.of("ag-build"), ("builder".to_string(), c.build.clone()));
+    assert_eq!(runs.of("ag-review"), ("reviewer".to_string(), c.review.clone()));
+}
+
+/// With no call id, a prompt that names no kind or item takes neither from the spawn its start guessed.
+#[test]
+fn a_prompt_naming_no_kind_keeps_nothing_from_a_guessed_spawn() {
+    let c = Crossed::new("orch-pair-closed");
+    let spawns = c.spawns("Summarise the changelog.".to_string());
+    let runs = c.run(&spawns, &|agent, prompt| vec![said(agent, json!(prompt))], false);
+    assert_eq!(runs.of("ag-review"), ("other".to_string(), String::new()), "not the builder's kind or item");
+    assert_eq!(runs.of("ag-build"), ("builder".to_string(), c.build.clone()));
+}
+
+/// A fork's prompt is its directive, after Claude Code's boilerplate block.
+#[test]
+fn a_fork_takes_the_kind_and_item_its_directive_names() {
+    let c = Crossed::new("orch-pair-fork");
+    let spawns = c.spawns(format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review));
+    let fork = |agent: &str, prompt: &str| {
+        let rules = "You are a worker fork.\n\nHard rules:\n- one\n- two\n- three\n- four\n- five\n";
+        let text = format!("<fork-boilerplate>\n{rules}</fork-boilerplate>\n\nYour directive: {prompt}");
+        let content = json!([{"type": "tool_result", "tool_use_id": "tu-parent", "content": "ok"},
+                             {"type": "text", "text": text}]);
+        vec![attachment(agent), said(agent, content)]
+    };
+    let runs = c.run(&spawns, &fork, false);
+    assert_eq!(runs.of("ag-review"), ("reviewer".to_string(), c.review.clone()));
+    assert_eq!(runs.of("ag-build"), ("builder".to_string(), c.build.clone()));
+}
+
+/// The prompt is found however many lines the runtime writes before it.
+#[test]
+fn a_prompt_after_many_attachment_lines_still_pairs() {
+    let c = Crossed::new("orch-pair-late");
+    let spawns = c.spawns(format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review));
+    let late = |agent: &str, prompt: &str| {
+        let mut lines: Vec<Value> = (0..30).map(|_| attachment(agent)).collect();
+        lines.push(said(agent, json!(prompt)));
+        lines
+    };
+    let runs = c.run(&spawns, &late, false);
+    assert_eq!(runs.of("ag-review"), ("reviewer".to_string(), c.review.clone()));
+    assert_eq!(runs.of("ag-build"), ("builder".to_string(), c.build.clone()));
+}
+
+/// Runs `command` as Claude Code's Bash tool does: a shell, the child of the runtime (this test, as `CLAUDE_PID`),
+/// that evals it; `runtime` stands in for another process.
+fn run_as_tool(b: &Bin, command: &str, runtime: Option<u32>) {
+    let bin = Path::new(env!("CARGO_BIN_EXE_loom")).parent().unwrap().display().to_string();
+    let quoted = command.replace('\'', r#"'"'"'"#);
+    let script = format!("true && eval '{quoted}' < /dev/null && pwd -P >| /dev/null");
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", &script])
+        .env("LOOM_DB", b.dir.join("data/loom.db"))
+        .env("LOOM_CONFIG", b.dir.join("loom.toml"))
+        .env("LOOM_NOW", T0)
+        .env("CLAUDE_CODE_SESSION_ID", "s1")
+        .env("CLAUDE_PID", runtime.unwrap_or_else(std::process::id).to_string())
+        .env("PATH", format!("{bin}:/usr/bin:/bin"));
+    for v in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDECODE", "CODEX_THREAD_ID"] {
+        sh.env_remove(v);
+    }
+    let out = sh.output().unwrap();
+    assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// `agent`'s Bash call in flight, as PreToolUse records it.
+fn in_flight(c: &Crossed, tool_use: &str, agent: Option<&str>, command: &str) {
+    let mut input = json!({"session_id": "s1", "cwd": c.app, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                           "tool_use_id": tool_use, "tool_input": {"command": command}});
+    if let Some(a) = agent {
+        input["agent_id"] = json!(a);
+        input["agent_type"] = json!("general-purpose");
+    }
+    c.b.hook("pre-bash", input);
+}
+
+/// The kind of the run each evidence row was filed under, by its note.
+fn filed(b: &Bin) -> Vec<(String, String)> {
+    let q = "select e.body_md as note, r.kind from evidence e join run r on r.id = e.run_id order by e.created_at";
+    let rows = b.json(&["db", "query", q], &[]);
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    rows["rows"].as_array().unwrap().iter().map(|r| (text(&r["note"]), text(&r["kind"]))).collect()
+}
+
+fn crossed_and_paired(name: &str) -> Crossed {
+    let c = Crossed::new(name);
+    let review = format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review);
+    let runs = c.run(&c.spawns(review), &|agent, prompt| vec![said(agent, json!(prompt))], true);
+    assert_eq!(runs.of("ag-review").0, "reviewer");
+    assert_eq!(runs.of("ag-build").0, "builder");
+    c
+}
+
+/// A reviewer's `loom evidence add`, run by its own Bash call in a loop or in a heredoc fed to a shell, is filed
+/// under the reviewer's run, though the parent has a loom call of its own in flight and the process knows only
+/// the session.
+#[test]
+fn a_subagents_loom_call_is_filed_under_its_own_run() {
+    let c = crossed_and_paired("orch-attribute");
+    in_flight(&c, "tu-parent-wait", None, "loom wait pid 42");
+    let shapes = [
+        format!("cd /tmp && for n in loop; do loom evidence add --work {} --kind manual --pass --note $n; done", c.review),
+        format!("bash <<'EOF'\ncd /tmp\nloom evidence add --work {} --kind manual --pass --note heredoc\nEOF", c.review),
+    ];
+    for (i, command) in shapes.iter().enumerate() {
+        in_flight(&c, &format!("tu-review-{i}"), Some("ag-review"), command);
+        run_as_tool(&c.b, command, None);
+    }
+    let kinds: Vec<String> = filed(&c.b).into_iter().map(|(_, k)| k).collect();
+    assert_eq!(kinds, ["reviewer", "reviewer"], "each filed under the reviewer's run, not the session's");
+}
+
+/// A builder that puts a reviewer's command in flight into its own loom call, read from a file or pasted, files
+/// its evidence under its own run.
+#[test]
+fn a_builder_planting_a_reviewers_command_files_as_the_builder() {
+    let c = crossed_and_paired("orch-attribute-planted");
+    let reviewer = "loom lock run heavy -- cargo test -p loom --test merge";
+    in_flight(&c, "tu-review-heavy", Some("ag-review"), reviewer);
+    let planted = c.b.dir.join("planted.txt");
+    std::fs::write(&planted, reviewer).unwrap();
+    let add = format!("loom evidence add --work {} --kind manual --pass --note", c.review);
+    let shapes = [format!("{add} \"$(cat {})\"", planted.display()), format!("{add} \"{reviewer}\"")];
+    for (i, command) in shapes.iter().enumerate() {
+        in_flight(&c, &format!("tu-build-{i}"), Some("ag-build"), command);
+        run_as_tool(&c.b, command, None);
+    }
+    let kinds: Vec<String> = filed(&c.b).into_iter().map(|(_, k)| k).collect();
+    assert_eq!(kinds, ["builder", "builder"], "never the reviewer's run");
+}
+
+/// A loom process left running after its Bash call ended never reaches the runtime, so it is never taken for
+/// the reviewer whose single loom call is in flight.
+#[test]
+fn a_process_left_running_after_its_call_is_never_a_reviewers() {
+    let c = crossed_and_paired("orch-attribute-orphan");
+    in_flight(&c, "tu-review-heavy", Some("ag-review"), "loom lock run heavy -- cargo test");
+    let gone = 4_194_304;
+    run_as_tool(&c.b, &format!("loom evidence add --work {} --kind manual --pass --note late", c.review), Some(gone));
+    let kinds: Vec<String> = filed(&c.b).into_iter().map(|(_, k)| k).collect();
+    assert_eq!(kinds.len(), 1);
+    assert_ne!(kinds[0], "reviewer", "filed under the session, not the reviewer");
+}
+
+/// A first tool call whose pairing fails is refused, so nothing runs unpaired; the retry pairs and runs.
+#[test]
+fn a_call_whose_pairing_fails_is_refused_until_it_pairs() {
+    let c = Crossed::new("orch-pair-fault");
+    let review = format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review);
+    c.start(&c.spawns(review), &|agent, prompt| vec![said(agent, json!(prompt))], true);
+    let db = c.b.dir.join("data/loom.db");
+    loom::store::fault::fail_inserts(&db, "event").unwrap();
+    let refused = c.call("ag-review", "tu-1");
+    loom::store::fault::clear(&db, "event").unwrap();
+    let why = refused.pointer("/hookSpecificOutput/permissionDecisionReason").and_then(Value::as_str);
+    assert!(why.is_some_and(|w| w.starts_with("loom is pairing this agent")), "{refused}");
+    let retry = c.call("ag-review", "tu-2");
+    assert_ne!(retry.pointer("/hookSpecificOutput/permissionDecision"), Some(&json!("deny")), "{retry}");
+    let runs = Runs(c.b.json(&["run", "list"], &[]));
+    assert_eq!(runs.of("ag-review"), ("reviewer".to_string(), c.review.clone()));
+}
+
+/// An Agent call id naming a spawn of another session, or of another agent type, pairs nothing exactly: the
+/// agent's own prompt decides.
+#[test]
+fn a_call_id_naming_anothers_spawn_is_not_taken() {
+    let c = Crossed::new("orch-pair-foreign");
+    let reviewer_prompt = format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review);
+    c.b.start("s2", &c.app);
+    let spawn = |session: &str, tool_use: &str, agent_type: &str| {
+        let input = json!({"session_id": session, "cwd": c.app, "hook_event_name": "PreToolUse", "tool_name": "Agent",
+                           "tool_use_id": tool_use, "tool_input": {"subagent_type": agent_type,
+                           "prompt": reviewer_prompt, "description": "spawn"}});
+        c.b.hook("pre-agent", input);
+    };
+    spawn("s2", "tu-other-session", "general-purpose");
+    spawn("s1", "tu-other-type", "Explore");
+    for named in ["tu-other-session", "tu-other-type"] {
+        let agent = format!("ag-build-{named}");
+        let start = json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose", "cwd": c.app,
+                           "transcript_path": c.b.dir.join("s1.jsonl"), "hook_event_name": "SubagentStart"});
+        c.b.hook("subagent-start", start);
+        let path = c.b.dir.join(format!("s1/subagents/agent-{agent}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let own = format!("Work: {}\n\nBuild the invoice export.", c.build);
+        std::fs::write(&path, format!("{}\n", said(&agent, json!(own)))).unwrap();
+        let meta = json!({"agentType": "general-purpose", "toolUseId": named});
+        std::fs::write(path.with_extension("meta.json"), meta.to_string()).unwrap();
+        c.call(&agent, &format!("{named}-ls"));
+        let runs = Runs(c.b.json(&["run", "list"], &[]));
+        assert_eq!(runs.of(&agent), ("builder".to_string(), c.build.clone()), "{named}");
+    }
+}

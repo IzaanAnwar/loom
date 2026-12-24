@@ -2188,3 +2188,61 @@ fn a_change_that_changes_nothing_asks_nobody_and_writes_nothing() {
     assert_eq!(board.unwrap().value, format!("acme/acme-app@{APP_ID}"), "saved unchanged");
     assert_eq!(env.db_read(|r| r.events(&q)).len(), written, "nothing written");
 }
+
+/// Runs the real hook `name` on `env`'s database with `input` on stdin.
+fn hook(env: &Env, name: &str, input: serde_json::Value) {
+    use std::io::Write;
+    let config = env.dir.join("loom.toml");
+    std::fs::write(&config, include_str!("../fixtures/test-loom.toml")).unwrap();
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_loom"));
+    c.args(["hook", name])
+        .env("LOOM_DB", env.dir.join("loom.db"))
+        .env("LOOM_CONFIG", &config)
+        .env("LOOM_NOW", env.now().to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null());
+    for v in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] {
+        c.env_remove(v);
+    }
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success(), "hook {name}");
+}
+
+/// A reviewer whose start was matched to a builder's spawn files its review as a reviewer, and the gate counts it.
+#[test]
+fn a_reviewers_review_counts_though_its_start_took_a_builders_spawn() {
+    let mut env = Env::new("merge-spawn-pairing");
+    env.start_session("s1");
+    let (w, other) = (env.work("Invoices"), env.work("Receipts"));
+    sync(&mut env, &w, Pull::default());
+    let transcript = env.dir.join("s1.jsonl");
+    let spawns = [
+        ("tu-1", "ag-build", format!("Work: {other}\n\nBuild the receipts export.")),
+        ("tu-2", "ag-review", format!("Work: {w}\nKind: reviewer\n\nReview {PR} at its head.")),
+    ];
+    for (tool_use, _, prompt) in &spawns {
+        let spawn = json!({"subagent_type": "general-purpose", "prompt": prompt, "description": "spawn"});
+        let call = json!({"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "Agent",
+                          "tool_use_id": tool_use, "tool_input": spawn});
+        hook(&env, "pre-agent", call);
+    }
+    // The reviewer starts first, so its start takes the oldest spawn: the builder's.
+    for (_, agent, prompt) in spawns.iter().rev() {
+        let start = json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose",
+                           "transcript_path": transcript, "hook_event_name": "SubagentStart"});
+        hook(&env, "subagent-start", start);
+        let path = env.dir.join(format!("s1/subagents/agent-{agent}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{}\n", json!({"type": "user", "message": {"role": "user", "content": prompt}})))
+            .unwrap();
+    }
+    let first_call = json!({"session_id": "s1", "agent_id": "ag-review", "agent_type": "general-purpose",
+                            "transcript_path": transcript, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                            "tool_use_id": "tu-ls", "tool_input": {"command": "ls"}});
+    hook(&env, "pre-bash", first_call);
+    let reviewer = Caller { agent_id: Some("ag-review".into()), ..session("s1") };
+    env.as_(&reviewer, |tx, ctx| ops::evidence::add(tx, ctx, &review(&w)));
+    let c = check_as(&mut env, &human(), PR);
+    assert!(c.ok, "{:?}", c.ready.map(|r| r.missing));
+}

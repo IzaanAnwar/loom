@@ -5,7 +5,8 @@
 //! A start that was let through holds its slot as a pending spawn (meta `spawn.<tool use id>`) until SubagentStart
 //! records the run, so builders spawned in one message can't all pass on the same count. A freed slot is held the
 //! same way for the queued start told about it (meta `spawn.reserved.<run id>`) for `RESERVED_FOR`, so another
-//! session's spawn can't take it first; unused, it passes to the next start in the queue. Order is the item's
+//! session's spawn can't take it first; unused, it passes to the next start in the queue. A started spawn stays as
+//! meta `spawned.<tool use id>` until its subagent's first tool call pairs the run with it, at most a day. Order is the item's
 //! priority, then the time it queued, the way CI runners take jobs (Buildkite's priority, then FIFO).
 
 use std::cmp::Reverse;
@@ -26,6 +27,9 @@ use crate::store::{Reader, RunQuery, Tx};
 const PENDING_FOR: Duration = Duration::from_secs(120);
 const PENDING: &str = "spawn.";
 const RESERVED: &str = "spawn.reserved.";
+/// A started spawn, kept under its tool use id until its subagent's first tool call pairs the run with it exactly.
+const STARTED: &str = "spawned.";
+const STARTED_FOR: Duration = Duration::from_secs(86_400);
 /// How long a freed slot waits for the queued start told about it.
 const RESERVED_FOR: Duration = Duration::from_secs(600);
 /// Typical durations come from this many days of finished builder runs, once there are this many of them.
@@ -329,7 +333,24 @@ pub fn take(tx: &mut dyn Tx, now: Ts, session: &str, agent_type: Option<&str>) -
     mine.sort_by_key(|(k, s)| (s.at, k.clone()));
     let Some((key, spawn)) = mine.into_iter().next() else { return Ok(None) };
     tx.delete_meta(&key)?;
+    let started = Spawn { at: Some(now), ..spawn.clone() };
+    tx.set_meta(&format!("{STARTED}{}", &key[PENDING.len()..]), &serde_json::to_string(&started)?)?;
     Ok(Some(spawn))
+}
+
+/// The spawn the Agent tool call `tool_use_id` made, started or still pending.
+pub fn by_tool_use(r: &dyn Reader, tool_use_id: &str) -> Result<Option<Spawn>> {
+    for key in [format!("{STARTED}{tool_use_id}"), format!("{PENDING}{tool_use_id}")] {
+        if let Some(s) = r.meta(&key)?.and_then(|v| serde_json::from_str::<Spawn>(&v).ok()) {
+            return Ok(Some(s));
+        }
+    }
+    Ok(None)
+}
+
+/// A started spawn its run was paired with is no longer kept.
+pub fn forget_started(tx: &mut dyn Tx, tool_use_id: &str) -> Result<()> {
+    tx.delete_meta(&format!("{STARTED}{tool_use_id}"))
 }
 
 /// Queued starts nobody waits on any more leave the queue (`run.ended` killed, with why, in the session's inbox);
@@ -357,6 +378,12 @@ pub fn expire(tx: &mut dyn Tx, ctx: &Ctx) -> Result<u32> {
             continue;
         };
         if !s.reserved && s.at.is_none_or(|at| ctx.now.secs_since(at) >= PENDING_FOR.as_secs() as i64) {
+            tx.delete_meta(&k)?;
+        }
+    }
+    for (k, v) in tx.meta_prefix(STARTED)? {
+        let at = serde_json::from_str::<Spawn>(&v).ok().and_then(|s| s.at);
+        if at.is_none_or(|at| ctx.now.secs_since(at) >= STARTED_FOR.as_secs() as i64) {
             tx.delete_meta(&k)?;
         }
     }

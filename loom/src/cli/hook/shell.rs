@@ -178,9 +178,12 @@ pub struct Prefix<'a> {
     pub program: &'a [String],
 }
 
+/// Reserved words that start a command list (`for …; do loom …`): the command is the words after them.
+const KEYWORDS: &[&str] = &["do", "then", "else", "elif", "if", "while", "until", "!", "{"];
+
 pub fn prefix(cmd: &[String]) -> Prefix<'_> {
     let mut p = Prefix { assigned: Vec::new(), unset: Vec::new(), clears_env: false, program: &[] };
-    let mut i = 0;
+    let mut i = cmd.iter().take_while(|w| KEYWORDS.contains(&w.as_str())).count();
     while i < cmd.len() {
         let w = cmd[i].as_str();
         if is_assignment(w) {
@@ -618,6 +621,9 @@ mod tests {
     fn program_skips_assignments_and_wrappers() {
         let c = &words("LOOM_DB=/tmp/x env -i time npx playwright test")[0];
         assert_eq!(split_program(c).unwrap().0, "playwright");
+        for line in ["for x in a; do GH_TOKEN=t loom status; done", "if true; then ! { loom status; }; fi"] {
+            assert!(words(line).iter().any(|c| split_program(c).is_some_and(|(p, _)| p == "loom")), "{line}");
+        }
         let c = &words("./mvnw -q verify")[0];
         assert_eq!(split_program(c).unwrap().0, "mvnw");
     }

@@ -70,7 +70,7 @@ pub enum WorkCmd {
         reason: Option<String>,
     },
     /// Hold an item until another merges ("LOOM-223 after LOOM-201"): `loom work order ITEM-a --after ITEM-b`; it
-    /// clears at the merge, not at ship. `--clear` removes it.
+    /// clears at the merge, not at ship. Each `--after` adds a hold; `--clear` removes them all.
     Order {
         id: String,
         #[arg(long, required_unless_present = "clear")]
@@ -621,7 +621,15 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
         }
         WorkCmd::Block { id, reason } => one(app, |tx, ctx| work::block(tx, ctx, &id, &reason)),
         WorkCmd::Unblock { id, reason } => one(app, |tx, ctx| work::unblock(tx, ctx, &id, reason.as_deref())),
-        WorkCmd::Order { id, after, clear: _ } => one(app, |tx, ctx| work::order(tx, ctx, &id, after.as_deref())),
+        WorkCmd::Order { id, after, clear: _ } => {
+            let w = app.write(Source::Cli, |tx, ctx| work::order(tx, ctx, &id, after.as_deref()))?;
+            let held = app.read(|r, _| work::ordered_after(r, &w.id))?;
+            let holds = match held.as_slice() {
+                [] => format!("{} waits on no other merge", w.id),
+                all => format!("{} waits until {} merge", w.id, all.join(", ")),
+            };
+            Out::new(&w, format!("{}\n{holds}", text::work_line(&w)))
+        }
         WorkCmd::Cancel { id, reason } => one(app, |tx, ctx| work::cancel(tx, ctx, &id, &reason)),
         WorkCmd::Move { id, to, reason, accept } => {
             let req = crate::domain::input::MoveRequest { to, reason, accept };

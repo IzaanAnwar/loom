@@ -58,13 +58,13 @@ pub fn exec_state(cur: ExecState, sig: ExecSignal) -> Option<ExecState> {
 /// until it merges.
 pub fn blocked_reasons(
     deps: &[WorkRef],
-    after: Option<&str>,
+    after: &[String],
     open_gates: &[Decision],
     note: Option<&str>,
 ) -> Vec<BlockReason> {
     let mut out: Vec<BlockReason> = deps
         .iter()
-        .filter_map(|d| match after == Some(d.id.as_str()) {
+        .filter_map(|d| match after.contains(&d.id) {
             true => (d.stage < Stage::Merged).then(|| BlockReason::After { work_id: d.id.clone(), stage: d.stage }),
             false => (!d.stage.is_terminal()).then(|| BlockReason::Dep {
                 work_id: d.id.clone(),

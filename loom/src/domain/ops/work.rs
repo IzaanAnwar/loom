@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::clock::Ts;
 use crate::domain::derive;
@@ -998,8 +998,9 @@ pub fn set_acted(c: &mut WorkCard, acted: &BTreeMap<String, (i64, Ts)>) {
     }
 }
 
-/// The item `id` is ordered after (`work order --after`), if any: the latest `work.ordered` says.
-pub fn ordered_after(r: &dyn Reader, id: &str) -> Result<Option<String>> {
+/// The items `id` is ordered after (`work order --after`), oldest first: the latest `work.ordered` holds them all
+/// in `held` (one written before the set holds its one `after`).
+pub fn ordered_after(r: &dyn Reader, id: &str) -> Result<Vec<String>> {
     let evs = r.events(&EventQuery {
         kinds: vec![ty::WORK_ORDERED.to_string()],
         work_id: Some(id.to_string()),
@@ -1007,33 +1008,43 @@ pub fn ordered_after(r: &dyn Reader, id: &str) -> Result<Option<String>> {
         limit: Some(1),
         ..Default::default()
     })?;
-    Ok(evs.first().and_then(|e| e.data.get("after").and_then(|a| a.as_str()).map(str::to_string)))
+    let Some(data) = evs.first().map(|e| &e.data) else { return Ok(Vec::new()) };
+    let strings = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
+    Ok(match data.get("held").and_then(strings) {
+        Some(held) => held,
+        None => data.get("after").and_then(|a| a.as_str()).map(str::to_string).into_iter().collect(),
+    })
 }
 
-/// Holds `id` until `after` merges ("hold until X"): a dependency that clears at merge, not at ship. None clears it.
+/// Holds `id` until `after` merges too ("hold until X"): a dependency that clears at merge, not at ship. Holds add
+/// up; None clears them all.
 pub fn order(tx: &mut dyn Tx, ctx: &Ctx, id: &str, after: Option<&str>) -> Result<Work> {
     let id = need_work(tx, id)?.id;
     let id = id.as_str();
     let after = after.map(|a| need_work(tx, a).map(|w| w.id)).transpose()?;
-    let after = after.as_deref();
     let current = ordered_after(tx, id)?;
     let mut deps = tx.deps(id)?;
-    if let Some(prev) = current.as_deref() {
-        deps.retain(|d| d != prev);
-    }
-    if let Some(a) = after {
-        if a == id || reaches(tx, a, id)? {
-            return Err(Error::usage(format!("{id} after {a} would make a cycle")));
+    let held = match after.as_deref() {
+        Some(a) => {
+            if a == id || reaches(tx, a, id)? {
+                return Err(Error::usage(format!("{id} after {a} would make a cycle")));
+            }
+            if current.iter().any(|c| c == a) {
+                return need_work(tx, id);
+            }
+            if !deps.iter().any(|d| d == a) {
+                deps.push(a.to_string());
+            }
+            current.iter().cloned().chain([a.to_string()]).collect()
         }
-        if !deps.iter().any(|d| d == a) {
-            deps.push(a.to_string());
+        None if current.is_empty() => return need_work(tx, id),
+        None => {
+            deps.retain(|d| !current.contains(d));
+            Vec::new()
         }
-    }
-    if current.as_deref() == after {
-        return need_work(tx, id);
-    }
+    };
     tx.set_deps(id, &deps)?;
-    emit(tx, ctx, ctx.event(ty::WORK_ORDERED).work(Some(id)).data(json!({"after": after})))?;
+    emit(tx, ctx, ctx.event(ty::WORK_ORDERED).work(Some(id)).data(json!({"after": after, "held": held})))?;
     super::project::refresh_work(tx, id)?;
     need_work(tx, id)
 }
