@@ -157,6 +157,12 @@ pub fn conflicts(
 /// The repos a session works in: its area claims, the items and PRs it claims, its runs' items and working
 /// directories.
 pub fn session_repos(r: &dyn Reader, cfg: &Config, session: &Session) -> Result<Vec<String>> {
+    let runs = r.runs(&RunQuery { session_id: Some(session.id.clone()), ..Default::default() })?;
+    repos_with_runs(r, cfg, session, &runs)
+}
+
+/// `session_repos` from runs of the session already read: its live runs count.
+pub fn repos_with_runs(r: &dyn Reader, cfg: &Config, session: &Session, runs: &[Run]) -> Result<Vec<String>> {
     let mut out: BTreeSet<String> = BTreeSet::new();
     let name_of = |repo: &str| cfg.gh.resolve_service(repo).map(|(_, n)| n);
     out.extend(r.area_claims(Some(&session.id))?.into_iter().map(|c| c.repo));
@@ -175,7 +181,6 @@ pub fn session_repos(r: &dyn Reader, cfg: &Config, session: &Session) -> Result<
             ClaimKind::Branch => {}
         }
     }
-    let runs = r.runs(&RunQuery { session_id: Some(session.id.clone()), ..Default::default() })?;
     for run in runs.iter().filter(|run| !run.exec_state.is_ended()) {
         out.extend(run.cwd.as_deref().and_then(|c| cfg.gh.repo_for_path(c)));
         items.extend(run.work_id.clone());

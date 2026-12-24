@@ -77,6 +77,12 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
         }
         LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, command } => {
             let domain = lock::canonical(&app.cfg, &domain)?;
+            if domain.starts_with(lock::RELEASE) {
+                yard_release(&domain)?;
+            }
+            if domain == HEAVY && yard_branch().is_some() {
+                app.read(|r, ctx| crate::domain::ops::yard::within_budget(r, ctx.now))?;
+            }
             let docker = domain == HEAVY && !no_docker_check && needs_docker(&app.cfg.guard.docker_commands, &command);
             if let Some(why) = docker.then(docker_down).flatten() {
                 return Err(Error::refused(format!(
@@ -742,5 +748,20 @@ mod docker_tests {
         assert!(!needs_docker(&patterns, &cmd("./gradlew test --exclude-task=test")));
         assert!(!needs_docker(&patterns, &cmd("./gradlew test -xtest")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test -xlint")));
+    }
+}
+
+/// The yard branch this command runs on, if it runs on one.
+fn yard_branch() -> Option<String> {
+    let here = std::env::current_dir().ok()?;
+    let branch = crate::domain::ops::file_claim::reflog::Files::of(&here)?.head().branch;
+    branch.filter(|b| crate::domain::ops::yard::is_yard(b))
+}
+
+/// A release is never cut from a yard branch: yard work stays on this machine.
+fn yard_release(domain: &str) -> Result<()> {
+    match yard_branch() {
+        Some(b) => Err(Error::refused(crate::domain::ops::yard::local_only(&b, &format!("be released ({domain})")))),
+        None => Ok(()),
     }
 }

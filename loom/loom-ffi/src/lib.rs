@@ -9,6 +9,7 @@ mod c_abi;
 mod c_abi_launch;
 mod pages;
 mod runtime;
+mod town;
 
 use runtime::{Paths, Runtime};
 

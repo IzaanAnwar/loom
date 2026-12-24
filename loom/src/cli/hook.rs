@@ -16,6 +16,7 @@ mod shell;
 mod system;
 pub mod text;
 mod tools;
+mod yard_push;
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -557,7 +558,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
                 ops::msg::deliver_pending(tx, ctx, sid)?;
                 let unread = ops::msg::list(&*tx, ctx.now, sid, false)?;
                 ops::msg::ack(tx, ctx, sid, &unread.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
-                unread
+                ops::near::route::in_order(&*tx, ctx, &ops::msg::Member::main(sid), unread)
             }
             None => Vec::new(),
         };
@@ -1513,10 +1514,29 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         });
     weakened_notes.extend(delivered.0);
     let delivered = delivered.1;
+    settle_room_map(app);
     let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
     let text: Vec<String> =
         [weakened_notes.join("\n"), delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
     Ok(added_context(input, "PostToolUse", text.join("\n\n")))
+}
+
+/// The room map's once-a-minute look, after this call's mail: the ties are worked out in a read and the desks
+/// recorded in a short write. A failure is printed and noted as the minute's attempt; it never holds up the mail.
+fn settle_room_map(app: &mut App) {
+    let worked =
+        app.read(|r, ctx| if ops::near::due(r, ctx)? { ops::near::work_out(r, ctx).map(Some) } else { Ok(None) });
+    let settled = match worked {
+        Ok(None) => return,
+        Ok(Some(w)) => app.write(Source::Hook, |tx, ctx| ops::near::settle_if_due(tx, ctx, w)).map(|_| ()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = settled {
+        crate::errln!("loom hook: room map: {}", e.message);
+        if let Err(e) = app.write(Source::Hook, ops::near::note_attempt) {
+            crate::errln!("loom hook: room map: noting the attempt: {}", e.message);
+        }
+    }
 }
 
 /// A one-off `loom sync gh` in its own process group: it outlives this hook, and the tool call never waits on it.
@@ -1562,10 +1582,10 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
     if unread.is_empty() {
         return Ok(String::new());
     }
-    let more = unread.len().saturating_sub(text::MID_TURN);
-    let shown = &unread[..unread.len() - more];
+    // The oldest go first, as always; nearness only orders the ones shown.
+    let (shown, more) = ops::near::route::window(&*tx, ctx, &me, unread, text::MID_TURN);
     ops::msg::mark_seen(tx, ctx, &me, &shown.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
-    Ok(text::mid_turn(shown, more))
+    Ok(text::mid_turn(&shown, more))
 }
 
 fn emit_facts(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, facts: Vec<tools::Fact>, input: &Input) -> Result<()> {
@@ -1634,6 +1654,16 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(pid) = input.agent_pid.or_else(host_pid) {
             ops::run::track_agent_process(tx, &run, pid)?;
         }
+        // A name is never worth losing the run: on any failure nothing of it is kept and the helper keeps its handle.
+        tx.savepoint("mint_name")?;
+        match ops::resident::mint(tx, ctx, &run) {
+            Ok(_) => tx.release_savepoint("mint_name")?,
+            Err(e) => {
+                tx.rollback_to("mint_name")?;
+                tx.release_savepoint("mint_name")?;
+                crate::errln!("loom hook: naming the subagent: {}", e.message);
+            }
+        }
         if let Some(topic) = spawn.and_then(|s| s.headline) {
             let ctx = Ctx { session_id: input.session_id.clone(), run_id: Some(run.id.clone()), ..ctx.clone() };
             if let Err(e) = ops::topic::claim(tx, &ctx, &topic, run.work_id.as_deref(), Some(&run.id), &|_, _| None) {
@@ -1642,16 +1672,18 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         }
         Ok(())
     })?;
-    let (handle, parent) = app.read(|r, _| {
+    let (handle, parent, resident) = app.read(|r, _| {
         let session = input.session_id.clone().unwrap_or_default();
         let parent = ops::msg::handle(r, &ops::msg::Member::main(&session))?;
-        Ok((ops::msg::handle(r, &ops::msg::Member { session, agent: Some(agent.clone()) })?, parent))
+        let handle = ops::msg::handle(r, &ops::msg::Member { session, agent: Some(agent.clone()) })?;
+        Ok((handle, parent, r.resident_by_agent(&agent)?))
     })?;
     let lessons = app.read(|r, ctx| {
         let repos: Vec<String> = input.cwd.as_deref().and_then(|d| ctx.cfg.gh.repo_for_path(d)).into_iter().collect();
         ops::learning::subagent_lessons(r, ctx.cfg, &repos, ctx.now)
     })?;
-    let mut join = text::subagent_join(&handle, &parent);
+    let me = resident.map(|res| ops::resident::introduce(&res, &parent));
+    let mut join = text::subagent_join(me.as_deref(), &handle, &parent);
     if let Some(t) = app.read(|r, ctx| ops::throttle::active(r, ctx.now))? {
         join.push_str(&format!("\nloom: {}", ops::throttle::line(&t)));
     }

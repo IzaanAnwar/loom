@@ -65,6 +65,27 @@ pub mod ty {
     pub const ARTEFACT_ADDED: &str = "artefact.added";
     pub const SUPERVISOR_SET: &str = "room.supervisor_set";
     pub const SUPERVISOR_CLEARED: &str = "room.supervisor_cleared";
+    /// Loom moved a session's room-map desk nearer its peers (subject the handle; data `{x, z}`).
+    pub const ROOM_DESK_PLACED: &str = "room.desk_placed";
+    /// The owner put a session's desk somewhere; loom never moves it (subject the handle; data `{x, z, swapped}`).
+    pub const ROOM_DESK_PINNED: &str = "room.desk_pinned";
+    /// The owner let loom place the desk again (subject the handle).
+    pub const ROOM_DESK_UNPINNED: &str = "room.desk_unpinned";
+
+    /// A session or subagent got its town name, once (subject the resident id; data `{kind, name, full_name,
+    /// handle, role?, agent_id?}`).
+    pub const RESIDENT_NAMED: &str = "resident.named";
+    /// The owner made a kind of ask a standing grant (subject `L-n`; data `{kind, label, answers}`).
+    pub const LAW_MADE: &str = "law.made";
+    /// An agent acted under a law: the receipt (subject `L-n`; data `{kind, what}`).
+    pub const LAW_USED: &str = "law.used";
+    pub const LAW_REVOKED: &str = "law.revoked";
+    /// A yard plot opened (subject `Y-n`; data `{repo, branch, by, agent_id, why}`).
+    pub const YARD_OPENED: &str = "yard.opened";
+    /// A yard plot closed (subject `Y-n`; data `{branch}`); its branch stays local, never deleted.
+    pub const YARD_CLOSED: &str = "yard.closed";
+    /// The owner took a plot's idea on as an item (subject `Y-n`, the item its work; data `{branch}`).
+    pub const YARD_PROMOTED: &str = "yard.promoted";
 
     pub const AREA_CLAIMED: &str = "area.claimed";
     pub const AREA_RELEASED: &str = "area.released";

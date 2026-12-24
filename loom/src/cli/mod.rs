@@ -249,6 +249,17 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<core::throttle::ThrottleCmd>,
     },
+    /// The workshop yard: `loom yard open <slug> --why "<idea>"` gives a subagent a local-only branch for its own
+    /// idea (one builder at a time, 5% of a day's run time, 72h).
+    Yard {
+        #[command(subcommand)]
+        cmd: Option<core::yard::YardCmd>,
+    },
+    /// Laws: the owner's standing grants over one kind of ask; `loom law make config:gh.repos`.
+    Law {
+        #[command(subcommand)]
+        cmd: Option<core::yard::LawCmd>,
+    },
     /// Full access for agents: the owner grants, revokes, anyone reads it.
     #[command(subcommand)]
     Grant(core::grant::GrantCmd),
@@ -446,6 +457,8 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Comment(a) => core::work::comment(app, a),
         C::Owner { cmd } => core::owner::run(app, cmd),
         C::Throttle { cmd } => core::throttle::run(app, cmd),
+        C::Yard { cmd } => core::yard::run(app, cmd),
+        C::Law { cmd } => core::yard::law(app, cmd),
         C::Run(c) => core::run::run(app, c),
         C::Roadmap(a) => core::work::roadmap(app, a),
         C::Next(a) => core::run::next(app, a),

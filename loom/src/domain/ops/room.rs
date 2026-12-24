@@ -95,6 +95,27 @@ pub struct RoomMember {
     /// What the session says it is on, when someone wrote or refreshed it (`session describe`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub described: Option<String>,
+    /// The agent runtime it runs under (`claude`, `codex`), when its process was recorded; a subagent's is its
+    /// session's. Filled by `near::view::map`, as are the fields below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// What it is doing in plain words, as the text output says it; never a raw command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_at: Option<Ts>,
+    /// A session's desk on the room map (a subagent sits at its session's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<super::near::Desk>,
+    /// A session's room mates, the one it hears first first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub near: Vec<String>,
+    /// Its questions for the owner still open, by id: the decisions it waits on and its requests to the owner.
+    #[serde(skip)]
+    pub owner_asks: Vec<String>,
+    /// For a session on the room map: how many questions it and its subagents have open for the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_you: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -128,6 +149,8 @@ struct Open {
     by: Option<Ts>,
     /// Accepted or running requests still wait on their result, but nobody is reminded about them.
     status: super::request::Status,
+    /// The decision this request says is the same question (`room ask --covered-by D-n`).
+    covered_by: Option<String>,
 }
 
 /// Requests of the last week that are not done or cancelled (a reply from someone else is done; accepted
@@ -153,12 +176,13 @@ fn open_requests(r: &dyn Reader, now: Ts) -> Result<Vec<Open>> {
         let m = msg::outgoing(e);
         // Nobody waits on the reply to an asker that is gone.
         if !status.is_final() && !asker_gone(&m)? {
-            open.push((m, *status));
+            let covered = e.data.get("covered_by").and_then(Value::as_str).map(str::to_string);
+            open.push((m, *status, covered));
         }
     }
     Ok(open
         .into_iter()
-        .map(|(m, status)| Open {
+        .map(|(m, status, covered_by)| Open {
             status,
             at: m.at,
             from: m.from_session.clone().map(|session| Member { session, agent: m.from_agent.clone() }),
@@ -166,6 +190,7 @@ fn open_requests(r: &dyn Reader, now: Ts) -> Result<Vec<Open>> {
             to_label: m.to.clone(),
             to: m.recipients.clone(),
             by: m.by,
+            covered_by,
             id: m.id,
         })
         .collect())
@@ -309,6 +334,13 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             unread: msg::unread_of(r, &main, &inbox),
             claims: claims.len(),
             described: super::describe::written(r, &s.id)?,
+            runtime: None,
+            action: None,
+            action_at: None,
+            desk: None,
+            near: Vec::new(),
+            owner_asks: Vec::new(),
+            needs_you: None,
         };
         waits.fill(&mut row, &main, session_run.map(|run| run.id.as_str()));
         members.push(row);
@@ -350,6 +382,13 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 unread: msg::unread_of(r, &m, &inbox),
                 claims: 0,
                 described: None,
+                runtime: None,
+                action: None,
+                action_at: None,
+                desk: None,
+                near: Vec::new(),
+                owner_asks: Vec::new(),
+                needs_you: None,
             };
             waits.fill(&mut row, &m, Some(run.id.as_str()));
             members.push(row);
@@ -427,6 +466,8 @@ struct Waits {
     queued: Vec<(LockWait, usize, usize)>,
     now: Ts,
     fresh: std::time::Duration,
+    /// The owner's id: a request to the owner names it in `to`.
+    owner: String,
 }
 
 impl Waits {
@@ -451,24 +492,33 @@ impl Waits {
             queued: super::lock::queued(r, ctx.now)?,
             now: ctx.now,
             fresh: super::settings::duration(r, ctx.cfg, super::cards::FRESH_KEY)?,
+            owner: ctx.cfg.me.id.clone(),
         })
     }
 
-    /// A main agent (`m.agent` none) takes what its session did outside any subagent run. Requests count only while
-    /// current: asked within `fresh`, due later, or while the member blocks on the reply (`room ask --wait`, `room
-    /// wait`). Older ones were escalated or answered some other way, and a card naming them sends the reader after a
-    /// wait nobody has.
+    /// A main agent (`m.agent` none) takes what its session did outside any subagent run. Requests show in
+    /// `waiting_on` only while current: asked within `fresh`, due later, or while the member blocks on the reply
+    /// (`room ask --wait`, `room wait`). Older ones were escalated or answered some other way, and a card naming
+    /// them sends the reader after a wait nobody has. `owner_asks` has no such window: it is every question the
+    /// owner has not answered yet.
     fn fill(&self, row: &mut RoomMember, m: &Member, run: Option<&str>) {
         let main = m.agent.is_none();
         let mine = |session: Option<&str>, by: Option<&str>| {
             session == Some(m.session.as_str()) && ((by.is_some() && by == run) || (main && by.is_none()))
         };
+        // A lead's hand also counts what any run of its session asked or joined, so a subagent that ended
+        // before the owner answered still raises it.
+        let session = |s: Option<&str>| main && s == Some(m.session.as_str());
         for d in self.decisions.iter().filter(|d| d.kind != DecisionKind::Note) {
-            let waits = mine(d.asked_by_session.as_deref(), d.run_id.as_deref())
-                || self.waited.iter().any(|(s, r, id)| *id == d.id && mine(Some(s), r.as_deref()));
-            if waits {
+            let joined = |own: &dyn Fn(Option<&str>, Option<&str>) -> bool| {
+                self.waited.iter().any(|(s, r, id)| *id == d.id && own(Some(s), r.as_deref()))
+            };
+            if mine(d.asked_by_session.as_deref(), d.run_id.as_deref()) || joined(&mine) {
                 row.waiting_on.push(format!("{} (owner): {}", d.id, d.what));
                 row.waiting.push(Waiting::Owner(d.id.clone()));
+                row.owner_asks.push(d.id.clone());
+            } else if session(d.asked_by_session.as_deref()) || joined(&|s, _| session(s)) {
+                row.owner_asks.push(d.id.clone());
             }
         }
         let blocked = row.running.as_ref().is_some_and(|x| awaits_reply(&x.command));
@@ -481,6 +531,15 @@ impl Waits {
             if o.from.as_ref() == Some(m) && current {
                 row.waiting_on.push(format!("reply to {} from {}{status}{}", o.id, o.to_label, due(o.by, self.now)));
                 row.waiting.push(Waiting::Reply(o.id.clone()));
+            }
+            // Unanswered is unanswered: no freshness window. A request covered by a decision is that question,
+            // and is settled once the decision is.
+            if o.from.as_ref() == Some(m) && o.to_label == self.owner {
+                match &o.covered_by {
+                    Some(d) if self.decisions.iter().any(|x| &x.id == d) => row.owner_asks.push(d.clone()),
+                    Some(_) => {}
+                    None => row.owner_asks.push(o.id.clone()),
+                }
             }
             if o.to.contains(&m.key()) {
                 row.owes.push(format!("{} from {}{status}{}", o.id, o.from_label, due(o.by, self.now)));
@@ -495,6 +554,15 @@ impl Waits {
             row.queued = Some(lock);
         }
     }
+}
+
+/// Each session's open questions for the owner, its subagents' included, each id once: the hand at the owner's door.
+pub fn owner_asks_by_session(room: &Room) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut asks: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = Default::default();
+    for m in &room.members {
+        asks.entry(m.session_id.clone()).or_default().extend(m.owner_asks.iter().cloned());
+    }
+    asks
 }
 
 /// A call that blocks until a room request is answered.

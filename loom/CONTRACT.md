@@ -76,7 +76,7 @@ first; nothing is written when it is declined. Each dialog is recorded as an `ow
 | Page | Operations |
 |---|---|
 | Now, Home, Decisions | `now.get`, `home.get`, `cards.list`, `board.get`, `decision.list {state?}`, `decision.get {id}`, `decision.card {id}`, `decision.done {id}`, `decision.drop {id}`, `decision.explain {id, note?}`, `decision.supersede {id, answer, reason}`, `plan.approve {id, decision}`, `presence.set {away_for?}` |
-| Room | `room.who`, `room.channels`, `room.stream {channel?, before?, notices}`, `room.read {channel, upto?}`, `room.message {id}`, `room.post {to?, teammate?, text, work?, reply_to?, kind?, by?}` (`teammate`: `to` is a teammate the hub lists; refused unless `[team]` has them; `to: "work:<ID>"`, or no `to` with `work`, reaches the item's sessions, as `room say --work`), `room.threads {hours?}`, `room.thread {id}` (as `GET /api/room/threads/:work`, with `reaches`), `room.digest {hours?}`, `room.search {q, work?}`, `room.owner`, `secret.send {to, label, value}`, `secret.waiting`, `secret.open {id}` |
+| Room | `room.who`, `room.channels`, `room.stream {channel?, before?, notices}`, `room.read {channel, upto?}`, `room.message {id}`, `room.post {to?, teammate?, text, work?, reply_to?, kind?, by?}` (`teammate`: `to` is a teammate the hub lists; refused unless `[team]` has them; `to: "work:<ID>"`, or no `to` with `work`, reaches the item's sessions, as `room say --work`), `room.threads {hours?}`, `room.thread {id}` (as `GET /api/room/threads/:work`, with `reaches`), `room.digest {hours?}`, `room.search {q, work?}`, `room.owner`, `room.snapshot` (`Snapshot`, the `Room` as `room who` fills it with desks and runtimes (no desks, spots of an empty room and no `away` when the desks can't be read), plus `spots` as `room desk spots`, `away` (pinned desks of sessions not in the room: {handle, desk, seen_at}, left out when none), `pairs` as `room near` and `seq`, the newest event's; additive: `owner`, the owner's id as events' `who` and `to` name the owner, and each session's `needs_you`, the owner's open decisions any run of the session asked or joined, ended subagents included, plus its live members' requests to the owner not yet answered (no freshness window), one question counted once (a request `--covered-by` a decision is that decision) and left out at 0), `room.events {since_seq, limit?}` (`Feed` {events, next_seq, reset?, presence}: the `msg.sent`, `run.started`, `run.ended`, `run.lost`, `session.started`, `session.ended`, `session.named` and `room.desk_*` events after `since_seq`, and `needs_you` (a decision for the owner asked, joined, answered or closed: `id` the decision, `who` the session whose hand may change; a cue to read `room.snapshot` again, never a count), oldest first, at most 500, each `RoomEvent` {seq, at, kind, who?, to?, id?, msg_kind?, text? (a message's first 80 characters, likely secrets withheld), desk?, swapped? (a pin's displaced desk), why? (`new`, `nearer`, `lapsed`)}; `presence` is each desk's session {handle, status, since?} now; read again from `next_seq`; `reset` when `since_seq` was past the newest event, so the app reads the snapshot again), `room.desk.pin {session, x, z}`, `room.desk.unpin {session}`, `room.desk.hold {secs}` (as `room desk`, the owner's), `secret.send {to, label, value}`, `secret.waiting`, `secret.open {id}` |
 | Agents, runs, team | `agents.list`, `run.get {id}`, `session.get {id}`, `session.message {id, text}`, `session.name {id, name}`, `coord.get`, `team.get`, `capacity.get`, `claim.release {kind, target}`, `area.release {repo, glob?}` |
 | Item page | `work.get {id}`, `work.why {id}`, `work.comment {id, body_md, mirror}`, `work.handoff.set {id, body_md}`, `work.plan {id, horizon, rank?}`, `work.plan.live {id}`, `work.plan.report {id}`, `work.burnup {id}`, `work.pr.link {id, pr}`, `work.pr.dismiss {id, pr, reason?}` |
 | Roadmap and plans | `roadmap.get {done_since?}`, `roadmap.seen {seq}`, `roadmap.promote {id}`, `epics.list`, `planned.get`, `planned.issue {issue, horizon?}`, `planned.park {refs}`, `overview.get`, `progress.get {weeks?}`, `flow.get {weeks?}` |
@@ -156,6 +156,357 @@ stays listed and swept however old. The pre-bash guard refuses `sleep`, CI watch
 nothing pushed, no `gh` write of its own and no CI or head wait of its fired since (`cli/hook/poll.rs`, from the
 run's Bash calls since its last such fire, read on the session's wait fires alone, and everyone's pushes that moved a
 ref), names the wait instead, and records `poll.refused`.
+
+## The town (desktop)
+
+The Room page of the desktop app draws loom as a town. The town is a projection of the event log plus a little owner
+state: every number on it is loom's, read again on each delta, and the page only draws. It is reduced in the app's
+core (`domain::town`, held by the desktop runtime), never in an agent's hook, and only while the page reads it; a
+closed or hidden page costs nothing. No town operation calls a model, writes an inbox item or wakes an agent, except
+`town.say`, the owner's own message (`tests/replay/town.rs`).
+
+### Operations
+
+| Operation | Arguments | Result |
+|---|---|---|
+| `town.snapshot` | `{}` | `TownSnapshot` |
+| `town.next` | `{cursor}` | `TownDelta`: the ops after `cursor`, empty when nothing changed |
+| `town.pin` | `{resident, district, x, z}` | `{op: "lot", ...}`: the owner pins a session's home; snapped to the nearest lot |
+| `town.unpin` | `{resident}` | `{op: "lot", ...}` |
+| `town.hold` | `{secs}` | as `room.desk.hold`: loom moves no home while the owner drags (0 releases) |
+| `town.route` | `{to}` | `RoutePlan`: how a letter to `to` would travel and what it costs; a pure read |
+| `town.say` | `{to, text, reply_to?}` | `{sent, plan: RoutePlan}`: the owner's letter, as `room.post`; `to` a resident id or any `room say` address |
+| `town.receipts` | `{letter}` | `[LetterView]`: one per recipient |
+| `town.plaque` | `{resident}` | `PlaqueDetail`: a retired resident's record |
+| `town.laws` | `{}` | `[LawView & {receipts: {at, what}[]}]`, revoked ones last |
+| `town.law.make` | `{kind, from?}` | `LawView`: a critical act (the owner's proof every time); `from` the decisions it answers |
+| `town.law.revoke` | `{law}` | `LawView` |
+| `town.yard` | `{}` | `[PlotView]` |
+
+`town.next` answers at once: the core serves every page from one worker, so it never parks a call. While no event,
+commit, shown disk figure or minute moved, a pull reads nothing and answers no ops. The page keeps
+one call in flight and asks again only after it applied the last answer, on the host's change wake (`changes.poll`)
+or at most once a second while visible, and stops asking while hidden. A page that asks slowly gets fewer, larger
+deltas, never a queue. The page treats `cursor` as opaque and sends back the last one it got. The core sends
+facts and the page writes time: no field carries an age or a running total, so a town where nothing was written
+answers every pull with no ops, across minute turns; time alone changes it only through a real change of state (a
+letter settling past its 15 minutes, a helper retiring after its day, a session going quiet, the light). Inputs outside the
+database move the town only when one of those does, so they can be up to a minute stale: a transcript's
+confirmation of a letter, `loom.toml` (laws' guards, the yard's caps) and the free-disk figure (read in 100 MB steps,
+shown to 0.1 GB).
+
+A clear on a roadblock names an existing operation (`Clear.op`, `Clear.args`); the page calls that operation, under
+its own rules and act class. The town adds no power of its own.
+
+### Types
+
+```ts
+type TownCursor = { epoch: string; seq: number; tick: number; v: number };
+// epoch: this database's first event and this core's start; another one means resync. seq: the newest event folded in.
+// tick: the core's op counter. v: the protocol version (1).
+
+type TownSnapshot = {
+  cursor: TownCursor;
+  summary: Summary;              // no clock: the page keeps its own from the device
+  districts: DistrictView[];
+  residents: ResidentView[];     // the living and the parked; the retired are plaques
+  blocks: BlockView[];
+  letters: LetterView[];         // the last day's letters not settled, and those settled in the last 15 minutes
+  plaques: PlaqueView[];         // the newest 200
+  hall: HallView;
+  yard: PlotView[];
+};
+
+type TownDelta = {
+  cursor: TownCursor;
+  ops: TownOp[];
+  resync?: TownSnapshot;         // the cursor's epoch changed or it fell behind the core's ring: start again
+  dropped?: { cues: number };    // cues coalesced away under load ("+14 messages")
+};
+
+type Patch<T> = { [K in keyof T]?: T[K] | null };      // the fields that changed; null: the field is gone
+
+type TownOp =
+  | { op: 'res+'; r: ResidentView }                       // born, resumed, or came into view
+  | { op: 'res~'; id: string; f: Patch<ResidentView> }    // fields that changed, merged field by field
+  | { op: 'res-'; id: string; why: 'retired' | 'gone' }   // retired (a plaque follows) or out of view
+  | { op: 'lot'; id: string; district: string; x: number | null; z: number | null; pinned: boolean } // null: no lot
+  | { op: 'dist'; d: DistrictView }
+  | { op: 'dist-'; id: string }
+  | { op: 'blk+'; b: BlockView }
+  | { op: 'blk~'; id: string; f: Patch<BlockView> }
+  | { op: 'blk-'; id: string; why: 'cleared' | 'resolved' }
+  | { op: 'mail'; m: LetterView }                         // a letter's state changed
+  | { op: 'mail-'; id: string; to: string }               // a letter left the town (settled, or out of its window)
+  | { op: 'sum'; s: Patch<Summary> }
+  | { op: 'plaque'; p: PlaqueView }
+  | { op: 'plaque-'; id: string }                         // past the newest 200
+  | { op: 'hall'; h: HallView }
+  | { op: 'yard'; p: PlotView }
+  | { op: 'yard-'; id: string }                           // closed more than a day ago
+  | { op: 'cue'; c: Cue };                                // acted out once, never state
+
+type Cue =                       // perishable: a cue older than 5 s when read is dropped and counted
+  | { k: 'talk'; from: string; to: string; id: string; kind: string; text: string } // ≤ 80 chars, masked
+  | { k: 'ring'; from: string; id: string; text: string }                          // a letter to everyone
+  | { k: 'arrive' | 'leave'; who: string }
+  | { k: 'shipped'; who: string; pr: string }
+  | { k: 'cleared'; block: string; by: string };
+
+type ResidentKind = 'owner' | 'session' | 'helper' | 'teammate' | 'guest';
+type ResidentStatus = 'busy' | 'idle' | 'resting' | 'waiting' | 'limited' | 'dark' | 'parked';
+
+type ResidentView = {
+  id: string;                    // "a_<agent id>" for a helper, "s_<session id>" for a session: fixed for life
+  kind: ResidentKind;
+  name: string;                  // the given name, unique among the living ("Mika")
+  full_name: string;             // never reused ("Mika Okafor"); a session's is its name
+  handle: string;                // the address messages use: "Haru", "Haru/builder-22" (kept forever as an alias)
+  role?: string;                 // builder | reviewer | research | qa | designer | explore | agent
+  runtime?: string;              // claude | codex
+  parent?: string;               // a helper's session, by resident id
+  district: string;              // a DistrictView id; a helper's is its session's
+  lot?: { x: number; z: number; pinned: boolean };  // a session's home, world metres, snapped to a lot
+  seat?: number;                 // a helper's bench at its session's workshop, 0 up, by arrival
+  status: ResidentStatus;
+  since?: string;
+  action?: string;               // its last tool call in plain words, never its age ("ran the tests")
+  action_at?: number;            // when that began, epoch seconds: the page writes "1 min ago"
+  work?: string;                 // the item it works on
+  needs_you?: number;            // a session's open questions for the owner, its helpers' included; loom's count
+  letters?: number;              // letters for it not yet confirmed
+  block?: string;                // the roadblock that stops it, by id
+  look_seed: number;             // hash of full_name: hair, accessory, colours
+};
+
+type DistrictView = {
+  id: string;                    // the repo key ("loom")
+  name: string;
+  hue: string;                   // "#rrggbb", fixed per id
+  x: number; z: number;          // its centre, placed by loom; the owner may pin it
+  pinned: boolean;
+  lots: number;                  // homes its street has room for
+  shipped: number;               // items in prod in the last 30 days: a floor each
+  review: number;                // items in review: a crate each
+  landed: number;                // items that reached prod since the owner was last here
+};
+
+type BlockKind = 'ask' | 'gate' | 'disk' | 'slot' | 'lock' | 'ci' | 'hold' | 'limit' | 'reach';
+type BlockView = {
+  id: string;                    // stable from its cause: "disk", "slot:builders", "lock:heavy", "ask:D-12", ...
+  kind: BlockKind;
+  title: string;                 // loom's words ("Builders wait for disk · 3.2 GB free · 2 waiting")
+  stops: string[];               // resident ids it stops now
+  holder?: string;               // who holds the resource, by resident id
+  caused_by?: string;            // the block its holder is in: a chain to the root
+  root: string;                  // the chain's root block id (itself when none)
+  since: string;
+  severity: 'stops' | 'slows';
+  blast: { residents: number; stopped: number; since: number };  // this block and all it causes downstream
+  // residents: each once. stopped: stops summed over the chain. since: their mean start, epoch seconds.
+  // The page shows resident-minutes as stopped × (now − since) / 60, so the core sends nothing as they grow.
+  district?: string;             // where its barrier stands; none means the town gate
+  facts: number[];               // event seqs that prove it
+  clears: Clear[];               // the root's clear first
+};
+
+type Clear = {
+  label: string;
+  op: string;                    // an existing desktop operation
+  args: Record<string, unknown>;
+  act: 'ordinary' | 'prod' | 'merge' | 'money' | 'secret' | 'delete' | 'grant' | 'owner_identity';
+  proof: boolean;                // Touch ID will be asked
+  who: 'owner' | 'holder' | 'anyone';
+  effect?: string;
+};
+
+type LetterState = 'queued' | 'offered' | 'confirmed' | 'answered' | 'held' | 'parked' | 'proxied' | 'returned';
+type LetterView = {
+  id: string;                    // M-n
+  to: string;                    // the recipient, by resident id
+  from: string;                  // resident id, or "owner"
+  state: LetterState;
+  at: string;                    // when it reached this state
+  via?: string;                  // "after its Edit call", "through Haru", "at its next prompt"
+  text: string;                  // ≤ 80 chars, masked
+};
+
+type RoutePlan = {
+  to: string;                    // resident id
+  path: LetterState[];           // the states it will pass
+  wakes: string[];               // residents it would wake (a turn each)
+  turns: number;                 // model turns the send costs
+  note: string;                  // "at its next tool call"; "Codex sessions read mail at their next prompt"
+  choices?: { id: string; label: string; wakes: string[]; turns: number }[];  // reserved: none are offered yet
+};
+
+type PlaqueView = {
+  id: string;                    // the resident id
+  name: string; full_name: string;
+  role?: string;
+  of?: string;                   // its session's name
+  from: string; to: string;      // born, retired
+  prs: number;                   // PRs merged from its runs
+  items: number;                 // items done that its runs worked on
+  built: string;                 // loom's line from those facts ("ACME-7 disk floors · 3 PRs merged")
+};
+type PlaqueDetail = PlaqueView & {
+  runs: { id: string; work?: string; started: string; ended?: string; outcome?: string }[];
+  merged: { url: string; title: string; at: string }[];
+  done: { id: string; title: string; at: string }[];
+  letters: LetterView[];         // mail left on the plaque
+};
+
+type HallView = {
+  laws: LawView[];               // standing laws first, revoked ones last
+  throttle: { on: boolean; until?: string };
+  builders: { live: number; limit: number; queued: number };
+  yard: {
+    slots: number; used: number;
+    spent: number;               // builder-minutes plot agents ran, for runs last seen in the last day
+    budget: number;              // the minutes the yard may spend in a day (72); the page draws spent / budget
+    next_drop_at?: string;       // when the oldest counted run leaves the day and spent drops
+    push: boolean;
+  };
+};
+
+type LawView = {
+  id: string;                    // L-n
+  kind: string;                  // the kind of ask it grants: "config:gh.repos@acme" or "config:guard.min_disk_gb"
+  label: string;                 // loom's words for it
+  made_at: string;
+  uses: number;                  // receipts so far
+  last_used?: string;
+  revoked_at?: string;
+};
+
+type PlotView = {
+  id: string;                    // Y-n
+  repo: string; branch: string;  // "yard/<name>/<slug>", local only
+  by: string;                    // the agent's given name
+  opened_at: string; expires_at: string;
+  state: 'open' | 'archived' | 'promoted';  // an open plot reads as archived once its 72 h end
+  work?: string;                 // the item it was promoted to
+};
+
+type Summary = {
+  homes: number; helpers: number;
+  need_you: number;              // the door's count: open owner questions, each once; the same number as the door
+  letters: number;               // letters not yet confirmed
+  laws: number; plaques: number; yard: number;
+  disk_free_gb?: number;
+  everyone?: { from: string; text: string; at: string };  // the last letter to everyone
+  light: 'night' | 'dawn' | 'day' | 'dusk';  // from the owner's local hour (5, 8, 17, 20); sent when it changes
+};
+```
+
+### Coalescing and freshness
+
+- `res~` patches to one resident merge field by field, the last write winning; `blk~` likewise.
+- Cues keep at most one `talk` per sender and three `ring`s; the rest count in `dropped`.
+- A cursor more than 4096 ticks behind, ahead of the core, from another epoch or wire version, or more than 4000 ops
+  behind gets `resync`.
+- Ticks the page missed come merged in one answer: their ops in order. Cues are news only on the tick they happen:
+  a late page gets the newest tick's cues, and the rest count in `dropped`. A cue older than 5 s is never sent.
+- `town.next` never waits: the core answers each pull on its own thread, so a page has one pull in flight.
+- `needs_you` and `summary.need_you` are recounted by loom from the open decisions and requests whenever the log
+  moves; the page never adds or subtracts.
+
+### Names
+
+A resident's name is a fact: `resident.named` (subject the resident id; data `{kind, name, full_name, handle, role?,
+parent?, session_id, agent_id?}`, dedupe `resident.named:<agent_id | session_id>`) is minted once, inside the
+SubagentStart write, from a fixed pool of given and family names. The given name is unique among the living,
+case-insensitively, and is not handed out again until 72 h after its last holder retired; a full name is never used
+twice. A resumed subagent keeps its agent id, so it keeps its name; a re-fired start mints nothing. A session's
+resident takes the session's name. `msg::resolve` reads a name, `<session>/<name>`, the full name, and the old handle
+(`Haru/builder-22`), which stays an alias forever. The SubagentStart line names the helper instead of its handle.
+
+### Letters
+
+A letter's state is read from loom's own delivery facts, so no hook pays for it: `queued` (its `msg.received` is
+not delivered), `offered` (delivered: the hook gave it as context), `confirmed` (the recipient's transcript holds the
+hook's `hook_additional_context` record naming it), `answered` (a reply from that recipient), `parked` (a helper's
+letter, unread, whose helper wasn't running when it was sent or has ended since: its session reads it), `proxied`
+(a helper's letter its session read for it), `returned` (its session ended unread). Who read a letter is recorded as
+it is delivered (`delivered_to` on its `msg.received`: the helper's agent id, or null when its session read it; a
+letter sent to its session for a helper that wasn't running carries `for_agent`), never read from the recipient's
+state now: a letter its helper read stays read after the helper ends. `held` (a
+mailbox nobody has taken yet) shows only in `town.route`. A letter is delivered at most once: delivery is the
+`delivered_at` loom sets once. The town holds the day's newest 500 letters, settled ones for 15 minutes, and every
+letter of the last week still unread; one that leaves is sent as `mail-`, so the page holds exactly the core's.
+
+### Roadblocks
+
+One derived `BlockView` per cause, recomputed on every read and closed only by its facts changing:
+`disk` (free disk under `guard.min_disk_gb`, stopping the heavy queue), `lock:<domain>` (a lease queue; the heavy
+one caused by `disk` when both stand), `slot:builders` (starts queued for a builder slot), `ask:<D-n>` and
+`gate:<D-n>` (a resident waits on the owner), `ci:<repo>` (GitHub refused to start CI), `hold:<file>` (an edit
+refused for a rival's hold in the last 15 minutes), and `limit:<resident>` (a run stalled at its usage limit). The
+blast radius is the resident-minutes lost by a block and every block it causes. Each clear names an existing desktop
+operation and its act; a critical act asks Touch ID as that operation always does.
+
+### Laws
+
+A law (`law.made`, subject `L-n`, data `{kind, label, answers}`) is the owner's standing grant over one kind of ask,
+matched on the kind loom records with the ask (`law_kind`), never on its words. Only these kinds can be one:
+`config:gh.repos@<github owner>` (agents add `[gh.repos]` lines for that owner's repos, never changing or removing
+one; neither made nor honoured while `merge.agent_repos` is `*`, since a repo added would then be agents' to merge)
+and `config:guard.min_disk_gb` (raise only: an agent may set the free-disk floor above the one in force, never
+lower, never under 5 GB and never over 500 GB, a finite number; a lowering still asks the owner). Every other kind is
+refused in core, before any proof, naming why: prod, other gates, money, secrets, deletes, legal, critical keys, runtime settings, and anything unlisted
+(`gh.owner`, `team.*`, `decide.*`, a bare prefix). Making one is the `grant` act, so the owner's proof every time;
+the asks of its kind named in `from` are answered with it. Each use writes `law.used` (`{kind, what}` with likely
+secrets withheld, no inbox item), and `law.revoked` ends it. `loom law list|make|revoke` are the terminal's.
+
+### The yard
+
+`loom yard open <slug> --why "<idea>"` gives a named subagent the plot `Y-n` on `yard/<given name>/<slug>`
+(`yard.opened`) and makes its clone at `<main checkout>.yard/<name>-<slug>` (JSON `dir`): a plain local clone of the
+repo's main checkout (objects hardlinked, so the repo's gc never takes its base) at the caller's commit, with every
+remote removed, `remote.pushDefault` and an empty-prefix `url.<nowhere>.pushInsteadOf` sending every push to a path
+under `/dev/null`, `protocol.allow=never` (so `send-pack` and fetches go nowhere either) and an empty
+`credential.helper` clearing the user's. So git itself refuses any ordinary push from a plot, with hooks off or a
+remote added back. A plot whose clone can't be made is closed at once. A pre-push hook is added in the plot too, only
+when nothing is at that path and `core.hooksPath` is unset; it refuses any `refs/heads/yard/` ref on either side and
+any ref whose commit only yard branches hold.
+
+The fences are the plot's own config and loom's guards: the merge check and `loom pr merge` refuse a PR from a yard
+branch, and `loom lock run release:…` refuses to run on one, wherever the branch lands. What still gets a yard ref to
+a remote is deliberate, never a habit: overriding the plot's transport config on the command line or in the
+environment (`-c protocol.allow=always send-pack …`; `-c protocol…` and `-c url….pushInsteadOf` or a `pushurl`, with
+hooks skipped; the same through `GIT_CONFIG_*` or `GIT_ALLOW_PROTOCOL`), unsetting it in the plot, or fetching a
+plot into another repo by its path and pushing from there. `loom yard setup <repo>` prints a GitHub ruleset that
+refuses creating or updating `refs/heads/yard/**` for everyone, with no bypass, a backstop where the repo's plan
+offers rulesets (a public repo or a paid plan). `loom yard setup <repo> --apply` (the owner's, the `merge` act)
+creates it, or updates loom's own by its name, through `gh api repos/<owner>/<name>/rulesets` as the repo owner's
+own gh account when gh is signed in to it. Where the plan has none, GitHub answers 403 and `--apply` says "GitHub
+refuses rulesets on this repo's plan; the yard is fenced locally and by loom's merge guard".
+
+The PreToolUse push guard is an early warning, not a fence. It reads the agent's command and runs nothing it names.
+In any repo, a push, alias or external command naming a `yard/` ref is refused: a refspec side, option value or
+`-c` value starting `yard/`, `heads/yard/` or `refs/heads/yard/` (`backyard/` is no yard ref). It expands `~`,
+`$HOME` and `$PWD`, follows `cd`, `pushd` and `popd`, skips the shell's reserved words (`{ ! if then elif else do
+while until`) and reads a gitfile named by `--git-dir`. In a repo with yard branches an agent's push has one plain
+shape, `git push [-u|--set-upstream] [--force-with-lease[=<branch>[:<sha>]]] <remote> <src>[:<dst>]`, where `src` is
+exactly one local branch or an exact `HEAD` on one (one `git for-each-ref` checks no tag or other ref shadows it) and
+both are plain branch names, not `yard/`. Anything else is refused with that shape: git's own options but `-C`,
+`GIT_*` variables (set or exported), any other push option, a refspec with a pattern, `+`, `~`, `^`, `@`, `refs/` or a
+sha, more than one refspec, `send-pack`, `subtree push`, and an alias that pushes or runs a shell (`-c alias.*` or
+configured, read with `git config --get`). From a checkout whose branch is `yard/`, no push goes.
+
+The yard holds one working builder at a time (an open plot opened or with its agent seen in the last two hours) and
+72 builder-minutes a day (5% of one builder's day, a fixed maximum): a plot agent's run counts its minutes while its plot was open, whole, until a day after the
+run was last seen (`last_seen_at`, or its end). So the figure moves only when a plot agent runs and when a run leaves
+the day, never with the clock alone. It is checked at open and at every heavy run on a yard branch. A plot is archived
+after 72 h (`yard.closed`, or read as archived). Only its agent or the owner closes a plot, and `loom yard promote Y-n
+--work <item>` is the owner's. `loom yard list --json` gives `{plots, spent, budget, next_drop_at}`.
+
+### Zero tokens
+
+The town spends no model call and writes nothing when read: `model_call::ask` takes a permit only `sessions` can
+make, town code may not name a model, a process or the host (a test reads its source), and a replay of a recorded
+day with a town pull after every event leaves every event and inbox as it was.
 
 ## Files and ownership
 
@@ -249,10 +600,13 @@ Caller resolution, inside the write transaction: actor = `LOOM_ACTOR`, else the 
 | `work handoff <id> [--set F\|-] [--append F\|-] [-m TEXT] [--history]` | `Handoff` (`cli/work-handoff.json`, `ops::handoff`): {work_id, body_md, updated_at, updated_by, version}; with no flag the latest version (or `null`), with `--history` every version oldest first. `--append` adds a paragraph. At most 16 KB (exit 2). Each version is a `work.handoff` event; a human's edit notifies the item's session |
 | `brief [--session S] [--peek]` | `Briefing` (`cli/brief.json`, `ops::briefing`): for the caller's session (exit 2 outside one): the items it owns (work claims, its runs' items, its PRs' items; finished ones only when they finished since) with `moved` since its cursor and each handoff's first 150 characters, its open PRs, its area claims, the owner's answers to its decisions or on its items, its runs that died (lost, stalled, failed, killed, interrupted; not on finished items) with why and the resume command, its unread messages, `sync_stalled` (as `status`; its text's second line), the other live sessions in its repos and what they own, `lessons` (LOOM-201, `ops::learning::lessons`, at most 4, left out when empty: each leaked class of its repos, then their open classes with mistakes, most escapes first, then one guard missing its lever), and on a first brief the unclaimed items sessions that ended in the last day left. `text` is the same in about 1.5 KB. It first delivers pending messages; then (unless `--peek`) stores its cursor (meta `brief.seen.<session>` = last seq) and marks the listed messages read. A first brief looks back 24 h |
 | `msg …` | Removed in v3: `room say`/`room ask` are the one messaging verb (`loom msg` prints that) |
-| `room who` | `Room` (`cli/room-who.json`, `ops::room::who`): `me` (the caller's handle) and `members`, live sessions (orchestrator first) each followed by its live subagents: `handle` (the session's name, else its id's first 8; a subagent's `<session>/<role>-<n>`, its run's kind (builder, reviewer) or its agent type (`agent` for general-purpose) and its place among the session's subagents of that role, from 1; `--to` also takes the raw `<type>-<first 6 of its agent id>` and `agent_id` stays in the row), `status` (`busy`: its prompt or a tool call came after its last Stop; `idle`: its turn stopped; `live`: no turn seen; `quiet`: no sign of life for `runs.lost_after`; a subagent's run state, `busy` while running), `since`, `last_seen_at`, `work` (work claims and the session run's item unless another session claims it, which a handoff's accept moves; a subagent's run item; LOOM-848: done or cancelled items left out), `doing` (its run's newest action, not message, claim, run or usage bookkeeping; the CLI prints the session card's plain words instead), `waiting_on` (the open decisions it asked, joined or waits on, its requests and handoffs nobody answered, with due or overdue, and the lease queue it is in), `queued` (that lease: `the heavy lock`; its place, `the heavy lock (2 of 3 in the queue)`, is in `waiting_on`), `owes` (requests and handoffs to it it hasn't answered), `unread`, `claims`. LOOM-503: the text leaves out sessions quiet for 24 hours or more (`RoomMember::gone`) and says how many it left out and their unread; `room who --all` lists them; the JSON keeps every member |
+| `room who` | `Room` (`cli/room-who.json`, `ops::room::who`): `me` (the caller's handle) and `members`, live sessions (orchestrator first) each followed by its live subagents: `handle` (the session's name, else its id's first 8; a subagent's `<session>/<role>-<n>`, its run's kind (builder, reviewer) or its agent type (`agent` for general-purpose) and its place among the session's subagents of that role, from 1; `--to` also takes the raw `<type>-<first 6 of its agent id>` and `agent_id` stays in the row), `status` (`busy`: its prompt or a tool call came after its last Stop; `idle`: its turn stopped; `live`: no turn seen; `quiet`: no sign of life for `runs.lost_after`; a subagent's run state, `busy` while running), `since`, `last_seen_at`, `work` (work claims and the session run's item unless another session claims it, which a handoff's accept moves; a subagent's run item; LOOM-848: done or cancelled items left out), `doing` (its run's newest action, not message, claim, run or usage bookkeeping; the CLI prints the session card's plain words instead), `waiting_on` (the open decisions it asked, joined or waits on, its requests and handoffs nobody answered, with due or overdue, and the lease queue it is in), `queued` (that lease: `the heavy lock`; its place, `the heavy lock (2 of 3 in the queue)`, is in `waiting_on`), `owes` (requests and handoffs to it it hasn't answered), `unread`, `claims`. LOOM-503: the text leaves out sessions quiet for 24 hours or more (`RoomMember::gone`) and says how many it left out and their unread; `room who --all` lists them; the JSON keeps every member. Additive and left out when unknown: `runtime` (`claude` or `codex`, from the session's newest `session.process`; a subagent's is its session's), `action` (what it does, in the plain words the text prints, never a raw command) and `action_at` (when that action began), and for a session its room-map `desk` {x, z, pinned} (metres; see `room desk`) and `near` (the other sessions' handles in the order it hears them, nearest first). `room who` fills them (`near::view::map`); when the desks can't be read it lists the room without `desk` and `near`, printing why; `GET /api/room` and `room.who` don't |
+| `room near` (`ops::near`) | `Near` {desks: [{handle, desk {x, z, pinned}, hears_first: [handle]}], pairs: [{a, b, w, score, sources {requests, messages, items, files, overlaps, repos}}]} (`cli/room-near.json`), strongest pair first, as `near::settle` last worked them out (at most a minute old; none before its first look). Affinity between two sessions over the last 7 days, each fact aged by a 24 h half-life (`near::affinity`): 1.5 per request or handoff and 1 per other message between them (member to member: broadcasts to all or a repo, loom's own notices (`service:` actors) and a session's notes to itself left out), 2 per item both claimed or ran a run on, 1 per file both reserved (`claim.take` subjects), 3 per `overlap.found` between their branches, 0.25 per repo both work in (at most 2 counted); w = 1 − e^(−score/8). Hearing order: the floor distance between desks (distances within 5 cm are equal), then the higher w, then the handle |
+| `room desk spots`, `room desk pin <session> --at X,Z`, `room desk unpin <session>`, `room desk hold [--for 2m]` (`ops::near`) | `[SpotView]` {x, z, taken_by?} (`cli/room-desk-spots.json`) / `Pinned` {handle, desk, swapped?: {handle, desk}} / `Desk` / `{until}`. Each live session seen in the last day, but guests, has a desk on a lot of the floor (`room_desks`, keyed by handle so a resumed session keeps its desk and pin). Lots: pitch 6.6 m, lot (c, r) at x = 6.6c, z = 6.6r (0 ≤ c, r ≤ 30); the grid is 3×2 for up to 4 desks, else ⌈√(1.5n)⌉ columns and rows until at least 2 are free (n counts away pins). A session with no desk is seated on the free lot that costs least (Σ w × distance to the seated desks + 0.04 × distance to the grid's centre, in lots), the most tied first, moving nobody; `room who` and routing see that seat before it is recorded. `near::settle` (the PostToolUse hook, at most once a minute, after the call's own mail: the ties are worked out in a read, then a short write stores them (meta `room.desks.ties`, rewritten only when they changed; every read uses them) and records new desks (`room.desk_placed` why `new`); a failure is printed and counts as that minute's look, so a broken settle runs once a minute and never holds up the mail) forgets unpinned desks of sessions gone for a day, lets a pin lapse when its session has been away 7 days (`room.desk_unpinned` why `lapsed`), and, at most every 10 minutes, never in a round that seated someone and never while held, applies the single best step (a swap of two unpinned desks or one moved to a free lot: at most 2 desks) when it cuts the cost by 15% and by at least 0.25 (`room.desk_placed` why `nearer`). `pin` puts the desk on the lot nearest (x, z) (within ±200 m) and pins it; loom never moves a pinned desk. A desk already on that lot, in the room or away, takes the pinned desk's old lot and keeps its own pin. An away pin keeps its lot (`spots` names it, the snapshot lists it under `away`) until it lapses or the owner unpins it; `pin` and `unpin` take its handle though its session is gone, a pin starts an away desk's week again, and `unpin` of an away desk frees its lot. `unpin` of a desk in the room leaves it where it is for loom to move later. `hold` stops moves for at most 10 minutes (meta `room.desks.hold_until`). pin, unpin and hold are the owner's: from a terminal with the owner's proof (exit 3 for an agent), or from the app |
 | `room say [--to T] "<text>" [--work ID] [--attach FILE] [--confirm-public]` | LOOM-847: a text that looks like it carries a credential is exit 3 naming the kind and the value's length (`mask::credential_found`), nothing of the value; a workflow expression written whole (`secrets.NAME`, `vars.NAME`, `env.NAME`, `inputs.NAME`, `steps.ID.outputs.NAME`) passes, in a secret's own field only with its name in capitals (`secrets.NPM_TOKEN`, not `env.Pr0d-Passw0rd`), and a version ref (`checkout@v4`, `react@18.3.1`) beside a login word or arrow; a name or version in a secret's own field, long or short (`api_key=OPENAI_API_KEY`, `pwd: toolkit@v4`), stays a guess, and a guess is refused only once the route is known, its advice worded by route. `--confirm-public` (also on `ask` and `reply`) is the owner's alone: typed at their own terminal and confirmed with owner proof (exit 3 for an agent, or without a terminal), it sends a text whose match was only guessed from the words around it (a secret-named value, a login and password), for a message that stays on this laptop; `room handoff` and `room ack` take no override, so a guess there is reworded without the value; a known token format, a private key, a password in a URL, a JWT (anywhere in a word: an assignment's value, a URL's query, a quoted or escaped string) or a bearer token is refused all the same, and so is any match in a message to a teammate's laptop, which checks it again. `Sent` (`recipients` are `S`, or `S/A` for a subagent; `note` when the sender should know where it went), or `{sent, artefact}` with `--attach`. `T` is everything `msg --to` takes plus a 6+ character session id prefix, `session/agent` (agent: its `<role>-<n>` (`builder-1`), its `<type>-<id6>`, its type when that is unique, or an agent id prefix; a live subagent first, else the newest finished one, which reads it after its first tool call once resumed), `owner` or the `[self]` id, name, `gh_login` or an alias (the owner's inbox: no session gets it, the supervisor does while one is set; `Sent.for_owner`, the text says "in the owner's inbox on the board" instead of "no live member", and a `request` gets a `note` pointing at `decide ask`) and, from a subagent, `parent`. **From a subagent no `--to` is its parent session**; a subagent writing to a session that isn't its parent (or to `all`/`repo:`) still sends and gets a `note` ("this went past your parent session …"). From a main agent no `--to` is exit 2 naming `--to <name>`, `--to all` and `--to repo:NAME`. A `to` that names a session id is labelled with its name. `--work` puts the message on the item (event `work_id`, its thread) |
 | `room ask --to T "<text>" [--by 30m\|RFC 3339] [--work ID] [--wait [--timeout 5m]] [--confirm-public]` | `Sent`; with `--wait` `{asked: Sent, reply: Message}` once the first reply or ack to it arrives (polled every 250 ms; the reply is marked seen for the asker), exit 3 on timeout. A `request` |
 | `room ask --about ITEM-n\|D-n "<text>" [...] [--confirm-public]` | `Sent`, as `ask --to`: to the live session that holds the item (for a decision, the live session that asked it, else its item's), else the last session that wrote the item's handoff (one that ended gets it when it is back), else the owner, never the asker itself; an owner who asks when nobody else can answer gets exit 2 and nothing is sent (`msg::about`); the text output names where it went and why, and the item's handoff. Exit 2 when it names neither an item nor a decision; it takes no `--to` |
+| `room ask --near "<text>" [--wait [--timeout 5m]]`, `room ask --to near` (`near::route`) | `Sent`, as `ask --to`: to the nearest live session on the room map from the caller's session's desk (a subagent reads its session's; quiet sessions never), the idle one first at an equal distance; the request carries `detail.near`. When `--wait` or `room wait` on it ends with no reply, the asker's call reroutes it (`room reroute`, keeping `detail.near`) to the next nearest live session no request along its reroutes reached, never back to the asker, and the timeout (exit 3) names the new M-n; nobody left leaves it where it is. A subagent's `ask` without `--to` still reaches its parent |
 | `room reply --to M-n "<text>" [--confirm-public]`, `room ack M-n ["<text>"]` | `Sent` / `Acked` {`Sent`, `transfer`}: a `reply` or `ack` with `reply_to`, to M-n's sender (a live subagent sender; LOOM-561: a subagent that isn't running gets it only from its own session's main agent, to read once resumed, with `note` naming its agent id for SendMessage and no inbox item that wakes the session; anyone else's reply or message to it reaches its session's main agent instead, `data.for_agent` naming the subagent and `note` saying so; the same kind and words from the same member to the same place within an hour, with the same detail (a request status), item, covering decision and deadline, return the first `Sent` with a `note`, sending nothing; a reply to the owner's message is for the owner, as `--to owner`). Only a member M-n reached acks it (exit 3). An ack of a `handoff` accepts it, once (a second is exit 3): in the same transaction `claim::transfer` moves to the caller's session the claims on its item, the item's open and draft PRs and the PRs it names, their head branches, the branches it names and the sender's runs' branches on the item, from the sender, from nobody or from a session no longer live; a third live session's claim stays (`kept`). Shared branches never move. Each move is a `claim.set` with `{how: handoff, from, msg}` |
 | `room ack M-n` (v3) | Only a handoff is acked (accepting it moves its claims and drops the sender's queued builder starts on that item, `queue::drop_for_handoff`); any other ack is exit 3 naming the receipt (`room show M-n`), which already says it was seen |
 | `room say --to <name\|orchestrator\|supervisor>` (v3) | A name no live session has (letters, digits, `-`, `_`, at most 40) or a role nobody holds waits in that name's mailbox (`mailbox` table) and is delivered when a session takes the name (`session name`) or the role (`session claim-orchestrator`); `Sent.note` says so. A broadcast (`all`, `repo:`) to a resting session waits in its rest digest |
@@ -551,7 +905,7 @@ One list, oldest first, read from the local store only (no GitHub wait): loom co
 
 ## Data model
 
-`schema.sql` is the source. Columns marked "projection" are written only by projection and recreated by `loom rebuild`. Liveness (`last_seen_at` on `session` and `run`), `lock` and `usage_sample` are operational state, not events. Additions to the plan: `work.num`, `state_since`, `overridden`, `block_note`, `blocked_reasons`; `run.resumes_run_id`, `resumed_by`, `run_domain`; `comment`; `pr.title`, `pr.awaiting` (owner|team|stale|none, set by sync: drives the review limits); `pr.base` (the branch a PR merges into, from `baseRefName`; schema v2, added to a v1 database when it is opened); `event.notify` (marks owner-inbox items). Schema v3 (added to v1 and v2 databases when opened): `pr.detail` (`PrDetail`: each reviewer's latest review, requested reviewers, mergeable, merge state, updatedAt, closing issues, author login; and for a merged PR, `files`, its first 100 changed paths, and `changed_files`, both left out when unknown), `session.name`, and the tables `gh_issue`, `deploy`, `commit_tag` (snapshots from `gh` and the clones), `claim` and `issue_link` (operational state, not events: `rebuild` leaves them). Schema v4 (added to older databases when opened): `decision.answered_grant` (projection: the grant an agent answered under). Schema v5 (added to older databases when opened; each column is checked, so a database an older binary reopened opens again): the `comment` columns `edited_at`, `deleted_at`, `mirror_state`, `mirror_target`, `mirror_url`, `mirror_error`, and the `gh_thread` table (a snapshot from `gh`: the conversation on linked issues and work PRs, `ThreadKind` rows keyed by GitHub node id, or `commit:<parent>:<oid>`). Schema v6 (added to older databases when opened, each column checked): `work.horizon` (projection: now, next or later; items from before v6 replay as now) and `work.plan_rank` (projection: the owner's order within the horizon), and the `area_claim` table (operational state like `claim`: repo, glob ('' for the whole repo), session, claimed_at). Schema v9 (added to older databases when opened, each column checked): `run.cache_read`, `run.cache_write`, `run.tokens_exact` (projection, from `run.usage`; `run.model` is set from it too) and `release.merged_into` (snapshot, `release merge`). Schema v10 (added to older databases when opened, each column checked): `work.stage`, `work.stage_since`, `work.stage_cause` (projection), the `pr_link` table (snapshot: every item a PR delivers, seeded from `pr.work_id`) and the `event (work_id, type, seq)` index. Adding the stage columns sets meta `rebuild.pending`; the first `App::open` replays the log (`ops::rebuild`, which clears it) and retires finished claims, so existing items get their stages from their whole history. Schema v11 (added to older databases when opened): the `feed` and `feed_work` tables (projection, `domain::feed`: one row per feed line and the items it names; `rebuild` recreates them). Creating them sets meta `rebuild.pending` to `v11`, so the first `App::open` replays the log into the feed. A replay also records the stage history a log from before stage events lacks: every stage change a fact made before the first recorded `work.stage_changed`'s cause becomes a `work.stage_changed` at that fact's time with `data.replayed`, once (dedupe `work.stage_changed:replay:<item>:<seq>`). Schema v7 (added to older databases when opened, each column checked): `decision.stage` and `decision.reviewed_head` (projection); opening a v6 database sets `awaiting_review` on the gates `service:gh` asked, as a replay would, and the next sync makes those whose PR head already has passing review evidence and green checks ready. Schema v13 (added to older databases when opened; v12 is LOOM-158's search): the `evidence.kind` CHECK gains `deploy_audit` (SQLite can't alter a CHECK, so an evidence table without it is renamed aside, recreated and copied back) and `evidence.flags` (JSON array), review evidence without a revision takes the head its `decision.reviewed` recorded, and `decision.answer_from` (projection, `AnswerFrom` JSON); adding it sets meta `rebuild.pending` to `v13` (when no other replay is pending), so answers from before get their provenance from their events' envelopes (source ui is the board, an agent or service actor a session, a human terminal). Schema v14 drops `work_fts`: search covers it, and `work find` and `work new`'s title check scan the `work` table. Schema v19 (v3; added to older databases when opened, each column checked): the tables `rule` (owner rules), `mailbox` (mail held for a name, a role or a resting session's digest), `lock_wait` (the heavy scheduler's queue) and `run_cache` (passing heavy runs by exact tree), all operational state that `rebuild` leaves alone; `session.account`, `session.rest_since`, `session.rest_by`; `evidence.superseded_by`. Schema v24 (added to older databases when opened, the column checked): `mistake.source`. Schema v25 (added to older databases when opened): the index `event_reply_to`, replies by their target. Schema v26 (added to older databases when opened; nothing else is rewritten, the rollups included): the `work_label` table (label, work_id, key, n, at, current), the labels `work rekey` gave items (only moved items have rows; `current` marks the one shown, none when the first id shows); a projection of `work.rekeyed`, which `rebuild` clears and replays. Handoffs and messages are events only (`work.handoff`, `msg.sent`, `msg.received`); the brief's cursor is meta. Actor ids: humans by slug (`ada`), agents by type (`agent:builder`, `agent:main` for a session's main agent), services `service:<name>`.
+`schema.sql` is the source. Columns marked "projection" are written only by projection and recreated by `loom rebuild`. Liveness (`last_seen_at` on `session` and `run`), `lock` and `usage_sample` are operational state, not events. Additions to the plan: `work.num`, `state_since`, `overridden`, `block_note`, `blocked_reasons`; `run.resumes_run_id`, `resumed_by`, `run_domain`; `comment`; `pr.title`, `pr.awaiting` (owner|team|stale|none, set by sync: drives the review limits); `pr.base` (the branch a PR merges into, from `baseRefName`; schema v2, added to a v1 database when it is opened); `event.notify` (marks owner-inbox items). Schema v3 (added to v1 and v2 databases when opened): `pr.detail` (`PrDetail`: each reviewer's latest review, requested reviewers, mergeable, merge state, updatedAt, closing issues, author login; and for a merged PR, `files`, its first 100 changed paths, and `changed_files`, both left out when unknown), `session.name`, and the tables `gh_issue`, `deploy`, `commit_tag` (snapshots from `gh` and the clones), `claim` and `issue_link` (operational state, not events: `rebuild` leaves them). Schema v4 (added to older databases when opened): `decision.answered_grant` (projection: the grant an agent answered under). Schema v5 (added to older databases when opened; each column is checked, so a database an older binary reopened opens again): the `comment` columns `edited_at`, `deleted_at`, `mirror_state`, `mirror_target`, `mirror_url`, `mirror_error`, and the `gh_thread` table (a snapshot from `gh`: the conversation on linked issues and work PRs, `ThreadKind` rows keyed by GitHub node id, or `commit:<parent>:<oid>`). Schema v6 (added to older databases when opened, each column checked): `work.horizon` (projection: now, next or later; items from before v6 replay as now) and `work.plan_rank` (projection: the owner's order within the horizon), and the `area_claim` table (operational state like `claim`: repo, glob ('' for the whole repo), session, claimed_at). Schema v9 (added to older databases when opened, each column checked): `run.cache_read`, `run.cache_write`, `run.tokens_exact` (projection, from `run.usage`; `run.model` is set from it too) and `release.merged_into` (snapshot, `release merge`). Schema v10 (added to older databases when opened, each column checked): `work.stage`, `work.stage_since`, `work.stage_cause` (projection), the `pr_link` table (snapshot: every item a PR delivers, seeded from `pr.work_id`) and the `event (work_id, type, seq)` index. Adding the stage columns sets meta `rebuild.pending`; the first `App::open` replays the log (`ops::rebuild`, which clears it) and retires finished claims, so existing items get their stages from their whole history. Schema v11 (added to older databases when opened): the `feed` and `feed_work` tables (projection, `domain::feed`: one row per feed line and the items it names; `rebuild` recreates them). Creating them sets meta `rebuild.pending` to `v11`, so the first `App::open` replays the log into the feed. A replay also records the stage history a log from before stage events lacks: every stage change a fact made before the first recorded `work.stage_changed`'s cause becomes a `work.stage_changed` at that fact's time with `data.replayed`, once (dedupe `work.stage_changed:replay:<item>:<seq>`). Schema v7 (added to older databases when opened, each column checked): `decision.stage` and `decision.reviewed_head` (projection); opening a v6 database sets `awaiting_review` on the gates `service:gh` asked, as a replay would, and the next sync makes those whose PR head already has passing review evidence and green checks ready. Schema v13 (added to older databases when opened; v12 is LOOM-158's search): the `evidence.kind` CHECK gains `deploy_audit` (SQLite can't alter a CHECK, so an evidence table without it is renamed aside, recreated and copied back) and `evidence.flags` (JSON array), review evidence without a revision takes the head its `decision.reviewed` recorded, and `decision.answer_from` (projection, `AnswerFrom` JSON); adding it sets meta `rebuild.pending` to `v13` (when no other replay is pending), so answers from before get their provenance from their events' envelopes (source ui is the board, an agent or service actor a session, a human terminal). Schema v14 drops `work_fts`: search covers it, and `work find` and `work new`'s title check scan the `work` table. Schema v19 (v3; added to older databases when opened, each column checked): the tables `rule` (owner rules), `mailbox` (mail held for a name, a role or a resting session's digest), `lock_wait` (the heavy scheduler's queue) and `run_cache` (passing heavy runs by exact tree), all operational state that `rebuild` leaves alone; `session.account`, `session.rest_since`, `session.rest_by`; `evidence.superseded_by`. Schema v24 (added to older databases when opened, the column checked): `mistake.source`. Schema v25 (added to older databases when opened): the index `event_reply_to`, replies by their target. Schema v26 (added to older databases when opened; nothing else is rewritten, the rollups included): the `work_label` table (label, work_id, key, n, at, current), the labels `work rekey` gave items (only moved items have rows; `current` marks the one shown, none when the first id shows); a projection of `work.rekeyed`, which `rebuild` clears and replays. Schema v28 (added to older databases when opened; nothing else is rewritten): the `room_desks` table (handle, x, z: its lot's centre in metres, pinned, pinned_by, pinned_at, placed_at, seen_at: its session last in the room), operational state like `claim` that `rebuild` leaves alone; a `room_desks` without `seen_at` gains it at open (set to `placed_at`). Schema v29 (added to older databases when opened): the `resident` table (id, kind, name, full_name unique, session_id, agent_id unique, role, handle, born_at, seq), a projection of `resident.named` that `rebuild` clears and replays. Laws and yard plots are events only (`law.*`, `yard.*`). Handoffs and messages are events only (`work.handoff`, `msg.sent`, `msg.received`); the brief's cursor is meta. Actor ids: humans by slug (`ada`), agents by type (`agent:builder`, `agent:main` for a session's main agent), services `service:<name>`.
 
 ## Events
 
@@ -643,6 +997,10 @@ Envelope: `Event` (`api/events.json`). `dedupe` is unique: re-fired hooks and sy
 | `grant.given` / `grant.revoked` / `grant.used` | subject `full_access` / the grant id / `serve` or `ui`; `{until}`; given and revoked notify | none (`ops::grant` reads the newest `grant.given` and its revoke) |
 | `guest.added` / `guest.revoked` | subject the guest's lowercased name; `{name, session, until, token_sha256}` / `{session, reason: revoked\|expired}` | the guest's session row (named, live) / that session ended (`ops::guest` reads its access from the newest of the two) |
 | `doc.opened` | work?; subject the document's real path; `{kind}` (LOOM-351, `doc open`) | none (the board's Docs page lists them) |
+| `room.desk_placed`, `room.desk_pinned`, `room.desk_unpinned` | subject the session's handle; `{x, z, why: new\|nearer}` by `service:loom` (a first desk, or one moved nearer its peers) / `{x, z, swapped: {handle, desk}?}` by the owner / `{x, z}` by the owner, or `{why: lapsed}` by `service:loom` (an away pin's week ran out) | none (rows written by the op: `room_desks`) |
+| `resident.named` | subject the resident id; `{kind, name, full_name, handle, role?, session_id, agent_id?}`, dedupe `resident.named:<agent_id>` | `resident` row |
+| `law.made` / `law.used` / `law.revoked` | subject `L-n`; `{kind, label, answers}` by the owner / `{kind, what}` by the agent that acted / `{kind}` by the owner; none notify | none (`ops::law::all` reads them) |
+| `yard.opened` / `yard.closed` / `yard.promoted` | subject `Y-n`; `{repo, branch, by, agent_id, why}` / `{branch}` / `{branch}` with the item as its work | none (`ops::yard::plots` reads them) |
 | `hold.set`, `hold.released` | session, work?; subject `H-n`; `{kind, repo, value, label, branch}` / `{kind, value, why, by}` | none (rows written by the op) |
 | `claim.take` | session, run; subject `file:<repo>:<path>`; `{repo, path, renamed_to, by: edit\|patch\|commit, branch, dir, objects, head, tree, blob, mode, work, tool_use, commit, gitdir, how}`; dedupe `claim-take:<tool_use>:<path>` for a tool call | none: the file is reserved, pending until its tool or commit settles it; the old name of a rename is reserved as deleted, naming `renamed_to`; the next change to it is judged against `tree` |
 | `claim.held` | session, run; subject `file:<repo>:<path>`; `{take, commit}`; dedupe `claim-settled:<take>` | none: the reserved change landed; `commit` is the commit it landed in, a rival's merge base from then on |
@@ -751,6 +1109,8 @@ v16 rebuilds `mistake` (copy, drop, rename, foreign keys off) for the kinds `cod
 
 
 ## Inbox routing
+
+The order of a member's unread room messages (`near::route`): which are delivered is the order sent, as before the room map: the mid-turn hook shows the oldest 5 (`window`), the prompt hook and `room read` all of them. Only inside a delivered batch does nearness order them (`ordered`): by thread (a reply chain from its first message, under that message's item when it has one, so a reply never leaves its question's thread), threads holding a direct request or handoff to the member first, then the thread with the most-heard sender (the owner, then desks by hearing order, then loom's notices and teammates), each thread in the order sent. When the map can't be read the batch goes in the order sent, and the failure is printed.
 
 An event with `notify` set is an inbox item. Its `to_session` is, in order: the decision's `asked_by_session`; for an action on a work item, the session of the item's latest live run; the orchestrator session; the most recent live session; else unset (undelivered until `inbox adopt`). `inbox --session S` lists items for S not yet acked, oldest first, and touches S's liveness; `inbox ack` sets `delivered_at`, so an item is listed until acked and never after. `inbox adopt` takes undelivered items whose session ended, has been silent for `runs.lost_after`, or was never set. Owner actions that notify: decision answered, done or dropped by someone other than the asker; work created, moved, edited, commented, blocked or cancelled by a human; `capacity.freed`.
 

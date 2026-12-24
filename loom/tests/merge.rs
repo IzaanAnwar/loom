@@ -2189,3 +2189,21 @@ fn a_change_that_changes_nothing_asks_nobody_and_writes_nothing() {
     assert_eq!(board.unwrap().value, format!("acme/acme-app@{APP_ID}"), "saved unchanged");
     assert_eq!(env.db_read(|r| r.events(&q)).len(), written, "nothing written");
 }
+
+/// A PR from a yard branch is never merged, by an agent or the owner: yard work stays on its machine.
+#[test]
+fn a_yard_branch_is_never_merged() {
+    let mut env = Env::new("merge-yard");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    agents_merge(&mut env, "app");
+    ready_pr(&mut env, &w);
+    assert!(check_as(&mut env, &session("s1"), PR).ok, "a ready PR merges");
+    let mut pr = env.db.read(|r| r.pr(PR)).unwrap().unwrap();
+    pr.branch = Some("yard/mika/faster-replay".into());
+    env.db.write(|tx| tx.upsert_pr(&pr)).unwrap();
+    for who in [session("s1"), human()] {
+        let refused = check_as(&mut env, &who, PR).refused.unwrap_or_default();
+        assert!(refused.contains("yard branch"), "{refused}");
+    }
+}

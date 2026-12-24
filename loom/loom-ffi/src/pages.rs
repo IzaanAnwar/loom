@@ -98,6 +98,18 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             read(app, &|r, ctx| value(ops::room::search(r, ctx, &a.q, a.work.as_deref(), ops::room::SEARCH_LIMIT)?))
         }),
         RoomOwner => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::owner_room::overview(r, ctx)?))),
+        RoomSnapshot => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::near::view::snapshot(r, ctx)?))),
+        RoomEvents => arguments::<RoomEventsArgs>(args).and_then(|a| {
+            let limit = a.limit.unwrap_or(ops::near::view::EVENTS_MAX);
+            read(app, &|r, ctx| value(ops::near::view::events(r, ctx, a.since_seq, limit)?))
+        }),
+        RoomDeskPin => arguments::<DeskPinArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::near::pin(tx, ctx, &a.session, a.x, a.z)?))),
+        RoomDeskUnpin => arguments::<DeskArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::near::unpin(tx, ctx, &a.session)?))),
+        RoomDeskHold => arguments::<DeskHoldArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| value(ops::near::hold(tx, ctx, Duration::from_secs(a.secs))?))
+        }),
         SecretSend => arguments::<SecretSendArgs>(args).and_then(|a| secret_send(app, a)),
         SecretWaiting => {
             empty(args).and_then(|()| read(app, &|r, ctx| value(loom::link::sealed::waiting(r, ctx.now)?)))
@@ -321,7 +333,7 @@ fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> 
 /// The owner confirms an act with loom's words: one system check (Touch ID or the password) for a critical act
 /// (`owner::Act`), none for an ordinary one (the signed-in owner, as on the board), never for a test database.
 /// Nothing is written when it is declined.
-fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Result<()> {
+pub(crate) fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Result<()> {
     let ask = app.read(|r, ctx| {
         require_owner(ctx)?;
         ask_native(r)
@@ -864,6 +876,8 @@ mod tests {
             ("room.threads", ""),
             ("room.digest", ""),
             ("room.owner", ""),
+            ("room.snapshot", "spots"),
+            ("room.events", "presence"),
             ("secret.waiting", ""),
             ("agents.list", ""),
             ("team.get", ""),
@@ -949,6 +963,37 @@ mod tests {
         assert!(why.is_object());
         let promoted = call(&mut app, Operation::RoadmapPromote, json!({"id": id}));
         assert_eq!(promoted["planned"], json!([id]), "promote puts the epic on now");
+    }
+
+    /// The map's first read has desks and spots; a drop pins the desk and the feed carries it after the seq.
+    #[test]
+    fn room_map_pins_a_dropped_roommate_and_feeds_it() {
+        let mut app = scratch("room-map");
+        app.write(Source::Ui, |tx, ctx| {
+            for (sid, name) in [("s-map-1", "kai"), ("s-map-2", "shiro")] {
+                ops::session::start(tx, ctx, sid, Some("/tmp"), "startup", None)?;
+                ops::claim::name_session(tx, ctx, Some(sid), name)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let call = |app: &mut App, op: Operation, args: Value| dispatch(app, op, args).unwrap().unwrap();
+        let snap = call(&mut app, Operation::RoomSnapshot, json!({}));
+        assert_eq!(snap["spots"].as_array().unwrap().len(), 6);
+        let kai = snap["members"].as_array().unwrap().iter().find(|m| m["handle"] == "kai").unwrap().clone();
+        assert_eq!(kai["desk"]["pinned"], false, "seated by loom: {kai}");
+        assert_eq!(kai["near"], json!(["shiro"]));
+        let seq = snap["seq"].as_i64().unwrap();
+        let pinned = call(&mut app, Operation::RoomDeskPin, json!({"session": "kai", "x": 13.2, "z": 6.6}));
+        assert_eq!(pinned["desk"], json!({"x": 13.2, "z": 6.6, "pinned": true}));
+        let feed = call(&mut app, Operation::RoomEvents, json!({"since_seq": seq}));
+        let ev = &feed["events"][0];
+        assert_eq!((ev["kind"].as_str(), ev["who"].as_str()), (Some("room.desk_pinned"), Some("kai")));
+        assert!(feed["next_seq"].as_i64().unwrap() > seq);
+        assert_eq!(feed["presence"].as_array().unwrap().len(), 2);
+        call(&mut app, Operation::RoomDeskHold, json!({"secs": 30}));
+        let back = call(&mut app, Operation::RoomDeskUnpin, json!({"session": "kai"}));
+        assert_eq!(back["pinned"], false);
     }
 
     /// The owner posts in an item's channel, reads the message with its receipts, and marks the channel
