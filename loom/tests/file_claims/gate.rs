@@ -499,3 +499,85 @@ fn a_rival_behind_the_base_is_charged_only_its_own_change() {
     let (code, claims) = gate(&b, 10, &mine);
     assert!(claims.is_null(), "exit {code}: {claims}");
 }
+
+/// The gate with no `--base`: the PR's own base, when loom knows it.
+fn gate_no_base(b: &Bench, n: u32, head: &str) -> (i32, serde_json::Value) {
+    let mut c = Command::new(BIN);
+    b.env(&mut c);
+    let url = format!("https://github.com/acme/acme-app/pull/{n}");
+    c.current_dir(&b.repo.root).env("LOOM_NOW", b.clock.borrow().as_str());
+    let out = c.args(["--json", "gate", "check", "--before", "merge", "--pr", &url, "--head", head]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+    (out.status.code().unwrap_or(-1), v["claims"].clone())
+}
+
+/// A rival stacked on another open PR lands where that stack lands: judged on the PR's base, passed over elsewhere.
+#[test]
+fn a_stacked_rival_lands_where_its_stack_lands() {
+    let b = Bench::new("gate-stack-top");
+    let root = b.repo.root.clone();
+    plain_branch(&root, "item-0", "main", 30, "bottom");
+    let bottom = git(&root, &["rev-parse", "item-0"]);
+    plain_branch(&root, "item-2-b", "item-0", 3, "theirs");
+    let top = git(&root, &["rev-parse", "item-2-b"]);
+    seed(&b, &[pr_into(8, "item-0", &bottom, "main", &[FILE]), pr_into(9, "item-2-b", &top, "item-0", &[FILE])]);
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 3, "mine");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    let (code, claims) = gate(&b, 10, &mine);
+    assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "lands on main: {claims}");
+    seed(&b, &[pr_into(8, "item-0", &bottom, "release", &[FILE])]);
+    let (code, claims) = gate(&b, 10, &mine);
+    assert!(claims.is_null(), "lands on release: exit {code}: {claims}");
+}
+
+/// `--base` may name the base in any ref form.
+#[test]
+fn the_gate_reads_the_base_in_any_ref_form() {
+    let b = Bench::new("gate-ref-forms");
+    let two = b.repo.branch("item-2-b", "main");
+    let theirs = commit_line(&b, S2, &two, 3, "theirs");
+    seed(&b, &[pr(9, "item-2-b", &theirs, PrState::Open)]);
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 3, "mine");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    for base in ["origin/main", "refs/heads/main", "refs/remotes/origin/main"] {
+        let (code, claims) = gate_on(&b, 10, &mine, base);
+        assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "{base}: {claims}");
+    }
+}
+
+/// A PR whose base loom doesn't know, with none given, is judged against every rival, wherever it lands.
+#[test]
+fn a_pr_with_no_known_base_is_judged_against_every_rival() {
+    let b = Bench::new("gate-no-known-base");
+    let two = b.repo.branch("item-2-b", "main");
+    let theirs = commit_line(&b, S2, &two, 3, "theirs");
+    seed(&b, &[pr_into(9, "item-2-b", &theirs, "release", &[FILE])]);
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 3, "mine");
+    seed(&b, &[Pr { base: None, ..pr(10, "item-1-a", &mine, PrState::Open) }]);
+    let (code, claims) = gate_no_base(&b, 10, &mine);
+    assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "{claims}");
+}
+
+/// The gate's refusal is the PR owner's to settle: a third session that ran the gate can't ack the pair.
+#[test]
+fn a_gate_refusal_is_settled_by_the_prs_owner_not_whoever_ran_it() {
+    let b = Bench::new("gate-ack-owner");
+    let two = b.repo.branch("item-2-b", "main");
+    commit_line(&b, S2, &two, 3, "theirs");
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 3, "mine");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    claim_pr(&b, "s1", 10);
+    let start = serde_json::json!({"session_id": "s3", "cwd": b.repo.root, "source": "startup"});
+    b.hook("hooks.json", "SessionStart", None, &start);
+    let (code, claims) = gate_as(&b, Some("s3"), 10, &mine, "main");
+    assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "{claims}");
+    let ack = |sid: &str| b.sh(Some(sid), &b.repo.root, "loom coord ack acme-app item-1-a item-2-b --why agreed");
+    let third = ack("s3");
+    assert_eq!(third.status.code(), Some(3), "{}", String::from_utf8_lossy(&third.stderr));
+    let owner = ack("s1");
+    assert!(owner.status.success(), "{}", String::from_utf8_lossy(&owner.stderr));
+}

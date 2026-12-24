@@ -303,18 +303,54 @@ pub(super) fn pr_side(r: &dyn Reader, ctx: &Ctx, pr: &Pr) -> Result<Option<Side>
     Ok(Some(side))
 }
 
-/// The branch a side lands on: its open PR's base. A branch with no PR may land anywhere.
-fn landing(s: &Side) -> Option<&str> {
-    s.pr.as_ref().and(s.base.as_deref())
+/// Each open PR's head branch and the base it targets.
+pub type Bases = BTreeMap<String, String>;
+
+/// How far down a stack of open PRs a landing is followed.
+const STACK_DEPTH: usize = 10;
+
+/// A ref as a branch name: `refs/heads/`, `refs/remotes/<remote>/` and `origin/` stripped.
+pub fn branch_name(r: &str) -> &str {
+    if let Some(b) = r.strip_prefix("refs/heads/") {
+        return b;
+    }
+    if let Some(rest) = r.strip_prefix("refs/remotes/") {
+        return rest.split_once('/').map_or(rest, |(_, b)| b);
+    }
+    r.strip_prefix("origin/").unwrap_or(r)
 }
 
-/// The one rule for whether two changes can collide: only when they land on one branch. A change whose landing is
-/// unknown may land on either. The merge gate, claims and overlaps all ask this.
-pub(super) fn land_together(a: Option<&str>, b: Option<&str>) -> bool {
-    match (a, b) {
+/// Where a change into `base` finally lands: down its stack while each base is another open PR's head. `None` for a
+/// stack deeper than `STACK_DEPTH` or a cycle.
+fn landing_of<'a>(bases: &'a Bases, base: &'a str) -> Option<&'a str> {
+    let mut at = branch_name(base);
+    for _ in 0..STACK_DEPTH {
+        match bases.get(at) {
+            Some(next) => at = branch_name(next),
+            None => return Some(at),
+        }
+    }
+    None
+}
+
+/// The one rule for whether two changes, into bases `a` and `b`, can collide: only when they land on one branch,
+/// each followed down its stack of open PRs. A change whose landing is unknown (no PR) may land on either. Claims,
+/// the merge gate and overlaps all ask this.
+pub(super) fn land_together(bases: &Bases, a: Option<&str>, b: Option<&str>) -> bool {
+    match (a.and_then(|x| landing_of(bases, x)), b.and_then(|y| landing_of(bases, y))) {
         (Some(x), Some(y)) => x == y,
         _ => true,
     }
+}
+
+/// The open PRs' bases among `sides`.
+fn side_bases(sides: &[Side]) -> Bases {
+    sides.iter().filter(|s| s.pr.is_some()).filter_map(|s| Some((s.branch.clone(), s.base.clone()?))).collect()
+}
+
+/// The base a side's open PR targets; none for a branch with no PR.
+fn pr_base(s: &Side) -> Option<&str> {
+    s.pr.as_ref().and(s.base.as_deref())
 }
 
 fn stacked(a: &Side, b: &Side) -> bool {
@@ -404,14 +440,15 @@ pub fn find(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Overlap>> {
 }
 
 /// The detector itself, on any branches of one repo: the pairs that change a file in common or add one migration
-/// number, unless stacked, one holder's own series, landing on different branches or one inside the other, each
-/// with what git says landing both would do. Who holds a branch decides only `same_holder`, so branches nobody holds (a controlled run's arm,
-/// `loom replay conflicts`) are judged as any others.
+/// number, unless stacked, one holder's own series, landing on different branches or one inside the other,
+/// each with what git says landing both would do. Who holds a branch decides only `same_holder`, so branches nobody
+/// holds (a controlled run's arm, `loom replay conflicts`) are judged as any others.
 pub fn pairs(cfg: &crate::config::Config, repo: &str, clone: Option<&Path>, sides: &[Side]) -> Vec<Overlap> {
+    let bases = side_bases(sides);
     let mut out = Vec::new();
     for (i, a) in sides.iter().enumerate() {
         for b in &sides[i + 1..] {
-            if stacked(a, b) || same_holder(a, b) || !land_together(landing(a), landing(b)) {
+            if stacked(a, b) || same_holder(a, b) || !land_together(&bases, pr_base(a), pr_base(b)) {
                 continue;
             }
             let files: Vec<String> = a.files.intersection(&b.files).cloned().collect();
@@ -620,6 +657,20 @@ mod tests {
             files: BTreeSet::new(),
             head: None,
         }
+    }
+
+    #[test]
+    fn a_landing_follows_the_stack_and_gives_up_on_a_cycle() {
+        let pairs = [("item-2-b", "item-0"), ("item-0", "origin/main"), ("a", "b"), ("b", "a")];
+        let bases: Bases = pairs.iter().map(|(x, y)| (x.to_string(), y.to_string())).collect();
+        assert_eq!(landing_of(&bases, "item-2-b"), Some("main"));
+        assert_eq!(landing_of(&bases, "refs/heads/release"), Some("release"));
+        assert_eq!(landing_of(&bases, "a"), None, "a cycle lands nowhere known");
+        assert!(land_together(&bases, Some("item-0"), Some("refs/remotes/origin/main")));
+        assert!(!land_together(&bases, Some("item-2-b"), Some("release")));
+        assert!(land_together(&bases, Some("a"), Some("release")), "unknown may land anywhere");
+        let deep: Bases = (0..=STACK_DEPTH).map(|n| (format!("s{n}"), format!("s{}", n + 1))).collect();
+        assert_eq!(landing_of(&deep, "s0"), None, "deeper than the cap");
     }
 
     #[test]

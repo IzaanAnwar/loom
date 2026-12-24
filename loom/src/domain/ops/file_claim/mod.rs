@@ -32,6 +32,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::overlap::Bases;
 use super::{Ctx, emit};
 use crate::domain::event::ty;
 use crate::domain::model::{Pr, PrState};
@@ -377,7 +378,7 @@ fn rivals_of(
     let ours = lands.or_else(|| p.tree.branch.as_deref().and_then(|b| bases.get(b)).map(String::as_str));
     let elsewhere = |branch: Option<&str>| {
         let theirs = branch.and_then(|b| bases.get(b)).map(String::as_str);
-        !super::overlap::land_together(ours, theirs)
+        !super::overlap::land_together(&bases, ours, theirs)
     };
     let mut workplaces: Option<Vec<PathBuf>> = None;
     let mut out: Vec<Rival> = Vec::new();
@@ -446,8 +447,6 @@ fn open_prs(r: &dyn Reader, ctx: &Ctx, repo: &str) -> Result<Vec<Pr>> {
 }
 
 /// Each open PR's head branch and the base it targets: who is stacked on whom.
-type Bases = std::collections::BTreeMap<String, String>;
-
 fn stack_bases(prs: &[Pr]) -> Bases {
     prs.iter().filter_map(|pr| Some((pr.branch.clone()?, pr.base.clone()?))).collect()
 }
@@ -616,7 +615,7 @@ fn pr_rivals_in(
 ) -> Result<Vec<Rival>> {
     let paths = p.paths();
     let mut out = Vec::new();
-    for pr in prs.iter().filter(|pr| super::overlap::land_together(ours, pr.base.as_deref())) {
+    for pr in prs.iter().filter(|pr| super::overlap::land_together(bases, ours, pr.base.as_deref())) {
         if let Some(rival) = pr_rival(r, ctx, pr, &paths, own.session)?
             && !settled(r, ctx, p, &rival.who, bases, own)?
         {

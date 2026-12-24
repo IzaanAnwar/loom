@@ -483,10 +483,17 @@ fn branches_landing_on_different_bases_never_overlap() {
         ops::overlap::ack(tx, ctx, "acme-app", "item-180-tabs", "item-181-tabs", "different bases")
     });
     assert!(ack.is_err(), "nothing to settle: {ack:?}");
+    // Stacked on b, it lands where b lands.
+    let mut top = pr(182, "item-182-tabs", "item-181-tabs", &[tabs]);
+    top.head_sha = Some(c.branch("item-182-tabs", tabs, "eins\ntwo\nthree\nfour\nfive\n"));
+    env.as_(&human(), |tx, _| tx.upsert_pr(&top));
+    assert!(read(&mut env, ops::overlap::find).is_empty(), "the stack lands on patch-release");
     let into_release = Pr { base: Some("release".into()), ..b.clone() };
     env.as_(&human(), |tx, _| tx.upsert_pr(&into_release));
     let found = read(&mut env, ops::overlap::find);
-    assert_eq!(found.iter().map(|o| o.conflict).collect::<Vec<_>>(), vec![ops::overlap::Conflict::Merge]);
+    let pairs: Vec<(&str, &str)> = found.iter().map(|o| (o.a.branch.as_str(), o.b.branch.as_str())).collect();
+    assert_eq!(pairs.len(), 2, "with a, as b and as b's stack: {pairs:?}");
+    assert!(found.iter().all(|o| o.conflict == ops::overlap::Conflict::Merge), "{pairs:?}");
 }
 
 fn url_of(n: i64) -> String {
