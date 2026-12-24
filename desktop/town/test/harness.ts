@@ -26,7 +26,7 @@ const old = q.get('old') === '1';
 // a view without WebGL: every context request fails, as on a GPU the browser refuses
 if (q.get('nogl') === '1') HTMLCanvasElement.prototype.getContext = () => null;
 const target = document.getElementById('room')!;
-const w = window as unknown as { officePage?: OfficePage; townPage?: TownPage; opened?: string; reopened?: number };
+const w = window as unknown as { officePage?: OfficePage; townPage?: TownPage; opened?: string; reopened?: number; clockHour?: number };
 
 if (q.get('page') === 'office') {
   officeHarness(q, target);
@@ -57,7 +57,8 @@ if (q.get('page') === 'office') {
     releaseAfterMs: q.has('release') ? Number(q.get('release')) : undefined,
     // a fixed day at the page's hour, so every shot shows the same clock
     now: () => {
-      const hour = hourOf(q, 10.5);
+      // `clockHour`: a test moves the device clock with the app's minute tick
+      const hour = w.clockHour ?? hourOf(q, 10.5);
       return new Date(2026, 11, 24, Math.floor(hour), Math.round((hour % 1) * 60));
     },
     // `stopped=1`: the app's page after repeated crashes, the list with a Reopen

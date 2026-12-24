@@ -118,6 +118,38 @@ test('the minute tick draws nothing unless the light crosses into another phase'
   expect(await tick(17.3)).toEqual({ asked: 0, drawn: 0 });
 });
 
+test('ages and resident-minutes follow the device clock on the minute tick, with no frame', async ({ page }) => {
+  await ready(page, '/harness.html?town=small&theme=light&hour=10.5');
+  await expect.poll(() => page.evaluate(() => (window as any).townPage.stage.mode), { timeout: 10_000 }).toBe('rest');
+  const card = page.locator('.panel .card');
+  const minutes = async (re: RegExp) => Number(re.exec((await card.textContent()) ?? '')?.[1]);
+  // five minutes on, as the app's tick says: the card's text moves, and nothing is drawn or asked for
+  const tick = (mins: number) =>
+    page.evaluate(async (mins) => {
+      const w = window as any;
+      let asked = 0;
+      const raf = window.requestAnimationFrame;
+      window.requestAnimationFrame = (cb) => (asked++, raf(cb));
+      const drawn = w.townPage.stage.drawn as number;
+      w.clockHour = 10.5 + mins / 60;
+      w.townPage.setClock(w.clockHour, { battery: false, lowPower: false });
+      await new Promise((r) => setTimeout(r, 1000));
+      window.requestAnimationFrame = raf;
+      return { asked, drawn: (w.townPage.stage.drawn as number) - drawn };
+    }, mins);
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'resident', id: 's-haru' }, false));
+  const age = /· (\d+) min ago/;
+  await expect(card).toContainText(age);
+  const before = await minutes(age);
+  expect(await tick(5)).toEqual({ asked: 0, drawn: 0 });
+  expect(await minutes(age)).toBe(before + 5);
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'block', id: 'ci' }, false));
+  const lost = /(\d+) resident-minutes so far/;
+  expect(await minutes(lost)).toBe(232 + 5);
+  expect(await tick(15)).toEqual({ asked: 0, drawn: 0 });
+  expect(await minutes(lost)).toBe(232 + 15);
+});
+
 test('a delta draws a frame only when it changes something drawn', async ({ page }) => {
   await ready(page, '/harness.html?town=small&theme=light&hour=10.5');
   const rest = () => expect.poll(() => page.evaluate(() => (window as any).townPage.stage.mode), { timeout: 10_000 }).toBe('rest');
@@ -258,7 +290,7 @@ for (const s of STATES)
     const errors = await ready(page, `/app.html?n=60&theme=light&tier=balanced&${s.query}`);
     if (s.storm)
       await page.evaluate(() =>
-        (window as any).fakeTown.push([{ op: 'blk+', b: { id: 'disk', kind: 'disk', title: 'Disk 1.2 GB free: builds wait', stops: [], since: '13:40', severity: 'stops', blast: { residents: 0, resident_minutes: 0 }, clears: [] } }]),
+        (window as any).fakeTown.push([{ op: 'blk+', b: { id: 'disk', kind: 'disk', title: 'Disk 1.2 GB free: builds wait', stops: [], since: '13:40', severity: 'stops', blast: { residents: 0, stopped: 0, since: 0 }, clears: [] } }]),
       );
     if (s.storm) await expect(page.locator('.top-bar .wx')).toHaveAttribute('data-sky', 'storm');
     await page.waitForTimeout(2000);

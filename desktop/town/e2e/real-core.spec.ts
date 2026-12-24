@@ -175,11 +175,11 @@ test.describe('the page on the real town core', () => {
   test.describe('a quiet town', () => {
     test.use({ quietTown: true });
 
-    test('the minute turns: at most a summary change, the top bar follows, no frame', async ({ page, core }) => {
+    test('the minute turns: an empty delta, the top bar follows, no frame', async ({ page, core }) => {
       test.setTimeout(150_000);
       const errors = await open(page);
       await untilQuiet(page);
-      // nothing is written: a read just after the minute turns carries at most `sum`
+      // nothing is written and the core sends no clock: a read just after the minute turns carries nothing
       const toMinute = () => 60_000 - (Date.now() % 60_000);
       if (toMinute() < 5_000) await page.waitForTimeout(toMinute() + 1_000);
       await page.waitForTimeout(toMinute() - 3_000);
@@ -193,7 +193,7 @@ test.describe('the page on the real town core', () => {
       const asked = await counter.stop();
       const ops = core.log.filter((l) => l.op === 'town.next' && l.at >= from).flatMap((l) => l.ops ?? []);
       console.log(JSON.stringify({ minute_turn_ops: ops, raf_requests: asked.rafRequests, draw_calls: asked.drawCalls }));
-      expect(ops.filter((o) => !o.startsWith('sum:'))).toEqual([]);
+      expect(ops).toEqual([]);
       await topBarIsCore(page, core);
       expect(asked.rafRequests).toBe(0);
       expect(asked.drawCalls).toBe(0);

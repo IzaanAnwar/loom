@@ -60,7 +60,7 @@ function message(e: Answer['error']): string {
   return e?.message ?? JSON.stringify(e);
 }
 
-/** A delta's ops by kind; a summary op names the fields it moved (`sum:clock,disk_free_gb`). */
+/** A delta's ops by kind; a summary op names the fields it moved (`sum:need_you,disk_free_gb`). */
 function opKinds(d: TownDelta): string[] {
   if (d.resync) return ['resync'];
   return d.ops.map((o) => (o.op === 'sum' ? `sum:${Object.keys(o.s).join(',')}` : o.op));

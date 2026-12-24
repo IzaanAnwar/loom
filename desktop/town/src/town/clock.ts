@@ -25,6 +25,19 @@ export function clockLine(d: Date, locale?: string): string {
   return `${day} · ${d.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })}`;
 }
 
+/** How long ago `at` (epoch seconds) was at `nowMs`: "just now", "1 min ago", "2 h ago", "3 d ago". */
+export function ago(at: number, nowMs: number): string {
+  const mins = Math.max(0, Math.floor((nowMs / 1000 - at) / 60));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  return mins < 24 * 60 ? `${Math.floor(mins / 60)} h ago` : `${Math.floor(mins / (24 * 60))} d ago`;
+}
+
+/** A block's resident-minutes at `nowMs`: the stops it holds times how long they have waited on average. */
+export function residentMinutes(blast: { stopped: number; since: number }, nowMs: number): number {
+  return Math.max(0, Math.round((blast.stopped * (nowMs / 1000 - blast.since)) / 60));
+}
+
 /** The local hour now, as a fraction. */
 export const hourNow = (d = new Date()) => d.getHours() + d.getMinutes() / 60;
 

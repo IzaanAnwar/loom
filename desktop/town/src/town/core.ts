@@ -6,8 +6,7 @@ export type TownCursor = { epoch: string; seq: number; tick: number; v: number }
 
 export type TownSnapshot = {
   cursor: TownCursor;
-  clock: string;                 // the owner's local time as loom reads it ("Thu 24 Dec · 10:30")
-  summary: Summary;
+  summary: Summary;              // no clock: the page keeps its own from the device
   districts: DistrictView[];
   residents: ResidentView[];     // the living and the parked; the retired are plaques
   blocks: BlockView[];
@@ -70,8 +69,8 @@ export type ResidentView = {
   seat?: number;                 // a helper's bench at its session's workshop, 0 up, by arrival
   status: ResidentStatus;
   since?: string;
-  action?: string;               // its last tool call in plain words
-  action_at?: string;
+  action?: string;               // its last tool call in plain words, never its age ("ran the tests")
+  action_at?: number;            // when that began, epoch seconds: the page writes "1 min ago"
   work?: string;                 // the item it works on
   needs_you?: number;            // a session's open questions for the owner, its helpers' included; loom's count
   letters?: number;              // letters for it not yet confirmed
@@ -102,7 +101,9 @@ export type BlockView = {
   root: string;                  // the chain's root block id (itself when none)
   since: string;
   severity: 'stops' | 'slows';
-  blast: { residents: number; resident_minutes: number };  // this block and everything it causes downstream
+  blast: { residents: number; stopped: number; since: number };  // this block and all it causes downstream
+  // residents: each once. stopped: stops summed over the chain. since: their mean start, epoch seconds.
+  // The page shows resident-minutes as stopped × (now − since) / 60, so the core sends nothing as they grow.
   district?: string;             // where its barrier stands; none means the town gate
   facts: number[];               // event seqs that prove it
   clears: Clear[];               // the root's clear first
@@ -188,4 +189,5 @@ export type Summary = {
   laws: number; plaques: number; yard: number;
   disk_free_gb?: number;
   everyone?: { from: string; text: string; at: string };  // the last letter to everyone
+  light: 'night' | 'dawn' | 'day' | 'dusk';  // from the owner's local hour (5, 8, 17, 20); sent when it changes
 };

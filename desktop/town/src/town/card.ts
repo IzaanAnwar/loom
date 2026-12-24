@@ -2,6 +2,7 @@
 // district (its tower's numbers), a roadblock (who it stops and what clears it) or a shared place. Every number is
 // a field loom sent.
 import { h } from '../dom';
+import { ago, residentMinutes } from './clock';
 import type { Target } from './labels';
 import type { TownModel } from './model';
 import type { Clear, ResidentView } from './types';
@@ -13,6 +14,8 @@ export interface CardActions {
   unpin(r: ResidentView): void;
   clear(c: Clear): void;
   close(): void;
+  /** The device's time now, epoch ms: ages and resident-minutes are worked out from it. */
+  now(): number;
 }
 
 const ROLE: Record<string, string> = { builder: 'builder', reviewer: 'reviewer', research: 'researcher', designer: 'designer', qa: 'QA' };
@@ -40,7 +43,7 @@ export function cardFor(model: TownModel, t: Target, a: CardActions): HTMLElemen
     if (r.since) where.push(` · ${STATUS[r.status] ?? r.status} since ${r.since}`);
     return body(
       head(r.name, hue, where, vendor(r.runtime)),
-      h('div', { class: 'now' }, h('i', { class: `live ${r.status}` }), h('div', {}, h('b', {}, 'Now: '), r.action ?? STATUS[r.status] ?? r.status, r.work ? h('div', { class: 'tert' }, `on ${r.work}`) : '')),
+      h('div', { class: 'now' }, h('i', { class: `live ${r.status}` }), h('div', {}, h('b', {}, 'Now: '), r.action ?? STATUS[r.status] ?? r.status, r.action && r.action_at ? h('span', { class: 'tert' }, ` · ${ago(r.action_at, a.now())}`) : '', r.work ? h('div', { class: 'tert' }, `on ${r.work}`) : '')),
       r.needs_you ? h('div', { class: 'need-row' }, h('span', { class: 'needpill' }, String(r.needs_you)), ` ${r.needs_you === 1 ? 'question waits' : 'questions wait'} on you`) : '',
       r.block ? blockLine(model, r.block, a) : '',
       helpers.length ? h('div', { class: 'eyebrow' }, 'Helpers ', h('span', {}, `${helpers.length} at its stalls`)) : '',
@@ -68,7 +71,7 @@ export function cardFor(model: TownModel, t: Target, a: CardActions): HTMLElemen
     const stops = b.stops.map((id) => model.residents.get(id)).filter((r): r is ResidentView => !!r);
     return body(
       head(b.kind === 'ci' ? 'CI' : b.kind, b.severity === 'stops' ? '#C2332B' : '#B8860B', [b.title]),
-      h('p', { class: 'p' }, `Since ${b.since}. It ${b.severity === 'stops' ? 'stops' : 'slows'} ${b.blast.residents} ${b.blast.residents === 1 ? 'resident' : 'residents'}, ${b.blast.resident_minutes} resident-minutes so far.`),
+      h('p', { class: 'p' }, `Since ${b.since}. It ${b.severity === 'stops' ? 'stops' : 'slows'} ${b.blast.residents} ${b.blast.residents === 1 ? 'resident' : 'residents'}, ${residentMinutes(b.blast, a.now())} resident-minutes so far.`),
       stops.length ? h('div', { class: 'eyebrow' }, 'Waiting') : '',
       ...stops.map((r) => h('button', { type: 'button', class: 'law', onclick: () => a.pick({ kind: 'resident', id: r.id }) }, h('i', { style: 'background:#9AA0AA' }), h('div', {}, h('b', {}, r.name), h('div', { class: 'd' }, r.action ?? r.status)))),
       b.clears.length ? h('div', { class: 'eyebrow' }, 'What clears it') : '',

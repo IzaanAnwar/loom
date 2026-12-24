@@ -13,7 +13,6 @@ export interface Applied {
 
 export class TownModel {
   cursor: TownCursor;
-  clock: string;
   summary: Summary;
   readonly residents = new Map<string, ResidentView>();
   readonly districts = new Map<string, DistrictView>();
@@ -27,7 +26,6 @@ export class TownModel {
 
   constructor(snap: TownSnapshot) {
     this.cursor = snap.cursor;
-    this.clock = snap.clock;
     this.summary = snap.summary;
     this.hall = snap.hall;
     this.load(snap);
@@ -35,7 +33,6 @@ export class TownModel {
 
   private load(snap: TownSnapshot) {
     this.cursor = snap.cursor;
-    this.clock = snap.clock;
     this.summary = { ...snap.summary };
     this.hall = snap.hall;
     for (const m of [this.residents, this.districts, this.blocks, this.plaques, this.letters, this.yard]) m.clear();

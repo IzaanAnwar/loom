@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clockLine, hourOf, isNightHour, phaseOf, skyMark } from './clock';
+import { ago, clockLine, hourOf, isNightHour, phaseOf, residentMinutes, skyMark } from './clock';
 import { DEFAULT_PREFS, nextAmbient, prefsOf } from './prefs';
 
 describe('the hour', () => {
@@ -35,6 +35,25 @@ describe('the hour', () => {
     expect(hourOf(new URLSearchParams('hour=25'), 9)).toBe(9);
     expect(hourOf(new URLSearchParams('hour=x'), 9)).toBe(9);
     expect(hourOf(new URLSearchParams(''), 9)).toBe(9);
+  });
+});
+
+describe('times the core sends as epoch seconds', () => {
+  const now = Date.UTC(2026, 11, 24, 10, 30);
+  const at = (mins: number) => now / 1000 - mins * 60;
+
+  it('ages an action from the device clock', () => {
+    expect([ago(at(0), now), ago(at(0.9), now), ago(at(1), now), ago(at(59), now)]).toEqual(['just now', 'just now', '1 min ago', '59 min ago']);
+    expect([ago(at(60), now), ago(at(23 * 60 + 59), now), ago(at(48 * 60), now)]).toEqual(['1 h ago', '23 h ago', '2 d ago']);
+    // a device clock behind the core's never reads as the future
+    expect(ago(at(-5), now)).toBe('just now');
+  });
+
+  it('works out a block’s resident-minutes from its stops and their mean start', () => {
+    expect(residentMinutes({ stopped: 3, since: at(20) }, now)).toBe(60);
+    expect(residentMinutes({ stopped: 1, since: at(26) }, now)).toBe(26);
+    expect(residentMinutes({ stopped: 0, since: at(26) }, now)).toBe(0);
+    expect(residentMinutes({ stopped: 2, since: at(-3) }, now)).toBe(0);
   });
 });
 

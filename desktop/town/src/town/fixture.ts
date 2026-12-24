@@ -4,6 +4,10 @@ import type { BlockView, DistrictView, HallView, ResidentStatus, ResidentView, T
 
 export const LOT_W = 10.5;
 
+/** The fixed day the fixtures describe, Thu 24 Dec at 10:30 local time, in epoch seconds. */
+export const FIXTURE_AT = new Date(2026, 11, 24, 10, 30).getTime() / 1000;
+const minsAgo = (m: number) => FIXTURE_AT - m * 60;
+
 const lotAt = (d: DistrictView, i: number) => ({ x: d.x + (i - (d.lots - 1) / 2) * LOT_W, z: d.z, pinned: false });
 
 const DISTRICTS: DistrictView[] = [
@@ -39,9 +43,9 @@ const SESSIONS: { name: string; district: string; lot: number; runtime: string; 
 ];
 
 const BLOCKS: BlockView[] = [
-  { id: 'slot', kind: 'slot', title: '6 of 6 builder slots · LM-28 waits', stops: ['s-haru'], since: '08:46', root: 'slot', severity: 'slows', blast: { residents: 1, resident_minutes: 26 }, district: 'loom', facts: [],
+  { id: 'slot', kind: 'slot', title: '6 of 6 builder slots · LM-28 waits', stops: ['s-haru'], since: '08:46', root: 'slot', severity: 'slows', blast: { residents: 1, stopped: 1, since: minsAgo(26) }, district: 'loom', facts: [],
     clears: [{ label: 'Queue', op: 'capacity.set', args: { pool: 'builders', n: 7 }, act: 'ordinary', proof: false, who: 'owner', effect: 'LM-28 starts now' }] },
-  { id: 'ci', kind: 'ci', title: "Weft's CI stopped: billing limit", stops: ['s-kaze'], since: '06:20', root: 'ci', severity: 'stops', blast: { residents: 1, resident_minutes: 232 }, district: 'weft', facts: [],
+  { id: 'ci', kind: 'ci', title: "Weft's CI stopped: billing limit", stops: ['s-kaze'], since: '06:20', root: 'ci', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(232) }, district: 'weft', facts: [],
     clears: [{ label: 'Open GitHub billing', op: 'open.url', args: { url: 'https://github.com/settings/billing' }, act: 'ordinary', proof: false, who: 'owner' }] },
 ];
 
@@ -50,10 +54,10 @@ function residentsOf(sessions: typeof SESSIONS, districts: DistrictView[]): Resi
   for (const s of sessions) {
     const d = districts.find((x) => x.id === s.district)!;
     const id = `s-${s.name.toLowerCase()}`;
-    out.push({ id, kind: 'session', name: s.name, full_name: s.name, handle: s.name, runtime: s.runtime, district: d.id, lot: lotAt(d, s.lot), status: s.status, action: s.action, work: s.work,
+    out.push({ id, kind: 'session', name: s.name, full_name: s.name, handle: s.name, runtime: s.runtime, district: d.id, lot: lotAt(d, s.lot), status: s.status, action: s.action, action_at: minsAgo(1 + (hashOf(id) % 9)), work: s.work,
       needs_you: s.needs || undefined, letters: s.letters, block: s.block, look_seed: hashOf(id) });
     s.helpers.forEach(([name, role, work, status, action], seat) =>
-      out.push({ id: `${id}/${name.toLowerCase()}`, kind: 'helper', name, full_name: `${name} ${s.name}`, handle: `${s.name}/${role}-${seat + 1}`, role, runtime: s.runtime, parent: id, district: d.id, seat, status, action, work, look_seed: hashOf(name) }));
+      out.push({ id: `${id}/${name.toLowerCase()}`, kind: 'helper', name, full_name: `${name} ${s.name}`, handle: `${s.name}/${role}-${seat + 1}`, role, runtime: s.runtime, parent: id, district: d.id, seat, status, action, action_at: minsAgo(hashOf(name) % 6), work, look_seed: hashOf(name) }));
   }
   return out;
 }
@@ -78,8 +82,7 @@ function hashOf(s: string): number {
 export function smallTown(): TownSnapshot {
   return {
     cursor: { epoch: 'fixture', seq: 1, tick: 1, v: 1 },
-    clock: 'Thu 24 Dec · 10:30',
-    summary: { homes: 6, helpers: 12, need_you: 10, letters: 5, laws: 4, plaques: 6, yard: 2, disk_free_gb: 41,
+    summary: { homes: 6, helpers: 12, need_you: 10, letters: 5, laws: 4, plaques: 6, yard: 2, disk_free_gb: 41, light: 'day',
       everyone: { from: 'Kai', text: 'QA is reserved today from 10:45 to 11:45 UTC for the first load test.', at: '08:41' } },
     districts: DISTRICTS.map((d) => ({ ...d })),
     residents: residentsOf(SESSIONS, DISTRICTS),
@@ -132,8 +135,7 @@ export function bigTown(n = 200): TownSnapshot {
   const sessions = residents.filter((r) => r.kind === 'session').length;
   return {
     cursor: { epoch: 'fixture-big', seq: 1, tick: 1, v: 1 },
-    clock: 'Thu 24 Dec · 10:30',
-    summary: { homes: sessions, helpers: residents.length - sessions, need_you: residents.reduce((a, r) => a + (r.needs_you ?? 0), 0), letters: 0, laws: 4, plaques: 12, yard: 3, disk_free_gb: 18 },
+    summary: { homes: sessions, helpers: residents.length - sessions, need_you: residents.reduce((a, r) => a + (r.needs_you ?? 0), 0), letters: 0, laws: 4, plaques: 12, yard: 3, disk_free_gb: 18, light: 'day' },
     districts,
     residents,
     blocks: [],

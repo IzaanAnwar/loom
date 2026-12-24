@@ -274,7 +274,7 @@ export class TownPage {
     const clouds = [...m.blocks.values()].filter((b) => b.kind === 'ci').length;
     const weather = storm ? `Storm${s.disk_free_gb !== undefined ? ` · disk ${s.disk_free_gb} GB` : ''}` : clouds ? `Clear · ${clouds} ${clouds === 1 ? 'cloud' : 'clouds'}` : `Clear${s.disk_free_gb !== undefined ? ` · disk ${s.disk_free_gb} GB` : ''}`;
     const mark = skyMark({ storm, clouds, night: this.night, hour: this.hour });
-    const clock = clockLine((this.opts.now ?? (() => new Date()))());
+    const clock = clockLine(this.now());
     // the bar is built again only when what it says changed, so a delta leaves it (and any focus in it) alone
     const key = [clock, weather, mark, storm, s.homes, s.helpers, s.need_you].join('|');
     if (key === this.topKey) return;
@@ -397,6 +397,11 @@ export class TownPage {
     this.renderCard();
   }
 
+  /** The device's time: the clock, ages and resident-minutes (tests fix it). */
+  private now() {
+    return this.opts.now?.() ?? new Date();
+  }
+
   private renderCard() {
     const m = this.model;
     const card = m && this.pick ? cardFor(m, this.pick, {
@@ -406,6 +411,7 @@ export class TownPage {
       unpin: (r) => void this.unpin(r),
       clear: (c) => this.opts.clear?.(c),
       close: () => this.closeCard(),
+      now: () => this.now().getTime(),
     }) : null;
     this.parts.panel.replaceChildren(...(card ? [card] : []));
     this.parts.panel.classList.toggle('open', !!card);
