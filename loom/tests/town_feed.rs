@@ -698,10 +698,12 @@ fn the_light_follows_the_owners_hour() {
         let ops = follow(&mut env, &mut t, &mut page, &mut cursor);
         assert!(sent(&ops) && page.summary.light == light, "{at}: {:?}", page.summary.light);
     }
-    // 21:00 UTC is 02:30 at +5:30, still night, and 16:00 at -5:00, day.
+    // The town is read again at the next minute: 21:00 UTC is 02:30 at +5:30, still night, and 16:00 at -5:00, day.
     env.advance(60);
     env.cfg.today.utc_offset_minutes = Some(330);
+    env.advance(1);
     assert!(!sent(&follow(&mut env, &mut t, &mut page, &mut cursor)));
     env.cfg.today.utc_offset_minutes = Some(-300);
+    env.advance(1);
     assert!(sent(&follow(&mut env, &mut t, &mut page, &mut cursor)) && page.summary.light == Light::Day);
 }
