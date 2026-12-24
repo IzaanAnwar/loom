@@ -32,7 +32,16 @@ struct Pull<'a> {
 impl<'a> Pull<'a> {
     fn new(number: u32, work: &'a str) -> Pull<'a> {
         let branch = format!("{}-change-{number}", work.to_lowercase());
-        Pull { number, work, branch, base: "main", body: "", state: "OPEN", ci: "SUCCESS", opened: "2026-11-03T09:00:00Z" }
+        Pull {
+            number,
+            work,
+            branch,
+            base: "main",
+            body: "",
+            state: "OPEN",
+            ci: "SUCCESS",
+            opened: "2026-11-03T09:00:00Z",
+        }
     }
 
     fn url(&self) -> String {
@@ -298,10 +307,12 @@ fn an_agent_never_holds_a_critical_ask() {
     let mut env = Env::new("needs-hold-owner");
     env.start_session("s1");
     let w = env.work("Billing export");
-    let gate = ask(&mut env, "Release the billing export", "billing goes out to customers", Some(&w), Some(GateFor::Release));
+    let gate =
+        ask(&mut env, "Release the billing export", "billing goes out to customers", Some(&w), Some(GateFor::Release));
     let prod = ask(&mut env, "Approve the prod rollback", "the checkout outage ends", None, None);
     for id in [&gate, &prod] {
-        let held = env.try_as(&session("s1"), Source::Cli, |tx, ctx| needs_you::set_hold(tx, ctx, id, true, Some("later")));
+        let held =
+            env.try_as(&session("s1"), Source::Cli, |tx, ctx| needs_you::set_hold(tx, ctx, id, true, Some("later")));
         assert!(held.is_err_and(|e| e.message.contains("only the owner")), "{id}");
     }
     env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &gate, true, Some("after the audit")));

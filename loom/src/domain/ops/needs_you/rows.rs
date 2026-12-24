@@ -9,8 +9,8 @@ use super::{ANSWER_OP, Action, MERGE_OP, Row, RowKind, RowState, Stakes, Waiting
 use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
-use crate::domain::model::*;
 use crate::domain::item_key::ItemKeys;
+use crate::domain::model::*;
 use crate::domain::ops::{ask_card, claim, decide, merge, proof, question, throttle, wait};
 use crate::error::Result;
 use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, WorkQuery};

@@ -148,7 +148,9 @@ fn who_clears(c: &council::CheckResult, pr: &Pr, look: Option<&str>) -> Option<S
     match c.kind {
         CheckKind::CiOnHead if clears_alone => None,
         CheckKind::Owner => Some(match look {
-            Some(id) => format!("the owner clears it with his look, {id} on Needs you (`loom wait ask {id}`, then merge again)"),
+            Some(id) => {
+                format!("the owner clears it with his look, {id} on Needs you (`loom wait ask {id}`, then merge again)")
+            }
             None => "the owner clears it".to_string(),
         }),
         _ => Some(AGENT.to_string()),
