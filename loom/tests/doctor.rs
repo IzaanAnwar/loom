@@ -284,6 +284,7 @@ fn agent_db_query_temp_copy_cost() {
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
             .env_remove("CLAUDE_CODE_SESSION_ID");
+        stand_in::apply(&mut c, &b.dir);
         if let Some(s) = session {
             c.env("CLAUDE_CODE_SESSION_ID", s);
         }

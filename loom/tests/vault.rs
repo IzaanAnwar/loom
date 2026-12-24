@@ -172,7 +172,7 @@ fn a_cleared_environment_is_not_the_owner() {
         );
         let _ = std::fs::remove_file(format!("{}.done", out.display()));
         let mut sh = Command::new("sh");
-        sh.args(["-c", &script]);
+        sh.args(["-c", &script]).envs(stand_in::envs(&v.dir));
         // SAFETY: setsid in the child before exec; it touches no shared state.
         unsafe {
             sh.pre_exec(|| {

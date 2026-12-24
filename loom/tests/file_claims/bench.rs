@@ -117,7 +117,7 @@ impl Bench {
     pub fn sh(&self, sid: Option<&str>, dir: &Path, command: &str) -> Output {
         let mut c = Command::new("bash");
         c.arg("-c").arg(command).current_dir(dir);
-        self.env(&mut c);
+        self.stand_in(&mut c);
         if let Some(sid) = sid {
             c.env("LOOM_SESSION", sid);
         }
@@ -128,7 +128,7 @@ impl Bench {
     pub fn sh_spawn(&self, sid: Option<&str>, dir: &Path, command: &str) -> std::process::Child {
         let mut c = Command::new("bash");
         c.arg("-c").arg(command).current_dir(dir);
-        self.env(&mut c);
+        self.stand_in(&mut c);
         if let Some(sid) = sid {
             c.env("LOOM_SESSION", sid);
         }

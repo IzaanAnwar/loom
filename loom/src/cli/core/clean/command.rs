@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 /// How long any cleanup command may run.
 pub(in crate::cli::core) const DEADLINE: Duration = Duration::from_secs(60);
-const POLL: Duration = Duration::from_millis(50);
-/// After a kill, how long the output pipe may take to close.
+/// After a kill, how long the command may take to be reaped and its output pipe to close.
 const DRAIN: Duration = Duration::from_secs(2);
+/// After an exit right at the deadline, how long its output may take to arrive.
+const LAST_READ: Duration = Duration::from_millis(50);
 
 #[derive(Debug, PartialEq)]
 pub(in crate::cli::core) enum Ran {
@@ -46,45 +47,83 @@ pub(in crate::cli::core) fn run_for(dir: Option<&Path>, prog: &str, args: &[&str
     }
     crate::sys::own_group(&mut c);
     let Ok(mut child) = c.spawn() else { return Ran::Failed };
-    let (tx, output) = mpsc::channel();
+    let started = Instant::now();
+    let group = child.id();
+    let (out_tx, output) = mpsc::channel();
     if let Some(mut out) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut text = String::new();
             let _ = out.read_to_string(&mut text);
-            let _ = tx.send(text);
+            let _ = out_tx.send(text);
         });
     }
-    let started = Instant::now();
-    let left = || deadline.saturating_sub(started.elapsed());
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if !left().is_zero() => std::thread::sleep(POLL.min(left())),
-            _ => return kill(&mut child, &output, deadline),
-        }
-    };
+    let (exit_tx, exited) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = exit_tx.send(child.wait());
+    });
+    let Ok(status) = exited.recv_timeout(deadline) else { return kill(group, &exited, &output, deadline) };
     // A child it left behind can keep the pipe open past the deadline.
-    let Ok(text) = output.recv_timeout(left().max(POLL)) else { return kill(&mut child, &output, deadline) };
-    if status.success() { Ran::Done(text.trim().to_string()) } else { Ran::Failed }
+    let left = deadline.saturating_sub(started.elapsed()).max(LAST_READ);
+    let Ok(text) = output.recv_timeout(left) else { return kill(group, &exited, &output, deadline) };
+    match status {
+        Ok(status) if status.success() => Ran::Done(text.trim().to_string()),
+        _ => Ran::Failed,
+    }
 }
 
-fn kill(child: &mut std::process::Child, output: &mpsc::Receiver<String>, deadline: Duration) -> Ran {
-    crate::sys::stop_group(child.id(), crate::sys::KILL);
-    let _ = child.wait();
+/// Kills the group `run_for` started, then lets its waiter reap the command and its reader see the pipe close.
+fn kill<T>(group: u32, exited: &mpsc::Receiver<T>, output: &mpsc::Receiver<String>, deadline: Duration) -> Ran {
+    crate::sys::stop_group(group, crate::sys::KILL);
+    let _ = exited.recv_timeout(DRAIN);
     let _ = output.recv_timeout(DRAIN);
     Ran::Cut(deadline)
 }
 
-/// A machine-wide cache prune (`go clean`, `pnpm store prune`, `docker builder prune`). Test builds given
-/// `LOOM_TEST_CLEANUP_LOG` append the command, as the program it resolves to on `PATH`, and run nothing.
-pub(in crate::cli::core) fn prune(prog: &str, args: &[&str]) -> Ran {
+/// What cleanup may do in this build. A release build cleans. A test build cleans only for a loom under the test
+/// stand-in, which sets `LOOM_TEST_CLEANUP_LOG`: to a file, where the prunes are recorded instead of run, or to
+/// `run`, which runs them (the stand-in's fake tools). A loom a test started without it never touches the machine.
+pub(in crate::cli::core) enum Cleanup {
+    Run,
     #[cfg(any(test, feature = "test-fault"))]
-    if let Some(log) = std::env::var_os("LOOM_TEST_CLEANUP_LOG").filter(|p| !p.is_empty()) {
-        return record(Path::new(&log), prog, args);
-    }
-    run_for(None, prog, args, DEADLINE)
+    Record(std::path::PathBuf),
+    #[cfg(any(test, feature = "test-fault"))]
+    Refused,
 }
 
+pub(in crate::cli::core) fn cleanup() -> Cleanup {
+    #[cfg(any(test, feature = "test-fault"))]
+    {
+        match std::env::var_os("LOOM_TEST_CLEANUP_LOG").filter(|v| !v.is_empty()) {
+            None => Cleanup::Refused,
+            Some(v) if v == "run" => Cleanup::Run,
+            Some(log) => Cleanup::Record(log.into()),
+        }
+    }
+    #[cfg(not(any(test, feature = "test-fault")))]
+    Cleanup::Run
+}
+
+/// Why this build may not clean at all, if it may not.
+pub(in crate::cli::core) fn refused() -> Option<String> {
+    match cleanup() {
+        #[cfg(any(test, feature = "test-fault"))]
+        Cleanup::Refused => Some("a test build cleans only under the test stand-in (LOOM_TEST_CLEANUP_LOG)".into()),
+        _ => None,
+    }
+}
+
+/// A machine-wide cache prune (`go clean`, `pnpm store prune`, `docker builder prune`), as `cleanup` allows.
+pub(in crate::cli::core) fn prune(prog: &str, args: &[&str]) -> Ran {
+    match cleanup() {
+        Cleanup::Run => run_for(None, prog, args, DEADLINE),
+        #[cfg(any(test, feature = "test-fault"))]
+        Cleanup::Record(log) => record(&log, prog, args),
+        #[cfg(any(test, feature = "test-fault"))]
+        Cleanup::Refused => Ran::Failed,
+    }
+}
+
+/// Appends the command, as the program it resolves to on `PATH`, to `log`; runs nothing.
 #[cfg(any(test, feature = "test-fault"))]
 fn record(log: &Path, prog: &str, args: &[&str]) -> Ran {
     use std::io::Write;
@@ -151,5 +190,14 @@ mod tests {
         let bad = script("bad", "exit 3");
         assert_eq!(run_for(None, &bad.display().to_string(), &[], DEADLINE), Ran::Failed);
         assert_eq!(run_for(None, "/nonexistent/loom-tool", &[], DEADLINE), Ran::Failed);
+    }
+
+    /// A test build's prune outside the test stand-in runs nothing.
+    #[test]
+    fn a_prune_off_the_stand_in_runs_nothing() {
+        let marker = std::env::temp_dir().join(format!("loom-clean-cmd-pruned-{}", std::process::id()));
+        let tool = script("prune", &format!("touch {}", marker.display()));
+        assert_eq!(prune(&tool.display().to_string(), &[]), Ran::Failed);
+        assert!(!marker.exists(), "the prune ran");
     }
 }

@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[cfg(unix)] // only Unix-only tests start a loom in the background
+use common::started::Start;
 use common::{T0, stand_in, temp_dir};
 use loom::clock::Ts;
 use loom::config::Config;
@@ -301,12 +303,11 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     let pidfile = cli.dir.join("child.pid");
     let marker = cli.dir.join("second.ran");
     let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
-    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).spawn().unwrap();
+    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
     wait_until("the first lock", Duration::from_secs(10), || heavy_held(&cli) == Some(holder.id() as i64));
 
     let second = format!("touch {}", marker.display());
-    let mut waiter =
-        cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &second]).stderr(Stdio::null()).spawn().unwrap();
+    let mut waiter = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &second]).stderr(Stdio::null()).start();
     std::thread::sleep(Duration::from_millis(1000));
     assert!(waiter.try_wait().unwrap().is_none(), "the second run did not wait");
     assert!(!marker.exists());
@@ -947,7 +948,7 @@ fn a_signal_to_loom_stops_the_command_and_releases_the_lock() {
         let cli = Cli::new(&format!("cli-lock-sig{name}"));
         let pidfile = cli.dir.join("child.pid");
         let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
-        let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).spawn().unwrap();
+        let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
         wait_until("the lock and the command", Duration::from_secs(10), || {
             heavy_held(&cli) == Some(holder.id() as i64) && pidfile.exists()
         });
@@ -967,6 +968,30 @@ fn a_signal_to_loom_stops_the_command_and_releases_the_lock() {
         assert!(gone, "SIG{name}: the command's group is gone");
         assert_eq!(heavy_held(&cli), None, "SIG{name}: released");
     }
+}
+
+/// A loom a test started in the background is stopped, with its command, when the test lets go of it.
+#[cfg(unix)] // Unix signals
+#[test]
+fn a_started_loom_stops_with_its_command_when_dropped() {
+    let cli = Cli::new("cli-lock-dropped");
+    let pidfile = cli.dir.join("child.pid");
+    let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
+    let holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
+    let loom = holder.id().to_string();
+    let read = || std::fs::read_to_string(&pidfile).unwrap_or_default().trim().to_string();
+    wait_until("the command", Duration::from_secs(10), || !read().is_empty());
+    let child = read();
+    drop(holder);
+    let alive = |pid: &str| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+    let loom_alive = alive(&loom);
+    if loom_alive {
+        let _ = Command::new("kill").args(["-9", &loom]).status();
+        kill_orphan(&pidfile);
+    }
+    assert!(!loom_alive, "loom outlived its guard");
+    wait_until("the command to stop", Duration::from_secs(10), || !alive(&child));
+    assert_eq!(heavy_held(&cli), None, "released");
 }
 
 #[test]

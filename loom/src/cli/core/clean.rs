@@ -208,19 +208,23 @@ fn skip(mut item: Item, why: String) -> Item {
     item
 }
 
-/// The machine-wide caches, pruned only while the machine is quiet (`busy` is None); a tool that hangs on its
-/// probe is noted as skipped.
+/// The machine-wide caches, pruned only while the machine is quiet (`busy` is None); one left alone (the machine
+/// is busy, or its tool hangs on the probe) is noted as skipped.
 fn caches(busy: Option<String>) -> Vec<Item> {
+    let go = cache("go test cache", "rebuilt on demand");
+    let pnpm = cache("pnpm store", "packages no project uses");
     let mut items = Vec::new();
-    if busy.is_none() {
+    if let Some(why) = &busy {
+        let installed = [("go", go), ("pnpm", pnpm)].into_iter().filter(|(tool, _)| command::on_path(tool).is_some());
+        items.extend(installed.map(|(_, item)| skip(item, why.clone())));
+    } else {
         match run(None, "go", &["env", "GOCACHE"]) {
-            Ran::Done(go) if !go.is_empty() => items.push(cache("go test cache", format!("{go}, rebuilt on demand"))),
-            Ran::Cut(after) => {
-                items.push(skip(cache("go test cache", "rebuilt on demand"), format!("`go env` {}", cut_words(after))))
+            Ran::Done(dir) if !dir.is_empty() => {
+                items.push(cache("go test cache", format!("{dir}, rebuilt on demand")))
             }
+            Ran::Cut(after) => items.push(skip(go, format!("`go env` {}", cut_words(after)))),
             _ => {}
         }
-        let pnpm = cache("pnpm store", "packages no project uses");
         match run(None, "pnpm", &["--version"]) {
             Ran::Done(_) => items.push(pnpm),
             Ran::Cut(after) => items.push(skip(pnpm, format!("`pnpm --version` {}", cut_words(after)))),
@@ -250,6 +254,19 @@ fn remove(item: &mut Item, cfg: &crate::config::Config) {
     if item.skipped.is_some() {
         return;
     }
+    if let Some(why) = command::refused() {
+        item.error = Some(format!("not removed: {why}"));
+        item.bytes = 0;
+        return;
+    }
+    // The machine may have got busy since the plan.
+    if item.kind == "cache" {
+        let busy = if item.what == "docker build cache" { busy::container_busy(cfg) } else { busy::heavy_run(cfg) };
+        if let Some(why) = busy {
+            item.skipped = Some(why);
+            return;
+        }
+    }
     let ran = match (item.kind, item.what.as_str()) {
         ("worktree", dir) => run(None, "git", &["-C", dir, "worktree", "remove", dir]),
         ("build", dir) => {
@@ -261,14 +278,7 @@ fn remove(item: &mut Item, cfg: &crate::config::Config) {
         }
         (_, "go test cache") => command::prune("go", &["clean", "-testcache"]),
         (_, "pnpm store") => command::prune("pnpm", &["store", "prune"]),
-        (_, "docker build cache") => {
-            // A build may have started since the plan.
-            if let Some(why) = busy::container_busy(cfg) {
-                item.skipped = Some(why);
-                return;
-            }
-            command::prune("docker", &["builder", "prune", "-f", "--filter", "until=72h"])
-        }
+        (_, "docker build cache") => command::prune("docker", &["builder", "prune", "-f", "--filter", "until=72h"]),
         _ => Ran::Failed,
     };
     let error = match ran {

@@ -188,3 +188,78 @@ fn repo_names_no_company() {
     }
     assert!(bad.is_empty(), "a company's name is back (put the value in config instead): {bad:?}");
 }
+
+/// Every test function that starts a program by path (the loom binary, under any name) or hands the loom binary to
+/// a shell puts it on the test stand-in, so no loom a test starts can clean the real machine.
+#[test]
+fn tests_start_loom_only_on_the_stand_in() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    rust_files(&root, &mut files);
+    let mut bad = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string().replace('\\', "/");
+        if rel == "hygiene.rs" || rel == "common/stand_in.rs" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&f).unwrap();
+        bad.extend(off_stand_in(&text).into_iter().map(|name| format!("{rel}: fn {name}")));
+    }
+    assert!(bad.is_empty(), "starts loom off the stand-in (use common::stand_in): {bad:?}");
+}
+
+/// The stand-in check flags a function that starts loom bare and passes one on the stand-in or running a named tool.
+#[test]
+fn the_stand_in_check_catches_a_bare_start() {
+    let source = "fn bare() {\n    Command::new(env!(\"CARGO_BIN_EXE_loom\")).output();\n}\n\n\
+                  fn via_shell() {\n    let s = format!(\"{}\", env!(\"CARGO_BIN_EXE_loom\"));\n    \
+                  Command::new(\"sh\").arg(s);\n}\n\n\
+                  fn on_it() {\n    let mut c = Command::new(BIN);\n    stand_in::apply(&mut c, &dir);\n}\n\n\
+                  fn tool() {\n    Command::new(\"git\").output();\n}\n";
+    assert_eq!(off_stand_in(source), ["bare", "via_shell"]);
+}
+
+/// The functions in `source` that start a program by path, or hand the loom binary to a shell, and never name the
+/// stand-in. A function's body runs to the first `}` at its own indent (rustfmt's layout).
+fn off_stand_in(source: &str) -> Vec<String> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut bad = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let Some(name) = fn_name(line) else { continue };
+        let indent = line.len() - line.trim_start().len();
+        let end = if line.trim_end().ends_with('}') {
+            at
+        } else {
+            (at + 1..lines.len())
+                .find(|&i| {
+                    let l = lines[i];
+                    l.len() - l.trim_start().len() == indent && l.trim_start().starts_with('}')
+                })
+                .unwrap_or(lines.len() - 1)
+        };
+        let body = lines[at..=end].join("\n");
+        let by_path = body.match_indices("Command::new(").any(|(i, m)| {
+            let arg = &body[i + m.len()..];
+            !arg.starts_with('"') && !arg.starts_with("std::env::current_exe")
+        });
+        let via_shell = body.contains("CARGO_BIN_EXE_loom")
+            && (body.contains("Command::new(\"sh\")") || body.contains("Command::new(\"bash\")"));
+        if (by_path || via_shell) && !body.contains("stand_in") {
+            bad.push(name);
+        }
+    }
+    bad
+}
+
+/// The name a line declares as a function (`fn x(`, `pub(super) fn x(`), if it declares one with a body.
+fn fn_name(line: &str) -> Option<String> {
+    let t = line.trim();
+    let (before, after) = t.split_once("fn ")?;
+    let before = before.trim();
+    let keywords = before.is_empty() || before.starts_with("pub") || ["async", "unsafe", "const"].contains(&before);
+    if !keywords || before.contains(['=', '/', '"']) || t.ends_with(';') {
+        return None;
+    }
+    let name: String = after.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    (!name.is_empty()).then_some(name)
+}
