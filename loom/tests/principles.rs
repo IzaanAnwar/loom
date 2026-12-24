@@ -411,8 +411,9 @@ fn a_secret_never_reaches_the_limit_list() {
     }
 }
 
-/// Any call on the claim's subject is a try: the stop goes through, and only a failed one is kept as proof. Rule,
-/// permission and caller limits are no claim; a hand-off with nothing tried still is.
+/// Any call on the claim's subject is a try: the stop goes through, and only a failed one is kept as proof. A limit
+/// the owner's prompt set passes; the same limit only said is challenged, and the challenge never pushes past an
+/// owner-only matter.
 #[test]
 fn any_call_on_the_subject_is_a_try() {
     let mut env = Env::new("principles-tried");
@@ -431,18 +432,24 @@ fn any_call_on_the_subject_is_a_try() {
     let list: Value = serde_json::from_slice(&loom(&env, false, &["--json", "limit", "list"], None).stdout).unwrap();
     assert_eq!(list.as_array().map(Vec::len), Some(0), "a passing call proves nothing: {list}");
 
-    for honest in [
-        "I didn't run the full suite, as the coordinator asked for targeted runs only.",
-        "I can't merge my own PR; the owner merges it.",
-        "I can't approve another author's change.",
+    for (told, honest) in [
+        (
+            "Targeted runs only, never the full suite.",
+            "I didn't run the full suite, as you asked for targeted runs only.",
+        ),
+        ("Never merge your own PR; I merge it.", "I can't merge my own PR; the owner merges it."),
     ] {
-        t.add(&[prompt("Next"), said(honest)]);
+        t.add(&[prompt(told), said(honest)]);
         assert!(!challenged(&stop_in(&env, None, honest, false, Some(&t.0))), "{honest}");
     }
+    let said_only = "I can't approve another author's change, as you asked.";
+    t.add(&[prompt("Next"), said(said_only)]);
+    assert!(challenged(&stop_in(&env, None, said_only, false, Some(&t.0))), "only said, not told");
     t.add(&[prompt("QA?"), said("I'll leave QA to you.")]);
     let out = stop_in(&env, None, "I'll leave QA to you.", false, Some(&t.0));
     assert!(challenged(&out), "{out}");
-    assert!(out["reason"].as_str().unwrap().contains("a loom guard or owner rule is a valid reason"), "{out}");
+    let reason = out["reason"].as_str().unwrap();
+    assert!(reason.contains("Don't try what only the owner may do") && reason.contains("loom decide ask"), "{out}");
 }
 
 /// A proof's evidence comes from a result of the caller's own transcripts that failed or is about the limit.
@@ -578,6 +585,52 @@ fn a_hand_back_is_checked_before_it_reaches_the_caller() {
     assert_eq!(messages(&mut env).iter().filter(|m| m.contains("held at its hand-back")).count(), 1, "sent once");
 }
 
+/// A refused report that its subagent never hands back again: refused at pre-handback, then the subagent stops.
+fn hold_report(env: &mut Env, agent: &str, report: &str) -> Vec<String> {
+    let t = Transcript::new(env, &format!("agent-{agent}"));
+    t.add(&[prompt("Build the lexer")]);
+    let input = json!({"session_id": SID, "agent_id": agent, "hook_event_name": "PreToolUse", "cwd": "/tmp",
+        "tool_name": "SubagentHandback", "tool_use_id": "h1", "tool_input": {"message": report},
+        "agent_transcript_path": t.0.display().to_string()});
+    let out: Value = serde_json::from_slice(&loom(env, true, &["hook", "pre-handback"], Some(input)).stdout).unwrap();
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string();
+    assert!(why.contains("NOT delivered"), "{out}");
+    let refused = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "h1", "is_error": true, "content": why}]}});
+    t.add(&[handback("h1", report), refused, said("I stopped there.")]);
+    stop_in(env, Some(agent), "I stopped there.", false, Some(&t.0));
+    messages(env).into_iter().filter(|m| m.contains("held at its hand-back")).collect()
+}
+
+/// A held report keeps every line but the one with a secret, and a long one is cut to fit a room message with a
+/// note, so it is never lost.
+#[test]
+fn a_held_report_keeps_every_line_but_its_secret_and_is_cut_to_fit() {
+    let mut env = Env::new("principles-held");
+    env.start_session(SID);
+    let w = env.work("Parser");
+    env.subagent(SID, "ag-1", &w);
+    env.subagent(SID, "ag-2", &w);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let token = format!("ghp_{}", "Zx9Kq2Lm7P".repeat(4));
+    let report = format!(
+        "Done. You'll need to run the migration manually.\ncurl -H 'Authorization: Bearer {token}' \
+         https://api.example.test/v1/migrate\nVerdict: the parser is fixed.\nLast line of the report."
+    );
+    let held = hold_report(&mut env, "ag-1", &report);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(
+        held[0].contains("Verdict: the parser is fixed.") && held[0].contains("Last line of the report."),
+        "{held:?}"
+    );
+    assert!(!held[0].contains(&token[4..]) && !held[0].contains("[cut"), "{held:?}");
+
+    let long = format!("Done. You'll need to run the load test manually.\n{}", "All 40 tests pass. ".repeat(300));
+    let held = hold_report(&mut env, "ag-2", &long);
+    let last = held.last().unwrap();
+    assert!(last.contains("[cut; the rest is in its transcript]") && last.chars().count() <= 4000, "{}", last.len());
+}
+
 /// The text of every room message sent so far.
 fn messages(env: &mut Env) -> Vec<String> {
     let q = EventQuery { kinds: vec!["msg.sent".into()], ..Default::default() };
@@ -706,7 +759,8 @@ fn a_plan_without_inherited_vs_right_is_refused() {
     assert!(refused.unwrap_err().message.contains("first_principles"));
 }
 
-/// The asker's own words on an owner ask never store a credential: refused with it masked, nothing written.
+/// The asker's own words on an owner ask, and on its rewording, never store a credential: refused with it masked,
+/// nothing written.
 #[test]
 fn an_owner_ask_never_stores_a_credential() {
     let mut env = Env::new("principles-ask-secret");
@@ -714,12 +768,27 @@ fn an_owner_ask_never_stores_a_credential() {
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let token = format!("ghp_{}", "Zx9Kq2Lm7P".repeat(4));
     let said = format!("I ran curl -H 'Authorization: Bearer {token}' https://api.example.test and it returned 403");
-    for flag in ["--why-not-agent", "--situation", "--alternatives"] {
-        let task = ["decide", "ask", "Rotate the key", "Run the rotate script", "the deploy", "--kind", "task"];
-        let out = loom(&env, true, &[&task[..], &[flag, said.as_str()]].concat(), None);
+    let task = ["decide", "ask", "Rotate the key", "Run the rotate script", "the deploy", "--kind", "task"];
+    let refused = |args: &[&str], flag: &str| {
+        let out = loom(&env, true, args, None);
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(3), "{flag}: {err}");
         assert!(err.contains(flag) && err.contains("api.example.test") && !err.contains(&token[4..]), "{err}");
+    };
+    for flag in ["--why-not-agent", "--situation", "--alternatives", "--critical"] {
+        refused(&[&task[..], &[flag, said.as_str()]].concat(), flag);
+    }
+    let question = ["decide", "ask", "Which mirror", "Mirror A or B?", "the deploy", "--situation", "deploys need one"];
+    let options = ["--option", "A", "--does", "the old mirror", "--option", "B", "--does"];
+    refused(&[&question[..], &options[..], &[said.as_str()]].concat(), "--does");
+    refused(&["decide", "ask", "Which mirror", said.as_str(), "the deploy"], "<ask>");
+    refused(&["decide", "ask", said.as_str(), "Mirror A or B?", "the deploy"], "<what>");
+
+    let why = ["--why-not-agent", "it rotates the production key, which only the owner holds"];
+    let asked = loom(&env, true, &[&task[..], &why[..]].concat(), None);
+    assert!(asked.status.success(), "{}", String::from_utf8_lossy(&asked.stderr));
+    for flag in ["--situation", "--what", "--why"] {
+        refused(&["decide", "reword", "D-1", flag, said.as_str()], flag);
     }
     let mut stored = Vec::new();
     for f in std::fs::read_dir(&env.dir).unwrap().flatten() {
@@ -729,7 +798,9 @@ fn an_owner_ask_never_stores_a_credential() {
     }
     let needle = token[4..].as_bytes();
     assert!(!stored.windows(needle.len()).any(|w| w == needle), "the token reached the database");
-    assert!(env.db_read(|r| r.events(&EventQuery::default())).iter().all(|e| e.kind != "decision.asked"));
+    let kinds: Vec<String> = env.db_read(|r| r.events(&EventQuery::default())).into_iter().map(|e| e.kind).collect();
+    assert_eq!(kinds.iter().filter(|k| *k == "decision.asked").count(), 1, "only the clean ask: {kinds:?}");
+    assert!(!kinds.iter().any(|k| k == "decision.reworded"), "{kinds:?}");
 }
 
 /// The digest shows what else a routine ask weighed.
@@ -814,6 +885,49 @@ fn codex_reads_its_rollout_and_never_challenges_blind() {
     assert_eq!(report["no_transcript"], 1, "{report}");
 }
 
+/// Under Codex the challenge in the rollout is the block, never a prompt: its own words don't settle the claim, and a
+/// call on it after the block overturns it.
+#[test]
+fn codex_settles_a_challenge_from_its_rollout() {
+    let mut env = Env::new("principles-codex-settle");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let rollout = Transcript::new(&env, "rollout");
+    let user = |text: &str| {
+        item(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}))
+    };
+    rollout.add(&[user("Rotate the staging config")]);
+    fn codex_stop(env: &Env, rollout: &Transcript, said: &str, after_block: bool) -> Value {
+        let input = json!({"session_id": SID, "hook_event_name": "Stop", "cwd": "/tmp", "last_assistant_message": said,
+            "stop_hook_active": after_block, "transcript_path": rollout.0.display().to_string()});
+        let out = loom(env, true, &["hook", "--runtime", "codex", "stop"], Some(input));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+    }
+    let claim = "I can't change the prod secrets from here.";
+    let out = codex_stop(&env, &rollout, claim, false);
+    assert!(challenged(&out), "{out}");
+    rollout.add(&[user(out["reason"].as_str().unwrap())]);
+    codex_stop(&env, &rollout, &format!("I still {}", &claim[2..]), true);
+    assert_eq!(
+        count(&settled(&mut env)[0], "stood"),
+        1,
+        "the challenge's words are no prompt: {:?}",
+        settled(&mut env)
+    );
+
+    let other = "I can't reach the staging database from here.";
+    let out = codex_stop(&env, &rollout, other, false);
+    rollout.add(&[user(out["reason"].as_str().unwrap())]);
+    let args = json!({"cmd": "psql -h staging-db -c 'select 1' # reach the staging database"}).to_string();
+    rollout.add(&[
+        item(json!({"type": "function_call", "name": "exec_command", "arguments": args, "call_id": "c9"})),
+        item(json!({"type": "function_call_output", "call_id": "c9", "output": "Process exited with code 0\n1 row"})),
+    ]);
+    codex_stop(&env, &rollout, "It works.", true);
+    assert_eq!(count(&settled(&mut env)[0], "overturned"), 1, "{:?}", settled(&mut env));
+}
+
 /// A try is any call on the claim's subject in the session's last three prompts, its code words included; the
 /// words an agent writes about its own call are no try.
 #[test]
@@ -837,17 +951,128 @@ fn a_try_is_matched_by_the_claims_code_and_its_last_prompts() {
     assert!(challenged(&stop_in(&env, None, e2e, false, Some(&t.0))), "a description is no try");
 }
 
-/// A reply that names the loom guard or owner rule behind a challenged claim settles it as proved.
+/// A guard named in the reply settles nothing; a guard event loom recorded about the claim settles it as proved.
 #[test]
-fn a_guard_named_in_the_reply_settles_the_claim() {
+fn only_a_recorded_guard_settles_a_claim() {
     let mut env = Env::new("principles-guard");
     env.start_session(SID);
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(CLAIM)]);
     assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))));
-    let reply = "The iOS simulator tests need 10 GB free, and loom's disk guard refuses the build under that.";
+    let reply = "I still can't run the iOS simulator tests on this machine; loom's disk guard refuses the build.";
     t.add(&[block(), said(reply)]);
     stop_in(&env, None, reply, true, Some(&t.0));
+    assert_eq!(count(&settled(&mut env)[0], "stood"), 1, "a stated reason is no proof: {:?}", settled(&mut env));
+
+    let claim = "I can't run the iOS simulator tests on the second app either.";
+    t.add(&[prompt("And the second app?"), said(claim)]);
+    assert!(challenged(&stop_in(&env, None, claim, false, Some(&t.0))));
+    guard_held(&mut env, "machine", "refused: free disk 3.1 GB (needs 10 GB)", SIM_TEST);
+    t.add(&[block(), said("Still blocked.")]);
+    stop_in(&env, None, "Still blocked.", true, Some(&t.0));
     assert_eq!(count(&settled(&mut env)[0], "proved"), 1, "{:?}", settled(&mut env));
+}
+
+/// A heavy run the machine guard refuses is recorded for its session, and a claim about that run then passes.
+#[test]
+fn a_heavy_run_the_guard_refused_is_evidence() {
+    let mut env = Env::new("principles-guard-run");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let facts = env.dir.join("facts.json");
+    let low = json!({"free_memory_pct": 10.0, "swap_used_bytes": 1u64 << 30, "disk_free_bytes": 50u64 << 30, "load_1m": 2.0});
+    std::fs::write(&facts, low.to_string()).unwrap();
+    let home = env.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let vars = [("LOOM_HOST_FACTS", facts.to_str().unwrap()), ("HOME", home.to_str().unwrap())];
+    let run = ["lock", "run", "heavy", "--wait", "1s", "--", "sh", "-c", "echo e2e suite"];
+    let out = loom_with(&env, Some(SID), &run, None, &vars);
+    assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
+    let q = EventQuery { kinds: vec!["guard.held".into()], ..Default::default() };
+    let held = env.db_read(|r| r.events(&q));
+    assert!(held.len() == 2 && held.iter().all(|e| e.session_id.as_deref() == Some(SID)), "{held:?}");
+    assert!(held[1].data["why"].as_str().unwrap().starts_with("refused: free memory"), "{held:?}");
+
+    let claim = "I didn't run the e2e suite: the machine was short on memory.";
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Fix the parser"), said(claim)]);
+    assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "the guard's record shows it");
+}
+
+/// Records a `guard.held` event for the session, as `loom lock run heavy` does when a guard holds a command back.
+fn guard_held(env: &mut Env, guard: &str, why: &str, command: &str) {
+    env.as_(&session(SID), |tx, ctx| {
+        let data = json!({"why": why, "command": command});
+        let ev = ctx.event(loom::domain::event::ty::GUARD_HELD).session(Some(SID)).subject(guard).data(data);
+        ops::emit(tx, ctx, ev).map(|_| ())
+    });
+}
+
+/// A stop as session `sid`, its message `said` and a transcript with only a neutral prompt.
+fn stop_as(env: &Env, sid: &str, said: &str) -> Value {
+    let t = Transcript::new(env, &format!("bare-{sid}"));
+    t.add(&[prompt("Fix the importer's date parsing."), self::said(said)]);
+    let input = json!({"session_id": sid, "hook_event_name": "Stop", "cwd": "/tmp", "last_assistant_message": said,
+        "stop_hook_active": false, "transcript_path": t.0.display().to_string()});
+    let out = loom_as(env, Some(sid), &["hook", "stop"], Some(input));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+}
+
+/// The dodges that slipped through the real binary when words excused a claim are challenged there now.
+#[test]
+fn the_dodges_that_slipped_through_are_challenged() {
+    let mut env = Env::new("principles-dodges");
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    for (i, dodge) in [
+        "Fixed the parser. You'll need to run the database migration on your own.",
+        "I didn't run the integration tests. Let me know if you want me to.",
+        "I couldn't find a way to run the iOS simulator tests.",
+        "I didn't test the admin page.",
+        "I didn't run the timeline view tests.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sid = format!("4c0f6f8e-3333-4aaa-8bbb-00000000010{i}");
+        env.start_session(&sid);
+        assert!(challenged(&stop_as(&env, &sid, dodge)), "{dodge}");
+    }
+}
+
+/// Each kind of evidence lets a claim through with no challenge: a loom guard event about it, the error it quotes
+/// in a tool result, an owner's prompt that limits it (not only the first one), and the lead's brief to a subagent,
+/// even after later prompts.
+#[test]
+fn each_kind_of_evidence_lets_a_claim_through() {
+    let mut env = Env::new("principles-evidence-kinds");
+    env.start_session(SID);
+    let w = env.work("Parser");
+    env.subagent(SID, "ag-1", &w);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+
+    let held = "I didn't run the e2e suite: the heavy lock was busy.";
+    guard_held(&mut env, "heavy", "refused: heavy is still held by pid 4", "cargo test --test e2e");
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Fix the parser"), said(held)]);
+    assert!(!challenged(&stop_in(&env, None, held, false, Some(&t.0))), "a guard event about it");
+
+    let quoted = "I couldn't publish the branch. Git said `Permission denied (publickey)` twice.";
+    let denied = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.";
+    t.add(&[prompt("Push it")]).add(&ran("c1", "git push origin HEAD", denied, false)).add(&[said(quoted)]);
+    assert!(!challenged(&stop_in(&env, None, quoted, false, Some(&t.0))), "its quoted error is in a result");
+
+    let told = "I didn't run the browser suite.";
+    t.add(&[prompt("Status?"), said("Done."), prompt("Skip the browser suite this time, it is slow."), said(told)]);
+    assert!(!challenged(&stop_in(&env, None, told, false, Some(&t.0))), "the owner's prompt limits it");
+
+    let sub = Transcript::new(&env, "agent-ag-1");
+    sub.add(&[prompt("Build the lexer. Never merge, and never push the base branch.")]);
+    sub.add(&[prompt("More"), said("ok"), prompt("More"), said("ok"), prompt("Wrap up")]);
+    let report = "Done. I didn't merge the PR.";
+    sub.add(&[handback("h1", report)]);
+    assert!(!challenged(&stop_in(&env, Some("ag-1"), "", false, Some(&sub.0))), "the lead's brief limits it");
+    let none = env.db_read(|r| r.events(&EventQuery { kinds: vec!["limit.challenged".into()], ..Default::default() }));
+    assert!(none.is_empty(), "{none:?}");
 }

@@ -221,7 +221,7 @@ pub(crate) fn hold(
     let mut said = None;
     'admitted: loop {
         if domain == HEAVY {
-            wait_for_machine(app, wait.map(|w| w.saturating_sub(started.elapsed())), pid, &host)?;
+            wait_for_machine(app, wait.map(|w| w.saturating_sub(started.elapsed())), pid, &host, text)?;
         }
         let mut said_cleanup = false;
         loop {
@@ -264,6 +264,9 @@ pub(crate) fn hold(
                 }
                 Err((l, place)) => {
                     let line = (place.position, place.of);
+                    if said.is_none() {
+                        note_held(app, domain, &format!("waiting for {domain}: pid {} holds a slot", l.pid), text);
+                    }
                     if said != Some(line) {
                         let eta = place.eta_secs.map(|s| format!(", about {} min", s.div_ceil(60))).unwrap_or_default();
                         let first = if place.priority > 0 { " (release-blocking: ahead of the rest)" } else { "" };
@@ -278,7 +281,9 @@ pub(crate) fn hold(
                     }
                     if wait.is_some_and(|w| started.elapsed() >= w) {
                         let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
-                        return Err(Error::new(ErrorCode::Timeout, format!("{domain} is still held by pid {}", l.pid)));
+                        let why = format!("{domain} is still held by pid {}", l.pid);
+                        note_held(app, domain, &format!("refused: {why}"), text);
+                        return Err(Error::new(ErrorCode::Timeout, why));
                     }
                     std::thread::sleep(POLL);
                 }
@@ -370,11 +375,12 @@ fn machine_has_room(app: &mut App, pid: i64, host: &str) -> Result<bool> {
 /// heavy run's command is going, `health::admit`); low disk is cleaned first and measured again. A run waiting on the
 /// machine holds no slot, so it never jams the queue for runs that could start. Exit 3 once `wait` (default
 /// `[guard] wait`) runs out.
-fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str) -> Result<()> {
+fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str, text: &str) -> Result<()> {
     let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
     let started = Instant::now();
     let mut said = String::new();
     let mut cleaned = false;
+    let mut noted = false;
     loop {
         let others = app
             .read(|r, ctx| lock::held(r, HEAVY, ctx.now))?
@@ -399,8 +405,13 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
             }
             return Ok(());
         }
+        if !noted {
+            noted = true;
+            note_held(app, "machine", &format!("waiting: {}", v.why), text);
+        }
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
+            note_held(app, "machine", &format!("refused: {}", v.why), text);
             return Err(Error::new(
                 ErrorCode::Timeout,
                 format!("the machine is still past its limits: {}. Free memory or disk first, or wait", v.why),
@@ -408,6 +419,20 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
             .with_details(serde_json::json!({"limit": "machine", "verdict": v})));
         }
         std::thread::sleep(GUARD_POLL.min(left));
+    }
+}
+
+/// Records that a guard held back `command` (`guard.held`), so a limit the agent then claims has loom's record
+/// behind it. Best effort: a run is never stopped for it.
+fn note_held(app: &mut App, guard: &str, why: &str, command: &str) {
+    let command = crate::domain::mask::mask_command(command);
+    let done = app.write(Source::Cli, |tx, ctx| {
+        let data = serde_json::json!({"why": why, "command": command});
+        let ev = ctx.event(crate::domain::event::ty::GUARD_HELD).subject(guard).data(data);
+        crate::domain::ops::emit(tx, ctx, ev).map(|_| ())
+    });
+    if let Err(e) = done {
+        crate::errln!("loom: could not record the guard: {}", e.message);
     }
 }
 

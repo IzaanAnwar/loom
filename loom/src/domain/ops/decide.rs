@@ -178,16 +178,10 @@ pub fn parse_fields(raw: &[String]) -> Result<Vec<super::question::Field>> {
         .collect()
 }
 
-/// The asker's own words (`--situation`, `--alternatives`, `--why-not-agent`) are stored and shown on the board, so
-/// one that carries a credential is refused, showing it masked.
-fn check_said(extra: &AskContext) -> Result<()> {
-    let said = [
-        ("--situation", &extra.situation),
-        ("--alternatives", &extra.alternatives),
-        ("--why-not-agent", &extra.why_not_agent),
-    ];
+/// The asker's own words are stored and shown on the board, so one that carries a credential is refused, showing it
+/// masked. `said`: each flag or argument and its text.
+pub(crate) fn check_said(said: &[(&str, &str)]) -> Result<()> {
     for (flag, text) in said {
-        let Some(text) = text.as_deref() else { continue };
         if let Some(what) = crate::domain::mask::credential_in(text) {
             let shown = super::mistake::scrub(&crate::domain::mask::mask_command(text), 300);
             return Err(Error::refused(format!(
@@ -197,6 +191,25 @@ fn check_said(extra: &AskContext) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Every text of an ask its asker wrote: its three parts, options and their effects, and the context flags. A
+/// task's body is checked where it is stored, with its own wording.
+fn said_in<'a>(input: &'a DecisionAsk, extra: &'a AskContext) -> Vec<(&'static str, &'a str)> {
+    let mut said = vec![("<what>", input.what.as_str()), ("<why>", input.unblocks.as_str())];
+    if input.kind != DecisionKind::Task {
+        said.push(("<ask>", input.ask.as_str()));
+    }
+    said.extend(input.options.iter().map(|o| ("--option", o.as_str())));
+    said.extend(extra.does.iter().map(|d| ("--does", d.as_str())));
+    let flags = [
+        ("--situation", &extra.situation),
+        ("--alternatives", &extra.alternatives),
+        ("--why-not-agent", &extra.why_not_agent),
+        ("--critical", &extra.critical),
+    ];
+    said.extend(flags.into_iter().filter_map(|(f, t)| t.as_deref().map(|t| (f, t))));
+    said
 }
 
 /// Fields and a diff are shown on the board as they are, so nothing in them may look like a credential.
@@ -426,7 +439,7 @@ fn principle_gaps(r: &dyn Reader, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
 /// `Refused` naming it, and the asker waits on it (the caller reports exit 3 once that is committed). Tasks and notes
 /// are messages, not questions.
 pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<Asked> {
-    check_said(extra)?;
+    check_said(&said_in(input, extra))?;
     let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
     let agent = ctx.actor.kind == ActorKind::Agent;
     let sorts = agent && sortable(input) && super::settings::flag(&*tx, ctx.cfg, CRITICAL_ONLY)?;

@@ -1878,32 +1878,37 @@ fn limit_check(app: &mut App, input: &Input, sid: &str) -> Result<Option<String>
     Ok(gated.challenge)
 }
 
-/// Sends a hand-back loom refused to the subagent's session, once, with what was challenged: the subagent stopped
-/// without handing it back again.
+/// Sends a hand-back loom refused to the subagent's session with what was challenged: the subagent stopped without
+/// handing it back again. Once: the same stop settles the challenge, so the next has none waiting.
 fn deliver_held(app: &mut App, sid: &str, agent: &str, report: &str, claims: &[String]) {
-    const KEPT: usize = 3000;
-    let report = crate::domain::mask::withhold_lines(&mask_command(report));
-    let cut = report.chars().count() > KEPT;
-    let report: String = report.chars().take(KEPT).collect();
+    let report = held_text(report);
     let done = app.write(Source::Hook, |tx, ctx| {
-        let key = format!("limit.held.{agent}");
-        if tx.meta(&key)?.as_deref() == Some(report.as_str()) {
-            return Ok(());
-        }
-        tx.set_meta(&key, &report)?;
         let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.into(), agent: Some(agent.into()) })?;
         let note = match claims.is_empty() {
             true => "a limit it claimed was challenged, not shown tried".to_string(),
             false => format!("challenged, not shown tried: {}", claims.join(" / ")),
         };
-        let more = if cut { "\n[cut; the rest is in its transcript]" } else { "" };
-        let text =
-            format!("loom: {handle}'s report, held at its hand-back and not sent again ({note}):\n\n{report}{more}");
+        let text = format!("loom: {handle}'s report, held at its hand-back and not sent again ({note}):\n\n{report}");
         ops::msg::send(tx, ctx, sid, &text).map(|_| ())
     });
     if let Err(e) = done {
         crate::errln!("loom hook: held report: {}", e.message);
     }
+}
+
+/// How much of a held report is sent: a room message carries at most 4000 characters with its note.
+const HELD_KEPT: usize = 3000;
+
+/// A held report as it is sent: each line masked as a command is and withheld when it carries a credential, so a
+/// secret on one line never takes the lines after it, then cut to `HELD_KEPT` with a note.
+fn held_text(report: &str) -> String {
+    let masked: Vec<String> = report.lines().map(mask_command).collect();
+    let report = crate::domain::mask::withhold_lines(&masked.join("\n"));
+    if report.chars().count() <= HELD_KEPT {
+        return report;
+    }
+    let kept: String = report.chars().take(HELD_KEPT).collect();
+    format!("{kept}\n[cut; the rest is in its transcript]")
 }
 
 /// A subagent's hand-back is checked before it is delivered: a report that claims a limit with nothing tried is

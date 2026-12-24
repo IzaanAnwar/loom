@@ -44,6 +44,9 @@ pub mod ty {
     pub const LIMIT_PROVED: &str = "limit.proved";
     /// A stop claimed a limit, but no transcript showed whether it was tried, so it was let through (`{agent, claims}`).
     pub const LIMIT_UNREAD: &str = "limit.unread";
+    /// A loom guard held back or refused an agent's command (subject the guard, `machine` or `lock`; data `{why,
+    /// command}`, the command masked): evidence for a limit the agent then claims.
+    pub const GUARD_HELD: &str = "guard.held";
     pub const DOMAIN_CONFLICT: &str = "domain.conflict";
 
     pub const WORK_CREATED: &str = "work.created";

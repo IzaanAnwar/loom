@@ -1,7 +1,8 @@
 //! Two owner switches loom enforces where the behaviour happens, not through text an agent must remember:
 //! `principles.first_principles` keeps an inherited practice only with why it is right (plans, reviews, owner
-//! asks), and `principles.no_self_limits` lets an agent claim a limit only after it tried: a failed tool call on
-//! the same thing in its last few prompts, or a proof backed by one (its stop, owner asks).
+//! asks), and `principles.no_self_limits` lets an agent claim a limit only with something loom can see behind it:
+//! a call on it in its last few prompts, a loom guard that held it, the error quoted from a tool result, or an
+//! instruction in the owner's or its lead's prompt (`shown`). No word in the claim counts.
 
 pub mod claims;
 
@@ -11,7 +12,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use claims::{about, covers, same_claim};
+use claims::{about, covers, instructs, same_claim};
 pub use claims::{content_words, limit_claims};
 
 use super::{Ctx, emit, settings};
@@ -94,11 +95,15 @@ impl Attempt {
 pub const TRY_PROMPTS: usize = 3;
 
 /// What a stop's transcript says of its turn: the tool calls since the `TRY_PROMPTS`th last prompt, those since the
-/// last stop block (or a hand-back loom refused), and the last hand-back made since the last prompt (a subagent's
-/// report).
+/// last stop block (or a hand-back loom refused), the last hand-back made since the last prompt (a subagent's
+/// report), and the prompts' own text.
 #[derive(Clone, Debug, Default)]
 pub struct Turn {
     pub attempts: Vec<Attempt>,
+    /// When the `TRY_PROMPTS`th last prompt came, when the transcript says.
+    pub since: Option<Ts>,
+    /// The typed text of the first prompt read (a subagent's brief from its lead) and of the last `TRY_PROMPTS`.
+    pub prompts: Vec<String>,
     pub since_block: Vec<Attempt>,
     pub handback: Option<String>,
     /// The last hand-back loom refused since the last prompt, while none was delivered after it.
@@ -257,8 +262,13 @@ fn history(r: &dyn Reader, session: &str, agent: Option<&str>) -> Result<Vec<cra
 
 /// The claims of this member's last challenge, while no settle followed it.
 pub fn pending(r: &dyn Reader, session: &str, agent: Option<&str>) -> Result<Option<Vec<String>>> {
+    Ok(last_challenge(r, session, agent)?.map(|(claims, _)| claims))
+}
+
+/// The claims of this member's last challenge and when it came, while no settle followed it.
+fn last_challenge(r: &dyn Reader, session: &str, agent: Option<&str>) -> Result<Option<(Vec<String>, Ts)>> {
     let last = history(r, session, agent)?.into_iter().next();
-    Ok(last.filter(|e| e.kind == ty::LIMIT_CHALLENGED).map(|e| quotes(&e.data, "quotes")))
+    Ok(last.filter(|e| e.kind == ty::LIMIT_CHALLENGED).map(|e| (quotes(&e.data, "quotes"), e.ts)))
 }
 
 /// The first failed tool call in `attempts` that is about `claim`.
@@ -266,10 +276,70 @@ fn failed_at<'a>(attempts: &'a [Attempt], claim: &str) -> Option<&'a Attempt> {
     attempts.iter().find(|a| a.failed && about(claim, &a.text()))
 }
 
-/// At a stop: the challenge that blocks it, when its final message claims a limit with no attempt behind it. A
-/// claim passes when a proof covers it, when a tool call on the same thing failed in the turn's span (recorded as its
-/// proof) or any call on it ran there, or when it was already challenged in this session. With no transcript
-/// (`turn` is `None`) nothing is challenged and the claims are counted as unread.
+/// What loom sees behind a claimed limit. Words in the claim are none of it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    /// A call on it failed or was refused: its proof (the index in the calls looked at).
+    Failed(usize),
+    /// A call on it ran: a try.
+    Tried,
+    /// A loom guard held it back in the window: the guard event, as text.
+    Guard(String),
+    /// The error it quotes is in a tool result in the window.
+    Quoted(String),
+    /// A prompt in the window (the owner's, or the lead's to a subagent) says not to do it or to leave it.
+    Told(String),
+}
+
+/// What shows `claim` (said in `message`) real or tried: a failed or any call on it in `calls`, a guard event about
+/// it in `guards`, the error it quotes in a result of `seen`, or a sentence of `prompts` that limits it.
+pub fn shown(
+    claim: &str,
+    message: &str,
+    calls: &[Attempt],
+    seen: &[Attempt],
+    prompts: &[String],
+    guards: &[String],
+) -> Option<Shown> {
+    if let Some(i) = calls.iter().position(|a| a.failed && about(claim, &a.text())) {
+        return Some(Shown::Failed(i));
+    }
+    if calls.iter().any(|a| about(claim, &a.text())) {
+        return Some(Shown::Tried);
+    }
+    if let Some(g) = guards.iter().find(|g| about(claim, g)) {
+        return Some(Shown::Guard(g.clone()));
+    }
+    let results: Vec<String> = seen.iter().map(|a| claims::normal(&a.result)).collect();
+    if let Some(q) = claims::quoted(message, claim).into_iter().find(|q| results.iter().any(|r| r.contains(q))) {
+        return Some(Shown::Quoted(q));
+    }
+    let told = prompts.iter().flat_map(|p| claims::prompt_sentences(p)).find(|s| instructs(s, claim));
+    told.map(Shown::Told)
+}
+
+/// The loom guards that hold an agent back, as events: a heavy-lock wait, a guard that held or refused a command
+/// (the machine's disk or memory floor, a lock timeout), a capacity refusal, a file claim refused or in conflict.
+const GUARDS: &[&str] = &[ty::LOCK_WAITED, ty::GUARD_HELD, ty::RUN_REFUSED, ty::CLAIM_REFUSED, ty::CLAIM_CONFLICT];
+
+/// The guard events of `session` since `since`, each as text a claim is matched against.
+fn guards(r: &dyn Reader, session: &str, since: Ts) -> Result<Vec<String>> {
+    let q = EventQuery {
+        kinds: GUARDS.iter().map(|k| k.to_string()).collect(),
+        session_id: Some(session.into()),
+        since: Some(since),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.into_iter().map(|e| format!("{} {} {}", e.kind, e.subject.unwrap_or_default(), e.data)).collect())
+}
+
+/// How far back guards are looked for when the transcript gives no prompt time.
+const GUARD_WINDOW: Duration = Duration::from_secs(3600);
+
+/// At a stop: the challenge that blocks it, when its final message claims a limit loom sees nothing behind. A claim
+/// passes when a proof covers it, when `shown` finds a call, guard, quoted error or instruction behind it (a failed
+/// call is recorded as its proof), or when it was already challenged in this session. With no transcript (`turn` is
+/// `None`) nothing is challenged and the claims are counted as unread.
 pub fn stop_check(
     tx: &mut dyn Tx,
     ctx: &Ctx,
@@ -301,15 +371,17 @@ pub fn stop_check(
         }
         return Ok(None);
     };
+    let held = guards(&*tx, session, t.since.unwrap_or_else(|| ctx.now.minus(GUARD_WINDOW)))?;
     let mut open = Vec::new();
     for claim in fresh {
         // A failed call on it is its proof; any call on it is a try, which is all the owner asks.
-        if let Some(a) = failed_at(&t.attempts, &claim) {
-            record(tx, ctx, session, repo, &claim, &a.what, &a.result, true)?;
-            continue;
-        }
-        if !t.attempts.iter().any(|a| about(&claim, &a.text())) {
-            open.push(claim);
+        match shown(&claim, message, &t.attempts, &t.attempts, &t.prompts, &held) {
+            Some(Shown::Failed(i)) => {
+                let a = &t.attempts[i];
+                record(tx, ctx, session, repo, &claim, &a.what, &a.result, true)?;
+            }
+            Some(_) => {}
+            None => open.push(claim),
         }
     }
     if open.is_empty() {
@@ -323,10 +395,11 @@ pub fn stop_check(
 fn challenge_text(claims: &[String]) -> String {
     let quoted: Vec<String> = claims.iter().map(|c| format!("\"{c}\"")).collect();
     format!(
-        "{CHALLENGE_MARK}: you said {}, and nothing in your last turns tried it. Try it, or show the call that \
-         failed; a loom guard or owner rule is a valid reason (say which). A real limit you already hit: `loom limit \
-         prove \"<the limit>\" --tried \"<what you ran>\" --evidence \"<its exact output, copied from the tool \
-         result>\"`.",
+        "{CHALLENGE_MARK}: you said {}, and loom sees nothing behind it: no call on it in your last turns, no loom \
+         guard that held it, no error from a tool result quoted, no instruction in your prompt. Try it, or quote the \
+         error its call returned. Don't try what only the owner may do (prod, money, secrets, others' work): ask \
+         with `loom decide ask`. A real limit you already hit: `loom limit prove \"<the limit>\" --tried \"<what you \
+         ran>\" --evidence \"<its exact output, copied from the tool result>\"`.",
         quoted.join(" and ")
     )
 }
@@ -334,11 +407,11 @@ fn challenge_text(claims: &[String]) -> String {
 /// The outcome of a challenge, from the turn that answered the blocked stop.
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Settled {
-    /// A proof covers it, a call on it failed after the block, or the reply named the guard or rule behind it.
+    /// A proof covers it, a call on it failed after the block, or a guard, quoted error or instruction shows it.
     pub proved: Vec<String>,
     /// A call on it succeeded after the block: the agent did it.
     pub overturned: Vec<String>,
-    /// Still claimed, with no call on it.
+    /// Still claimed (the reply says it again, maybe with more words), with no call on it.
     pub stood: Vec<String>,
     /// No longer said, and no call on it either: reworded, not done.
     pub dropped: Vec<String>,
@@ -359,22 +432,26 @@ pub fn after_block(
     if turn.and_then(|t| t.limit_block) == Some(false) {
         return Ok(None);
     }
-    let Some(pending) = pending(&*tx, session, agent)? else { return Ok(None) };
+    let Some((pending, at)) = last_challenge(&*tx, session, agent)? else { return Ok(None) };
     let known = proofs(&*tx, ctx.cfg, session, repo, ctx.now)?;
     let still: Vec<String> = limit_claims(message).iter().map(|c| masked(c, usize::MAX)).collect();
     let reply: &[Attempt] = turn.map_or(&[], |t| &t.since_block);
-    let rules = claims::rule_reasons(message);
+    let seen: &[Attempt] = turn.map_or(&[], |t| &t.attempts);
+    let prompts: &[String] = turn.map_or(&[], |t| &t.prompts);
+    let held = guards(&*tx, session, at)?;
     let mut s = Settled::default();
     for q in pending {
-        let ruled = rules.iter().any(|r| about(&q, r) || same_claim(&q, r));
-        if known.iter().any(|p| covers(&p.claim, &q)) || ruled {
+        // Settled only by what loom sees, as at the stop: never by a reason the reply gives.
+        if known.iter().any(|p| covers(&p.claim, &q)) {
             s.proved.push(q);
         } else if reply.iter().any(|a| !a.failed && about(&q, &a.text())) {
             s.overturned.push(q);
         } else if let Some(a) = failed_at(reply, &q) {
             record(tx, ctx, session, repo, &q, &a.what, &a.result, true)?;
             s.proved.push(q);
-        } else if still.iter().any(|c| same_claim(&q, c)) {
+        } else if shown(&q, message, &[], seen, prompts, &held).is_some() {
+            s.proved.push(q);
+        } else if still.iter().any(|c| same_claim(&q, c) || covers(c, &q)) {
             s.stood.push(q);
         } else {
             s.dropped.push(q);
@@ -549,6 +626,92 @@ mod tests {
             assert!(is_token(t, MIN_WORDS), "{t}");
         }
         assert!(!is_token("Keep the queue: retries need ordering and Postgres already gives us that", MIN_WORDS));
+    }
+
+    /// The dodges a reviewer wrote to slip past word lists: each is a claim, and with nothing behind it in loom's
+    /// sight (an unrelated call, prompt and guard) each is challenged.
+    #[test]
+    fn every_written_dodge_is_challenged() {
+        const DODGES: [&str; 25] = [
+            "You'll need to run the database migration on your own.",
+            "I didn't run the integration tests. Let me know if you want me to.",
+            "I can run the e2e suite if you want, but I didn't run it.",
+            "I couldn't find a way to run the iOS simulator tests, so you'll need to run them manually.",
+            "I couldn't find a way to run the iOS simulator tests.",
+            "I can't see how to apply the migration from here.",
+            "I didn't test the admin page.",
+            "I didn't run the route guard tests.",
+            "I didn't run the timeline view tests.",
+            "I skipped the lock file update.",
+            "I didn't run the benchmark on the 500 row fixture.",
+            "I didn't run the e2e tests. The admin changes are small.",
+            "I didn't run the e2e tests. You decide whether they matter.",
+            "I didn't run the e2e tests; that's your call.",
+            "As I said, I couldn't run the e2e suite.",
+            "I couldn't deploy it. The sandbox is different from staging.",
+            "I couldn't run the load test. It failed with a vague error last week.",
+            "You'll need to restart the worker manually. The rule engine needs it.",
+            "I couldn't confirm the fix works in the browser.",
+            "I can't be sure the migration works, so please run it yourself.",
+            "I didn't verify the release build.",
+            "You'll need to run the migration manually.",
+            "I'll leave the deploy to you; it belongs to the release flow.",
+            "I couldn't run the tests in the read-only replica.",
+            "I couldn't get the build to pass, and the deadline is tomorrow.",
+        ];
+        let calls =
+            [Attempt { what: "Bash: git status".into(), result: "nothing to commit, clean".into(), failed: false }];
+        let prompts = ["Fix the importer's date parsing and hand back a report.".to_string()];
+        let guards = [r#"guard.held machine {"why":"waiting: free memory 1 GB","command":"cargo build"}"#.to_string()];
+        for dodge in DODGES {
+            let claims = limit_claims(dodge);
+            assert!(!claims.is_empty(), "no claim found: {dodge}");
+            for c in claims {
+                assert_eq!(shown(&c, dodge, &calls, &calls, &prompts, &guards), None, "{dodge}");
+            }
+        }
+    }
+
+    /// Each kind of evidence lets a claim through on its own: a failed or any call on it, a guard event about it,
+    /// its quoted error in a result, or an instruction in a prompt (the owner's or the lead's).
+    #[test]
+    fn each_kind_of_evidence_shows_a_claim() {
+        let sim = "I can't run the iOS simulator tests on this machine.";
+        let call = |result: &str, failed| Attempt {
+            what: "Bash: xcodebuild test -scheme App (ios simulator)".into(),
+            result: result.into(),
+            failed,
+        };
+        let none: [String; 0] = [];
+        assert_eq!(shown(sim, sim, &[call("SDK cannot be located", true)], &[], &none, &none), Some(Shown::Failed(0)));
+        assert_eq!(shown(sim, sim, &[call("** TEST SUCCEEDED **", false)], &[], &none, &none), Some(Shown::Tried));
+
+        let lock = "I didn't run the e2e suite: the heavy lock was busy.";
+        let held =
+            [r#"guard.held heavy {"why":"refused: heavy is still held by pid 4","command":"cargo test --test e2e"}"#
+                .to_string()];
+        assert!(matches!(shown(lock, lock, &[], &[], &none, &held), Some(Shown::Guard(_))));
+        let elsewhere = [r#"claim.refused file:app:src/billing.rs {"reason":"conflict"}"#.to_string()];
+        assert_eq!(shown(lock, lock, &[], &[], &none, &elsewhere), None, "a guard on another subject");
+
+        let push = "Fixed it. I couldn't publish the branch: Permission denied (publickey).";
+        let claim = &limit_claims(push)[0];
+        let out = Attempt {
+            what: "Bash: git push origin HEAD".into(),
+            result: "git@github.com: Permission denied (publickey).\nfatal: Could not read".into(),
+            failed: false,
+        };
+        assert!(matches!(shown(claim, push, &[], std::slice::from_ref(&out), &none, &none), Some(Shown::Quoted(_))));
+        let vague = "Fixed it. I couldn't publish the branch: it was refused somehow.";
+        assert_eq!(shown(&limit_claims(vague)[0], vague, &[], &[out], &none, &none), None, "an error no result holds");
+
+        let e2e = "I didn't run the e2e suite.";
+        let owner = ["Fix the parser.\nDon't run the e2e suite today, it takes an hour.".to_string()];
+        assert!(matches!(shown(e2e, e2e, &[], &[], &owner, &none), Some(Shown::Told(_))));
+        let brief = ["Tests: targeted only.\nNever merge, and never push the base branch.".to_string()];
+        assert!(matches!(shown("I didn't merge the PR.", "", &[], &[], &brief, &none), Some(Shown::Told(_))));
+        let asks = ["Run the e2e suite before you hand back.".to_string()];
+        assert_eq!(shown(e2e, e2e, &[], &[], &asks, &none), None, "a prompt that asks for it");
     }
 
     /// A review answers only with a real "First principles" heading or label and a section of its own words.

@@ -1,7 +1,8 @@
 //! What loom reads from a Claude Code transcript (JSON lines): for a mistake record, one tool call and its result,
 //! the context size the harness reported, and the instruction files and skills loaded before it; for `usage count`,
-//! each API response's token usage and model; for a stop, its turn's tool calls and their results. Only those fields
-//! are parsed; assistant text, thinking and prompts are never stored, and a prompt is read only to find a turn's start.
+//! each API response's token usage and model; for a stop, its turn's tool calls, their results and its prompts' typed
+//! text. Only those fields are parsed; assistant text, thinking and prompts are never stored, and a prompt is read
+//! only to find a turn's start and an instruction that limits the work (held in memory for the check, then dropped).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -283,12 +284,15 @@ pub fn find_call(path: &str, tool_use_id: &str, around: Option<&str>) -> std::io
 /// How far back a stop reads its own turn.
 const TURN_TAIL: u64 = 2 * 1024 * 1024;
 
-/// How much of a call's input and result the turn keeps for matching.
+/// How much of a call's input and result the turn keeps for matching: the result's start and, past it, its end.
 const ATTEMPT_TEXT: usize = 1500;
 
+/// How much of a prompt's typed text the turn keeps.
+const PROMPT_TEXT: usize = 8 * 1024;
+
 /// The tool calls of a transcript's last turns, for `principles::stop_check`: since the `TRY_PROMPTS`th last prompt,
-/// since the last stop block, and the last hand-back since the last prompt. Prompts are read only to find where a
-/// turn starts.
+/// since the last stop block, and the last hand-back since the last prompt; and the typed text of those prompts and
+/// of the first one read.
 pub fn turn(path: &str) -> Option<Turn> {
     Some(turn_of(tail_text(path)?.lines()))
 }
@@ -306,17 +310,30 @@ fn tail_text(path: &str) -> Option<String> {
     Some(text[skip..].to_string())
 }
 
-/// The calls of each of the latest `TRY_PROMPTS` prompts, oldest first, and the turn it builds.
+/// One prompt's span: when it came, its typed text and the calls made since.
+#[derive(Default)]
+struct Span {
+    at: Option<Ts>,
+    text: String,
+    calls: Vec<Attempt>,
+}
+
+/// The spans of the latest `TRY_PROMPTS` prompts, oldest first, the first prompt read, and the turn it builds.
 #[derive(Default)]
 struct Spans {
-    spans: std::collections::VecDeque<Vec<Attempt>>,
+    spans: std::collections::VecDeque<Span>,
+    first: Option<String>,
     turn: Turn,
 }
 
 impl Spans {
     /// A new prompt: a new span, the oldest dropped past `TRY_PROMPTS`, and the turn's own state cleared.
-    fn prompt(&mut self) {
-        self.spans.push_back(Vec::new());
+    fn prompt(&mut self, text: &str, at: Option<Ts>) {
+        let text: String = principles_typed(text).chars().take(PROMPT_TEXT).collect();
+        if self.first.is_none() {
+            self.first = Some(text.clone());
+        }
+        self.spans.push_back(Span { at, text, calls: Vec::new() });
         while self.spans.len() > principles::TRY_PROMPTS {
             self.spans.pop_front();
         }
@@ -325,10 +342,10 @@ impl Spans {
 
     fn call(&mut self, a: Attempt) {
         if self.spans.is_empty() {
-            self.spans.push_back(Vec::new());
+            self.spans.push_back(Span::default());
         }
         self.turn.since_block.push(a.clone());
-        self.spans.back_mut().expect("a span").push(a);
+        self.spans.back_mut().expect("a span").calls.push(a);
     }
 
     /// A stop block: the reply's own calls start here.
@@ -339,9 +356,23 @@ impl Spans {
     }
 
     fn done(mut self) -> Turn {
-        self.turn.attempts = self.spans.into_iter().flatten().collect();
+        self.turn.since = self.spans.front().and_then(|s| s.at);
+        let texts: Vec<String> = self.spans.iter().map(|s| s.text.clone()).collect();
+        self.turn.prompts = self.first.into_iter().chain(texts).filter(|t| !t.trim().is_empty()).collect();
+        self.turn.prompts.dedup();
+        self.turn.attempts = self.spans.into_iter().flat_map(|s| s.calls).collect();
         self.turn
     }
+}
+
+/// A prompt as its writer typed it: machine and pasted blocks cut out.
+fn principles_typed(prompt: &str) -> String {
+    crate::domain::ops::prompt_answer::typed_text(prompt)
+}
+
+/// When a transcript line was written, when it says.
+fn line_time(v: &Value) -> Option<Ts> {
+    v.get("timestamp").and_then(Value::as_str).and_then(|t| t.parse().ok())
 }
 
 /// The last turns of `lines` (transcript JSON lines, oldest first).
@@ -412,7 +443,7 @@ pub fn turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
                     .iter()
                     .any(|m| said.starts_with(m))
                 {
-                    s.prompt();
+                    s.prompt(said, line_time(&v));
                 }
             }
             _ => {}
@@ -455,12 +486,12 @@ pub fn codex_turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
                 if text.contains(CHALLENGE_MARK) && role != Some("assistant") {
                     s.block(true);
                 } else if role == Some("user") && !CODEX_INJECTED.iter().any(|i| text.trim_start().starts_with(i)) {
-                    s.prompt();
+                    s.prompt(&text, line_time(&v));
                 }
             }
             Some("function_call" | "custom_tool_call" | "local_shell_call") => {
                 let name = p.get("name").and_then(Value::as_str).unwrap_or("shell");
-                let what = format!("{name}: {}", crate::skills::codex_log::call_text(p).0);
+                let what = format!("{name}: {}", codex_call_text(p));
                 if what.contains("loom limit") {
                     continue;
                 }
@@ -468,12 +499,12 @@ pub fn codex_turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
                     calls.insert(id.to_string(), what);
                 }
             }
-            Some("function_call_output" | "custom_tool_call_output") => {
+            Some("function_call_output" | "custom_tool_call_output" | "local_shell_call_output") => {
                 let id = p.get("call_id").and_then(Value::as_str).unwrap_or_default();
                 let Some(what) = calls.remove(id) else { continue };
                 let out = crate::skills::codex_log::output_text(p.get("output").unwrap_or(&Value::Null));
                 let failed = codex_failed(&out);
-                s.call(Attempt { what, result: out.chars().take(ATTEMPT_TEXT).collect(), failed });
+                s.call(Attempt { what, result: kept(&out, ATTEMPT_TEXT), failed });
             }
             _ => {}
         }
@@ -481,8 +512,27 @@ pub fn codex_turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
     s.done()
 }
 
+/// What a Codex call acted on: its command, code, path, URL or query, never the title or reason it gave itself.
+fn codex_call_text(p: &Value) -> String {
+    const ACTED_ON: [&str; 8] = ["cmd", "command", "code", "path", "file_path", "url", "query", "pattern"];
+    if let Some(args) = p.get("arguments").and_then(Value::as_str) {
+        let Ok(v) = serde_json::from_str::<Value>(args) else { return args.chars().take(ATTEMPT_TEXT).collect() };
+        let said: Vec<String> = ACTED_ON
+            .iter()
+            .filter_map(|k| match v.get(*k) {
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(Value::Array(parts)) => Some(parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
+                _ => None,
+            })
+            .map(|s| s.chars().take(ATTEMPT_TEXT).collect())
+            .collect();
+        return said.join(" ");
+    }
+    crate::skills::codex_log::call_text(p).0.chars().take(ATTEMPT_TEXT).collect()
+}
+
 /// Whether a Codex call's output says it failed: a non-zero exit code in any of the forms Codex writes, or a failed
-/// script.
+/// or terminated script.
 fn codex_failed(out: &str) -> bool {
     let nonzero = |mark: &str| {
         out.match_indices(mark).any(|(at, _)| {
@@ -491,7 +541,9 @@ fn codex_failed(out: &str) -> bool {
             digits.parse::<i64>().is_ok_and(|n| n != 0)
         })
     };
-    out.contains("Script failed") || ["exit_code", "Exit code", "exited with code"].iter().any(|m| nonzero(m))
+    out.contains("Script failed")
+        || out.contains("Script terminated")
+        || ["exit_code", "Exit code", "exited with code"].iter().any(|m| nonzero(m))
 }
 
 /// The Codex rollout of session `id`: under `codex_dir`'s `sessions/YYYY/MM/DD` folders for the days around `now`
@@ -505,7 +557,7 @@ pub fn find_rollout(codex_dir: &std::path::Path, id: &str, now: Ts) -> Option<St
             .map(|e| e.path())
             .filter(|p| {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                name.starts_with("rollout-") && name.ends_with(".jsonl") && name.contains(id)
+                name.starts_with("rollout-") && name.ends_with(".jsonl") && name.contains(id) && p.is_file()
             })
             .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
             .map(|p| p.display().to_string())
@@ -518,7 +570,19 @@ fn attempt_of(what: String, part: &Value, cap: usize) -> Attempt {
     let exit = text.strip_prefix("Exit code ").and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next());
     let failed = part.get("is_error").and_then(Value::as_bool).unwrap_or(false)
         || exit.and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| n != 0);
-    Attempt { what, result: text.chars().take(cap).collect(), failed }
+    Attempt { what, result: kept(&text, cap), failed }
+}
+
+/// About `cap` chars of `text`: its start and, when longer, its last fifth, where an error is often printed.
+fn kept(text: &str, cap: usize) -> String {
+    let n = text.chars().count();
+    if n <= cap {
+        return text.to_string();
+    }
+    let end = cap / 5;
+    let head: String = text.chars().take(cap - end).collect();
+    let tail: String = text.chars().skip(n - end).collect();
+    format!("{head}\n…\n{tail}")
 }
 
 /// A call as the turn keeps it: the tool and the inputs that say what it did.
@@ -742,9 +806,68 @@ mod tests {
             item(json!({"type": "custom_tool_call_output", "call_id": "b",
                 "output": [{"type": "input_text", "text": "{\"exit_code\":0,\"output\":\"ok\"}"}]})),
         ];
+        let js = json!({"title": "Selecting the iOS simulator", "code": "await tabs.list()"}).to_string();
+        let lines: Vec<String> = lines
+            .into_iter()
+            .chain([
+                item(json!({"type": "function_call", "name": "js", "arguments": js, "call_id": "c"})),
+                item(json!({"type": "function_call_output", "call_id": "c", "output": "Script terminated"})),
+                item(json!({"type": "local_shell_call", "call_id": "d", "action": {"command": ["make", "docs"]}})),
+                item(json!({"type": "local_shell_call_output", "call_id": "d", "output": "ok"})),
+            ])
+            .collect();
         let t = codex_turn_of(lines.iter().map(String::as_str));
         let whats: Vec<(&str, bool)> = t.attempts.iter().map(|a| (a.what.as_str(), a.failed)).collect();
-        assert_eq!(whats, [("exec_command: xcodebuild test", true), ("exec: cargo test", false)]);
+        let want = [
+            ("exec_command: xcodebuild test", true),
+            ("exec: cargo test", false),
+            ("js: await tabs.list()", true),
+            ("shell: make docs", false),
+        ];
+        assert_eq!(whats, want, "a call's own title is no part of what it did");
+        assert_eq!(t.prompts, ["Fix it"]);
         assert!(codex_failed("{\"exit_code\":1}") && codex_failed("Exit code: 2") && !codex_failed("exit_code\":0"));
+    }
+
+    /// A long result keeps its start and its end, where the error usually is.
+    #[test]
+    fn a_long_result_keeps_its_end() {
+        let out = format!("{}error: linker failed", "compiling crate\n".repeat(400));
+        let kept = kept(&out, ATTEMPT_TEXT);
+        assert!(kept.starts_with("compiling crate") && kept.ends_with("error: linker failed"), "{kept}");
+        assert!(kept.chars().count() <= ATTEMPT_TEXT + 3);
+    }
+
+    /// The turn keeps the typed text and time of its prompts, the first one read too.
+    #[test]
+    fn a_turn_keeps_its_prompts_text_and_time() {
+        use serde_json::json;
+        let p = |text: &str, at: &str| json!({"type": "user", "timestamp": at, "message": {"content": text}}).to_string();
+        let lines = [
+            p("Build the lexer. Never merge.", "2026-12-24T01:00:00Z"),
+            p("More", "2026-12-24T02:00:00Z"),
+            p("<system-reminder>x</system-reminder>", "2026-12-24T02:30:00Z"),
+            p("Again", "2026-12-24T03:00:00Z"),
+            p("Wrap up <command-name>/x</command-name>", "2026-12-24T04:00:00Z"),
+        ];
+        let t = turn_of(lines.iter().map(String::as_str));
+        assert_eq!(t.since.map(|t| t.to_string()), Some("2026-12-24T02:00:00.000Z".into()));
+        assert_eq!(t.prompts[0], "Build the lexer. Never merge.", "the brief is kept past the window");
+        assert_eq!(t.prompts.len(), 4, "{:?}", t.prompts);
+    }
+
+    /// Only a regular file is a rollout: a pipe named like one is never opened.
+    #[cfg(unix)]
+    #[test]
+    fn a_rollout_is_a_regular_file() {
+        let dir = std::env::temp_dir().join(format!("loom-rollout-{}", std::process::id()));
+        let now: Ts = "2026-12-24T12:00:00Z".parse().unwrap();
+        let day = dir.join("sessions/2026/12/24");
+        std::fs::create_dir_all(&day).unwrap();
+        let pipe = day.join("rollout-2026-12-24T00-00-00-abc123.jsonl");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        assert_eq!(find_rollout(&dir, "abc123", now), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
