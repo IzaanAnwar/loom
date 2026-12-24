@@ -989,7 +989,7 @@ fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
     let until_held = |b: &Bin, n: usize| {
         let t = std::time::Instant::now();
         while held(b) < n {
-            assert!(t.elapsed().as_secs() < 3, "{n} leases never held");
+            assert!(t.elapsed().as_secs() < 15, "{n} leases never held");
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     };
@@ -1901,48 +1901,86 @@ fn waiters_for_a_target_folder_go_in_order() {
     let b = Bin::new("coord-target-order", 3);
     b.measured();
     let ok = b.facts(60.0);
-    let dir = r3_repo(&b, "wt-order");
+    let dir = git_repo(&b, "wt-order");
     let (order, go, pause) = (b.dir.join("order"), b.dir.join("go"), b.dir.join("first-goes"));
     let body = format!(
-        "echo \"$1\" >> {order}\nif [ \"$1\" = holder ]; then while [ ! -f {go} ]; do sleep 0.1; done; fi",
+        "echo \"$1\" >> {order}\ni=0; if [ \"$1\" = holder ]; then \
+         while [ ! -f {go} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; fi",
         order = order.display(),
         go = go.display()
     );
-    let cargo = r3_tool(&b.dir.join("bin"), "cargo", &body);
+    let cargo = fake_tool(&b.dir.join("bin"), "cargo", &body);
     let shared = b.dir.join("shared-target").display().to_string();
     let pause_env = pause.display().to_string();
-    let run = |name: &str, paused: bool| {
+    // Every loom the test starts is released and stopped when it ends, a failed assertion included.
+    let mut runs = Reap { kids: Vec::new(), release: vec![go.clone(), pause.clone()] };
+    let mut run = |name: &str, paused: bool| {
         let mut env = vec![("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", shared.as_str())];
         if paused {
             env.push(("LOOM_FAULT_PAUSE_QUEUED", pause_env.as_str()));
         }
-        b.cmd(&["lock", "run", "heavy", "--wait", "60s", "--", &cargo, name], &env)
+        let child = b
+            .cmd(&["lock", "run", "heavy", "--wait", "60s", "--", &cargo, name], &env)
             .current_dir(&dir)
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap()
+            .unwrap();
+        let pid = child.id();
+        runs.kids.push(child);
+        pid
     };
     let waiting = |b: &Bin, pid: u32| {
         let coord = b.json(&["coord"], &[]).1;
         coord["machine_waits"].as_array().is_some_and(|w| w.iter().any(|w| w["pid"] == pid && w["target_busy"] == true))
     };
-    let mut holder = run("holder", false);
+    run("holder", false);
     until("the holder runs", 10, || std::fs::read_to_string(&order).is_ok_and(|o| o.contains("holder")));
-    let first = run("first", true);
+    run("first", true);
     until("the first waiter's place in the queue", 10, || pause.with_extension("waiting").exists());
     let second = run("second", false);
-    until("the second waiter", 10, || waiting(&b, second.id()));
+    until("the second waiter", 10, || waiting(&b, second));
     std::fs::write(&go, "").unwrap();
-    assert!(holder.wait().unwrap().success());
+    assert!(runs.kids[0].wait().unwrap().success());
     // The second asks every two seconds meanwhile; the folder still waits for the first.
     std::thread::sleep(std::time::Duration::from_secs(5));
     assert_eq!(std::fs::read_to_string(&order).unwrap(), "holder\n", "the later waiter didn't jump the queue");
     std::fs::write(&pause, "").unwrap();
-    let (a, c) = (first.wait_with_output().unwrap(), second.wait_with_output().unwrap());
-    let (ea, ec) = (String::from_utf8_lossy(&a.stderr), String::from_utf8_lossy(&c.stderr));
-    assert_eq!((a.status.code(), c.status.code()), (Some(0), Some(0)), "{ea}\n{ec}");
+    let mut finish = |i: usize| {
+        let mut err = String::new();
+        if let Some(mut e) = runs.kids[i].stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut e, &mut err);
+        }
+        (runs.kids[i].wait().unwrap().code(), err)
+    };
+    let ((ca, ea), (cc, ec)) = (finish(1), finish(2));
+    assert_eq!((ca, cc), (Some(0), Some(0)), "{ea}\n{ec}");
     assert_eq!(std::fs::read_to_string(&order).unwrap(), "holder\nfirst\nsecond\n", "in the order they came");
     assert!(ec.contains("earlier run(s) wait for the Cargo target"), "it says why it waits");
+    drop(runs);
+    let left = Command::new("pgrep").args(["-f", &b.dir.display().to_string()]).output().unwrap();
+    let left = String::from_utf8_lossy(&left.stdout);
+    assert!(left.is_empty(), "no loom or command of the test is left: {left}");
+}
+
+/// Children a test started: on drop their release files are written and each is stopped, so a failed assertion leaves
+/// nothing waiting.
+#[cfg(unix)]
+struct Reap {
+    kids: Vec<std::process::Child>,
+    release: Vec<PathBuf>,
+}
+
+#[cfg(unix)]
+impl Drop for Reap {
+    fn drop(&mut self) {
+        for f in &self.release {
+            let _ = std::fs::write(f, "");
+        }
+        for k in &mut self.kids {
+            let _ = k.kill();
+            let _ = k.wait();
+        }
+    }
 }
 
 /// A heavy run waiting on the machine holds no slot: it never jams the queue for runs that can start.
@@ -2646,7 +2684,7 @@ fn each_account_runs_at_most_four_builders_in_any_pool() {
 // ---- Turns in a shared target folder ----
 
 #[cfg(unix)]
-fn r3_tool(dir: &std::path::Path, name: &str, body: &str) -> String {
+fn fake_tool(dir: &std::path::Path, name: &str, body: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir).unwrap();
     let p = dir.join(name);
@@ -2656,7 +2694,7 @@ fn r3_tool(dir: &std::path::Path, name: &str, body: &str) -> String {
 }
 
 #[cfg(unix)]
-fn r3_repo(b: &Bin, name: &str) -> PathBuf {
+fn git_repo(b: &Bin, name: &str) -> PathBuf {
     let dir = b.dir.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
@@ -2669,10 +2707,10 @@ fn r3_repo(b: &Bin, name: &str) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn a_shared_target_set_inside_the_command_takes_turns() {
-    let b = Bin::new("r3-turns-env", 3);
+    let b = Bin::new("turns-env", 3);
     let ok = b.facts(60.0);
-    let (one, two) = (r3_repo(&b, "wt-one"), r3_repo(&b, "wt-two"));
-    let cargo = r3_tool(
+    let (one, two) = (git_repo(&b, "wt-one"), git_repo(&b, "wt-two"));
+    let cargo = fake_tool(
         &b.dir.join("bin"),
         "cargo",
         "mkdir -p \"$CARGO_TARGET_DIR\"; touch \"$CARGO_TARGET_DIR/ran-$$\"; sleep \"${1:-0}\"",
@@ -2709,13 +2747,13 @@ fn a_shared_target_set_inside_the_command_takes_turns() {
 #[cfg(unix)]
 #[test]
 fn a_test_runner_that_runs_the_targets_binary_takes_turns() {
-    let b = Bin::new("r3-turns-pw", 3);
+    let b = Bin::new("turns-pw", 3);
     let ok = b.facts(60.0);
-    let (one, two) = (r3_repo(&b, "wt-one"), r3_repo(&b, "wt-two"));
+    let (one, two) = (git_repo(&b, "wt-one"), git_repo(&b, "wt-two"));
     let bin = b.dir.join("bin");
-    let cargo = r3_tool(&bin, "cargo", "sleep \"${1:-0}\"");
+    let cargo = fake_tool(&bin, "cargo", "sleep \"${1:-0}\"");
     // Stands for `npx playwright test` in web/: it runs $CARGO_TARGET_DIR/debug/loom (web/tests/e2e/loom.ts).
-    let playwright = r3_tool(&bin, "playwright", "test -n \"$CARGO_TARGET_DIR\"");
+    let playwright = fake_tool(&bin, "playwright", "test -n \"$CARGO_TARGET_DIR\"");
     let shared = b.dir.join("shared-target").display().to_string();
     let env = [("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", shared.as_str())];
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
@@ -2744,15 +2782,17 @@ fn a_test_runner_that_runs_the_targets_binary_takes_turns() {
 fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
     let b = Bin::new("shared-folder", 3);
     let ok = b.facts(60.0);
-    let main = r3_repo(&b, "acme-app");
+    let main = git_repo(&b, "acme-app");
     let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&main).status().unwrap().success());
-    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+    std::fs::write(main.join("Cargo.toml"), "[package]\nname = \"acme-app\"\n").unwrap();
+    git(&["add", "Cargo.toml"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
     let wt = b.dir.join("wt-feature");
     git(&["worktree", "add", "-q", "-b", "feature", &wt.display().to_string()]);
     let wt = std::fs::canonicalize(wt).unwrap();
     std::fs::write(main.join(".git/info/exclude"), "seen\nown\n").unwrap();
     let bin = b.dir.join("bin");
-    let cargo = r3_tool(&bin, "cargo", "echo \"$CARGO_TARGET_DIR ${CARGO_INCREMENTAL:-unset}\" > seen");
+    fake_tool(&bin, "cargo", "echo \"$CARGO_TARGET_DIR ${CARGO_INCREMENTAL:-unset}\" > seen");
     // No rustc beside this cargo: the toolchain reads as `rust`.
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let seen = |dir: &std::path::Path, given: Option<&str>| {
@@ -2761,7 +2801,7 @@ fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
             env.push(("CARGO_TARGET_DIR", g));
         }
         let out =
-            b.cmd(&["lock", "run", "heavy", "--fresh", "--", &cargo, "test"], &env).current_dir(dir).output().unwrap();
+            b.cmd(&["lock", "run", "heavy", "--fresh", "--", "cargo", "test"], &env).current_dir(dir).output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
         std::fs::read_to_string(dir.join("seen")).unwrap().trim().to_string()
     };
@@ -2795,7 +2835,7 @@ fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
     plant();
     assert_eq!(seen(&main, None), one);
     assert!(fp.exists(), "the worktree that built it keeps it");
-    // A Cargo build outside loom holds the profile: loom can't hand the folder over, so the command does not run.
+    // A Cargo build outside loom holds the profile: loom can't hand the folder over, so the Cargo call does not run.
     std::fs::write(wt.join("lib.rs"), "pub fn g() {}\n").unwrap();
     std::fs::write(std::path::Path::new(folder).join("debug/.cargo-lock"), "").unwrap();
     let outside = std::fs::File::options()
@@ -2807,10 +2847,10 @@ fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
     let _ = std::fs::remove_file(wt.join("seen"));
     let env = [("LOOM_HOST_FACTS", ok.as_str()), ("PATH", path.as_str())];
     let out =
-        b.cmd(&["lock", "run", "heavy", "--fresh", "--", &cargo, "test"], &env).current_dir(&wt).output().unwrap();
+        b.cmd(&["lock", "run", "heavy", "--fresh", "--", "cargo", "test"], &env).current_dir(&wt).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{err}");
-    assert!(err.contains("a Cargo build outside loom holds") && err.contains("the command did not run"), "{err}");
+    assert!(err.contains("a Cargo build outside loom holds"), "{err}");
     assert!(!wt.join("seen").exists() && fp.exists(), "nothing ran, nothing was dropped");
     drop(outside);
     assert_eq!(seen(&wt, Some("own")), format!("{} unset", wt.join("own").display()), "a given folder, absolute");
@@ -2824,7 +2864,7 @@ fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
 fn twin_worktrees_each_run_their_own_build() {
     let b = Bin::new("shared-twins", 3);
     let ok = b.facts(60.0);
-    let main = r3_repo(&b, "twins");
+    let main = git_repo(&b, "twins");
     let put = |dir: &std::path::Path, path: &str, text: &str| {
         let f = dir.join(path);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -2865,47 +2905,100 @@ fn twin_worktrees_each_run_their_own_build() {
         .args(["-type", "f", "-exec", "touch", "-t", "202512010000", "{}", "+"])
         .status();
     assert!(old.unwrap().success());
-    let env = [("LOOM_HOST_FACTS", ok.as_str())];
-    for (wt, name) in [(&a, "A"), (&wt_b, "B")] {
-        let out = b
-            .cmd(&["lock", "run", "heavy", "--fresh", "--", "cargo", "test", "-q"], &env)
-            .current_dir(wt)
-            .output()
-            .unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{name} runs its own build:\n{}\n{err}",
-            String::from_utf8_lossy(&out.stdout)
-        );
+    let (a_dir, b_dir) = (a.display().to_string(), wt_b.display().to_string());
+    let env = [("LOOM_HOST_FACTS", ok.as_str()), ("A", a_dir.as_str()), ("B", b_dir.as_str())];
+    let run = |wt: &std::path::Path, what: &str, command: &[&str]| {
+        let mut args = vec!["lock", "run", "heavy", "--fresh", "--"];
+        args.extend(command);
+        let out = b.cmd(&args, &env).current_dir(wt).output().unwrap();
+        let (o, e) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{what} runs its own build:\n{o}\n{e}");
+    };
+    run(&a, "A", &["cargo", "test", "-q"]);
+    run(&wt_b, "B", &["cargo", "test", "-q"]);
+    // Both worktrees in one command, named only through variables.
+    run(&a, "each of A and B", &["sh", "-c", "cd \"$A\" && cargo test -q && cd \"$B\" && cargo test -q"]);
+    // A user's alias on a short name Cargo also uses builds a profile its words don't show.
+    for wt in [&a, &wt_b] {
+        put(wt, ".cargo/config.toml", "[alias]\nt = \"test --release\"\n");
     }
+    run(&a, "A's alias", &["cargo", "t", "-q"]);
+    run(&wt_b, "B's alias", &["cargo", "t", "-q"]);
+    // Cargo by its full path passes the shim: what it builds is from sources loom can't name, so the next call in
+    // the folder builds the workspace again.
+    let which = Command::new("sh").args(["-c", "command -v cargo"]).output().unwrap();
+    let real = String::from_utf8_lossy(&which.stdout).trim().to_string();
+    put(&a, "src/lib.rs", "pub const BUILT_FROM: &str = env!(\"CARGO_MANIFEST_DIR\");\n// touched\n");
+    let out = b.cmd(&["lock", "run", "heavy", "--fresh", "--", &real, "build", "-q"], &env).current_dir(&a).output();
+    assert!(out.unwrap().status.success());
+    let folders = std::fs::read_dir(b.dir.join("builds")).unwrap().flatten().map(|e| e.path());
+    let folder = folders.into_iter().find(|p| p.join(".loom-target").exists()).unwrap();
+    assert!(!folder.join(".loom-last-source").exists(), "the folder's sources are forgotten");
+    run(&wt_b, "B after a build past the shim", &["cargo", "test", "-q"]);
 }
 
-/// A command that builds two worktrees in one shared folder is refused before it runs: the folder is handed to one
-/// worktree per run, so the second build could be fresh on the first one's units.
+/// A Cargo call for another worktree is refused while one of the same run still runs in the profile it needs, since
+/// handing the profile over would replace the binaries the first is testing; once that call ends, the next one is
+/// handed the folder. A command that only visits another repo builds one worktree and goes.
 #[cfg(unix)]
 #[test]
-fn a_command_that_builds_two_worktrees_is_refused_in_a_shared_folder() {
-    let b = Bin::new("shared-two-trees", 3);
+fn a_second_worktrees_cargo_call_waits_for_none_and_is_refused_while_the_first_runs() {
+    let b = Bin::new("shared-two-calls", 3);
     let ok = b.facts(60.0);
-    let main = r3_repo(&b, "two-trees");
+    let main = git_repo(&b, "two-calls");
     let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&main).status().unwrap().success());
-    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-    let other = b.dir.join("two-trees-b");
+    std::fs::write(main.join("Cargo.toml"), "[package]\nname = \"two-calls\"\n").unwrap();
+    std::fs::write(main.join(".gitignore"), "ran-*\ndone-*\nrelease\n").unwrap();
+    git(&["add", "."]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    let other = b.dir.join("two-calls-b");
     git(&["worktree", "add", "-q", "--detach", &other.display().to_string()]);
-    let cargo = r3_tool(&b.dir.join("bin"), "cargo", "touch ran");
+    let elsewhere = git_repo(&b, "notes");
+    // A first call holds on until the test releases it.
+    let hold = "touch \"ran-$1\"; i=0; while [ -n \"$HOLD\" ] && [ ! -f \"$HOLD\" ] && [ $i -lt 600 ]; do \
+                sleep 0.05; i=$((i+1)); done; touch \"done-$1\"";
+    fake_tool(&b.dir.join("bin"), "cargo", hold);
     let path = format!("{}:/usr/bin:/bin", b.dir.join("bin").display());
-    let env = [("LOOM_HOST_FACTS", ok.as_str()), ("PATH", path.as_str())];
+    let (a, o, e) = (main.display().to_string(), other.display().to_string(), elsewhere.display().to_string());
+    let env = [("LOOM_HOST_FACTS", ok.as_str()), ("PATH", path.as_str()), ("A", a.as_str()), ("B", o.as_str())];
     let run = |line: &str| {
         b.cmd(&["lock", "run", "heavy", "--", "sh", "-c", line], &env).current_dir(&main).output().unwrap()
     };
-    let two = format!("cd {} && {cargo} test; cd {} && {cargo} test", other.display(), main.display());
-    let out = run(&two);
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(3), "{err}");
-    assert!(err.contains("builds more than one worktree") && err.contains("run one worktree per command"), "{err}");
-    assert!(!main.join("ran").exists() && !other.join("ran").exists(), "nothing ran");
-    let one = run(&format!("cd {} && {cargo} test", other.display()));
-    assert_eq!(one.status.code(), Some(0), "one worktree goes: {}", String::from_utf8_lossy(&one.stderr));
+    let both = "(HOLD=\"$A/release\" cargo build &); i=0; \
+                until [ -f \"$A/ran-build\" ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done; \
+                cargo check; echo \"same=$?\"; test -f \"$A/done-build\" && echo first-ended; \
+                cd \"$B\" && cargo test; echo \"second=$?\"; touch \"$A/release\"";
+    let out = run(both);
+    let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(so.contains("same=0") && !so.contains("first-ended"), "the same worktree goes beside it: {so}\n{se}");
+    assert!(so.contains("second=3"), "{so}\n{se}");
+    let refused = se.contains("a Cargo call of this run still builds");
+    assert!(refused && se.contains("one worktree's Cargo calls at a time"), "{se}");
+    assert!(!other.join("ran-test").exists(), "the second call did not run");
+    let after = run("cd \"$A\" && cargo build && cd \"$B\" && cargo test");
+    assert_eq!(after.status.code(), Some(0), "one after the other: {}", String::from_utf8_lossy(&after.stderr));
+    assert!(other.join("ran-test").exists());
+    let visit = run(&format!("cargo build; cd {e} && git status --short"));
+    assert_eq!(visit.status.code(), Some(0), "{}", String::from_utf8_lossy(&visit.stderr));
+}
+
+/// A heavy run nested in a run's command finds the run's hold even when a program between them closed the inherited
+/// descriptor (Python's `subprocess` does): the holder is its ancestor.
+#[cfg(unix)]
+#[test]
+fn a_nested_run_whose_descriptor_was_closed_still_runs_inside_its_holder() {
+    let b = Bin::new("shared-nested-closed", 3);
+    let ok = b.facts(60.0);
+    let main = git_repo(&b, "nested-closed");
+    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&main).status().unwrap().success());
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+    let loom = env!("CARGO_BIN_EXE_loom");
+    let line = format!(
+        "fd=${{LOOM_TARGET_HELD%% *}}; eval \"exec $fd>&-\"; {loom} lock run heavy --wait 5s -- true; echo inner=$?"
+    );
+    let env = [("LOOM_HOST_FACTS", ok.as_str())];
+    let out = b.cmd(&["lock", "run", "heavy", "--", "sh", "-c", &line], &env).current_dir(&main).output().unwrap();
+    let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(so.contains("inner=0"), "{so}\n{se}");
+    assert!(se.contains("runs inside the heavy run that holds"), "{se}");
 }

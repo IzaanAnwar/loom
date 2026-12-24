@@ -593,7 +593,7 @@ mod pool_tests {
     #[test]
     fn an_account_without_a_pool_still_stops_at_four_builders() {
         use crate::store::Store;
-        let dir = std::env::temp_dir().join(format!("loom-capacity-r3-account-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("loom-capacity-account-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut db = crate::store::Db::open(&dir.join("loom.db")).unwrap();

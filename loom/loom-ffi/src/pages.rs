@@ -1124,11 +1124,11 @@ mod tests {
     fn the_builder_ceiling_is_dropped_from_the_desktop() {
         let mut app = scratch("capacity-clear");
         dispatch(&mut app, Operation::CapacitySet, json!({"builders": 2, "why": "test"})).unwrap().unwrap();
-        let view = dispatch(&mut app, Operation::CapacitySet, json!({"clear_builders": true, "why": "follow the machine"}))
-            .unwrap()
-            .unwrap();
+        let clear = json!({"clear_builders": true, "why": "follow the machine"});
+        let view = dispatch(&mut app, Operation::CapacitySet, clear).unwrap().unwrap();
         assert!(view["builders"].is_null(), "{view}");
-        let both = dispatch(&mut app, Operation::CapacitySet, json!({"builders": 3, "clear_builders": true})).unwrap().unwrap_err();
+        let both = json!({"builders": 3, "clear_builders": true});
+        let both = dispatch(&mut app, Operation::CapacitySet, both).unwrap().unwrap_err();
         assert!(both.message.contains("not both"), "{}", both.message);
     }
 

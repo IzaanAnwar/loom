@@ -649,13 +649,42 @@ pub fn trim(over: &[Over], enough: u64) -> Vec<(PathBuf, Vec<String>, u64)> {
 }
 
 /// The worktree each profile was last built from (`LAST_SOURCE`).
-fn last_sources(target: &Path) -> BTreeMap<String, String> {
+pub fn last_sources(target: &Path) -> BTreeMap<String, String> {
     let text = fs::read_to_string(target.join(LAST_SOURCE)).unwrap_or_default();
     text.lines()
         .filter_map(|l| l.split_once('\t'))
         .filter(|(_, worktree)| !worktree.is_empty())
         .map(|(profile, worktree)| (profile.to_string(), worktree.to_string()))
         .collect()
+}
+
+/// What a hand-over touches: the profile folders a Cargo call writes (`run`), and those of them last built from
+/// elsewhere (`stale`).
+#[derive(Debug, Default, PartialEq)]
+pub struct Plan {
+    pub run: BTreeSet<String>,
+    pub stale: BTreeSet<String>,
+}
+
+/// The `Plan` for a call that builds `profiles` (None: every one in `target`) from the worktree `source`.
+pub fn plan(target: &Path, source: Option<&str>, profiles: Option<&[String]>) -> Plan {
+    let last = last_sources(target);
+    let existing = self::profiles(target);
+    let run: BTreeSet<String> = match profiles {
+        Some(given) => {
+            let platform = |p: &String| p.rsplit('/').next().is_some_and(|leaf| given.iter().any(|g| g == leaf));
+            given.iter().cloned().chain(existing.iter().filter(|p| platform(p)).cloned()).collect()
+        }
+        None => existing.iter().cloned().collect(),
+    };
+    let differs = |p: &String| source.is_none_or(|s| last.get(p).is_none_or(|l| l != s));
+    let stale = run.iter().filter(|p| differs(p)).cloned().collect();
+    Plan { run, stale }
+}
+
+/// Whether any of `profiles` in `target` holds a build.
+pub fn has_units(target: &Path, profiles: &BTreeSet<String>) -> bool {
+    profiles.iter().any(|p| !children(&target.join(p).join(".fingerprint")).is_empty())
 }
 
 /// Hands `target` to a run that builds `profiles` (None: loom can't tell, so every one) from the worktree `source`
@@ -671,16 +700,7 @@ pub fn hand_over(
     profiles: Option<&[String]>,
 ) -> std::io::Result<(Vec<String>, usize)> {
     let mut last = last_sources(target);
-    let existing = self::profiles(target);
-    let run: BTreeSet<String> = match profiles {
-        Some(given) => {
-            let platform = |p: &String| p.rsplit('/').next().is_some_and(|leaf| given.iter().any(|g| g == leaf));
-            given.iter().cloned().chain(existing.iter().filter(|p| platform(p)).cloned()).collect()
-        }
-        None => existing.iter().cloned().collect(),
-    };
-    let differs = |p: &String| source.is_none_or(|s| last.get(p).is_none_or(|l| l != s));
-    let stale: BTreeSet<String> = run.iter().filter(|p| differs(p)).cloned().collect();
+    let Plan { run, stale } = plan(target, source, profiles);
     let mut gone = 0;
     if !stale.is_empty() {
         let crates = noted_crates(target);

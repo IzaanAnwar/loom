@@ -1,5 +1,6 @@
 //! WI-1's commands.
 
+pub mod cargo_shim;
 pub mod clean;
 pub mod config;
 pub mod coord;

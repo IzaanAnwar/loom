@@ -446,6 +446,20 @@ fn a_folder_handed_to_another_worktree_builds_the_workspace_again() {
     );
 }
 
+/// A registry crate named like a workspace crate (the registry has a `loom`) is third-party: a hand-over keeps it.
+#[test]
+fn a_registry_crate_named_like_the_workspace_stays_at_a_hand_over() {
+    let t = Target::new("hand-over-namesake");
+    const NAMESAKE: &str = "loom-4444444444444444";
+    t.unit(OLD, "test-lib-loom", 10);
+    t.unit(NAMESAKE, "lib-loom", 5);
+    registry_dep(&t, NAMESAKE);
+    note_crates(&t.0, &["loom".into()]).unwrap();
+    let debug = ["debug".to_string()];
+    assert_eq!(hand_over(&t.0, Some("/w/a"), Some(&debug)).unwrap().1, 1, "only the workspace's own build goes");
+    assert!(t.0.join("debug/.fingerprint").join(NAMESAKE).exists());
+}
+
 /// Only the profiles a run builds are handed over: a `release` build from another worktree keeps `debug`, and `debug`
 /// keeps its own worktree's note. A target platform's folder counts with its profile.
 #[test]

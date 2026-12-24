@@ -282,9 +282,6 @@ pub(crate) fn hold(
             }
         });
     }
-    if let Some(why) = build.as_ref().and_then(|b| b.mixed_sources()) {
-        return Err(Error::refused(why));
-    }
     if let Some(note) = build.as_ref().and_then(|b| b.folder_note()) {
         crate::errln!("{note}");
     }
@@ -380,10 +377,17 @@ pub(crate) fn hold(
         );
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
     }
+    let mut shim = None;
     if let (Some(hold), Some(b)) = (target_hold.as_ref().filter(|h| h.owned()), build.as_ref()) {
-        // A run that builds sources loom couldn't hand over must not run: it could report another worktree's results.
+        // In a shared folder each Cargo call is handed the folder as it starts (`cargo_shim`); a run that can't be
+        // must not run, since it could report another worktree's results.
         let handed = if b.shared {
-            b.hand_over(hold.folder())
+            super::cargo_shim::Shim::install()
+                .map(|s| {
+                    cmd.env("PATH", s.path());
+                    shim = Some(s);
+                })
+                .map_err(|e| format!("loom can't put its Cargo shim on the command's PATH: {e}"))
         } else {
             super::clean::units::forget_sources(hold.folder())
                 .map_err(|e| format!("loom can't note {}: {e}", hold.folder().display()))
@@ -438,8 +442,17 @@ pub(crate) fn hold(
     // another worktree's build.
     if let Some(b) = build.as_ref() {
         let held = target_hold.as_ref().and(b.turn_folder());
-        b.note_units(since, held.as_deref());
+        let built = b.note_units(since, held.as_deref());
+        // Cargo reached past the shim (a full path, a PATH of the command's own) built from sources loom can't name.
+        if let (Some(s), Some(h)) = (&shim, &held)
+            && built > 0
+            && !s.called()
+            && let Err(e) = super::clean::units::forget_sources(h)
+        {
+            crate::errln!("loom: could not note {}: {e}", h.display());
+        }
     }
+    drop(shim);
     app.write(Source::Cli, |tx, ctx| {
         crate::domain::ops::heavy::stop_running(tx, pid, &host)?;
         lock::release(tx, ctx, domain, pid, &host, Some(code), usage.clone())
@@ -725,7 +738,9 @@ fn pause_while_queued() {
     if !file.exists() {
         let _ = std::fs::write(file.with_extension("waiting"), "");
     }
-    while !file.exists() {
+    // A minute at most, so a test that fails before it releases the pause leaves nothing running.
+    let started = Instant::now();
+    while !file.exists() && started.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
