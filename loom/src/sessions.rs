@@ -29,18 +29,31 @@ fn person_only(app: &mut App) -> Result<()> {
     })
 }
 
-/// Opens `x` in a tab of `t`; a tab that fails to open releases the session's opening mark.
-fn open_tab(app: &mut App, source: Source, x: &Resume, t: Terminal) -> Result<()> {
+/// A resumed session; when no tab opened, why, and the line for the person to paste.
+#[derive(Debug, Serialize)]
+pub struct Resumed {
+    #[serde(flatten)]
+    pub session: Resume,
+    pub opened: bool,
+    pub not_opened: Option<String>,
+    pub paste: Option<String>,
+}
+
+/// Opens `x` in a tab of `t`, or says why not; a tab that doesn't open releases the session's opening mark.
+fn open_tab(app: &mut App, source: Source, x: &Resume, t: Terminal) -> Result<Option<String>> {
     let line = x.command.as_deref().unwrap_or_default();
     let opened = terminal::open(t, x.cwd.as_deref().unwrap_or_default(), line);
-    if let Err(e) = &opened {
-        app.write(source, |tx, ctx| resume::open_failed(tx, ctx, &x.session_id, &e.message))?;
-    }
-    opened
+    let why = match &opened {
+        Ok(Ok(())) => return Ok(None),
+        Ok(Err(why)) => why.clone(),
+        Err(e) => e.message.clone(),
+    };
+    app.write(source, |tx, ctx| resume::open_failed(tx, ctx, &x.session_id, &why))?;
+    opened.map(|_| Some(why))
 }
 
 /// Opens a terminal tab on session `spec`, marked opening first so no second tab opens for it.
-pub fn resume_session(app: &mut App, source: Source, spec: &str, t: Terminal) -> Result<Resume> {
+pub fn resume_session(app: &mut App, source: Source, spec: &str, t: Terminal) -> Result<Resumed> {
     person_only(app)?;
     let facts = crate::host::ResumeFacts::read();
     let x = app.write(source, |tx, ctx| {
@@ -48,8 +61,9 @@ pub fn resume_session(app: &mut App, source: Source, spec: &str, t: Terminal) ->
         resume::backfill(tx, std::slice::from_ref(&x))?;
         Ok(x)
     })?;
-    open_tab(app, source, &x, t)?;
-    Ok(x)
+    let not_opened = open_tab(app, source, &x, t)?;
+    let paste = not_opened.as_ref().and(x.command.clone());
+    Ok(Resumed { opened: not_opened.is_none(), not_opened, paste, session: x })
 }
 
 /// What a restore opened, and what it couldn't open with why.
@@ -65,6 +79,8 @@ pub struct Failed {
     pub session_id: String,
     pub name: String,
     pub why: String,
+    /// The line for the person to paste, when only the tab failed.
+    pub paste: Option<String>,
 }
 
 /// Opens every session in the restore set (only `ids` when given), each marked opening first; one failure doesn't
@@ -89,10 +105,15 @@ pub fn restore_sessions(
     })?;
     let mut done = Restored { opened: Vec::new(), failed: Vec::new() };
     for x in set {
-        match open_tab(app, source, &x, t) {
-            Ok(()) => done.opened.push(x),
-            Err(e) => done.failed.push(Failed { session_id: x.session_id.clone(), name: label(&x), why: e.message }),
-        }
+        let (why, paste) = match open_tab(app, source, &x, t) {
+            Ok(None) => {
+                done.opened.push(x);
+                continue;
+            }
+            Ok(Some(why)) => (why, x.command.clone()),
+            Err(e) => (e.message, None),
+        };
+        done.failed.push(Failed { session_id: x.session_id.clone(), name: label(&x), why, paste });
     }
     Ok(done)
 }

@@ -84,7 +84,15 @@ fn spots_of(lay: &Layout) -> Vec<SpotView> {
 /// `room who` for the map: each member's runtime and action in plain words, each session's desk and the room
 /// mates it hears first.
 pub fn map(r: &dyn Reader, ctx: &Ctx) -> Result<room::Room> {
-    map_with(r, ctx, &layout(r, ctx)?)
+    map_with(r, ctx, &layout_or_none(r, ctx))
+}
+
+/// The layout, or a room with no desks when the map can't be read: the room's directory never depends on it.
+fn layout_or_none(r: &dyn Reader, ctx: &Ctx) -> Layout {
+    layout(r, ctx).unwrap_or_else(|e| {
+        crate::errln!("loom: room map: {}; the room shows without desks", e.message);
+        super::empty()
+    })
 }
 
 fn map_with(r: &dyn Reader, ctx: &Ctx, lay: &Layout) -> Result<room::Room> {
@@ -157,7 +165,7 @@ pub struct Snapshot {
 
 pub fn snapshot(r: &dyn Reader, ctx: &Ctx) -> Result<Snapshot> {
     let seq = r.last_seq()?;
-    let lay = layout(r, ctx)?;
+    let lay = layout_or_none(r, ctx);
     let room = map_with(r, ctx, &lay)?;
     Ok(Snapshot { room, spots: spots_of(&lay), away: lay.away.clone(), pairs: lay.pairs(), seq, owner: ctx.cfg.me.id.clone() })
 }

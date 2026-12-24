@@ -1488,7 +1488,6 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             crate::errln!("loom hook: overlaps: {}", e.message);
         }
     }
-    settle_room_map(app);
     let how = match (input.session_id.clone(), ended_job.clone(), input.tool_use_id.clone()) {
         (Some(session), Some(job), _) => Some(How::Job { session, job }),
         (_, None, Some(id)) => Some(How::Call(id)),
@@ -1515,22 +1514,28 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         });
     weakened_notes.extend(delivered.0);
     let delivered = delivered.1;
+    settle_room_map(app);
     let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
     let text: Vec<String> =
         [weakened_notes.join("\n"), delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
     Ok(added_context(input, "PostToolUse", text.join("\n\n")))
 }
 
-/// The room map's once-a-minute look, in a write of its own: a failure is printed and never holds up the mail.
+/// The room map's once-a-minute look, after this call's mail: the ties are worked out in a read and the desks
+/// recorded in a short write. A failure is printed and noted as the minute's attempt; it never holds up the mail.
 fn settle_room_map(app: &mut App) {
-    match app.read(ops::near::due) {
-        Ok(false) => {}
-        Ok(true) => {
-            if let Err(e) = app.write(Source::Hook, |tx, ctx| ops::near::settle_if_due(tx, ctx)) {
-                crate::errln!("loom hook: room map: {}", e.message);
-            }
+    let worked =
+        app.read(|r, ctx| if ops::near::due(r, ctx)? { ops::near::work_out(r, ctx).map(Some) } else { Ok(None) });
+    let settled = match worked {
+        Ok(None) => return,
+        Ok(Some(w)) => app.write(Source::Hook, |tx, ctx| ops::near::settle_if_due(tx, ctx, w)).map(|_| ()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = settled {
+        crate::errln!("loom hook: room map: {}", e.message);
+        if let Err(e) = app.write(Source::Hook, ops::near::note_attempt) {
+            crate::errln!("loom hook: room map: noting the attempt: {}", e.message);
         }
-        Err(e) => crate::errln!("loom hook: room map: {}", e.message),
     }
 }
 

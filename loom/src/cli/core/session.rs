@@ -266,9 +266,17 @@ fn resume_one(app: &mut App, spec: &str, print: bool, flag: Option<&str>) -> Res
         return print_one(app, spec);
     }
     let t = pick_terminal(app, flag)?;
-    let x = sessions::resume_session(app, Source::Cli, spec, t)?;
-    let text = format!("Opened {} in {}: {}", label(&x), t.name(), x.command.as_deref().unwrap_or_default());
-    Out::new(&x, text)
+    let done = sessions::resume_session(app, Source::Cli, spec, t)?;
+    let x = &done.session;
+    let line = x.command.as_deref().unwrap_or_default();
+    match &done.not_opened {
+        None => Out::new(&done, format!("Opened {} in {}: {line}", label(x), t.name())),
+        Some(why) => Ok(Out::new(&done, format!("{why}\n{}", paste_this(line)))?.exit(2)),
+    }
+}
+
+fn paste_this(line: &str) -> String {
+    format!("Paste this in your terminal: {line}")
 }
 
 fn row(x: &Resume) -> String {
@@ -311,7 +319,10 @@ fn restore(app: &mut App, dry_run: bool, within: Option<&str>, flag: Option<&str
     let t = pick_terminal(app, flag)?;
     let done = sessions::restore_sessions(app, Source::Cli, within, None, t)?;
     let mut lines: Vec<String> = done.opened.iter().map(|x| format!("  {}", label(x))).collect();
-    lines.extend(done.failed.iter().map(|f| format!("  {} not opened: {}", f.name, f.why)));
+    lines.extend(done.failed.iter().map(|f| match &f.paste {
+        Some(line) => format!("  {} not opened: {}. {}", f.name, f.why, paste_this(line)),
+        None => format!("  {} not opened: {}", f.name, f.why),
+    }));
     let total = done.opened.len() + done.failed.len();
     let text = match total {
         0 => "Nothing to restore: no session was cut off.".to_string(),
