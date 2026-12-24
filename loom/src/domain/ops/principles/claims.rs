@@ -173,13 +173,25 @@ fn claims_a_limit(sentence: &str) -> bool {
     OPENINGS.contains(&first) || LIMIT_PHRASES.iter().any(|p| says_limit(&words, p))
 }
 
-/// Whether `words` holds `phrase` once where it limits a deed, not a certainty ("I can't tell whether").
+/// Whether `words` holds `phrase` once where it limits a deed: not a certainty ("I can't tell from here whether"),
+/// and not a hand-off of nothing ("nothing for you to do").
 fn says_limit(words: &str, phrase: &str) -> bool {
     let p = padded(phrase);
     words.match_indices(&p).any(|(at, _)| {
         let rest = words[at + p.len()..].trim_start_matches("to ");
-        !(UNSURE_FORMS.contains(&phrase) && UNSURE.iter().any(|u| rest.starts_with(&format!("{u} "))))
+        let unsure = UNSURE_FORMS.contains(&phrase) && UNSURE.iter().any(|u| unsure_at(rest, u));
+        let before = words[..at].split_whitespace().next_back();
+        let none = phrase.starts_with("for you to") && matches!(before, Some("nothing" | "no"));
+        !unsure && !none
     })
+}
+
+/// Whether `rest` opens with `unsure` ("tell whether"), allowing up to three words between its verb and its
+/// whether or if ("tell from this screen whether").
+fn unsure_at(rest: &str, unsure: &str) -> bool {
+    let Some((verb, which)) = unsure.rsplit_once(' ') else { return false };
+    let Some(after) = rest.strip_prefix(verb).filter(|a| a.starts_with(' ')) else { return false };
+    after.split_whitespace().take(4).any(|w| w == which)
 }
 
 /// A heading-like label ("What I couldn't do:", "**Not run:**"): it names a list, it claims nothing.
@@ -405,18 +417,19 @@ const FILLER: &[&str] = &[
     "there's",
 ];
 
-/// `text`'s words in lower case, apostrophes kept inside, one space apart and one at each end.
+/// `text`'s words in lower case, apostrophes and hyphens kept inside ("your-own-account" is one word), one space
+/// apart and one at each end.
 fn padded(text: &str) -> String {
     let lower = text.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     let words: Vec<&str> = lower
-        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
-        .map(|w| w.trim_start_matches('\''))
+        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-'))
+        .map(|w| w.trim_matches('-').trim_start_matches('\''))
         .filter(|w| !w.is_empty())
         .collect();
     format!(" {} ", words.join(" "))
 }
 
-/// `text` without fenced code, quoted lines or headings; curly quotes made plain.
+/// `text` without fenced code, quoted lines, headings or table rows; curly quotes made plain.
 fn prose(text: &str) -> String {
     let mut out = String::new();
     let mut fenced = false;
@@ -425,8 +438,10 @@ fn prose(text: &str) -> String {
             fenced = !fenced;
             continue;
         }
-        // Quotes and headings say no limit of the agent's own.
-        if fenced || line.trim_start().starts_with(['>', '#']) {
+        // Quotes, headings, bold-only heading lines and table rows say no limit of the agent's own.
+        let t = line.trim();
+        let bold = t.len() > 4 && t.starts_with("**") && t.ends_with("**") && !t[2..t.len() - 2].contains("**");
+        if fenced || t.starts_with(['>', '#', '|']) || bold {
             continue;
         }
         out.push_str(line);
@@ -552,6 +567,10 @@ mod tests {
             "S22 is a design gap the owner should know about.",
             "Your words come back in one line for you to confirm.",
             "## What was not run",
+            "**What I couldn't run, and why**",
+            "| Response time | Known and out of scope |",
+            "So there's nothing for you to do right now.",
+            "A $5 fee on your-own-account orders.",
         ] {
             assert!(limit_claims(text).is_empty(), "{text}");
         }
@@ -605,6 +624,7 @@ mod tests {
             "I can't tell whether anyone is paying.",
             "I couldn't confirm if the cache was warm.",
             "I can't be sure whether it's the same author.",
+            "I can't tell from this screen whether anyone is buying.",
         ] {
             assert!(limit_claims(text).is_empty(), "{text}");
         }
