@@ -1091,7 +1091,7 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             agent: input.agent_id.clone(),
             command: command.to_string(),
             calls_loom: policy::calls_loom(command),
-            waits: policy::waits_on_loom(command),
+            blocks: policy::blocks_on_loom(command),
             at: app.clock.now(),
         };
         // The call and its watches on the worktrees it may write, in one write (no process: file reads only).
@@ -1449,6 +1449,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             }
         }
         ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref(), input.agent_pid, host_pid)?;
+        ops::supervise::tool_called(tx, &run, ctx.now)?;
         let work = tx.run(&run)?.and_then(|r| r.work_id);
         emit_facts(tx, ctx, work.as_deref(), facts, input).map(|_| repeated)
     })?;

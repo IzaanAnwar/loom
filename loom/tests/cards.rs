@@ -211,7 +211,7 @@ fn waits_come_from_the_lock_queue_decisions_and_blocking_calls() {
         agent: agent.map(String::from),
         command,
         calls_loom: true,
-        waits: false,
+        blocks: None,
         at: now,
     };
     let calls = [
