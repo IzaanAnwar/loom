@@ -993,8 +993,11 @@ fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     };
+    // Holders run until the test releases them (30 s at most), so a slow machine can't end a lease early.
+    let release = b.dir.join("release");
+    let hold = format!("i=0; until [ -f '{}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done", release.display());
     let first = b
-        .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sleep", "4"], &[("LOOM_HOST_FACTS", &ok)])
+        .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
         .current_dir(&b.dir)
         .spawn()
         .unwrap();
@@ -1009,7 +1012,7 @@ fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
     assert_eq!(held(&b), 1, "the second lease goes back when the guard holds it");
 
     let second = b
-        .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sleep", "4"], &[("LOOM_HOST_FACTS", &ok)])
+        .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
         .current_dir(&b.dir)
         .spawn()
         .unwrap();
@@ -1023,6 +1026,7 @@ fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("heavy 2/2"));
     let (_, cap, _) = b.json(&["capacity"], &[]);
     assert!(cap["line"].as_str().unwrap().contains("heavy 2/2"), "{cap}");
+    std::fs::write(&release, "").unwrap();
     for mut c in [first, second] {
         assert!(c.wait().unwrap().success());
     }
