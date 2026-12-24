@@ -3,7 +3,7 @@
 //! every `LOOK_EVERY`, GitHub every `GITHUB_EVERY` for a PR, the machine outside any write, and never past the
 //! deadline. Its run keeps its heartbeat meanwhile, so a long wait is not taken for a lost run.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 
@@ -11,7 +11,7 @@ use super::run::Heartbeat;
 use crate::cli::app::{App, Out};
 use crate::clock::{Ts, parse_duration};
 use crate::domain::model::{RunKind, Source};
-use crate::domain::ops::wait::{self, Arm, PinnedBy, Probes, ThisMachine, Trigger, Wait, WaitState};
+use crate::domain::ops::wait::{self, Arm, Found, PinnedBy, Probes, ThisMachine, Trigger, Wait, WaitState};
 use crate::error::{Error, Result};
 use crate::gh;
 
@@ -19,6 +19,9 @@ use crate::gh;
 const LOOK_EVERY: Duration = Duration::from_secs(3);
 /// How often it asks GitHub about a PR it waits on.
 const GITHUB_EVERY: Duration = Duration::from_secs(30);
+/// How long a blocking timer's end may wait for the database: past it the timer still ends on time, and the next
+/// settle (the inbox, `loom serve`'s sweep) records its fire at its due time.
+const TIMER_END_GRACE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Subcommand)]
 pub enum WaitCmd {
@@ -109,6 +112,10 @@ impl Armed {
 }
 
 pub fn run(app: &mut App, cmd: WaitCmd) -> Result<Out> {
+    let cmd = match cmd {
+        WaitCmd::Timer { after, opts } if !opts.detach => return timer(app, parse_duration(&after)?, opts),
+        other => other,
+    };
     let Armed { trigger, fetched_at, pinned_by, opts } = match cmd {
         WaitCmd::List => {
             let waits = app.read(|r, ctx| wait::unsettled(r, ctx.session_id.as_deref()))?;
@@ -250,6 +257,82 @@ fn block(app: &mut App, mut w: Wait) -> Result<Wait> {
         w = app.write(Source::Cli, |tx, ctx| wait::settle(tx, ctx, &w.id, &probes))?;
     }
     Ok(w)
+}
+
+/// A blocking timer keeps time on the monotonic clock; the database only records it. Its arm, beats and end are
+/// written best-effort, each bounded by the time it has, so a busy database never fails it or makes it late.
+fn timer(app: &mut App, span: Duration, opts: ArmOpts) -> Result<Out> {
+    let due = Instant::now() + span.min(opts.deadline.0);
+    let fires = span <= opts.deadline.0;
+    let trigger = Trigger::Timer { at: app.clock.now().plus(span) };
+    let probes = Probes::take([&trigger], &ThisMachine, app.clock.now());
+    let a = Arm {
+        trigger: trigger.clone(),
+        deadline: opts.deadline.0,
+        detached: false,
+        then: opts.then,
+        fetched_at: None,
+        pinned_by: None,
+    };
+    let armed = bounded(app, due, |app| app.write(Source::Cli, |tx, ctx| wait::arm(tx, ctx, a, &probes)));
+    let mut w = match armed {
+        Ok(w) => Some(w),
+        Err(e) => {
+            crate::errln!("loom wait: the timer runs unrecorded: {}", e.message);
+            None
+        }
+    };
+    let mut heartbeat = Heartbeat::start(app.clock.now());
+    while w.as_ref().is_none_or(|w| w.state == WaitState::Armed)
+        && let Some(left) = due.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+    {
+        std::thread::sleep(LOOK_EVERY.min(left));
+        let _ = bounded(app, due, |app| heartbeat.beat(app));
+    }
+    if let Some(armed) = w.as_ref().filter(|w| w.state == WaitState::Armed) {
+        let probes = Probes::take([&armed.trigger], &ThisMachine, app.clock.now());
+        let id = armed.id.clone();
+        let end = Instant::now() + TIMER_END_GRACE;
+        if let Ok(settled) =
+            bounded(app, end, |app| app.write(Source::Cli, |tx, ctx| wait::settle(tx, ctx, &id, &probes)))
+        {
+            w = Some(settled);
+        }
+    }
+    match w {
+        Some(w) if w.state != WaitState::Armed => Out::new(&w, shown(&w)),
+        Some(w) => {
+            let ended = timer_end(w, fires);
+            Out::new(&ended, format!("{} (recorded at loom's next settle)", shown(&ended)))
+        }
+        None => {
+            let state = if fires { "fired" } else { "timed_out" };
+            let text = format!("the timer ended ({state}); loom's database was busy, so it is not recorded");
+            Out::new(&serde_json::json!({"trigger": trigger, "state": state, "recorded": false}), text)
+        }
+    }
+}
+
+/// The timer's end as it happened, for a wait whose end the database has not recorded yet.
+fn timer_end(mut w: Wait, fires: bool) -> Wait {
+    let Trigger::Timer { at } = w.trigger.clone() else { return w };
+    if fires {
+        w.state = WaitState::Fired;
+        w.found = Some(Found { outcome: "due".into(), detail: format!("{at} came") });
+        w.ended_at = Some(at);
+    } else {
+        w.state = WaitState::TimedOut;
+        w.ended_at = Some(w.deadline);
+    }
+    w
+}
+
+/// Runs `f` with no wait for the database lock past `by`.
+fn bounded<T>(app: &mut App, by: Instant, f: impl FnOnce(&mut App) -> Result<T>) -> Result<T> {
+    app.db.set_deadline(by)?;
+    let out = f(app);
+    app.db.clear_deadline()?;
+    out
 }
 
 /// Whether a blocking wait reads its PR from GitHub now: `GITHUB_EVERY` after the latest read by anyone (this wait,

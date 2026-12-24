@@ -2190,3 +2190,76 @@ fn wait_ci_waits_for_a_required_check_only_rest_names() {
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("fired (success): CI passed on 6e0167e"), "{out}{err}");
 }
+
+/// A blocking timer keeps its own time: it ends on time while another connection holds the write lock throughout.
+#[test]
+fn a_timer_ends_on_time_while_the_database_is_locked() {
+    let cli = Cli::new("cli-timer-locked");
+    cli.work("Time a load change", "high");
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = cli.cmd(T0, &["--json", "wait", "timer", "2s"]).output().unwrap();
+    let took = start.elapsed();
+    drop(lock);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_millis(3500), "took {took:?}: {stderr}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["state"], "fired", "{v}");
+    assert_eq!(v["recorded"], false, "the busy database kept no record: {v}");
+}
+
+/// A write that can't get the lock within its budget exits 75 (EX_TEMPFAIL) and says to retry.
+#[test]
+fn a_write_on_a_database_busy_past_its_budget_exits_75() {
+    let cli = Cli::new("cli-busy-exit");
+    cli.work("Busy database", "high");
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = cli
+        .cmd(T0, &["work", "new", "Another", "--repo", "acme-app", "--type", "bug", "--priority", "low"])
+        .env("LOOM_BUSY_BUDGET_MS", "400")
+        .output()
+        .unwrap();
+    let took = start.elapsed();
+    drop(lock);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(75), "{stderr}");
+    assert!(stderr.contains("loom's database stayed busy for 400ms") && stderr.contains(": retry"), "{stderr}");
+    assert!(took < Duration::from_secs(4), "it gave up at its budget: {took:?}");
+}
+
+/// A heavy run waiting in the queue keeps its place through polls that find the database busy, and starts once the
+/// slot frees.
+#[cfg(unix)]
+#[test]
+fn a_queued_heavy_run_survives_a_busy_database_and_starts() {
+    let cli = Cli::new("cli-lock-busy");
+    let go = cli.dir.join("go");
+    let ran = cli.dir.join("waiter.ran");
+    let first = format!("while [ ! -e {} ]; do sleep 0.05; done", go.display());
+    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &first]).spawn().unwrap();
+    wait_until("the first lock", Duration::from_secs(10), || heavy_held(&cli) == Some(holder.id() as i64));
+    let mut waiter = cli
+        .cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &format!("touch {}", ran.display())])
+        .env("LOOM_BUSY_BUDGET_MS", "200")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let queued = || Db::open(&cli.db()).unwrap().read(|r| r.lock_waits("heavy")).unwrap().len() == 1;
+    wait_until("the waiter to queue", Duration::from_secs(10), queued);
+
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(waiter.try_wait().unwrap().is_none(), "a busy poll ended the wait");
+    std::fs::write(&go, "").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(lock);
+
+    assert_eq!(exited(&mut holder, Duration::from_secs(15)), 0);
+    assert_eq!(exited(&mut waiter, Duration::from_secs(15)), 0);
+    assert!(ran.exists(), "the queued run started");
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut waiter.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(stderr.contains("stayed busy") && stderr.contains("keeps its place in the queue"), "{stderr}");
+}
