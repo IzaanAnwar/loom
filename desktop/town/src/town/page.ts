@@ -9,7 +9,7 @@ import { TownModel } from './model';
 import type { LookName } from './look';
 import type { TierName } from './pipeline';
 import { DEFAULT_PREFS, nextAmbient, type Prefs } from './prefs';
-import type { Ambient, Power, TierChoice, TownStage, View } from './stage';
+import type { Ambient, Power, Resume, TierChoice, TownStage, View } from './stage';
 import { ReadPacer } from '../pacer';
 import { NEEDS_TOWN, beforeTown, explainTown, type TownTransport } from './transport';
 import { TownTree } from './tree';
@@ -37,6 +37,8 @@ export interface TownPageOptions {
   reopen?: () => void;
   /** The time now, from the device: the top bar's clock (tests fix it). */
   now?: () => Date;
+  /** Hidden this long, the town lets go of its WebGL context (tests shorten it). */
+  releaseAfterMs?: number;
 }
 
 export interface StageHooks {
@@ -53,12 +55,17 @@ export interface StageHooks {
   onPick(t: Target): void;
   onDrop(resident: string, district: string, x: number, z: number): void;
   onCarry(carrying: boolean): void;
+  /** Built again after a release: the camera and tier to resume. */
+  resume?: Resume;
 }
 
 /** A drag holds loom's own moves for at most this long. */
 export const CARRY_MAX_MS = 10 * 60_000;
 /** Needs-you changes are spoken at most this often. */
 export const SAY_NEEDS_MS = 10_000;
+/** Hidden this long (another tab, the window minimised or covered), the town frees its WebGL context and keeps the
+ *  model; it builds the stage again when shown. */
+export const RELEASE_AFTER_MS = 60_000;
 const TOAST_MS = 4_200;
 
 export class TownPage {
@@ -84,6 +91,13 @@ export class TownPage {
   private saidNeeds = -1;
   private leaveInside: (() => void) | null = null;
   private list = false;
+  private power: Power;
+  private releaseTimer = 0;
+  /** The stage was let go while hidden: what the next one resumes, and the home whose inside showed. */
+  private released: { resume: Resume; inside: ResidentView | null } | null = null;
+  /** How long the last rebuild after a release took, to its first frame queued. */
+  rebuildMs = 0;
+  private insideOf: ResidentView | null = null;
   private parts = {
     top: h('header', { class: 'glass top-bar' }),
     tools: h('div', { class: 'glass tools', role: 'toolbar', 'aria-label': 'Town' }),
@@ -115,23 +129,8 @@ export class TownPage {
     const p = this.parts;
     this.el = h('div', { class: `town look-${this.prefs.look}${this.night ? ' night' : ''}` }, p.host, p.top, p.tools, this.tree.el, p.panel, p.bar, p.toast, p.live, p.error, p.command, p.inside);
     target.append(this.el);
-    try {
-      this.stage = opts.stage(p.host, {
-        look: this.prefs.look,
-        night: this.night,
-        reduced: this.calm,
-        tier: this.prefs.tier,
-        ambient: this.prefs.ambient,
-        hour: this.hour,
-        power: opts.power ?? { battery: false, lowPower: false },
-        onTier: () => this.renderTools(),
-        onPick: (t) => this.select(t, false),
-        onDrop: (r, d, x, z) => void this.drop(r, d, x, z),
-        onCarry: (c) => this.carry(c),
-      });
-    } catch {
-      this.stage = null;
-    }
+    this.power = opts.power ?? { battery: false, lowPower: false };
+    this.stage = this.makeStage();
     // without WebGL the list is the town
     if (!this.stage) this.setList(true);
     if (opts.reopen) this.showStopped(opts.reopen);
@@ -139,8 +138,55 @@ export class TownPage {
     document.addEventListener('keydown', this.onKey);
     window.addEventListener('resize', this.onResize);
     document.addEventListener('visibilitychange', this.onVisibility);
-    this.hidden = document.visibilityState === 'hidden';
+    // opened hidden: the release clock starts now
+    if (document.visibilityState === 'hidden') this.setHidden(true);
     void this.start();
+  }
+
+  /** The 3D stage with the page's settings now; null when WebGL is missing or fails. */
+  private makeStage(resume?: Resume): TownStage | null {
+    try {
+      return this.opts.stage(this.parts.host, {
+        look: this.prefs.look,
+        night: this.night,
+        reduced: this.calm,
+        tier: this.prefs.tier,
+        ambient: this.prefs.ambient,
+        hour: this.hour,
+        power: this.power,
+        onTier: () => this.renderTools(),
+        onPick: (t) => this.select(t, false),
+        onDrop: (r, d, x, z) => void this.drop(r, d, x, z),
+        onCarry: (c) => this.carry(c),
+        resume,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /** Hidden a while: the context, its buffers and textures go; the model and the camera are kept. */
+  private release() {
+    const stage = this.stage;
+    if (!stage || !this.hidden) return;
+    const inside = this.leaveInside ? this.insideOf : null;
+    if (this.leaveInside) this.closeInside();
+    this.released = { resume: stage.keep(), inside };
+    this.stage = null;
+    stage.dispose();
+  }
+
+  /** Shown again after a release: the stage is built from the kept model, where the camera was. */
+  private rebuild() {
+    const kept = this.released!;
+    this.released = null;
+    const t0 = performance.now();
+    this.stage = this.makeStage(kept.resume);
+    if (!this.stage) return this.setList(true);
+    if (this.model) this.stage.setModel(this.model);
+    if (this.pick?.kind === 'resident') this.stage.selected = this.pick.id;
+    this.rebuildMs = performance.now() - t0;
+    if (kept.inside) this.enter(kept.inside);
   }
 
   private async start() {
@@ -279,6 +325,7 @@ export class TownPage {
   /** The app's minute tick: the hour (the sun moves, night falls at dusk) and the power state. */
   setClock(hour: number, power: Power) {
     this.hour = hour;
+    this.power = power;
     this.stage?.setHour(hour);
     this.stage?.setPower(power);
     const night = this.dark || isNightHour(hour);
@@ -376,6 +423,7 @@ export class TownPage {
   /** Steps into a home: the office of its session, over the town, until Esc or Back. */
   private enter(r: ResidentView) {
     if (!this.opts.inside) return;
+    this.insideOf = r;
     const host = this.parts.inside;
     host.hidden = false;
     const back = h('button', { type: 'button', class: 'glass btn back', onclick: () => this.leave() }, '‹ Town');
@@ -386,12 +434,17 @@ export class TownPage {
   }
 
   private leave() {
-    this.leaveInside?.();
-    this.leaveInside = null;
-    this.parts.inside.hidden = true;
-    this.parts.inside.replaceChildren();
+    this.closeInside();
     this.run();
     this.stage?.invalidate();
+  }
+
+  private closeInside() {
+    this.leaveInside?.();
+    this.leaveInside = null;
+    this.insideOf = null;
+    this.parts.inside.hidden = true;
+    this.parts.inside.replaceChildren();
   }
 
   private carry(on: boolean) {
@@ -573,10 +626,15 @@ export class TownPage {
   /** The app hides the page (another page shows, the window minimises): no reads, no frames. */
   setHidden(hidden: boolean) {
     this.hidden = hidden;
+    clearTimeout(this.releaseTimer);
     if (hidden) {
       this.pause();
       this.stage?.cancelCarry();
-    } else this.run();
+      if (this.stage) this.releaseTimer = window.setTimeout(() => this.release(), this.opts.releaseAfterMs ?? RELEASE_AFTER_MS);
+    } else {
+      if (this.released) this.rebuild();
+      this.run();
+    }
   }
 
   dispose() {
@@ -584,6 +642,7 @@ export class TownPage {
     this.unsubscribe?.();
     clearTimeout(this.carryTimer);
     clearTimeout(this.toastTimer);
+    clearTimeout(this.releaseTimer);
     this.leaveInside?.();
     document.removeEventListener('keydown', this.onKey);
     window.removeEventListener('resize', this.onResize);

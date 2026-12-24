@@ -53,6 +53,8 @@ if (q.get('page') === 'office') {
     prefs,
     savePrefs: (p) => sessionStorage.setItem(PREFS, JSON.stringify(p)),
     hour: hourOf(q, 10.5),
+    // `release=<ms>`: how long hidden before the town lets go of its context
+    releaseAfterMs: q.has('release') ? Number(q.get('release')) : undefined,
     // a fixed day at the page's hour, so every shot shows the same clock
     now: () => {
       const hour = hourOf(q, 10.5);

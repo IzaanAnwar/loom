@@ -300,6 +300,33 @@ fresh(`budgets: ${run.n} residents on the app's page, ${run.name}`, async ({ pag
 
 /** Main-thread time a count change may take, applying the delta and drawing the frame after it. */
 const COUNT_CHANGE_MS = 8;
+/** Hidden past the release, the tab costs at most this much over the list view's floor. */
+const RELEASED_OVER_FLOOR_MB = 15;
+/** Shown again, the town is built and its first frame drawn within this. */
+const REBUILD_MS = 300;
+/** The page's own release delay (`RELEASE_AFTER_MS`): a minute hidden. */
+const RELEASE_MS = 60_000;
+
+const setHidden = (page: Page, hidden: boolean) =>
+  page.evaluate((hidden) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+
+/** Shows a hidden page and times it to the next town frame drawn. */
+const shownToFirstFrame = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((done) => {
+        const t0 = performance.now();
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        document.dispatchEvent(new Event('visibilitychange'));
+        const stage = () => (window as any).townPage.stage;
+        const drawn0 = stage()?.drawn ?? 0;
+        const check = () => (stage() && stage().drawn > drawn0 ? done(performance.now() - t0) : requestAnimationFrame(check));
+        requestAnimationFrame(check);
+      }),
+  );
 
 test("a count change rebuilds only what it shapes, within one frame's budget", async ({ page, browserName }) => {
   test.setTimeout(120_000);
@@ -384,23 +411,43 @@ test("a count change rebuilds only what it shapes, within one frame's budget", a
 // the GPU process, the engine's own heap) is not the town's to cut; the difference is.
 fresh('memory: the list view against the 3D town, 20 residents', async ({ playwright, browserName }, info) => {
   test.skip(browserName !== 'webkit', 'process footprints are WebKit processes');
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   const o = info.project.use;
   // each in a browser of its own, so neither inherits the other's GPU pools
-  const measure = async (query: string) => {
+  const measure = async (query: string, before?: (page: Page) => Promise<void>, after?: (page: Page) => Promise<void>) => {
     const browser = await playwright.webkit.launch({ headless: true });
     const page = await (await browser.newContext({ baseURL: o.baseURL, viewport: o.viewport, deviceScaleFactor: o.deviceScaleFactor })).newPage();
     const loadedAt = Date.now();
     await page.goto(`/harness.html?town=big&n=20&theme=light&hour=10.5&tier=balanced${query}`);
     await page.locator('.town[data-ready="true"]').waitFor({ timeout: 30_000 });
+    await before?.(page);
     await page.waitForTimeout(10_000);
     const m = webkitMemory(loadedAt);
+    await after?.(page);
     await browser.close();
     return { web_content_mb: Math.round(m.webBytes / MB), gpu_process_mb: Math.round(m.gpuBytes / MB), total_mb: Math.round((m.webBytes + m.gpuBytes) / MB) };
   };
   const list = await measure('&nogl=1');
   const town = await measure('');
-  const report = { browser: browserName, list_view: list, town_3d: town, town_adds_mb: town.total_mb - list.total_mb };
+  // hidden past the release, the town keeps only its model; shown again, it is built and drawn anew
+  let rebuild_ms = 0;
+  const released = await measure(`&release=${RELEASE_MS}`, async (page) => {
+    await setHidden(page, true);
+    await page.waitForFunction(() => !(window as any).townPage.stage, null, { timeout: RELEASE_MS + 15_000, polling: 1000 });
+  }, async (page) => {
+    rebuild_ms = await shownToFirstFrame(page);
+  });
+  const report = {
+    browser: browserName,
+    list_view: list,
+    town_3d: town,
+    town_adds_mb: town.total_mb - list.total_mb,
+    hidden_released: released,
+    released_over_floor_mb: released.total_mb - list.total_mb,
+    rebuild_to_first_frame_ms: Math.round(rebuild_ms),
+  };
   writeFileSync(`${OUT}/memory-floor-${browserName}.json`, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
+  expect(report.released_over_floor_mb).toBeLessThanOrEqual(RELEASED_OVER_FLOOR_MB);
+  expect(report.rebuild_to_first_frame_ms).toBeLessThanOrEqual(REBUILD_MS);
 });

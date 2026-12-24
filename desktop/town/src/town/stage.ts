@@ -38,6 +38,16 @@ export interface StageOptions {
   power?: Power;
   /** The town picked a tier for this Mac. */
   onTier?: (picked: TierName) => void;
+  /** A town built again after it let go of its context: where the camera was and the tier it had picked. */
+  resume?: Resume;
+}
+
+/** What a town hands to the one built after it: the camera, and the tier picked from the first frames. */
+export interface Resume {
+  view: View;
+  at: [number, number, number];
+  target: [number, number, number];
+  tier: TierName | null;
 }
 
 export type TierChoice = TierName | 'auto';
@@ -125,6 +135,7 @@ export class TownStage {
     this.hour = opts.hour ?? 10.5;
     this.power = opts.power ?? { battery: false, lowPower: false };
     this.tierChoice = opts.tier ?? 'auto';
+    this.tierPicked = opts.resume?.tier ?? null;
     this.ambient = opts.ambient ?? 'attended';
     this.pipe = new Pipeline(host, !!opts.capture);
     this.labels.domElement.className = 'town-labels';
@@ -151,6 +162,13 @@ export class TownStage {
     this.bindLife();
     this.useLook(opts.look ?? 'blocks');
     this.resize();
+  }
+
+  /** The camera and the picked tier, for a town built again later. */
+  keep(): Resume {
+    const { x, y, z } = this.camera.position,
+      t = this.controls.target;
+    return { view: this.view, at: [x, y, z], target: [t.x, t.y, t.z], tier: this.tierPicked };
   }
 
   get renderer(): THREE.WebGLRenderer {
@@ -255,6 +273,16 @@ export class TownStage {
 
   /** The first view: an ease in from a little further out, whose frames tell the town how this Mac copes. */
   private open() {
+    const r = this.opts.resume;
+    if (r) {
+      // built again: the camera where it was, with no ease in and no new tier pick
+      this.view = r.view;
+      this.camera.position.set(...r.at);
+      this.controls.target.set(...r.target);
+      this.controls.update();
+      this.settled();
+      return;
+    }
     this.go(this.view, true);
     if (this.opts.reduced || this.tierChoice !== 'auto') return;
     const [target, dist, polar, az] = this.frame(this.view);
@@ -267,6 +295,7 @@ export class TownStage {
   /** The tier to start in: the owner's choice, else Balanced (Low in Low Power Mode) until the first frames. */
   private startTier(): TierName {
     if (this.tierChoice !== 'auto') return this.tierChoice;
+    if (this.tierPicked) return this.tierPicked;
     return this.power.lowPower ? 'low' : 'balanced';
   }
 

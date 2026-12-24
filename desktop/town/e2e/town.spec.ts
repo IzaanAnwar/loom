@@ -297,6 +297,65 @@ test('a hidden town stops drawing and reading, and catches up when shown', async
   expect((await state()).next - shown.next).toBeLessThanOrEqual(1);
 });
 
+test('hidden past the release, the town lets go of its context and keeps its model; shown, it opens where it was', async ({ page }) => {
+  const errors = await open(page, 'town=small&theme=light&release=300');
+  await settle(page);
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'resident', id: 's-haru' }, false));
+  await page.evaluate(() => (window as any).townPage.stage.go({ kind: 'district', id: 'loom' }, true));
+  await settle(page);
+  const kept = await page.evaluate(() => (window as any).townPage.stage.keep());
+  const hide = (hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'visibilityState', { value: hidden ? 'hidden' : 'visible', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+  // hidden briefly: nothing is let go
+  await hide(true);
+  await hide(false);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => !!(window as any).townPage.stage)).toBe(true);
+  await hide(true);
+  await expect.poll(() => page.evaluate(() => !!(window as any).townPage.stage)).toBe(false);
+  await expect(page.locator('canvas.town-canvas')).toHaveCount(0);
+  // a change while released lands in the model once shown
+  await page.evaluate(() => (window as any).fakeTown.push([{ op: 'sum', s: { need_you: 9 } }]));
+  await hide(false);
+  await expect(page.locator('canvas.town-canvas')).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => (window as any).townPage.stage.drawn)).toBeGreaterThan(0);
+  const back = await page.evaluate(() => (window as any).townPage.stage.keep());
+  expect(back.view).toEqual(kept.view);
+  expect(back.at.map(Math.round)).toEqual(kept.at.map(Math.round));
+  expect(back.tier).toBe(kept.tier);
+  await expect(page.locator('.top-bar .needpill')).toHaveText('9 need you');
+  // the model was kept: no second snapshot
+  expect(await page.evaluate(() => (window as any).fakeTown.calls['town.snapshot'])).toBe(1);
+  await expect(page.locator('.panel.open')).toContainText('Haru');
+  expect(errors).toEqual([]);
+});
+
+test("released while inside a home, the town opens on that home's inside again", async ({ page }) => {
+  const errors = await open(page, 'town=small&theme=light&release=300');
+  await settle(page);
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'resident', id: 's-haru' }, false));
+  await page.getByRole('button', { name: 'Inside' }).click();
+  await expect(page.locator('.inside [data-ready="true"]')).toBeAttached({ timeout: 30_000 });
+  const hide = (hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'visibilityState', { value: hidden ? 'hidden' : 'visible', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+  await hide(true);
+  await expect.poll(() => page.evaluate(() => !!(window as any).townPage.stage)).toBe(false);
+  await expect(page.locator('canvas')).toHaveCount(0);
+  await hide(false);
+  await expect(page.locator('.inside [data-ready="true"]')).toBeAttached({ timeout: 30_000 });
+  await expect(page.locator('canvas')).toHaveCount(1);
+  await page.getByRole('button', { name: '‹ Town' }).click();
+  await expect(page.locator('.inside')).toBeHidden();
+  await expect(page.locator('canvas.town-canvas')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
 test('a town that stopped after crashes is the list, with a Reopen', async ({ page }) => {
   await page.goto('/harness.html?town=small&theme=light&stopped=1');
   await expect(page.locator('.town')).toHaveClass(/listing/);

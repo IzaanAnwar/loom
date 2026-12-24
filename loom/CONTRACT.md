@@ -53,7 +53,9 @@ setting, and `window.loomOffice.clock(hour, battery, lowPower)` runs once a minu
 the page's address carries the same at load (`theme`, `rm`, `look`, `tier`, `ambient`, `hour`, `power`, `lp`). The page carries the same policy as a `<meta>` copy. The town reads loom only when woken: the app calls
 `window.loomRoom.wake()` when loom's change counter moves, the page then calls `town.next` with at most one in
 flight and at most two a second (wakes in between are folded into one read), plus one safety read every 30 s while
-it is shown, and none while hidden or minimized. `town.hold {secs}` (0–600, 0 lets go) holds the layout while the
+it is shown, and none while hidden or minimized. Hidden for 60 s (another page, the window minimized or covered), the
+page frees its WebGL context with its buffers and textures and keeps only the model; shown again, it builds the
+town where the camera was, inside a home if one was open. `town.hold {secs}` (0–600, 0 lets go) holds the layout while the
 owner drags a home. A page whose web process crashed is reloaded at most 3 times in 10 minutes; after that it
 loads with `stopped=1` and shows the list with "The town stopped" and Reopen, which calls `town.reopen` (the app
 resets the count and loads the town again). Until the core answers `town.*`, the page shows the list with "The town
