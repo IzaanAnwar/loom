@@ -1598,6 +1598,9 @@ export interface RoomMember {
   owes: string[];
   unread: number;
   claims: number;
+  /** What it is doing in plain words, and since when. */
+  action?: string;
+  action_at?: string;
 }
 
 export interface Supervisor {
