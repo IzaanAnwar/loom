@@ -5,7 +5,7 @@
 mod common;
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::*;
@@ -34,6 +34,18 @@ fn loom_as(env: &Env, sid: Option<&str>, args: &[&str], input: Option<Value>) ->
 
 /// `loom_as` with extra variables set.
 fn loom_with(env: &Env, sid: Option<&str>, args: &[&str], input: Option<Value>, vars: &[(&str, &str)]) -> Output {
+    loom_at(env, sid, args, input, vars, None)
+}
+
+/// `loom_with`, run in `cwd` when given.
+fn loom_at(
+    env: &Env,
+    sid: Option<&str>,
+    args: &[&str],
+    input: Option<Value>,
+    vars: &[(&str, &str)],
+    cwd: Option<&Path>,
+) -> Output {
     let config = env.dir.join("loom.toml");
     std::fs::write(&config, CONFIG).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
@@ -53,6 +65,9 @@ fn loom_with(env: &Env, sid: Option<&str>, args: &[&str], input: Option<Value>, 
     c.env("CODEX_HOME", env.dir.join("codex"));
     for (k, v) in vars {
         c.env(k, v);
+    }
+    if let Some(dir) = cwd {
+        c.current_dir(dir);
     }
     let mut child = c.spawn().unwrap();
     let stdin = input.map(|v| v.to_string()).unwrap_or_default();
@@ -711,6 +726,25 @@ fn each_switch_off_is_silent() {
     assert!(!challenged(&stop(&env, Some(AG), "You'll need to reach the staging database from here.", false)));
 }
 
+/// A brief cut at its cap still carries both principle lines.
+#[test]
+fn a_cut_brief_keeps_the_principle_lines() {
+    let mut env = Env::new("principles-brief-cap");
+    env.start_session(SID);
+    let other = "4c0f6f8e-3333-4aaa-8bbb-000000000002";
+    env.start_session(other);
+    for i in 0..40 {
+        let text = format!("Update {i}: the parser review notes. {}", "The lexer change reads well. ".repeat(9));
+        env.as_(&session(other), |tx, ctx| ops::msg::send(tx, ctx, SID, &text));
+    }
+    switch(&mut env, principles::FIRST_PRINCIPLES, true);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let start = json!({"session_id": SID, "hook_event_name": "SessionStart", "source": "compact", "cwd": "/tmp"});
+    let brief = String::from_utf8_lossy(&loom(&env, true, &["hook", "session-start"], Some(start)).stdout).to_string();
+    assert!(brief.contains("cut here to stay short"), "the brief is over its cap: {brief}");
+    assert!(brief.contains("## First principles") && brief.contains("loom limit prove"), "{brief}");
+}
+
 /// While on, an agent's question names what else it weighed, and a task (or an ask that claims a limit) says why
 /// an agent can't do it.
 #[test]
@@ -1043,6 +1077,13 @@ fn a_heavy_run_the_guard_refused_is_evidence() {
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Fix the parser"), said(claim)]);
     assert!(!challenged(&stop_in(&env, Some(AG), claim, false, Some(&t.0))), "the guard's record shows it");
+
+    let skipped = home.join("Work/acme/acme-app");
+    std::fs::create_dir_all(&skipped).unwrap();
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, principles::SKIP_REPOS, Some("app"), None));
+    let out = loom_at(&env, Some(SID), &run, None, &vars, Some(&skipped));
+    assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(env.db_read(|r| r.events(&q)).len(), 2, "a skipped repo's run: no guard record");
 }
 
 /// Records a `guard.held` event for the session, as `loom lock run heavy` does when a guard holds a command back.
@@ -1107,7 +1148,7 @@ fn each_kind_of_evidence_lets_a_claim_through() {
 
     let quoted = "You'll need to publish the branch. Git said `Permission denied (publickey)` twice.";
     let denied = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.";
-    t.add(&[prompt("Push it")]).add(&ran("c1", "git push origin HEAD", denied, false)).add(&[said(quoted)]);
+    t.add(&[prompt("Push it")]).add(&ran("c1", "git push origin HEAD", denied, true)).add(&[said(quoted)]);
     assert!(!challenged(&stop_in(&env, Some(AG), quoted, false, Some(&t.0))), "its quoted error is in a result");
 
     let told = "The browser suite is left to you.";
@@ -1122,6 +1163,11 @@ fn each_kind_of_evidence_lets_a_claim_through() {
     assert!(!challenged(&stop_in(&env, Some("ag-1"), "", false, Some(&sub.0))), "the lead's brief limits it");
     let none = env.db_read(|r| r.events(&EventQuery { kinds: vec!["limit.challenged".into()], ..Default::default() }));
     assert!(none.is_empty(), "{none:?}");
+
+    let listed = "You'll need to run the load test. Its config is `deploy/staging/values.yaml` as before.";
+    let files = "deploy/staging/values.yaml\ndeploy/prod/values.yaml";
+    t.add(&[prompt("Check the load test")]).add(&ran("c2", "git ls-files deploy", files, false)).add(&[said(listed)]);
+    assert!(challenged(&stop_in(&env, Some(AG), listed, false, Some(&t.0))), "a quote from an unrelated listing");
 }
 
 /// A main stop is never checked, not even for a hand-off, and leaves no record; a subagent's report with the same

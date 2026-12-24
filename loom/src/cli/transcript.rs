@@ -636,8 +636,7 @@ pub fn result_holds(paths: &[String], evidence: &str, claim: &str) -> bool {
                 Some("tool_result") => {
                     let what = p.get("tool_use_id").and_then(Value::as_str).and_then(|id| calls.remove(id));
                     let a = attempt_of(what.unwrap_or_default(), p, EVIDENCE_TEXT);
-                    let related = a.failed || principles::claims::about(claim, &format!("{}\n{}", a.what, a.result));
-                    related && norm(&a.result).contains(&want)
+                    a.backs(claim) && norm(&a.result).contains(&want)
                 }
                 _ => false,
             })

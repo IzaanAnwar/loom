@@ -424,16 +424,24 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str,
 
 /// Records that a guard held back `command` (`guard.held`), so a limit the agent then claims has loom's record
 /// behind it. Only while `principles.no_self_limits` is on for this folder's repo, the one reader of the record;
-/// off, nothing is written. Best effort: a run is never stopped for it.
+/// off, the switch is read and nothing is written. Best effort: a run is never stopped for it.
 fn note_held(app: &mut App, guard: &str, why: &str, command: &str) {
     use crate::domain::ops::principles as p;
-    let command = crate::domain::mask::mask_command(command);
     let cwd = std::env::current_dir().ok().map(|d| d.display().to_string());
-    let done = app.write(Source::Cli, |tx, ctx| {
+    let on = app.read(|r, ctx| {
         let repo = cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
-        if !p::on(&*tx, ctx.cfg, p::NO_SELF_LIMITS, repo.as_deref())? {
-            return Ok(());
+        p::on(r, ctx.cfg, p::NO_SELF_LIMITS, repo.as_deref())
+    });
+    match on {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            crate::errln!("loom: could not read the no-self-limits switch: {}", e.message);
+            return;
         }
+    }
+    let command = crate::domain::mask::mask_command(command);
+    let done = app.write(Source::Cli, |tx, ctx| {
         let data = serde_json::json!({"why": why, "command": command});
         let ev = ctx.event(crate::domain::event::ty::GUARD_HELD).subject(guard).data(data);
         crate::domain::ops::emit(tx, ctx, ev).map(|_| ())

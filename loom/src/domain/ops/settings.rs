@@ -340,7 +340,7 @@ pub const SPECS: &[Spec] = &[
         key: super::principles::NO_SELF_LIMITS,
         kind: Kind::Flag,
         fallback: "off",
-        about: "No self-limits: a subagent's report that claims it can't, or hands work off, with nothing tried in its turn is pushed back once (main stops are not checked) until it does the work or proves the limit (a failed call on it, or `loom limit prove` with that call's output), and an agent's owner ask says why an agent can't do it; off: no check and no reminder",
+        about: "No self-limits: a subagent's report that claims it can't, or hands work off, with nothing tried in its turn is pushed back once (main stops are not checked) until it does the work or proves the limit (a failed call on it, or `loom limit prove` with that call's output), and an agent's owner ask says why an agent can't do it; off: no check and no reminder (the hand-back hook still starts, reads this switch and exits)",
     },
     Spec {
         key: super::principles::SKIP_REPOS,

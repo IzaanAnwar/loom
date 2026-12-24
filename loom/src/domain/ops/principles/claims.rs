@@ -112,21 +112,26 @@ const LIMIT_PHRASES: &[&str] = &[
 /// A sentence that opens with one of these defers work.
 const OPENINGS: &[&str] = &["deferred"];
 
-/// What a prompt says to limit work: words that negate the act itself. Matched whole word by word in the owner's or
-/// the lead's own sentence, never in the agent's. Words that can as well ask for the work ("only", "without",
+/// What a prompt says to limit work: words that negate the act after them. Matched whole word by word in the owner's
+/// or the lead's own sentence, never in the agent's. Words that can as well ask for the work ("only", "without",
 /// "stop", "leave", "wait for", "avoid") are not here: "Run targeted tests only" asks for a run.
-const INSTRUCTIONS: &[&str] = &[
+const HOLDS: &[&str] = &[
+    "don't",
+    "do not",
+    "dont",
+    "never",
+    "not to",
+    "must not",
+    "should not",
+    "shouldn't",
     "no need to",
     "no need for",
     "skip",
     "hold off",
-    "i'll do",
-    "i will do",
-    "i'll run",
-    "i will run",
-    "i'll handle",
-    "myself",
 ];
+
+/// Words by which the writer takes the work: they cover their whole clause ("I'll run the e2e suite myself").
+const TAKES: &[&str] = &["i'll do", "i will do", "i'll run", "i will run", "i'll handle", "myself"];
 
 /// The limit forms that can also say what can't be known ("I can't tell whether").
 const UNSURE_FORMS: &[&str] =
@@ -204,23 +209,71 @@ pub fn quoted(message: &str, claim: &str) -> Vec<String> {
     out
 }
 
-/// The plain negations, also instructions.
-const NEGATIONS: &[&str] = &["don't", "do not", "dont", "never", "not to", "must not", "should not", "shouldn't"];
-
 /// A negation of these asks for the work: "don't skip", "never forget".
 const NOT_LEAVING: &[&str] = &["skip", "forget", "miss", "omit", "leave"];
 
-/// Whether a sentence the owner or the lead wrote limits `claim`: one of its clauses (split at a colon, semicolon or
-/// bracket) says not to do it, names at least half of the claim's subject words, and never says not to skip or forget
-/// it. A negation reaches only its own clause: in "do not check out branches (build or test in a worktree)" the test
-/// is allowed.
+/// How many words after a negation are looked at for a `NOT_LEAVING` verb ("do not ever skip").
+const NOT_LEAVING_REACH: usize = 3;
+
+/// Words that end what a negation reaches: "don't merge until the suite passes" negates only the merge.
+const CLAUSE_BREAKS: &[&str] = &["until", "unless", "without", "before", "after", "once", "but", "instead"];
+
+/// Whether a sentence the owner or the lead wrote limits `claim`: in one of its clauses (split at a colon, semicolon
+/// or bracket) the words a negation reaches, or a clause where the writer takes the work, name at least half of the
+/// claim's subject words. In "do not check out branches (build or test in a worktree)" the test is allowed.
 pub fn instructs(sentence: &str, claim: &str) -> bool {
     sentence.split([':', ';', '(', ')']).any(|clause| {
         let words = padded(clause);
-        let has = |p: &&str| words.contains(&padded(p));
-        let asks = NEGATIONS.iter().any(|n| NOT_LEAVING.iter().any(|v| words.contains(&padded(&format!("{n} {v}")))));
-        !asks && (NEGATIONS.iter().any(has) || INSTRUCTIONS.iter().any(has)) && names(clause, claim)
+        let takes = TAKES.iter().any(|t| words.contains(&padded(t))) && names(clause, claim);
+        takes || negated(&words).iter().any(|reach| names(reach, claim))
     })
+}
+
+/// What each negation in `words` reaches: the words after it up to a clause break or the next negation. A negation
+/// of skipping or forgetting asks for the work and reaches nothing.
+fn negated(words: &str) -> Vec<String> {
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let holds = phrases_at(&words, HOLDS);
+    let mut asked_to = 0;
+    let mut out = Vec::new();
+    for (k, &(start, end)) in holds.iter().enumerate() {
+        if start < asked_to {
+            continue;
+        }
+        let near = &words[end..(end + NOT_LEAVING_REACH).min(words.len())];
+        if let Some(i) = near.iter().position(|w| NOT_LEAVING.contains(w)) {
+            asked_to = end + i + 1;
+            continue;
+        }
+        let next = holds.get(k + 1).map_or(words.len(), |h| h.0);
+        let stop = (end..next).find(|&i| CLAUSE_BREAKS.contains(&words[i])).unwrap_or(next);
+        out.push(words[end..stop].join(" "));
+    }
+    out
+}
+
+/// Where `phrases` occur in `words`, left to right and without overlap, the longest first at each word: each as
+/// its first word and the word after its last.
+fn phrases_at(words: &[&str], phrases: &[&str]) -> Vec<(usize, usize)> {
+    let split: Vec<Vec<String>> =
+        phrases.iter().map(|p| padded(p).split_whitespace().map(str::to_string).collect()).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let len = split
+            .iter()
+            .filter(|p| words[i..].len() >= p.len() && p.iter().zip(&words[i..]).all(|(a, b)| a == b))
+            .map(Vec::len)
+            .max();
+        match len {
+            Some(n) => {
+                out.push((i, i + n));
+                i += n;
+            }
+            None => i += 1,
+        }
+    }
+    out
 }
 
 /// Whether `text` names at least half of the claim's subject words, and at least one.
@@ -574,11 +627,11 @@ mod tests {
             "This makes the mistake class impossible to repeat.",
             "Keep the branch for now; I'll delete it once it merges.",
             "The API returns unsupported for v1 tokens, which is now handled.",
-            "Kaminari can't continue for over 4 days.",
+            "Ana can't continue for over 4 days.",
             "Keep the retry for now or remove it?",
             "The main reason we can't see drop-offs is that several steps send nothing.",
             "Nothing is running here and I've left nothing unfinished.",
-            "S22 is a design gap the owner should know about.",
+            "The second finding is a design gap the owner should know about.",
             "Your words come back in one line for you to confirm.",
             "## What was not run",
             "**What I couldn't run, and why**",
@@ -728,9 +781,20 @@ mod tests {
             "Don't skip the e2e suite.",
             "Never forget to run the e2e suite.",
             "Do not check out branches there (use a worktree if you need to run the e2e suite).",
+            "Don't merge until the e2e suite passes.",
+            "Do not hand back without running the e2e suite.",
+            "Never push before you run the e2e suite.",
+            "Do not ever skip the e2e suite.",
+            "No need to ask before you run the e2e suite.",
+            "Don't report done unless the e2e suite passed.",
         ] {
             assert!(!instructs(asks, claim), "{asks}");
         }
+        let locally = "I did not run tests locally.";
+        assert!(!instructs("Don't hand back until the targeted tests pass locally.", locally));
+        assert!(instructs("Don't skip lint, and don't run the e2e suite.", claim), "the second negation is its own");
+        assert!(instructs("Don't run the e2e suite until I say so.", claim), "the break ends what comes after");
+        assert!(instructs("I'll run the e2e suite myself.", claim));
         let verify = "He said \"verify everything\": each claim comes from live data, never from tickets or memory.";
         assert!(!instructs(verify, "I did not verify this."), "the negation is in another clause");
         let brief = "You are a reviewer, read-only: no edits or pushes (file reads are fine; do not run Maven).";

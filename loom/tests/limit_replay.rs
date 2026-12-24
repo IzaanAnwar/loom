@@ -11,8 +11,8 @@
 //! Each `projects` dir holds one folder per project with `<session>/subagents/agent-*.jsonl`. Optional:
 //! `LOOM_REPLAY_CUTOFF` (an RFC 3339 time; lines after it are left out), `LOOM_REPLAY_SKIP` and `LOOM_REPLAY_TAKE`
 //! (which subagent transcripts, newest first, default all). The out file starts with the counts, then one line per
-//! challenge: file, line, claim and the hand-back it came from. `<out>.passed` lists the claims an instruction (`told`)
-//! or an owner ask (`ask`) let through, with what let each through.
+//! challenge: file, line, claim and the hand-back it came from. `<out>.passed` lists the claims a quoted error
+//! (`quoted`), an instruction (`told`) or an owner ask (`ask`) let through, with what let each through.
 
 use std::path::{Path, PathBuf};
 
@@ -102,8 +102,8 @@ fn open_asks(all: &[Ask], session: &str, lines: &[String], end: usize) -> Vec<St
     all.iter().filter(|a| open(a)).map(|a| a.text.clone()).collect()
 }
 
-/// What the hook would challenge in a hand-back `message` after `lines`, and the claims an instruction or an owner
-/// ask let through, each as `told|ask <tab> claim <tab> what let it through`.
+/// What the hook would challenge in a hand-back `message` after `lines`, and the claims a quoted error, an
+/// instruction or an owner ask let through, each as `quoted|told|ask <tab> claim <tab> what let it through`.
 fn judge(message: &str, lines: &[String], owned: &[String]) -> (Vec<String>, Vec<String>) {
     let t = turn_of(lines.iter().map(String::as_str));
     let (mut open, mut passed): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
@@ -113,6 +113,7 @@ fn judge(message: &str, lines: &[String], owned: &[String]) -> (Vec<String>, Vec
         }
         match shown(&c, message, &t.attempts, &t.attempts, &t.prompts, &[], owned) {
             None => open.push(c),
+            Some(Shown::Quoted(q)) => passed.push(format!("quoted\t{c}\t{q}")),
             Some(Shown::Told(s)) => {
                 passed.push(format!("told\t{c}\t{}", s.split_whitespace().collect::<Vec<_>>().join(" ")))
             }

@@ -369,7 +369,11 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             messages.push_str(&named(line.clone())?);
             rows.extend(id.clone().map(|id| (id, start..messages.len())));
         }
-        let mut parts = vec![named(b.head)?];
+        // The principle lines come first, so the brief's cap never cuts them.
+        let repo = input.cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
+        let principles = ops::principles::reminder(r, ctx.cfg, ctx.now, repo.as_deref())?;
+        let mut parts: Vec<String> = principles.into_iter().collect();
+        parts.push(named(b.head)?);
         let reopened = ops::resume::awaits_person(r, sid)?;
         if reopened {
             parts.push(text::RESUMED.to_string());
@@ -390,8 +394,6 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
         parts.push(text::resumable(&runs, more));
         parts.push(named(b.rest)?);
         parts.push(format!("loom: {}", ops::capacity::compute(r, ctx)?.line));
-        let repo = input.cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
-        parts.extend(ops::principles::reminder(r, ctx.cfg, ctx.now, repo.as_deref())?);
         parts.push(text::room_join(&ops::room::who(r, ctx, false)?, reopened));
         parts.extend(crate::cli::core::plugin::stale_note());
         let full = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");

@@ -91,6 +91,11 @@ impl Attempt {
     fn text(&self) -> String {
         format!("{}\n{}", self.what, self.result)
     }
+
+    /// Whether this call's result may back `claim`: it failed, or the call or its result names the claim's subject.
+    pub fn backs(&self, claim: &str) -> bool {
+        self.failed || about(claim, &self.text())
+    }
 }
 
 /// How many of the session's latest prompts a try is looked for in: a limit tried a turn ago and said again is tried.
@@ -287,16 +292,16 @@ pub enum Shown {
     Tried,
     /// A loom guard held it back in the window: the guard event, as text.
     Guard(String),
-    /// The error it quotes is in a tool result in the window.
+    /// The error it quotes is in the result of a call in the window that failed or names its subject.
     Quoted(String),
-    /// A prompt in the window (the owner's, or the lead's to a subagent) says not to do it or to leave it.
+    /// A prompt in the window (the owner's, or the lead's to a subagent) says not to do it.
     Told(String),
     /// An owner ask of this session, still open, names it.
     Recorded(String),
 }
 
 /// What shows `claim` (said in `message`) real or tried: a failed or any call on it in `calls`, a guard event about
-/// it in `guards`, the error it quotes in a result of `seen`, or a sentence of `prompts` that limits it.
+/// it in `guards`, the error it quotes in a result of `seen` that backs it, or a sentence of `prompts` that limits it.
 pub fn shown(
     claim: &str,
     message: &str,
@@ -315,7 +320,7 @@ pub fn shown(
     if let Some(g) = guards.iter().find(|g| about(claim, g)) {
         return Some(Shown::Guard(g.clone()));
     }
-    let results: Vec<String> = seen.iter().map(|a| claims::normal(&a.result)).collect();
+    let results: Vec<String> = seen.iter().filter(|a| a.backs(claim)).map(|a| claims::normal(&a.result)).collect();
     if let Some(q) = claims::quoted(message, claim).into_iter().find(|q| results.iter().any(|r| r.contains(q))) {
         return Some(Shown::Quoted(q));
     }
@@ -759,6 +764,20 @@ mod tests {
         assert!(matches!(shown(approve, approve, &[], &[], &none, &none, &ask), Some(Shown::Recorded(_))));
         let other = ["Pick the launch date for the pricing page".to_string()];
         assert_eq!(shown(approve, approve, &[], &[], &none, &none, &other), None, "a record on another subject");
+    }
+
+    /// A quoted span counts only from a result that failed or whose call names the claim's subject.
+    #[test]
+    fn a_quote_counts_only_from_a_result_that_backs_the_claim() {
+        let said = "I didn't run the load test. Its config is `deploy/staging/values.yaml` as before.";
+        let claim = &limit_claims(said)[0];
+        let result = "deploy/staging/values.yaml\ndeploy/prod/values.yaml";
+        let call = |what: &str, failed| Attempt { what: what.into(), result: result.into(), failed };
+        let none: [String; 0] = [];
+        let quoted = |a: Attempt| shown(claim, said, &[], &[a], &none, &none, &none);
+        assert_eq!(quoted(call("Bash: git ls-files deploy", false)), None, "a listing on another subject");
+        assert!(matches!(quoted(call("Bash: helm lint deploy/staging", true)), Some(Shown::Quoted(_))));
+        assert!(matches!(quoted(call("Bash: npm run load test", false)), Some(Shown::Quoted(_))));
     }
 
     /// A review answers only with a real "First principles" heading or label and a section of its own words.
