@@ -3,8 +3,8 @@
 // for what it may ask and how the answer goes back. Pure, so the tests read them without a web view.
 import Foundation
 
-/// What the page may ask: loom's own operations for the town and the office, and `open`, which asks the app to show
-/// a session's conversation.
+/// What the page may ask: loom's own operations for the town and the office; `open`, which asks the app to show
+/// a session's conversation; and `town.prefs.set`, which asks the app to keep the owner's town settings.
 nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case snapshot = "room.snapshot"
     case events = "room.events"
@@ -16,6 +16,7 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case townNext = "town.next"
     case townPin = "town.pin"
     case townUnpin = "town.unpin"
+    case prefs = "town.prefs.set"
 
     /// The owner's writes: the page reads the room again after one.
     var writes: Bool { [.pin, .unpin, .hold, .townPin, .townUnpin].contains(self) }
@@ -107,11 +108,16 @@ nonisolated enum OfficeBridge {
         case .townNext:
             try only(["cursor"])
             guard case .object(let cursor)? = args["cursor"] else { throw refuse("a cursor is needed") }
-            if let extra = Set(cursor.keys).subtracting(["epoch", "seq", "v"]).sorted().first { throw refuse("unknown cursor field \(extra)") }
+            if let extra = Set(cursor.keys).subtracting(["epoch", "seq", "tick", "v"]).sorted().first { throw refuse("unknown cursor field \(extra)") }
             guard case .string(let epoch)? = cursor["epoch"], !epoch.isEmpty, epoch.count <= nameMax,
                   let seq = whole(cursor["seq"]), seq >= 0, let v = whole(cursor["v"]), v >= 0
-            else { throw refuse("the cursor is {epoch, seq, v} as loom gave it") }
-            return OfficeCall(id: id, op: op, args: ["cursor": ["epoch": .string(epoch), "seq": .number(Double(seq)), "v": .number(Double(v))]])
+            else { throw refuse("the cursor is {epoch, seq, tick, v} as loom gave it") }
+            var back: [String: JSON] = ["epoch": .string(epoch), "seq": .number(Double(seq)), "v": .number(Double(v))]
+            if cursor["tick"] != nil {
+                guard let tick = whole(cursor["tick"]), tick >= 0 else { throw refuse("the cursor is {epoch, seq, tick, v} as loom gave it") }
+                back["tick"] = .number(Double(tick))
+            }
+            return OfficeCall(id: id, op: op, args: ["cursor": .object(back)])
         case .townPin:
             try only(["resident", "district", "x", "z"])
             let who = try resident()
@@ -121,6 +127,18 @@ nonisolated enum OfficeBridge {
         case .townUnpin:
             try only(["resident"])
             return OfficeCall(id: id, op: op, args: ["resident": try resident()])
+        case .prefs:
+            try only(Set(OfficePrefs.allowed.keys))
+            var out: [String: JSON] = [:]
+            for (key, allowed) in OfficePrefs.allowed {
+                guard let given = args[key] else { continue }
+                guard case .string(let value) = given, allowed.contains(value) else {
+                    throw refuse("\(key) is one of \(allowed.sorted().joined(separator: ", "))")
+                }
+                out[key] = .string(value)
+            }
+            guard !out.isEmpty else { throw refuse("a setting is needed") }
+            return OfficeCall(id: id, op: op, args: .object(out))
         }
     }
 
@@ -171,13 +189,14 @@ nonisolated enum OfficeFiles {
     /// The bundle's folder in the app: `Contents/Resources/Room`.
     static var root: URL? { Bundle.main.resourceURL?.appending(path: "Room", directoryHint: .isDirectory) }
 
-    /// The page to load, with the look it starts in.
-    static func page(night: Bool, reduced: Bool) -> URL {
+    /// The page to load: the look it starts in, the owner's town settings, and the hour and power state.
+    static func page(night: Bool, reduced: Bool, prefs: OfficePrefs = OfficePrefs(), clock: OfficeClock? = nil) -> URL {
         var parts = URLComponents()
         parts.scheme = scheme
         parts.host = host
         parts.path = "/index.html"
         parts.queryItems = [URLQueryItem(name: "theme", value: night ? "dark" : "light"), URLQueryItem(name: "rm", value: reduced ? "1" : "0")]
+            + prefs.queryItems + (clock?.queryItems ?? [])
         return parts.url!
     }
 
@@ -194,4 +213,58 @@ nonisolated enum OfficeFiles {
     }
 
     static func type(of file: URL) -> String { types[file.pathExtension.lowercased()] ?? "application/octet-stream" }
+}
+
+/// The owner's town settings, kept in the app's preferences: the web view stores nothing between launches.
+nonisolated struct OfficePrefs: Equatable, Sendable {
+    /// Each setting and the values the page may ask for.
+    static let allowed: [String: Set<String>] = [
+        "look": ["blocks", "smooth"],
+        "tier": ["auto", "high", "balanced", "low"],
+        "ambient": ["attended", "always", "off"],
+    ]
+    static let defaults = ["look": "blocks", "tier": "auto", "ambient": "attended"]
+    private static func key(_ name: String) -> String { "town.\(name)" }
+
+    var values: [String: String] = OfficePrefs.defaults
+
+    init() {}
+
+    /// The settings kept in `store`; a value it no longer knows reads as the default.
+    init(store: UserDefaults) {
+        for (name, allowed) in Self.allowed {
+            if let kept = store.string(forKey: Self.key(name)), allowed.contains(kept) { values[name] = kept }
+        }
+    }
+
+    /// Keeps the settings of a `town.prefs.set` call the bridge already checked.
+    static func keep(_ args: JSON, in store: UserDefaults) {
+        for name in allowed.keys {
+            if case .string(let value) = args[name], allowed[name]?.contains(value) == true { store.set(value, forKey: key(name)) }
+        }
+    }
+
+    var queryItems: [URLQueryItem] {
+        ["look", "tier", "ambient"].map { URLQueryItem(name: $0, value: values[$0]) }
+    }
+}
+
+/// The hour and the power state the town is drawn for: the sun follows the hour, and on battery or in Low Power Mode
+/// the town picks a lighter quality tier.
+nonisolated struct OfficeClock: Equatable, Sendable {
+    /// Local hours, 0 to 24.
+    let hour: Double
+    let battery: Bool
+    let lowPower: Bool
+
+    /// The local hour of `date`.
+    static func hour(of date: Date, in calendar: Calendar = .current) -> Double {
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        return Double(parts.hour ?? 12) + Double(parts.minute ?? 0) / 60
+    }
+
+    var queryItems: [URLQueryItem] {
+        [URLQueryItem(name: "hour", value: String(format: "%.2f", hour)), URLQueryItem(name: "power", value: battery ? "battery" : "ac"),
+         URLQueryItem(name: "lp", value: lowPower ? "1" : "0")]
+    }
 }

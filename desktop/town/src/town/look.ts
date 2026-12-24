@@ -6,6 +6,7 @@ import { Homes } from './homes';
 import { disposeTownKit, makeTownKit } from './kit';
 import type { TownLayout } from './layout';
 import type { TownModel } from './model';
+import type { Tier } from './pipeline';
 import type { HomeNode, ResidentNode } from './spec';
 import { ToyPeople } from './toy-people';
 import type { DistrictView, PlaqueView, ResidentView, Summary } from './types';
@@ -44,7 +45,8 @@ export interface LookWeather {
   sync(model: TownModel, lay: TownLayout): void;
   readonly raining: boolean;
   readonly storm: boolean;
-  step(dt: number): void;
+  /** Moves the rain and the bolt to ambient time `t`, `dt` seconds after the last step. */
+  step(t: number, dt: number, night: boolean): void;
   setDistance(d: number): void;
   dispose(): void;
 }
@@ -55,10 +57,13 @@ export interface LookRender {
   shadowType: THREE.ShadowMapType;
   /** An image-based environment for the standard materials. */
   env: boolean;
-  fog: [number, number];
+  /** Scene fog from and to (metres); null when the materials fog themselves. */
+  fog: [number, number] | null;
 }
 
 export interface LightContext {
+  /** The hour of the day, 0 to 24, local time. */
+  hour: number;
   night: boolean;
   storm: boolean;
   sun: THREE.DirectionalLight;
@@ -67,22 +72,47 @@ export interface LightContext {
   renderer: THREE.WebGLRenderer;
   /** The island's centre on z. */
   cz: number;
+  /** Seconds to ease into this light; 0 jumps. */
+  secs: number;
 }
 
 export interface LookInstance {
   readonly name: LookName;
   readonly render: LookRender;
+  /** The look's own scene pieces (sky, glow, selection cues), added once with the look. */
+  readonly extras: THREE.Object3D;
+  /** Where the sun is, as a direction; live while the light eases. */
+  readonly sunDir: THREE.Vector3;
   world(lay: TownLayout, districts: DistrictView[], plaques: PlaqueView[], homesAt: ResidentView[], summary: Summary): LookWorld;
   /** The summary numbers the world is built from (not just shown), so a change rebuilds it. */
   worldKey(summary: Summary): unknown;
   disposeWorld(w: LookWorld): void;
+  /** Readies a new world before its first frame (the block look bakes its light field). */
+  prepare(w: LookWorld): void;
   homes(capacity: number): LookHomes;
   people(capacity: number): LookPeople;
   weather(): LookWeather;
   /** Sun, sky, fog and the night swaps; returns the sky's two colours, or null to keep the page's. */
   light(c: LightContext, world: LookWorld | null): [string, string] | null;
-  /** Ambient motion of the look's own pieces (water, smoke, the fountain), at time `t`. */
-  step(t: number, reduced: boolean): void;
+  /** One drawn frame: `t` is ambient time (still while motion rests), `dt` real seconds. True while the look is
+   *  still changing on its own (the light easing to a new hour). */
+  step(t: number, dt: number, reduced: boolean): boolean;
+  /** The pointer is over resident `id` (or nothing); true when the cue changed. */
+  hover(id: string | null): boolean;
+  /** Resident `id` is selected (or nothing); true when the cue changed. */
+  select(id: string | null): boolean;
+  /** True while a cue moves on its own (the selection ring breathes): ambient frames. */
+  readonly lively: boolean;
+  /** The quality tier changed. */
+  tier(t: Tier): void;
+  /** The camera is `distance` metres from what it frames: the haze keeps the same depth at every zoom. */
+  view(distance: number): void;
+  /** Passes into targets of their own, before the frame (the night bloom's glow and blur on High). */
+  before(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, tier: Tier, night: boolean): void;
+  /** Passes over the finished frame, in the same pass as the frame (the bloom added on top). */
+  after(renderer: THREE.WebGLRenderer): void;
+  /** The drawing buffer is `w` x `h` pixels under a camera of `fov` degrees. */
+  resize(w: number, h: number, fov: number): void;
   /** A hidden group holding one of each kind of mesh the look can draw, so every shader compiles at load. */
   warmup(): THREE.Object3D;
   dispose(): void;
@@ -95,9 +125,13 @@ export type TownLook = () => LookInstance;
 export const toyLook: TownLook = () => {
   const kit = makeTownKit();
   const parts = new WeakMap<LookWorld, WorldParts>();
+  const sunDir = new THREE.Vector3(-50, 110, 70).normalize();
   return {
     name: 'smooth',
     render: { toneMapping: THREE.ACESFilmicToneMapping, shadowType: THREE.PCFSoftShadowMap, env: true, fog: [300, 900] },
+    extras: new THREE.Group(),
+    sunDir,
+    prepare() {},
     world(lay, districts, plaques, homesAt) {
       const p = buildWorld(kit, lay, districts, plaques, homesAt);
       const w: LookWorld = {
@@ -119,11 +153,11 @@ export const toyLook: TownLook = () => {
     homes: (capacity) => new Homes(kit, capacity),
     people: (capacity) => new ToyPeople(capacity),
     weather: () => new Weather(kit),
-    light({ night, sun, hemi, scene, renderer, cz }, world) {
+    light({ night, sun, hemi, scene, renderer }, world) {
       if (night) {
         sun.color.set('#9DB4FF');
         sun.intensity = 0.42;
-        sun.position.set(-60, 90, cz + 50);
+        sunDir.set(-60, 90, 50).normalize();
         hemi.color.set('#3C5282');
         hemi.groundColor.set('#141A26');
         hemi.intensity = 0.4;
@@ -134,7 +168,7 @@ export const toyLook: TownLook = () => {
         // mid-morning sun, as in the designer's town
         sun.color.set('#FFF3E0');
         sun.intensity = 3.1;
-        sun.position.set(-50, 110, cz + 70);
+        sunDir.set(-50, 110, 70).normalize();
         hemi.color.set('#CFE8FF');
         hemi.groundColor.set('#93B373');
         hemi.intensity = 0.7;
@@ -151,7 +185,15 @@ export const toyLook: TownLook = () => {
       if (p) p.pools.visible = night;
       return null;
     },
-    step() {},
+    step: () => false,
+    hover: () => false,
+    select: () => false,
+    lively: false,
+    tier() {},
+    view() {},
+    before() {},
+    after() {},
+    resize() {},
     warmup: () => new THREE.Group(),
     dispose: () => disposeTownKit(kit),
   };

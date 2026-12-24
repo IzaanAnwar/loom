@@ -179,7 +179,7 @@ interface Rig {
 interface Person {
   slot: number;
   rig: Rig;
-  parts: { bone: THREE.Object3D; m: THREE.Matrix4 }[];
+  parts: { bone: THREE.Object3D; m: THREE.Matrix4; c: THREE.Vector3; s: THREE.Vector3 }[];
   scale: number;
   phase: number;
   beat: number;
@@ -223,29 +223,59 @@ function skeleton(): Rig {
 
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 const M = new THREE.Matrix4();
-const HEAD = new THREE.Matrix4().compose(new THREE.Vector3(0, -0.02, 0), new THREE.Quaternion(), new THREE.Vector3(0.44, 0.44, 0.42));
+const HEAD_C = new THREE.Vector3(0, -0.02, 0),
+  HEAD_S = new THREE.Vector3(0.44, 0.44, 0.42);
+const HEAD = new THREE.Matrix4().compose(HEAD_C, new THREE.Quaternion(), HEAD_S);
+const BLOB = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+const B4 = new THREE.Matrix4(),
+  BQ = new THREE.Quaternion(),
+  BV = new THREE.Vector3(),
+  BS = new THREE.Vector3();
+
+/** The floor under a point, below `feet`; flat ground when the look has no light field yet. */
+export type GroundAt = (x: number, z: number, feet: number) => number;
 
 export class VoxelPeople {
   readonly group = new THREE.Group();
   readonly heads: THREE.InstancedMesh;
   readonly cubes: THREE.InstancedMesh;
+  /** A soft shadow under each resident, in one draw: residents never enter the shadow map. */
+  readonly blobs: THREE.InstancedMesh;
   private people = new Map<string, Person>();
   private free: number[];
   private top = 0;
 
-  constructor(M: VoxelMaterials, private readonly capacity: number) {
+  constructor(
+    M: VoxelMaterials,
+    private readonly capacity: number,
+    private readonly ground: GroundAt = () => 0.13,
+  ) {
     const cube = new Blocks().box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5, { all: 'shirt' }, '#ffffff', { fit: true, ao: 1 }).geometry();
     const head = new Blocks().box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5, { pz: 'face', all: 'skin' }, '#ffffff', { fit: true, ao: 1 }).geometry();
-    this.heads = new THREE.InstancedMesh(head, M.solid, capacity);
-    this.cubes = new THREE.InstancedMesh(cube, M.solid, capacity * PARTS);
+    this.heads = new THREE.InstancedMesh(head, M.solidInstanced, capacity);
+    this.cubes = new THREE.InstancedMesh(cube, M.solidInstanced, capacity * PARTS);
     for (const im of [this.heads, this.cubes]) {
-      im.castShadow = im.receiveShadow = true;
+      im.castShadow = false;
+      im.receiveShadow = true;
       im.frustumCulled = false;
       im.count = 0;
       im.raycast = () => {};
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.group.add(im);
     }
+    const blobMat = new THREE.ShaderMaterial({
+      vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }`,
+      fragmentShader: /* glsl */ `varying vec2 vUv; void main() { float d = length(vUv - 0.5) * 2.0; float a = smoothstep(1.0, 0.25, d) * 0.34; a = floor(a * 12.0 + 0.5) / 12.0; gl_FragColor = vec4(0.06, 0.07, 0.1, a); }`,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.blobs = new THREE.InstancedMesh(BLOB, blobMat, capacity);
+    this.blobs.count = 0;
+    this.blobs.frustumCulled = false;
+    this.blobs.raycast = () => {};
+    this.blobs.renderOrder = 1;
+    this.blobs.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.blobs);
     // colour buffers exist from the start, so a shader never recompiles when the first resident arrives
     this.heads.setColorAt(0, new THREE.Color('#ffffff'));
     this.cubes.setColorAt(0, new THREE.Color('#ffffff'));
@@ -317,7 +347,9 @@ export class VoxelPeople {
     const parts = partsOf(look, c).slice(0, PARTS).map(([bone, ...q], k) => {
       const [x0, y0, z0, x1, y1, z1] = q.slice(0, 6).map((v, i) => fit(bone, v as number, i % 3));
       this.cubes.setColorAt(slot * PARTS + k, color.set(q[6] as string));
-      return { bone: rig[bone], m: new THREE.Matrix4().compose(new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), new THREE.Quaternion(), new THREE.Vector3(x1 - x0, y1 - y0, z1 - z0)) };
+      const c = new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2),
+        s = new THREE.Vector3(x1 - x0, y1 - y0, z1 - z0);
+      return { bone: rig[bone], m: new THREE.Matrix4().compose(c, new THREE.Quaternion(), s), c, s };
     });
     for (let k = parts.length; k < PARTS; k++) this.cubes.setMatrixAt(slot * PARTS + k, ZERO);
     this.heads.setColorAt(slot, color.set(c.skin));
@@ -346,11 +378,34 @@ export class VoxelPeople {
     r.root.updateMatrixWorld(true);
     p.parts.forEach((q, k) => this.cubes.setMatrixAt(p.slot * PARTS + k, M.multiplyMatrices(q.bone.matrixWorld, q.m)));
     this.heads.setMatrixAt(p.slot, M.multiplyMatrices(r.head.matrixWorld, HEAD));
+    const b = 0.95 * p.scale;
+    this.blobs.setMatrixAt(p.slot, B4.compose(BV.set(n.x, this.ground(n.x, n.z, 0.35) + 0.02, n.z), BQ, BS.set(b, 1, b)));
+  }
+
+  /** Visits every box of resident `id` (the head too), as the outline draws them. */
+  boxes(id: string, visit: (bone: THREE.Matrix4, c: THREE.Vector3, s: THREE.Vector3) => void): boolean {
+    const p = this.byId(id);
+    if (!p) return false;
+    for (const q of p.parts) visit(q.bone.matrixWorld, q.c, q.s);
+    visit(p.rig.head.matrixWorld, HEAD_C, HEAD_S);
+    return true;
+  }
+
+  /** Where resident `id` stands and its drawn scale. */
+  feet(id: string) {
+    const p = this.byId(id);
+    return p ? { x: p.node.x, y: 0, z: p.node.z, scale: p.scale } : null;
+  }
+
+  private byId(id: string): Person | null {
+    for (const p of this.people.values()) if (p.node.id === id) return p;
+    return null;
   }
 
   private release(p: Person) {
     for (let k = 0; k < PARTS; k++) this.cubes.setMatrixAt(p.slot * PARTS + k, ZERO);
     this.heads.setMatrixAt(p.slot, ZERO);
+    this.blobs.setMatrixAt(p.slot, ZERO);
     this.free.push(p.slot);
   }
 
@@ -359,9 +414,9 @@ export class VoxelPeople {
     let top = 0;
     for (const p of this.people.values()) top = Math.max(top, p.slot + 1);
     this.top = Math.min(this.capacity, top);
-    this.heads.count = this.top;
+    this.heads.count = this.blobs.count = this.top;
     this.cubes.count = this.top * PARTS;
-    this.heads.instanceMatrix.needsUpdate = this.cubes.instanceMatrix.needsUpdate = true;
+    this.heads.instanceMatrix.needsUpdate = this.cubes.instanceMatrix.needsUpdate = this.blobs.instanceMatrix.needsUpdate = true;
   }
 
   dispose() {
@@ -369,5 +424,7 @@ export class VoxelPeople {
       im.geometry.dispose();
       im.dispose();
     }
+    this.blobs.dispose();
+    (this.blobs.material as THREE.Material).dispose();
   }
 }

@@ -1,13 +1,18 @@
 // The test page: the town (or, with `page=office`, the office) over a fake bridge. Query keys: `town=small|big`,
 // `n=<residents>` (big town), `view=city|district:<id>|home:<resident id>`, `select=<resident id>`,
-// `theme=dark|light`, `rm=1` (reduced motion), `nogl=1` (no WebGL), `old=1` (a loom without the town feed).
+// `theme=dark|light`, `rm=1` (reduced motion), `nogl=1` (no WebGL), `old=1` (a loom without the town feed),
+// `hour=<0-24>` (10:30 by default, so every run draws the same light), and the app's settings `look`, `tier`,
+// `ambient`. A setting changed in ⌘K is kept in session storage, standing in for the app's preferences.
 // Office keys: `fixture=six|twenty`, `at=<secs>`, `live=1`.
 import '../src/office.css';
 import '../src/town/town.css';
 import { OfficePage } from '../src/page';
 import { bigTown, smallTown } from '../src/town/fixture';
 import { TownPage } from '../src/town/page';
+import { hourOf } from '../src/town/clock';
+import { prefsOf, type Prefs } from '../src/town/prefs';
 import { TownStage } from '../src/town/stage';
+import { paintAtlas, TILE } from '../src/town/voxel/atlas';
 import { townTransport } from '../src/town/transport';
 import { bridgeTransport } from '../src/transport';
 import { installFakeBridge } from './fake-bridge';
@@ -39,7 +44,17 @@ if (q.get('page') === 'office') {
     onopen: (m) => (w.opened = m.handle),
   });
 } else {
-  const lookParam = q.get('look') === 'smooth' ? 'smooth' : q.get('look') === 'blocks' ? 'blocks' : undefined;
+  // `atlas=1`: the block look's atlas alone, to check that every cell holds its own tile
+  if (q.get('atlas') === '1') {
+    const c = paintAtlas().image as HTMLCanvasElement;
+    c.id = 'atlas';
+    document.body.append(c);
+    (w as unknown as { atlasTile: typeof TILE }).atlasTile = TILE;
+  }
+  const PREFS = 'town.prefs';
+  const kept = sessionStorage.getItem(PREFS);
+  const prefs: Prefs = { ...prefsOf(q), ...(kept ? (JSON.parse(kept) as Partial<Prefs>) : {}) };
+  for (const k of ['look', 'tier', 'ambient'] as const) if (q.has(k)) Object.assign(prefs, { [k]: prefsOf(q)[k] });
   const town = q.get('town') === 'big' ? bigTown(Number(q.get('n') ?? 200)) : smallTown();
   installFakeTown(window, town, fixtureNamed('six')!.snapshot, { oldLoom: old });
   const bridge = bridgeTransport();
@@ -48,7 +63,10 @@ if (q.get('page') === 'office') {
     night,
     reduced,
     capture: true,
-    stage: (host, hooks) => new TownStage(host, { ...hooks, look: lookParam ?? hooks.look, night, reduced, capture: true }),
+    prefs,
+    savePrefs: (p) => sessionStorage.setItem(PREFS, JSON.stringify(p)),
+    hour: hourOf(q, 10.5),
+    stage: (host, hooks) => new TownStage(host, { ...hooks, capture: true }),
     inside: (_r, host) => {
       // the office's six-roommate room, frozen at 8 s like the office's own screenshots
       const six = fixtureNamed('six')!;

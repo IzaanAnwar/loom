@@ -771,3 +771,168 @@
   z-index: -1;
   pointer-events: none;
 }
+
+/* ---------- the app's design system around the town: Ink, Radius, Elevation, TextStyle and Motion ----------
+   Surfaces are solid, not frosted: a backdrop blur re-samples the canvas under every panel on every drawn frame.
+   Nothing is set below 11 px; tags and counts use tabular figures. */
+.town {
+  --card: #ffffff;
+  --plate: #ffffff;
+  --plateLine: rgba(0, 0, 0, 0.1);
+  --fillHi: rgba(0, 0, 0, 0.08);
+  --r-chip: 5px;
+  --r-control: 7px;
+  --r-row: 8px;
+  --r-card: 9px;
+  --r-group: 12px;
+  --r-sheet: 14px;
+  --raised: 0 2px 5px rgba(0, 0, 0, 0.1);
+  --floating: 0 10px 22px rgba(0, 0, 0, 0.18);
+  --spotlight: 0 24px 32px rgba(0, 0, 0, 0.22);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-panel: 0.3s;
+  --t-appear: 0.15s;
+  --t-hover: 0.12s;
+  --glass: rgba(255, 255, 255, 0.97);
+  --glassLine: rgba(0, 0, 0, 0.09);
+}
+.town.night {
+  --card: #29292c;
+  --plate: #29292c;
+  --plateLine: rgba(255, 255, 255, 0.12);
+  --fillHi: rgba(255, 255, 255, 0.11);
+  --glass: rgba(41, 41, 44, 0.97);
+  --glassLine: rgba(255, 255, 255, 0.1);
+  --raised: 0 2px 5px rgba(0, 0, 0, 0.35);
+  --floating: 0 10px 22px rgba(0, 0, 0, 0.45);
+  --spotlight: 0 24px 32px rgba(0, 0, 0, 0.5);
+}
+.town .glass {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--glass);
+  border-radius: var(--r-group);
+  box-shadow: var(--floating), 0 0 0 0.5px var(--glassLine);
+}
+.town .panel,
+.town .palette {
+  border-radius: var(--r-sheet);
+  box-shadow: var(--spotlight), 0 0 0 0.5px var(--glassLine);
+}
+.town .panel {
+  transition: transform var(--t-panel) var(--ease);
+}
+.town .palette,
+.town .toast.on {
+  animation: town-appear var(--t-appear) ease-out;
+}
+@keyframes town-appear {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.town .top-bar h1 {
+  font: 600 15px var(--font);
+  letter-spacing: -0.01em;
+}
+.town .btn {
+  border-radius: var(--r-control);
+  transition: background var(--t-hover) ease-out, color var(--t-hover) ease-out;
+}
+.town .btn:hover {
+  background: var(--fillHi);
+}
+.town .tools .btn[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.town .wx,
+.town .needpill,
+.town .chip,
+.town .badge,
+.town kbd {
+  border-radius: var(--r-chip);
+}
+.town .badge,
+.town kbd {
+  font-size: 11px;
+}
+.town .hp,
+.town .palette li {
+  border-radius: var(--r-row);
+}
+.town .num,
+.town .tag,
+.town .lm {
+  font-variant-numeric: tabular-nums;
+}
+/* in-world labels: one plate style for every tag, readable on grass, water and night */
+.town .tag,
+.town .lm {
+  background: var(--plate);
+  color: var(--label);
+  box-shadow: 0 0 0 0.5px var(--plateLine), var(--raised);
+  transition: box-shadow var(--t-hover) ease-out;
+}
+.town .tag {
+  border-radius: var(--r-chip);
+}
+.town .lm {
+  border-radius: var(--r-control);
+}
+.town .lm:hover,
+.town .tag:hover {
+  box-shadow: 0 0 0 1.5px var(--accent), var(--raised);
+}
+.town .tag .v,
+.town .tag .need {
+  font-size: 11px;
+  border-radius: 4px;
+}
+/* the weather mark: the sun by day, low and warm near dusk, the moon after dark, a cloud or a storm for trouble */
+.town .wx .sky {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: -1px;
+}
+.town .wx .sky-sun {
+  background: #f5b83d;
+  box-shadow: 0 0 0 2px rgba(245, 184, 61, 0.28);
+}
+.town .wx .sky-sunset {
+  background: linear-gradient(180deg, #f59a4d 0 55%, transparent 55%);
+  box-shadow: inset 0 -2px 0 #e7743a;
+  border-radius: 5px 5px 2px 2px;
+}
+.town .wx .sky-moon {
+  background: transparent;
+  box-shadow: inset -3px -1px 0 0 #c9d3f2;
+}
+.town .wx .sky-cloud {
+  background: #9aa2ac;
+  border-radius: 5px;
+  width: 13px;
+  height: 8px;
+}
+.town .wx .sky-storm {
+  background: currentColor;
+  border-radius: 2px;
+  width: 8px;
+  clip-path: polygon(55% 0, 10% 55%, 45% 55%, 30% 100%, 90% 40%, 55% 40%, 75% 0);
+}
+/* the block look's one touch in the chrome: the mark is four blocks, one per district colour */
+.town.look-blocks .top-bar h1 i {
+  border-radius: 4px;
+  background: conic-gradient(#4a80dd 0 25%, #e15d6a 0 50%, #c9a13b 0 75%, #2fa7a0 0);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+}
+@media (prefers-reduced-motion: reduce) {
+  .town * {
+    animation-duration: 0.01s !important;
+    transition-duration: 0.15s !important;
+  }
+}

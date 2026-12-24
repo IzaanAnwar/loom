@@ -3,10 +3,13 @@
 // snapshot, then one `town.next` at a time; it stops reading and drawing while hidden.
 import { h } from '../dom';
 import { cardFor } from './card';
+import { isNightHour, skyMark } from './clock';
 import type { Target } from './labels';
 import { TownModel } from './model';
 import type { LookName } from './look';
-import type { TownStage, View } from './stage';
+import type { TierName } from './pipeline';
+import { DEFAULT_PREFS, nextAmbient, type Prefs } from './prefs';
+import type { Ambient, Power, TierChoice, TownStage, View } from './stage';
 import { explainTown, type TownTransport } from './transport';
 import { TownTree } from './tree';
 import type { Clear, Cue, ResidentView, TownDelta } from './types';
@@ -23,11 +26,25 @@ export interface TownPageOptions {
   inside?: (r: ResidentView, host: HTMLElement) => () => void;
   /** An owner action from a roadblock's card. */
   clear?: (c: Clear) => void;
+  /** The owner's settings from last time, and where a change is kept (the app's preferences). */
+  prefs?: Prefs;
+  savePrefs?: (p: Prefs) => void;
+  /** The local hour (0 to 24) and the power state at load. */
+  hour?: number;
+  power?: Power;
 }
 
 export interface StageHooks {
   /** The look the owner chose last time. */
   look: LookName;
+  /** Night as the page decided it: the window's appearance or the hour. */
+  night: boolean;
+  reduced: boolean;
+  tier: TierChoice;
+  ambient: Ambient;
+  hour: number;
+  power: Power;
+  onTier(picked: TierName): void;
   onPick(t: Target): void;
   onDrop(resident: string, district: string, x: number, z: number): void;
   onCarry(carrying: boolean): void;
@@ -39,25 +56,6 @@ export const CARRY_MAX_MS = 10 * 60_000;
 export const SAY_NEEDS_MS = 10_000;
 const TOAST_MS = 4_200;
 
-const LOOK_KEY = 'loom.town.look';
-
-/** The look the owner chose, Blocks unless they picked Smooth. Storage may be off in a web view. */
-export function savedLook(): LookName {
-  try {
-    return localStorage.getItem(LOOK_KEY) === 'smooth' ? 'smooth' : 'blocks';
-  } catch {
-    return 'blocks';
-  }
-}
-
-function saveLook(name: LookName) {
-  try {
-    localStorage.setItem(LOOK_KEY, name);
-  } catch {
-    // the choice lasts for this page only
-  }
-}
-
 export class TownPage {
   readonly el: HTMLDivElement;
   model: TownModel | null = null;
@@ -65,7 +63,12 @@ export class TownPage {
   private tree: TownTree;
   private running = false;
   private hidden = false;
-  private frame = 0;
+  private prefs: Prefs;
+  private hour: number;
+  /** The owner flipped Night: the clock no longer sets it. */
+  private nightByHand = false;
+  /** The window's appearance is dark. */
+  private dark: boolean;
   private carryTimer = 0;
   private toastTimer = 0;
   private pick: Target | null = null;
@@ -90,7 +93,11 @@ export class TownPage {
     target: HTMLElement,
     private readonly opts: TownPageOptions,
   ) {
-    this.night = opts.night;
+    this.prefs = { ...DEFAULT_PREFS, ...opts.prefs };
+    this.hour = opts.hour ?? 10.5;
+    // the window's dark appearance, or the hour after dusk
+    this.dark = opts.night;
+    this.night = this.dark || isNightHour(this.hour);
     this.calm = opts.reduced;
     this.tree = new TownTree({
       select: (kind, id) => this.select({ kind, id } as Target, true),
@@ -98,10 +105,22 @@ export class TownPage {
       say: (t) => this.say(t),
     });
     const p = this.parts;
-    this.el = h('div', { class: `town${opts.night ? ' night' : ''}` }, p.host, p.top, p.tools, this.tree.el, p.panel, p.bar, p.toast, p.live, p.error, p.command, p.inside);
+    this.el = h('div', { class: `town look-${this.prefs.look}${this.night ? ' night' : ''}` }, p.host, p.top, p.tools, this.tree.el, p.panel, p.bar, p.toast, p.live, p.error, p.command, p.inside);
     target.append(this.el);
     try {
-      this.stage = opts.stage(p.host, { look: savedLook(), onPick: (t) => this.select(t, false), onDrop: (r, d, x, z) => void this.drop(r, d, x, z), onCarry: (c) => this.carry(c) });
+      this.stage = opts.stage(p.host, {
+        look: this.prefs.look,
+        night: this.night,
+        reduced: this.calm,
+        tier: this.prefs.tier,
+        ambient: this.prefs.ambient,
+        hour: this.hour,
+        power: opts.power ?? { battery: false, lowPower: false },
+        onTier: () => this.renderTools(),
+        onPick: (t) => this.select(t, false),
+        onDrop: (r, d, x, z) => void this.drop(r, d, x, z),
+        onCarry: (c) => this.carry(c),
+      });
     } catch {
       this.stage = null;
     }
@@ -130,20 +149,14 @@ export class TownPage {
     if (this.running || this.hidden || !this.model) return;
     this.running = true;
     void this.pull();
-    if (this.stage) this.frame = requestAnimationFrame(this.loop);
+    // the stage draws on its own schedule, and only when something changed or moves
+    this.stage?.pause(false);
   }
 
   private pause() {
     this.running = false;
-    cancelAnimationFrame(this.frame);
-    this.frame = 0;
+    this.stage?.pause(true);
   }
-
-  private readonly loop = (now: number) => {
-    if (!this.running) return;
-    this.stage?.tick(now);
-    this.frame = requestAnimationFrame(this.loop);
-  };
 
   private pulls = 0;
 
@@ -198,11 +211,12 @@ export class TownPage {
     const storm = [...m.blocks.values()].some((b) => b.kind === 'disk' && b.severity === 'stops');
     const clouds = [...m.blocks.values()].filter((b) => b.kind === 'ci').length;
     const weather = storm ? `Storm${s.disk_free_gb !== undefined ? ` · disk ${s.disk_free_gb} GB` : ''}` : clouds ? `Clear · ${clouds} ${clouds === 1 ? 'cloud' : 'clouds'}` : `Clear${s.disk_free_gb !== undefined ? ` · disk ${s.disk_free_gb} GB` : ''}`;
+    const mark = skyMark({ storm, clouds, night: this.night, hour: this.hour });
     this.parts.top.replaceChildren(
       h('h1', {}, h('i', { 'aria-hidden': 'true' }), 'loom town'),
       h('span', { class: 'muted num' }, m.clock),
       h('span', { class: 'sep', 'aria-hidden': 'true' }),
-      h('span', { class: `wx${storm ? ' storm' : ''}` }, weather),
+      h('span', { class: `wx${storm ? ' storm' : ''}`, 'data-sky': mark }, h('i', { class: `sky sky-${mark}`, 'aria-hidden': 'true' }), weather),
       h('span', { class: 'muted' }, `${s.homes} homes · ${s.helpers} helpers`),
       h('button', { type: 'button', class: 'needpill', onclick: () => this.select({ kind: 'place', id: 'door' }, true) }, `${s.need_you} need you`),
     );
@@ -210,9 +224,13 @@ export class TownPage {
 
   private renderTools() {
     const t = this.parts.tools;
+    if (this.stage) this.el.dataset.tier = this.stage.tierName;
     const toggle = (label: string, title: string, on: boolean, fn: () => void) => h('button', { type: 'button', class: 'btn', title, 'aria-pressed': on ? 'true' : 'false', onclick: fn }, label);
     t.replaceChildren(
-      toggle('Night', 'Night lamps on or off', this.night, () => this.setLook(!this.night, this.calm)),
+      toggle('Night', 'Night lamps on or off', this.night, () => {
+        this.nightByHand = true;
+        this.setLook(!this.night, this.calm);
+      }),
       toggle('Calm', 'No flying or bouncing: views jump', this.calm, () => this.setLook(this.night, !this.calm)),
       this.stage ? toggle('List', 'The town as a list', this.list, () => this.setList(!this.list)) : '',
     );
@@ -227,6 +245,24 @@ export class TownPage {
     this.el.classList.toggle('night', night);
     this.stage?.setLook(night, reduced);
     this.renderTools();
+    if (this.model) this.renderTop();
+  }
+
+  /** The window's appearance changed: night follows it, or the hour, unless the owner flipped Night. */
+  setTheme(dark: boolean, reduced: boolean) {
+    this.nightByHand = false;
+    this.dark = dark;
+    this.setLook(dark || isNightHour(this.hour), reduced);
+  }
+
+  /** The app's minute tick: the hour (the sun moves, night falls at dusk) and the power state. */
+  setClock(hour: number, power: Power) {
+    this.hour = hour;
+    this.stage?.setHour(hour);
+    this.stage?.setPower(power);
+    const night = this.dark || isNightHour(hour);
+    if (!this.nightByHand && night !== this.night) this.setLook(night, this.calm);
+    else if (this.model) this.renderTop();
   }
 
   private setList(on: boolean) {
@@ -397,7 +433,7 @@ export class TownPage {
     const out = h('ul', { role: 'listbox' });
     const blocks = (this.stage?.lookName ?? 'blocks') === 'blocks';
     const all: ({ label: string; sub: string; t: Target } | { label: string; sub: string; run: () => void })[] = [
-      ...(this.stage ? [{ label: 'Look: Blocks / Smooth', sub: blocks ? 'now Blocks' : 'now Smooth', run: () => this.useLook(blocks ? 'smooth' : 'blocks') }] : []),
+      ...(this.stage ? [{ label: 'Look: Blocks / Smooth', sub: blocks ? 'now Blocks' : 'now Smooth', run: () => this.useLook(blocks ? 'smooth' : 'blocks') }, ...this.graphicsRows()] : []),
       ...[...m.residents.values()].map((r) => ({ label: r.name, sub: r.kind === 'helper' ? `${r.role ?? 'helper'} of ${m.residents.get(r.parent ?? '')?.name ?? ''}` : m.districts.get(r.district)?.name ?? '', t: { kind: 'resident', id: r.id } as Target })),
       ...[...m.districts.values()].map((d) => ({ label: d.name, sub: 'district', t: { kind: 'district', id: d.id } as Target })),
       ...(['door', 'hall', 'everyone', 'ideas', 'yard', 'memory'] as const).map((id) => ({ label: { door: 'Your door', hall: 'Town hall', everyone: 'Everyone', ideas: 'Idea board', yard: 'Workshop yard', memory: 'Memory lane' }[id], sub: 'place', t: { kind: 'place', id } as Target })),
@@ -427,11 +463,47 @@ export class TownPage {
     input.focus();
   }
 
+  /** ⌘K → Graphics: the quality tier (with the town's own pick for this Mac) and ambient motion. */
+  private graphicsRows(): { label: string; sub: string; run: () => void }[] {
+    const s = this.stage!;
+    const TIER: Record<TierName, [string, string]> = { high: ['High', 'sharper shadows, night bloom'], balanced: ['Balanced', 'soft shadows, glowing lamps'], low: ['Low', 'no shadow map or bloom, 1x pixels; lightest'] };
+    const picked = s.tierPicked;
+    const rows = (Object.keys(TIER) as TierName[]).map((k) => ({
+      label: `Graphics: ${TIER[k][0]}`,
+      sub: `${TIER[k][1]}${picked === k ? ' · picked for this Mac' : ''}${s.tier === k ? ' · on' : ''}`,
+      run: () => this.useTier(k),
+    }));
+    if (s.tier !== 'auto') rows.push({ label: 'Graphics: Auto', sub: `let the town pick${picked ? ` (${TIER[picked][0]})` : ''}`, run: () => this.useTier('auto') });
+    const AMB: Record<Ambient, string> = { attended: "while you're here (settles after 20 s)", always: 'always, at 30 fps', off: 'off: draws only when something changes' };
+    rows.push({ label: 'Ambient motion', sub: `now ${AMB[s.ambient]}`, run: () => this.useAmbient(nextAmbient(s.ambient)) });
+    return rows;
+  }
+
+  private save(p: Partial<Prefs>) {
+    this.prefs = { ...this.prefs, ...p };
+    this.opts.savePrefs?.(this.prefs);
+  }
+
   /** Switches the town's look and remembers it for next time. */
   useLook(name: LookName) {
     this.stage?.useLook(name);
-    saveLook(name);
+    this.el.classList.remove('look-blocks', 'look-smooth');
+    this.el.classList.add(`look-${name}`);
+    this.save({ look: name });
     this.toast(name === 'blocks' ? 'Look: Blocks' : 'Look: Smooth');
+  }
+
+  useTier(t: TierChoice) {
+    this.stage?.setTier(t);
+    this.renderTools();
+    this.save({ tier: t });
+    this.toast(t === 'auto' ? 'Graphics: Auto' : `Graphics: ${t[0].toUpperCase()}${t.slice(1)}`);
+  }
+
+  useAmbient(a: Ambient) {
+    this.stage?.setAmbient(a);
+    this.save({ ambient: a });
+    this.toast(a === 'attended' ? "Ambient motion while you're here" : a === 'always' ? 'Ambient motion always' : 'Ambient motion off');
   }
 
   private closeCommand() {

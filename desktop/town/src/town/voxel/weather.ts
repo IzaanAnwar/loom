@@ -5,34 +5,49 @@ import * as THREE from 'three';
 import { islandCentreZ, type TownLayout } from '../layout';
 import type { TownModel } from '../model';
 import { Blocks, type VoxelMaterials } from './blocks';
+import type { VoxelUniforms } from './shader';
 import { rng } from './world';
 
 const CLOUD = { ci: ['#8A919C', '#7C838E', '#9BA2AC'], storm: ['#59606C', '#4C525D', '#666D79'] };
-const M4 = new THREE.Matrix4(),
-  Q = new THREE.Quaternion(),
-  V = new THREE.Vector3(),
-  S = new THREE.Vector3();
 const q = (v: number) => Math.round(v * 2) / 2;
+/** The bolt shows for this long every seven seconds. */
+const BOLT_S = 0.16;
 
-interface Shower {
-  drops: THREE.InstancedMesh;
-  splashes: THREE.InstancedMesh;
-  falling: { x: number; y: number; z: number; v: number }[];
-  ripples: { x: number; z: number; u: number }[];
-  top: number;
+/** Rain falls in the vertex shader: each drop keeps its start and speed, the GPU works out where it is now. */
+export function rainMat(U: VoxelUniforms, top: number) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime: U.time, uTop: { value: top }, uCol: { value: new THREE.Color('#CFE0EE') }, uA: { value: 0.5 } },
+    vertexShader: /* glsl */ `attribute vec4 aDrop; uniform float uTime; uniform float uTop;
+    void main() { float y = mod(aDrop.y - aDrop.w * uTime, uTop) + 0.3; gl_Position = projectionMatrix * viewMatrix * vec4(position + vec3(aDrop.x, y, aDrop.z), 1.0); }`,
+    fragmentShader: /* glsl */ `uniform vec3 uCol; uniform float uA; void main() { gl_FragColor = vec4(uCol, uA);
+    #include <colorspace_fragment>
+  }`,
+    transparent: true,
+    depthWrite: false,
+  });
+}
+
+/** Square splashes that grow in three steps and start again. */
+export function splashMat(U: VoxelUniforms) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime: U.time, uCol: { value: new THREE.Color('#E8F1F8') } },
+    vertexShader: /* glsl */ `attribute vec3 aRip; uniform float uTime;
+    void main() { float u = fract(aRip.z + uTime * 1.6); float s = 0.3 + floor(u * 3.0) * 0.2; gl_Position = projectionMatrix * viewMatrix * vec4(position * vec3(s, 1.0, s) + vec3(aRip.x, 0.22, aRip.y), 1.0); }`,
+    fragmentShader: /* glsl */ `uniform vec3 uCol; void main() { gl_FragColor = vec4(uCol, 0.6);
+    #include <colorspace_fragment>
+  }`,
+    transparent: true,
+    depthWrite: false,
+  });
 }
 
 export class VoxelWeather {
   readonly group = new THREE.Group();
   private key = '';
-  private showers: Shower[] = [];
-  private clouds: THREE.Mesh[] = [];
+  private showers = 0;
   private bolt: THREE.Mesh | null = null;
-  private t = 0;
   private dropGeo = new THREE.BoxGeometry(0.06, 0.7, 0.06);
   private splashGeo: THREE.BufferGeometry;
-  readonly rainMat = new THREE.MeshBasicMaterial({ color: '#D6E6F2', transparent: true, opacity: 0.55, depthWrite: false });
-  readonly splashMat = new THREE.MeshBasicMaterial({ color: '#E8F1F8', transparent: true, opacity: 0.6, depthWrite: false });
   private wetMat = new THREE.MeshBasicMaterial({ color: '#2E3B4A', transparent: true, opacity: 0.18, depthWrite: false });
   storm = false;
 
@@ -72,80 +87,89 @@ export class VoxelWeather {
       this.bolt = lightning(this.M, -22, 24, -6);
       this.group.add(this.bolt);
     }
-    if (heaps.vertices) for (const m of heaps.build(this.group, this.M.cloud, { cast: true, recv: false })) (m.renderOrder = 3), this.clouds.push(m);
+    if (heaps.vertices)
+      for (const m of heaps.build(this.group, this.M.cloud, { cast: false, recv: false })) {
+        m.renderOrder = 3;
+        // the clouds' depth first, so the see-through pass shows only the outer shell, never the boxes inside
+        const d = new THREE.Mesh(m.geometry, this.M.cloudDepth);
+        d.renderOrder = 2;
+        d.raycast = () => {};
+        m.add(d);
+      }
   }
 
   private shower(cx: number, cz: number, rx: number, rz: number, top: number, n: number) {
     const r = rng(Math.floor(Math.abs(cx * 31 + cz * 17)) + 1);
-    const drops = new THREE.InstancedMesh(this.dropGeo, this.rainMat, n);
-    const falling = Array.from({ length: n }, () => ({ x: Math.round((cx + (r() - 0.5) * 2 * rx) * 8) / 8, z: Math.round((cz + (r() - 0.5) * 2 * rz) * 8) / 8, y: r() * top, v: 16 + r() * 5 }));
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = this.dropGeo.index;
+    g.setAttribute('position', this.dropGeo.attributes.position);
+    const a = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) a.set([Math.round((cx + (r() - 0.5) * 2 * rx) * 8) / 8, r() * top, Math.round((cz + (r() - 0.5) * 2 * rz) * 8) / 8, 16 + r() * 5], i * 4);
+    g.setAttribute('aDrop', new THREE.InstancedBufferAttribute(a, 4));
+    g.instanceCount = n;
+    const drops = new THREE.Mesh(g, rainMat(this.M.U, top));
     // where it lands: a darker wet square and small square splashes, so the rain reads as reaching the street
     const wb = new Blocks();
     wb.box(cx - rx * 1.05, 0.2, cz - rz * 1.05, cx + rx * 1.05, 0.201, cz + rz * 1.05, 'white', '#ffffff', { faces: ['py'] });
     const wet = new THREE.Mesh(wb.geometry(), this.wetMat);
-    const rn = Math.min(700, Math.round(n / 4));
-    const splashes = new THREE.InstancedMesh(this.splashGeo, this.splashMat, rn);
-    const ripples = Array.from({ length: rn }, () => ({ x: cx + (r() - 0.5) * 2 * rx, z: cz + (r() - 0.5) * 2 * rz, u: r() }));
+    const rn = Math.min(700, Math.round(n / 4)),
+      sg = new THREE.InstancedBufferGeometry();
+    sg.index = this.splashGeo.index;
+    sg.setAttribute('position', this.splashGeo.attributes.position);
+    const ra = new Float32Array(rn * 3);
+    for (let i = 0; i < rn; i++) ra.set([cx + (r() - 0.5) * 2 * rx, cz + (r() - 0.5) * 2 * rz, r()], i * 3);
+    sg.setAttribute('aRip', new THREE.InstancedBufferAttribute(ra, 3));
+    sg.instanceCount = rn;
+    const splashes = new THREE.Mesh(sg, splashMat(this.M.U));
     for (const o of [drops, splashes, wet]) {
       o.frustumCulled = false;
       o.raycast = () => {};
+      o.userData.own = true;
       this.group.add(o);
     }
-    const s = { drops, splashes, falling, ripples, top };
-    this.showers.push(s);
-    stepShower(s, 0);
+    this.showers++;
   }
 
   get raining() {
-    return this.showers.length > 0;
+    return this.showers > 0;
   }
 
-  /** Lets the rain fall `dt` seconds; the bolt flashes for a moment every seven. */
-  step(dt: number) {
-    this.t += dt;
-    for (const s of this.showers) stepShower(s, dt);
-    if (this.bolt) this.bolt.visible = this.t % 7 < 0.16;
+  /** At time `t`: the bolt shows for a moment every seven seconds and the flash lifts every material with it. */
+  step(t: number, _dt: number, night: boolean) {
+    if (!this.bolt) return;
+    const on = t % 7 < BOLT_S;
+    this.bolt.visible = on;
+    this.M.U.flash.value = on ? (night ? 0.75 : 1.0) : 0;
   }
 
   /** Clouds thin out from far away, so the town shows through. */
   setDistance(d: number) {
-    this.M.cloud.opacity = d > 100 ? 0.66 : 0.94;
-    this.M.cloud.depthWrite = d <= 100;
+    this.M.cloud.opacity = d > 100 ? 0.72 : 0.92;
   }
 
   private clear() {
     for (const o of [...this.group.children]) {
       const m = o as THREE.Mesh;
-      if (m.geometry !== this.dropGeo && m.geometry !== this.splashGeo) m.geometry?.dispose();
-      if (m instanceof THREE.InstancedMesh) m.dispose();
+      // shared index and position buffers belong to the drop and splash shapes
+      if (m.userData.own && m.geometry instanceof THREE.InstancedBufferGeometry) {
+        m.geometry.index = null;
+        m.geometry.deleteAttribute('position');
+      }
+      m.geometry?.dispose();
+      if (m.material instanceof THREE.ShaderMaterial) m.material.dispose();
     }
     this.group.clear();
-    this.showers = [];
-    this.clouds = [];
+    this.showers = 0;
     this.bolt = null;
+    this.M.U.flash.value = 0;
   }
 
   dispose() {
     this.clear();
     this.dropGeo.dispose();
     this.splashGeo.dispose();
-    for (const m of [this.rainMat, this.splashMat, this.wetMat]) m.dispose();
+    this.wetMat.dispose();
   }
-}
-
-function stepShower(s: Shower, dt: number) {
-  s.falling.forEach((d, i) => {
-    d.y -= d.v * dt;
-    if (d.y < 0.3) d.y += s.top;
-    s.drops.setMatrixAt(i, M4.makeTranslation(d.x, d.y, d.z));
-  });
-  s.drops.instanceMatrix.needsUpdate = true;
-  s.ripples.forEach((p, i) => {
-    p.u = (p.u + dt * 1.6) % 1;
-    const k = 0.3 + Math.floor(p.u * 3) * 0.2;
-    s.splashes.setMatrixAt(i, M4.compose(V.set(p.x, 0.22, p.z), Q, S.set(k, 1, k)));
-  });
-  s.splashes.instanceMatrix.needsUpdate = true;
 }
 
 /** A heap of blocks: a wide flat base, rounded by smaller blocks above and at its ends. */

@@ -199,29 +199,28 @@ export function paintAtlas(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = N * CELL;
   const ctx = canvas.getContext('2d')!;
-  const tmp = document.createElement('canvas');
-  tmp.width = tmp.height = T;
-  const tctx = tmp.getContext('2d')!;
+  // each cell is written whole as pixels: a canvas-to-canvas copy is deferred in WebKit and would take the next
+  // tile's pixels from a scratch canvas painted again in the meantime
+  const tile = new Uint8ClampedArray(T * T * 4);
   PAINTERS.forEach(([, paint], i) => {
-    const img = tctx.createImageData(T, T),
-      r = rng((i + 1) * 7919 + 13);
+    tile.fill(0);
+    const r = rng((i + 1) * 7919 + 13);
     const put: Put = (x, y, c) => {
       if (x < 0 || y < 0 || x >= T || y >= T || !c) return;
       const n = parseInt(c.slice(1), 16),
         k = (y * T + x) * 4;
-      img.data.set([n >> 16, (n >> 8) & 255, n & 255, 255], k);
+      tile.set([n >> 16, (n >> 8) & 255, n & 255, 255], k);
     };
     paint(put, r);
-    tctx.putImageData(img, 0, 0);
-    // the tile, then its wrap into the gutter on every side
-    const ox = (i % N) * CELL,
-      oy = Math.floor(i / N) * CELL;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(ox, oy, CELL, CELL);
-    ctx.clip();
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) ctx.drawImage(tmp, ox + G + dx * T, oy + G + dy * T);
-    ctx.restore();
+    // the tile, wrapped into the gutter on every side
+    const cell = ctx.createImageData(CELL, CELL);
+    for (let y = 0; y < CELL; y++)
+      for (let x = 0; x < CELL; x++) {
+        const tx = (((x - G) % T) + T) % T,
+          ty = (((y - G) % T) + T) % T;
+        cell.data.set(tile.subarray((ty * T + tx) * 4, (ty * T + tx) * 4 + 4), (y * CELL + x) * 4);
+      }
+    ctx.putImageData(cell, (i % N) * CELL, Math.floor(i / N) * CELL);
   });
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

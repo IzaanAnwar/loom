@@ -249,7 +249,8 @@ test('a hidden town stops drawing and reading, and catches up when shown', async
 
 test('at rest the town draws nothing', async ({ page }) => {
   await open(page, 'town=small&theme=light');
-  await settle(page);
+  // the opening flight lands first
+  await expect.poll(() => page.evaluate(() => (window as any).townPage.stage.mode), { timeout: 10_000 }).toBe('rest');
   const drawn = () => page.evaluate(() => (window as any).townPage.stage.drawn as number);
   const a = await drawn();
   await page.waitForTimeout(1500);

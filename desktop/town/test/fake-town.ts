@@ -18,6 +18,8 @@ interface Call {
 export interface FakeTown {
   /** Queues ops for the next `town.next`, as loom would after a change. */
   push(ops: TownOp[]): void;
+  /** The settings the page last asked the app to keep. */
+  prefs?: Record<string, unknown>;
   /** Calls the page made, by op. */
   calls: Record<string, number>;
 }
@@ -75,6 +77,10 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
         }
         case 'town.pin':
           return reply({ id: call.id, ok: true, value: pin(call.args) });
+        // the app keeps the owner's settings in its preferences
+        case 'town.prefs.set':
+          fake.prefs = { ...call.args };
+          return reply({ id: call.id, ok: true, value: { kept: true } });
         case 'town.unpin': {
           const r = town.residents.find((x) => x.id === call.args.resident);
           if (!r?.lot) throw new Error(`no home for ${String(call.args.resident)}`);

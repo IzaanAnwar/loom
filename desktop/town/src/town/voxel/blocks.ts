@@ -1,8 +1,10 @@
 // A box mesher that merges any number of boxes into chunk meshes, and the materials that draw them. Each vertex
 // carries a tile (its atlas cell), a world-space uv (16 texels a metre), a colour (tint and contact shade) and a
-// glow (0 lit by the sun, 1 lit from inside). Marked ranges can be rewritten later: windows, lanterns, desk lamps.
+// glow (0 lit by the sun, 1 lit from inside). Vertices are packed: normals, colours, tiles and glow are bytes, so a
+// vertex is 29 bytes, not 56. Marked ranges can be rewritten later: windows, lanterns, desk lamps.
 import * as THREE from 'three';
 import { N, TILE } from './atlas';
+import { FIELD_PARS, FINISH_PARS, fieldUniforms, finishUniforms, type VoxelUniforms } from './shader';
 
 export type Face = 'px' | 'nx' | 'py' | 'ny' | 'pz' | 'nz';
 /** A tile for every face, or per face with `top`, `side`, `bottom` and `all` as fallbacks; "sign" reads the sign sheet. */
@@ -31,8 +33,9 @@ export interface Mark {
 }
 
 type Box = [number, number, number, number, number, number];
+type V3 = [number, number, number];
 
-const FACES: Record<Face, { n: [number, number, number]; c: (b: Box) => [number, number, number][]; uv: (p: [number, number, number]) => [number, number] }> = {
+const FACES: Record<Face, { n: V3; c: (b: Box) => V3[]; uv: (p: V3) => [number, number] }> = {
   px: { n: [1, 0, 0], c: (b) => [[b[3], b[1], b[5]], [b[3], b[1], b[2]], [b[3], b[4], b[2]], [b[3], b[4], b[5]]], uv: (p) => [-p[2], p[1]] },
   nx: { n: [-1, 0, 0], c: (b) => [[b[0], b[1], b[2]], [b[0], b[1], b[5]], [b[0], b[4], b[5]], [b[0], b[4], b[2]]], uv: (p) => [p[2], p[1]] },
   py: { n: [0, 1, 0], c: (b) => [[b[0], b[4], b[5]], [b[3], b[4], b[5]], [b[3], b[4], b[2]], [b[0], b[4], b[2]]], uv: (p) => [p[0], -p[2]] },
@@ -42,23 +45,48 @@ const FACES: Record<Face, { n: [number, number, number]; c: (b: Box) => [number,
 };
 const ALL: Face[] = ['px', 'nx', 'py', 'ny', 'pz', 'nz'];
 const SIDES = new Set<Face>(['px', 'nx', 'pz', 'nz']);
+/** The tile value that sends a face to the sign sheet instead of the atlas. */
+export const SIGN_TILE: [number, number] = [255, 255];
 const C = new THREE.Color();
+const b255 = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
 
 export function tileOf(tiles: Tiles, f: Face): string | undefined {
   if (typeof tiles === 'string') return tiles;
   return tiles[f] ?? (f === 'py' ? tiles.top : f === 'ny' ? tiles.bottom ?? tiles.top : tiles.side) ?? tiles.all;
 }
 
+type Typed = Float32Array | Int8Array | Uint8Array | Uint32Array;
+
+/** A growable typed array, so building a chunk never holds a plain number array (8 bytes a value). */
+class Grow<T extends Typed> {
+  a: T;
+  n = 0;
+  constructor(private readonly make: (n: number) => T) {
+    this.a = make(1024);
+  }
+  push(...v: number[]) {
+    if (this.n + v.length > this.a.length) {
+      const b = this.make(this.a.length * 2);
+      b.set(this.a);
+      this.a = b;
+    }
+    for (const x of v) this.a[this.n++] = x;
+  }
+  done(): T {
+    return this.a.slice(0, this.n) as T;
+  }
+}
+
 class Bucket {
-  p: number[] = [];
-  n: number[] = [];
-  c: number[] = [];
-  uv: number[] = [];
-  t: number[] = [];
-  g: number[] = [];
-  i: number[] = [];
+  p = new Grow((n) => new Float32Array(n));
+  n = new Grow((n) => new Int8Array(n));
+  c = new Grow((n) => new Uint8Array(n));
+  uv = new Grow((n) => new Float32Array(n));
+  t = new Grow((n) => new Uint8Array(n));
+  g = new Grow((n) => new Uint8Array(n));
+  i = new Grow((n) => new Uint32Array(n));
   get count() {
-    return this.p.length / 3;
+    return this.p.n / 3;
   }
 }
 
@@ -95,7 +123,7 @@ export class Blocks {
     C.set(color);
     const base3 = [C.r, C.g, C.b];
     const ao = o.ao ?? 0.84,
-      glow = o.glow ?? 0,
+      glow = b255(o.glow ?? 0),
       sc = o.uvScale ?? 1;
     const asksBottom = typeof tiles === 'object' && !!(tiles.bottom || tiles.ny);
     for (const f of o.faces ?? ALL) {
@@ -104,7 +132,7 @@ export class Blocks {
       if (f === 'ny' && !o.faces && !asksBottom) continue;
       const tn = tileOf(tiles, f);
       if (!tn) continue;
-      const tl = tn === 'sign' ? [-1, -1] : TILE[tn];
+      const tl = tn === 'sign' ? SIGN_TILE : TILE[tn];
       if (!tl) throw new Error(`no tile ${tn}`);
       const F = FACES[f],
         cs = F.c(b),
@@ -112,11 +140,12 @@ export class Blocks {
         side = SIDES.has(f);
       const fc = o.colors?.[f];
       const [cr, cg, cb] = fc ? (C.set(fc), [C.r, C.g, C.b]) : base3;
-      cs.forEach((p, k) => {
+      for (let k = 0; k < 4; k++) {
+        const p = cs[k];
         bk.p.push(p[0], p[1], p[2]);
-        bk.n.push(...F.n);
+        bk.n.push(F.n[0] * 127, F.n[1] * 127, F.n[2] * 127);
         const s = side && k < 2 ? ao : 1;
-        bk.c.push(cr * s, cg * s, cb * s);
+        bk.c.push(b255(cr * s), b255(cg * s), b255(cb * s));
         bk.t.push(tl[0], tl[1]);
         bk.g.push(glow);
         if (o.rect) bk.uv.push(k === 0 || k === 3 ? o.rect[0] : o.rect[2], k < 2 ? o.rect[1] : o.rect[3]);
@@ -125,7 +154,7 @@ export class Blocks {
           const uv = F.uv(p);
           bk.uv.push(uv[0] * sc, uv[1] * sc);
         }
-      });
+      }
       bk.i.push(start, start + 1, start + 2, start, start + 2, start + 3);
     }
     return this;
@@ -156,15 +185,17 @@ export class Blocks {
     for (const [k, b] of this.buckets) {
       if (!b.count) continue;
       const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(b.p, 3));
-      g.setAttribute('normal', new THREE.Float32BufferAttribute(b.n, 3));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(b.c, 3));
-      g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
-      g.setAttribute('tile', new THREE.Float32BufferAttribute(b.t, 2));
-      g.setAttribute('glow', new THREE.Float32BufferAttribute(b.g, 1));
-      g.setIndex(b.count > 65535 ? new THREE.Uint32BufferAttribute(b.i, 1) : new THREE.Uint16BufferAttribute(b.i, 1));
+      g.setAttribute('position', new THREE.BufferAttribute(b.p.done(), 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(b.n.done(), 3, true));
+      g.setAttribute('color', new THREE.BufferAttribute(b.c.done(), 3, true));
+      g.setAttribute('uv', new THREE.BufferAttribute(b.uv.done(), 2));
+      g.setAttribute('tile', new THREE.BufferAttribute(b.t.done(), 2));
+      g.setAttribute('glow', new THREE.BufferAttribute(b.g.done(), 1, true));
+      const idx = b.i.done();
+      g.setIndex(new THREE.BufferAttribute(b.count > 65535 ? idx : Uint16Array.from(idx), 1));
       g.computeBoundingSphere();
       g.computeBoundingBox();
+      g.userData.marked = k === 'm';
       out.set(k, g);
     }
     for (const m of this.marks) m.geo = out.get(m.key);
@@ -191,6 +222,19 @@ export class Blocks {
   }
 }
 
+/** Once a static chunk is on the GPU its CPU copy is dead weight: drop it, keeping its size for the count. A world
+ *  whose context is lost is built again, not uploaded again. */
+export function releaseAfterUpload(g: THREE.BufferGeometry) {
+  let bytes = g.index ? g.index.array.byteLength : 0;
+  for (const a of Object.values(g.attributes)) bytes += (a as THREE.BufferAttribute).array.byteLength;
+  g.userData.bytes = bytes;
+  const drop = function (this: THREE.BufferAttribute) {
+    this.array = new (this.array.constructor as new (n: number) => typeof this.array)(0);
+  };
+  for (const a of Object.values(g.attributes)) (a as THREE.BufferAttribute).onUpload(drop);
+  g.index?.onUpload(drop);
+}
+
 /** Rewrites a marked range: its tint, its glow and (optionally) its tile. */
 export function setRange(m: Mark, { color, glow, tile }: { color?: string; glow?: number; tile?: string }) {
   if (!m.geo) return;
@@ -211,31 +255,44 @@ export function setRange(m: Mark, { color, glow, tile }: { color?: string; glow?
 
 export interface VoxelMaterials {
   solid: THREE.MeshLambertMaterial;
+  /** The same for instanced meshes: one material drawing both kinds would switch programs at every change. */
+  solidInstanced: THREE.MeshLambertMaterial;
   glass: THREE.MeshLambertMaterial;
   water: THREE.MeshLambertMaterial;
   cloud: THREE.MeshLambertMaterial;
-  /** Night lifts every glowing face by this much; time scrolls the water. */
-  glowBoost: { value: number };
-  time: { value: number };
+  /** Clouds write depth first, so the see-through pass shows only their outer shell. */
+  cloudDepth: THREE.MeshBasicMaterial;
+  /** The solid material with a warm rim lift: a hovered building. */
+  highlight: THREE.MeshLambertMaterial;
+  U: VoxelUniforms;
   dispose(): void;
 }
 
-/** The block materials over one atlas and one sign sheet. */
-export function makeMaterials(atlas: THREE.Texture, signs: THREE.Texture): VoxelMaterials {
-  const glowBoost = { value: 1 },
-    time = { value: 0 };
-  const patch = (mat: THREE.MeshLambertMaterial, scroll = false) => {
+/** The block materials over one atlas and one sign sheet, all reading the uniforms `U`. */
+export function makeMaterials(atlas: THREE.Texture, signs: THREE.Texture, U: VoxelUniforms): VoxelMaterials {
+  const patch = (mat: THREE.MeshLambertMaterial, scroll = false, hi = 0) => {
+    const hiU = { value: hi };
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, { uAtlas: { value: atlas }, uSigns: { value: signs }, uGlowBoost: glowBoost, uTime: time });
-      sh.vertexShader = 'attribute vec2 tile;\nattribute float glow;\nvarying vec2 vTile;\nvarying vec2 vTUv;\nvarying float vGlow;\n' + sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n vTile = tile; vTUv = uv; vGlow = glow;');
+      Object.assign(sh.uniforms, finishUniforms(U), fieldUniforms(U), { uAtlas: { value: atlas }, uSigns: { value: signs }, uGlowBoost: U.glowBoost, uHi: hiU });
+      sh.vertexShader =
+        'attribute vec2 tile;\nattribute float glow;\nvarying vec2 vTile;\nvarying vec2 vTUv;\nvarying float vGlow;\nvarying vec3 vWorldP;\nvarying vec3 vNormW;\n' +
+        sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n vTile = tile; vTUv = uv; vGlow = glow;').replace(
+          '#include <project_vertex>',
+          `#include <project_vertex>
+  vec4 gW = vec4(transformed, 1.0); vec3 nW = objectNormal;
+  #ifdef USE_INSTANCING
+  gW = instanceMatrix * gW; nW = mat3(instanceMatrix) * nW;
+  #endif
+  gW = modelMatrix * gW; vWorldP = gW.xyz; vNormW = normalize(mat3(modelMatrix) * nW);`,
+        );
       sh.fragmentShader =
-        'uniform sampler2D uAtlas;\nuniform sampler2D uSigns;\nuniform float uGlowBoost;\nuniform float uTime;\nvarying vec2 vTile;\nvarying vec2 vTUv;\nvarying float vGlow;\n' +
+        `uniform sampler2D uAtlas;\nuniform sampler2D uSigns;\nuniform float uGlowBoost;\nuniform float uHi;\nvarying vec2 vTile;\nvarying vec2 vTUv;\nvarying float vGlow;\nvarying vec3 vWorldP;\nvarying vec3 vNormW;\n${FIELD_PARS}\n${FINISH_PARS}\n` +
         sh.fragmentShader
           .replace(
             '#include <map_fragment>',
             `
   vec4 texel;
-  if (vTile.x < -0.5) { texel = texture2D(uSigns, vTUv); }
+  if (vTile.x > 254.5) { texel = texture2D(uSigns, vTUv); }
   else {
     vec2 tuv = vTUv${scroll ? ' + vec2(uTime * 0.045, uTime * 0.02)' : ''};
     vec2 tpx = tuv * 16.0;
@@ -246,20 +303,44 @@ export function makeMaterials(atlas: THREE.Texture, signs: THREE.Texture): Voxel
   if (texel.a < 0.5) discard;
   diffuseColor *= texel;`,
           )
-          .replace('#include <opaque_fragment>', 'outgoingLight = mix(outgoingLight, diffuseColor.rgb * uGlowBoost, vGlow);\n#include <opaque_fragment>');
+          // sky occlusion and (Low tier) the sun's shadow from the light field; storm shade; the lightning flash
+          .replace(
+            '#include <aomap_fragment>',
+            `
+  vec3 nW = normalize(vNormW);
+  vec2 fuv = (vWorldP.xz + nW.xz * 0.55 - uFieldMin) * uFieldInv;
+  vec4 fld = texture2D(uField, fuv) * 48.0 - 6.0;
+  float inF = step(0.0, fuv.x) * step(fuv.x, 1.0) * step(0.0, fuv.y) * step(fuv.y, 1.0);
+  float occS = clamp((fld.r - vWorldP.y) * 0.75, 0.0, 1.0), occL = clamp((fld.g - vWorldP.y) * 0.16, 0.0, 1.0);
+  float ao = mix(1.0, (1.0 - 0.52 * occS) * (1.0 - 0.38 * occL), inF * uAOAmount);
+  float sunVis = 1.0 - uFieldShadow * inF * smoothstep(0.15, 0.5, fld.b - vWorldP.y);
+  float cloudVis = 1.0 - uCloud * smoothstep(0.35, 0.75, loomNoise(vWorldP.xz * 0.035 + vec2(uTime * 0.03, uTime * 0.012)));
+  reflectedLight.indirectDiffuse *= ao;
+  reflectedLight.directDiffuse *= sunVis * cloudVis * mix(1.0, ao, 0.8);
+  reflectedLight.indirectDiffuse += diffuseColor.rgb * uFlash * (0.25 + 0.35 * max(nW.y, 0.0));`,
+          )
+          .replace(
+            '#include <opaque_fragment>',
+            `outgoingLight = mix(outgoingLight, diffuseColor.rgb * uGlowBoost, vGlow);
+  if (uHi > 0.0) { vec3 vv = normalize(cameraPosition - vWorldP); outgoingLight += uHi * (0.07 + 0.32 * pow(1.0 - max(dot(nW, vv), 0.0), 3.0)) * vec3(1.0, 0.96, 0.86); }
+#include <opaque_fragment>`,
+          )
+          .replace('#include <tonemapping_fragment>', 'gl_FragColor.rgb = loomGrade(loomFog(gl_FragColor.rgb, vWorldP));');
     };
-    mat.customProgramCacheKey = () => `vox${scroll ? 's' : ''}`;
+    mat.customProgramCacheKey = () => `vox2${scroll ? 's' : ''}`;
     return mat;
   };
   const m: VoxelMaterials = {
     solid: patch(new THREE.MeshLambertMaterial({ vertexColors: true })),
+    solidInstanced: patch(new THREE.MeshLambertMaterial({ vertexColors: true })),
     glass: patch(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.42, depthWrite: false })),
     water: patch(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.9 }), true),
-    cloud: patch(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.95 })),
-    glowBoost,
-    time,
+    cloud: patch(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.9, depthFunc: THREE.LessEqualDepth })),
+    cloudDepth: new THREE.MeshBasicMaterial({ colorWrite: false }),
+    highlight: patch(new THREE.MeshLambertMaterial({ vertexColors: true }), false, 1),
+    U,
     dispose() {
-      for (const x of [m.solid, m.glass, m.water, m.cloud]) x.dispose();
+      for (const x of [m.solid, m.solidInstanced, m.glass, m.water, m.cloud, m.cloudDepth, m.highlight]) x.dispose();
     },
   };
   return m;

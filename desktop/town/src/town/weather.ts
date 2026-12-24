@@ -78,7 +78,7 @@ export class Weather {
   }
 
   /** Lets the rain fall `dt` seconds. */
-  step(dt: number) {
+  step(_t: number, dt: number) {
     for (const s of this.showers) step(s, dt);
   }
 

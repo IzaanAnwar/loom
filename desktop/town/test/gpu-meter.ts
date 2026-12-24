@@ -10,6 +10,10 @@ export interface GpuMeter {
   byKind(): { buffers: number; textures: number; renderbuffers: number };
   /** Draw calls in each frame that drew, with the frame's time. */
   frames: { at: number; calls: number }[];
+  /** Draw calls since the meter was made, frames or not. */
+  calls(): number;
+  /** Stops or restarts the meter's own frame loop, so a CPU reading at rest is the page's alone. */
+  ticking(on: boolean): void;
   /** The context's drawing-buffer size in device pixels and its antialiasing. */
   canvas(): { w: number; h: number; antialias: boolean } | null;
 }
@@ -127,16 +131,24 @@ export function installGpuMeter(win: Window & typeof globalThis): GpuMeter {
   wrap('deleteRenderbuffer', (_gl, [rb]) => renderbuffers.delete(rb as WebGLRenderbuffer));
   // a frame drew if any draw call ran between two animation frames
   const raf = win.requestAnimationFrame.bind(win);
+  let on = true;
+  let total = 0;
   const tick = (at: number) => {
     if (calls) frames.push({ at, calls });
+    total += calls;
     calls = 0;
-    raf(tick);
+    if (on) raf(tick);
   };
   raf(tick);
   const sum = (m: Map<unknown, number>) => [...m.values()].reduce((a, b) => a + b, 0);
   const byKind = () => ({ buffers: sum(buffers), textures: [...textures.values()].reduce((n, m) => n + sum(m), 0), renderbuffers: sum(renderbuffers) });
   return {
     frames,
+    calls: () => total + calls,
+    ticking: (next: boolean) => {
+      if (next && !on) raf(tick);
+      on = next;
+    },
     byKind,
     bytes: () => {
       const k = byKind();

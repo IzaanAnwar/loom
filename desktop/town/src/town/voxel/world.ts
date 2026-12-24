@@ -6,8 +6,9 @@ import * as THREE from 'three';
 import { islandCentreZ, isFree, lotsOf, padSize, type TownLayout } from '../layout';
 import type { DistrictView, PlaqueView, ResidentView, Summary } from '../types';
 import { PAL } from './atlas';
-import { Blocks, setRange, type Mark, type VoxelMaterials } from './blocks';
+import { Blocks, releaseAfterUpload, setRange, type Mark, type VoxelMaterials } from './blocks';
 import { fitText, FONT, wrap, type SignSheet, type Slot } from './signs';
+import { makeSea } from './water';
 
 const CHUNK = 48;
 /** Heights of the ground: the block you stand on. */
@@ -41,6 +42,11 @@ export interface Floors {
 
 export interface VoxelWorld {
   group: THREE.Group;
+  /** The static chunk meshes: stamped into the light field once, then their CPU copies are released. */
+  chunks: THREE.Mesh[];
+  sea: THREE.Mesh;
+  /** The square the light field covers: its corner and side, in metres. */
+  field: { x0: number; z0: number; size: number };
   lamps: Lamp[];
   ownerWins: Mark[];
   ownerLamp: Mark | null;
@@ -74,7 +80,7 @@ export function towerPos(d: DistrictView) {
 export const laneZ = (d: DistrictView) => d.z + 8.1;
 
 /* ============ the island ============ */
-function terrain(c: Ctx, B: Blocks, WB: Blocks) {
+function terrain(c: Ctx, B: Blocks) {
   const { lay } = c,
     cz = islandCentreZ(lay),
     iw = lay.halfW * 2,
@@ -94,18 +100,26 @@ function terrain(c: Ctx, B: Blocks, WB: Blocks) {
     for (let y = hTop; y > hLow; y--) out.push([y - 1, y, hTop === 0 ? (y === 0 ? 'grassSide' : 'dirt') : hTop === -2 ? 'sand' : 'stone']);
     return out;
   };
-  const h = new Map<string, number>();
+  // the height of each 1 m cell, in a grid one cell wider than the island on every side; NONE is sea
+  const NONE = -128,
+    W = x1 - x0 + 2,
+    D = z1 - z0 + 2;
+  const h = new Int8Array(W * D).fill(NONE);
+  const at = (x: number, z: number) => x - x0 + 1 + (z - z0 + 1) * W;
   for (let x = x0; x < x1; x++)
     for (let z = z0; z < z1; z++) {
       const v = H(x + 0.5, z + 0.5);
-      if (v !== null) h.set(`${x},${z}`, v);
+      if (v !== null) h[at(x, z)] = v;
     }
-  const hv = (x: number, z: number) => h.get(`${x},${z}`) ?? -6;
+  const height = (x: number, z: number) => {
+    const v = h[at(x, z)];
+    return v === NONE ? undefined : v;
+  };
   // tops, merged along x into runs of one height
   for (let z = z0; z < z1; z++) {
     let run: { x: number; h: number } | null = null;
     for (let x = x0; x <= x1; x++) {
-      const v = h.get(`${x},${z}`);
+      const v = height(x, z);
       if (run && (v !== run.h || x === x1)) {
         B.box(run.x, run.h - 0.0001, z, x, run.h, z + 1, { top: topTile(run.h) }, '#ffffff', { faces: ['py'] });
         run = null;
@@ -115,24 +129,17 @@ function terrain(c: Ctx, B: Blocks, WB: Blocks) {
   }
   // cliff and shore sides wherever a neighbour is lower
   const sides: [number, number, 'px' | 'nx' | 'pz' | 'nz'][] = [[1, 0, 'px'], [-1, 0, 'nx'], [0, 1, 'pz'], [0, -1, 'nz']];
-  for (const [k, v] of h) {
-    const [x, z] = k.split(',').map(Number);
-    for (const [dx, dz, f] of sides) {
-      const n = hv(x + dx, z + dz);
-      if (n >= v) continue;
-      for (const [ya, yb, t] of sideLayers(v, Math.max(n, -6))) B.box(x, ya, z, x + 1, yb, z + 1, { [f]: t }, ya < -2.4 ? '#B7C9C4' : '#ffffff', { faces: [f], ao: 1 });
+  for (let x = x0; x < x1; x++)
+    for (let z = z0; z < z1; z++) {
+      const v = height(x, z);
+      if (v === undefined) continue;
+      for (const [dx, dz, f] of sides) {
+        const n = height(x + dx, z + dz) ?? -6;
+        if (n >= v) continue;
+        for (const [ya, yb, t] of sideLayers(v, Math.max(n, -6))) B.box(x, ya, z, x + 1, yb, z + 1, { [f]: t }, ya < -2.4 ? '#B7C9C4' : '#ffffff', { faces: [f], ao: 1 });
+      }
     }
-  }
-  // the sea: one surface that ripples, a foam line where it meets the beach, and a floor far below
-  WB.box(-450, -2.5, cz - 450, 450, -2.45, cz + 450, { top: 'water' }, '#ffffff', { faces: ['py'] });
-  for (const [k, v] of h) {
-    if (v !== -3) continue;
-    const [x, z] = k.split(',').map(Number);
-    let shore = false;
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) if (hv(x + dx, z + dz) === -2) shore = true;
-    if (shore) WB.box(x, -2.45, z, x + 1, -2.43, z + 1, { top: 'foam' }, '#ffffff', { faces: ['py'] });
-  }
-  B.box(-450, -6.05, cz - 450, 450, -6, cz + 450, { top: 'sand' }, '#5E8C93', { faces: ['py'] });
+  // the sea is one shaded quad (water.ts): it reads its depth and its foam line from the light field
 }
 
 function roads(c: Ctx, B: Blocks) {
@@ -289,12 +296,12 @@ function tower(B: Blocks, d: DistrictView, floors: Floor[]) {
 
 function towerFloors(c: Ctx, floors: Floor[]): Floors {
   const n = Math.max(1, floors.length);
-  const day = new THREE.InstancedMesh(floorGeo(false), c.M.solid, n),
-    night = new THREE.InstancedMesh(floorGeo(true), c.M.solid, n);
+  const day = new THREE.InstancedMesh(floorGeo(false), c.M.solidInstanced, n),
+    night = new THREE.InstancedMesh(floorGeo(true), c.M.solidInstanced, n);
   const rb = new Blocks();
   rb.box(-FLOOR_W / 2 - 0.09, 0, -FLOOR_W / 2 - 0.09, FLOOR_W / 2 + 0.09, 0.125, FLOOR_W / 2 + 0.09, 'glow', '#ffffff', { glow: 1, ao: 1 });
   const fresh = floors.filter((f) => f.isNew);
-  const ribbons = new THREE.InstancedMesh(rb.geometry(), c.M.solid, Math.max(1, fresh.length));
+  const ribbons = new THREE.InstancedMesh(rb.geometry(), c.M.solidInstanced, Math.max(1, fresh.length));
   const m = new THREE.Matrix4();
   floors.forEach((f, i) => {
     m.makeTranslation(f.x, f.y, f.z);
@@ -723,7 +730,7 @@ function jet(c: Ctx): THREE.Mesh {
 }
 
 /** The whole static town for loom's districts, plaques and counts. */
-export function buildWorld(M: VoxelMaterials, signs: SignSheet, lay: TownLayout, districts: DistrictView[], plaques: PlaqueView[], homesAt: ResidentView[], summary: Summary): VoxelWorld {
+export function buildWorld(M: VoxelMaterials, sea: THREE.Material, signs: SignSheet, lay: TownLayout, districts: DistrictView[], plaques: PlaqueView[], homesAt: ResidentView[], summary: Summary): VoxelWorld {
   signs.resetShelves();
   const world = new THREE.Group();
   const c: Ctx = { M, signs, lay, world, lamps: [], ownerWins: [] };
@@ -731,7 +738,7 @@ export function buildWorld(M: VoxelMaterials, signs: SignSheet, lay: TownLayout,
     WB = new Blocks(),
     GB = new Blocks(),
     Free = new Blocks();
-  terrain(c, B, WB);
+  terrain(c, B);
   roads(c, B);
   plaza(B, WB);
   const taken = new Set(homesAt.map((r) => `${r.district}:${Math.round(r.lot!.x * 10)}`));
@@ -747,15 +754,19 @@ export function buildWorld(M: VoxelMaterials, signs: SignSheet, lay: TownLayout,
   park(B);
   const pools = lamps(c, B);
   trees(c, B, districts);
-  B.build(world, M.solid);
-  WB.build(world, M.water, { cast: false });
-  GB.build(world, M.glass, { cast: false });
+  const chunks = [...B.build(world, M.solid), ...WB.build(world, M.water, { cast: false }), ...GB.build(world, M.glass, { cast: false })];
+  // the static chunks never change after this, except the marked ranges (windows, lamps), which keep their copy
+  for (const m of chunks) if (!m.geometry.userData.marked) releaseAfterUpload(m.geometry);
+  const cz = islandCentreZ(lay),
+    size = 2 * Math.max(lay.halfW + 22, lay.halfD + 22);
+  const seaMesh = makeSea(sea, cz);
+  world.add(seaMesh);
   if (Free.vertices) {
     const outline = new THREE.Mesh(Free.geometry(), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.55, depthWrite: false }));
     outline.raycast = () => {};
     world.add(outline);
   }
-  return { group: world, lamps: c.lamps, ownerWins: c.ownerWins, ownerLamp: owner.lamp, pools, floors: towerFloors(c, floors), tank, jet: jet(c), ownerBoard: owner.board, everyone, shown: {} };
+  return { group: world, chunks, sea: seaMesh, field: { x0: -size / 2, z0: cz - size / 2, size }, lamps: c.lamps, ownerWins: c.ownerWins, ownerLamp: owner.lamp, pools, floors: towerFloors(c, floors), tank, jet: jet(c), ownerBoard: owner.board, everyone, shown: {} };
 }
 
 /** Lamps, windows and floors for the hour: lit at night (and the big lamps in a storm). */

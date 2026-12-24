@@ -1,40 +1,80 @@
 // The block look: the same town, data and places as the smooth look, built from blocks in the style of a voxel
 // game (all our own art: one atlas painted in code, one sign sheet). Static blocks merge into chunk meshes,
-// residents are two instanced draws, and night lights up windows and lamps instead of a bloom pass.
+// residents are two instanced draws and a blob each, and the light comes from a baked light field, an eased sky
+// and the materials' own fog and grade: no post chain, and a half-size bloom only on High at night.
 import * as THREE from 'three';
-import type { LookInstance, LookWorld, TownLook } from '../look';
+import type { LookHomes, LookInstance, LookWorld, TownLook } from '../look';
 import { paintAtlas } from './atlas';
+import { Bloom } from './bloom';
 import { Blocks, makeMaterials } from './blocks';
-import { VoxelHomes } from './homes';
+import { LightField } from './field';
+import { Glow } from './glow';
+import { markCentre, VoxelHomes } from './homes';
 import { VoxelPeople } from './people';
+import { Selection } from './select';
+import { makeUniforms } from './shader';
 import { SignSheet } from './signs';
-import { VoxelWeather } from './weather';
+import { Light, lightingFor, makeSky } from './sky';
+import { seaMaterial } from './water';
+import { rainMat, splashMat, VoxelWeather } from './weather';
 import { buildWorld, disposeWorld, drawEveryone, drawOwnerBoard, lightWorld, setTank, type VoxelWorld } from './world';
 
-const SKY = {
-  day: { top: '#7DC3F0', bot: '#FFF0D2', sun: '#FFE4BE', hemiSky: '#CFE6FF', hemiGround: '#9DB96E', water: '#FFFFFF' },
-  night: { top: '#0A1130', bot: '#24315A', sun: '#9DB4FF', hemiSky: '#3E5486', hemiGround: '#161B28', water: '#6E94C8' },
-  storm: { top: '#4C5462', bot: '#9AA2AC', sun: '#D9E0EA', hemiSky: '#9AA6B4', hemiGround: '#66755E', water: '#A9B8BE' },
-  stormNight: { top: '#10141C', bot: '#262D38', sun: '#7F8CA8', hemiSky: '#2A3242', hemiGround: '#151A22', water: '#4A5A6E' },
-};
-/** The sun's height by day: mid-morning, as in the designer's town. */
-const DAY_ELEV = Math.sin(Math.PI * ((10.5 - 6) / 13.5));
+// haze from 0.6 to 2.1 times the camera's distance: the far side of a district softens, the horizon goes
+const HAZE_FROM = 0.6,
+  HAZE_TO = 2.1;
 
 export const voxelLook: TownLook = () => {
+  const U = makeUniforms();
   const atlas = paintAtlas();
   const signs = new SignSheet();
-  const M = makeMaterials(atlas, signs.texture);
-  const shared = new Set<THREE.Material>([M.solid, M.glass, M.water, M.cloud]);
+  const M = makeMaterials(atlas, signs.texture, U);
+  const sea = seaMaterial(U);
+  const shared = new Set<THREE.Material>([M.solid, M.solidInstanced, M.glass, M.water, M.cloud, M.cloudDepth, M.highlight, sea]);
+  const field = new LightField(U);
+  const sky = makeSky(U);
+  const glow = new Glow();
+  const selection = new Selection(M);
+  const bloom = new Bloom(U);
+  const extras = new THREE.Group();
+  extras.add(sky.mesh, glow.points, selection.group);
   const parts = new WeakMap<LookWorld, VoxelWorld>();
+  let world: VoxelWorld | null = null;
   let homes: VoxelHomes | null = null;
-  let weather: VoxelWeather | null = null;
-  let jet: THREE.Mesh | null = null;
+  let people: VoxelPeople | null = null;
+  let light: Light | null = null;
+  let lit = { night: false, storm: false };
+  let fieldDirty = false;
+  let glowDirty = true;
+
+  const dynamics = (): THREE.Mesh[] => [...(homes?.meshes() ?? []), ...(world ? [world.floors.day] : [])];
+  // one soft sprite per light source that is on
+  const relight = () => {
+    glowDirty = false;
+    glow.clear();
+    const { night, storm } = lit;
+    if (world && (night || storm))
+      for (const l of world.lamps) {
+        if (!l.small) glow.add(l.x, 3.45, l.z, '#FFC27A', 4.2);
+        else if (night) glow.add(l.x, 0.84, l.z, '#FFB861', 0.9);
+      }
+    if (night) {
+      for (const c of homes?.litWindows() ?? []) glow.add(c.x, c.y, c.z, '#FFC46E', 2.6);
+      for (const w of world?.ownerWins ?? []) {
+        const c = markCentre(w);
+        glow.add(c.x, c.y, c.z, '#FFC46E', 2.8);
+      }
+    }
+    glow.commit(night ? 1 : storm ? 0.55 : 0);
+  };
+
   const look: LookInstance = {
     name: 'blocks',
-    render: { toneMapping: THREE.NeutralToneMapping, shadowType: THREE.PCFShadowMap, env: false, fog: [300, 700] },
+    render: { toneMapping: THREE.NoToneMapping, shadowType: THREE.PCFShadowMap, env: false, fog: null },
+    extras,
+    sunDir: U.sunDir.value,
     world(lay, districts, plaques, homesAt, summary) {
-      const v = buildWorld(M, signs, lay, districts, plaques, homesAt, summary);
-      jet = v.jet;
+      const v = buildWorld(M, sea, signs, lay, districts, plaques, homesAt, summary);
+      world = v;
       const w: LookWorld = {
         group: v.group,
         show(s) {
@@ -54,46 +94,88 @@ export const voxelLook: TownLook = () => {
     worldKey: (s) => [s.laws, s.ideas, s.yard],
     disposeWorld(w) {
       const v = parts.get(w);
-      if (v) disposeWorld(v, shared);
+      if (!v) return;
+      disposeWorld(v, shared);
+      if (world === v) world = null;
     },
-    homes: (capacity) => (homes = new VoxelHomes(M, signs, capacity)),
-    people: (capacity) => new VoxelPeople(M, capacity),
-    weather: () => (weather = new VoxelWeather(M)),
-    light({ night, storm, sun, hemi, scene, renderer, cz }, world) {
-      const k = storm ? (night ? SKY.stormNight : SKY.storm) : night ? SKY.night : SKY.day;
-      if (night) {
-        sun.position.set(-60, 90, cz + 50);
-        sun.intensity = storm ? 0.35 : 0.7;
-        hemi.intensity = storm ? 0.7 : 0.95;
-      } else {
-        sun.position.set(Math.cos(Math.asin(DAY_ELEV)) * 110, 30 + DAY_ELEV * 110, cz + 70);
-        sun.intensity = (storm ? 0.3 : 1) * (2.1 + DAY_ELEV * 1.1);
-        hemi.intensity = storm ? 0.95 : 1.15 + DAY_ELEV * 0.2;
+    prepare(w) {
+      const v = parts.get(w);
+      if (!v) return;
+      field.cover(v.field.x0, v.field.z0, v.field.size);
+      field.bake(v.chunks, dynamics(), U.sunDir.value);
+      fieldDirty = false;
+      glowDirty = true;
+    },
+    homes(capacity) {
+      const h = (homes = new VoxelHomes(M, signs, capacity));
+      // a rebuilt home changes the light field; any change can light or darken windows
+      const wrapped: LookHomes = {
+        group: h.group,
+        sync(nodes, night) {
+          const rebuilt = h.sync(nodes, night);
+          if (rebuilt) fieldDirty = true;
+          glowDirty = true;
+          return rebuilt;
+        },
+        dispose: () => h.dispose(),
+      };
+      return wrapped;
+    },
+    people: (capacity) => (people = new VoxelPeople(M, capacity, (x, z, feet) => field.groundUnder(x, z, feet, 0.13))),
+    weather: () => new VoxelWeather(M),
+    light({ hour, night, storm, sun, hemi, secs }, w) {
+      if (!light) {
+        light = new Light(U, sky, sun, hemi);
+        light.onSun = (dir) => field.sun(dir);
       }
-      sun.color.set(k.sun);
-      hemi.color.set(k.hemiSky);
-      hemi.groundColor.set(k.hemiGround);
-      scene.fog!.color.set(k.bot);
-      M.water.color.set(k.water);
-      M.water.emissive.set(night ? '#14365C' : '#000000');
-      M.glowBoost.value = night ? 1.55 : 1.0;
-      if (weather) {
-        weather.rainMat.color.set(night ? '#7F93AE' : '#D6E6F2');
-        weather.splashMat.color.set(night ? '#7F93AE' : '#E8F1F8');
-      }
-      const v = world && parts.get(world);
+      const target = lightingFor({ hour, night, storm });
+      light.set(target, secs);
+      lit = { night, storm };
+      const v = w && parts.get(w);
       if (v) lightWorld(v, night, storm);
-      renderer.toneMappingExposure = night ? 1.1 : 1.0;
-      return [k.top, k.bot];
+      glowDirty = true;
+      return [`#${target.top.getHexString()}`, `#${target.bot.getHexString()}`];
     },
-    step(t, reduced) {
-      M.time.value = reduced ? 0 : t;
+    step(t, dt, reduced) {
+      U.time.value = reduced ? 0 : t;
       homes?.step(t);
-      if (jet) jet.scale.y = 1.0 + (reduced ? 0 : Math.round(Math.sin(t * 3) * 2) * 0.0625);
+      if (world) world.jet.scale.y = 1.0 + (reduced ? 0 : Math.round(Math.sin(t * 3) * 2) * 0.0625);
+      if (fieldDirty && world) {
+        field.bake(world.chunks, dynamics(), U.sunDir.value);
+        fieldDirty = false;
+      }
+      if (glowDirty) relight();
+      if (people) selection.step(t, people);
+      return light ? light.step(dt) : false;
+    },
+    hover: (id) => selection.hover(id, { home: (r) => homes?.home(r) ?? null }),
+    select: (id) => selection.pick(id),
+    get lively() {
+      return selection.moving;
+    },
+    tier(t) {
+      // without a shadow map, buildings and trees take their sun shadow from the light field
+      U.fieldShadow.value = t.shadow ? 0 : 1;
+      if (!t.bloom) bloom.drop();
+    },
+    view(distance) {
+      U.fogRange.value.x = distance * HAZE_FROM;
+      U.fogRange.value.y = distance * HAZE_TO;
+    },
+    before(renderer, scene, camera, t, night) {
+      if (t.bloom && night) bloom.prepare(renderer, scene, camera);
+      else bloom.drop();
+    },
+    after(renderer) {
+      if (bloom.active) bloom.composite(renderer);
+    },
+    resize(w, h, fov) {
+      U.res.value.set(w, h);
+      glow.resize(h, fov);
     },
     warmup() {
-      // one of each program the look can draw: plain and instanced block meshes, rain, splashes, wet ground,
-      // lamp pools and free-lot outlines
+      // one of each program the look can draw: block meshes plain and instanced, the sea, rain, splashes, blobs,
+      // the outline and the lamp pools; the sky, glow and selection are already in the scene
       const g = new THREE.Group();
       const geo = new Blocks().box(0, 0, 0, 1, 1, 1, 'white').geometry();
       for (const mat of shared) {
@@ -102,22 +184,33 @@ export const voxelLook: TownLook = () => {
         im.setColorAt(0, new THREE.Color('#ffffff'));
         g.add(im, new THREE.InstancedMesh(geo, mat, 1));
       }
-      const basics = [
-        new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }),
-        new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }),
-      ];
-      for (const mat of basics) g.add(new THREE.Mesh(geo, mat), new THREE.InstancedMesh(geo, mat, 1));
+      const rain = new THREE.InstancedBufferGeometry();
+      rain.setAttribute('position', geo.attributes.position);
+      rain.setAttribute('aDrop', new THREE.InstancedBufferAttribute(new Float32Array(4), 4));
+      rain.setAttribute('aRip', new THREE.InstancedBufferAttribute(new Float32Array(3), 3));
+      const owned = [rainMat(U, 8), splashMat(U), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })];
+      g.add(new THREE.Mesh(rain, owned[0]), new THREE.Mesh(rain, owned[1]));
+      for (const mat of owned.slice(2)) g.add(new THREE.Mesh(geo, mat), new THREE.InstancedMesh(geo, mat, 1));
+      if (people) g.add(new THREE.InstancedMesh(people.blobs.geometry, people.blobs.material, 1));
       g.userData.dispose = () => {
         geo.dispose();
-        for (const m of basics) m.dispose();
+        rain.deleteAttribute('position');
+        rain.dispose();
+        for (const m of owned) m.dispose();
         g.traverse((o) => o instanceof THREE.InstancedMesh && o.dispose());
       };
       return g;
     },
     dispose() {
       M.dispose();
+      for (const m of [sea]) m.dispose();
       atlas.dispose();
       signs.dispose();
+      field.dispose();
+      sky.dispose();
+      glow.dispose();
+      selection.dispose();
+      bloom.dispose();
     },
   };
   return look;

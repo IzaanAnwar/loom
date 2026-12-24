@@ -41,17 +41,21 @@ structured error. These are the named operations for the first desktop app.
 The Room page's town is `desktop/town` (loom town in three.js, with the office as a home's inside; `pnpm build`
 makes `dist`, which the app copies into `Contents/Resources/Room`) in a `WKWebView`, served under
 `loom-room://office/` with no network (`connect-src 'none'`). It calls loom through the message handler `room` with
-`{id, op, args}`, where `op` is `town.snapshot {}`, `town.next {cursor: {epoch, seq, v}}`,
+`{id, op, args}`, where `op` is `town.snapshot {}`, `town.next {cursor: {epoch, seq, tick, v}}`,
 `town.pin {resident, district, x, z}`, `town.unpin {resident}`, `room.snapshot`, `room.events`, `room.desk.pin`,
-`room.desk.unpin` or `room.desk.hold` with those operations' own arguments and limits, or `room.open {session}` (the
-app shows that conversation); anything else, or any other argument, is refused. The app calls the operation through
+`room.desk.unpin` or `room.desk.hold` with those operations' own arguments and limits, `room.open {session}` (the
+app shows that conversation), or `town.prefs.set {look?, tier?, ambient?}` (the app keeps the owner's town
+settings in its own preferences, never in loom: `look` is `blocks|smooth`, `tier` is `auto|high|balanced|low`,
+`ambient` is `attended|always|off`); anything else, or any other argument, is refused. The app calls the operation through
 `call` as the owner and answers with `window.loomRoom.reply({id, ok, value | error})`; when loom changes it calls
 `window.loomRoom.wake()`. `window.loomOffice.look(night, reduced)` follows the window's appearance and reduce-motion
-setting. The page carries the same policy as a `<meta>` copy. The town keeps one `town.next` in flight and asks
+setting, and `window.loomOffice.clock(hour, battery, lowPower)` runs once a minute and when the power state changes;
+the page's address carries the same at load (`theme`, `rm`, `look`, `tier`, `ambient`, `hour`, `power`, `lp`). The page carries the same policy as a `<meta>` copy. The town keeps one `town.next` in flight and asks
 again only after applying the answer; every number it shows (homes, helpers, who needs you, shipped, in review,
 laws, plaques, disk) is a field loom sent, never counted by the page. The office keeps no count of its own either:
 the raised hand and each desk's action come from `room.snapshot`, read again on a `needs_you` event, after a message
-to or from the owner, and every 30 s. A hidden page reads and draws nothing, and a page at rest draws nothing; a loom without
+to or from the owner, and every 30 s. A hidden page reads and draws nothing, and a page at rest draws nothing (gentle motion runs at 30 fps for 20 s after
+the last input while the window has focus, then stops); a lost WebGL context builds the town again; a loom without
 the town's operations shows "Town needs loom's town feed" (the office: "Office needs loom's room map"); without
 WebGL the page is the town's list, the same tree VoiceOver reads; if the page's process ends the app loads it again.
 

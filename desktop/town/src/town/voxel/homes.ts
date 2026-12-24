@@ -37,6 +37,7 @@ const M4 = new THREE.Matrix4(),
   S = new THREE.Vector3();
 
 interface Home {
+  id: string;
   group: THREE.Group;
   shape: string;
   wins: Mark[];
@@ -82,7 +83,7 @@ export class VoxelHomes {
   ) {
     const sb = new Blocks();
     sb.box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5, 'cloth', '#ffffff', { fit: true, ao: 1 });
-    this.smoke = new THREE.InstancedMesh(sb.geometry(), M.solid, capacity * 3);
+    this.smoke = new THREE.InstancedMesh(sb.geometry(), M.solidInstanced, capacity * 3);
     this.smoke.frustumCulled = false;
     this.smoke.raycast = () => {};
     this.smoke.castShadow = false;
@@ -221,7 +222,7 @@ export class VoxelHomes {
       B.box(3.65, base + 1.375, 0.76, 3.7125, base + 1.6, 0.95, 'white', PAL.red);
     }
     B.build(group, this.M.solid);
-    return { group, shape, wins, desk: own.glow, stalls, cards, smokeAt: new THREE.Vector3(n.x + cx, wy1 + 3.5, n.z + cz), smoke: slot, busy: false };
+    return { id: n.id, group, shape, wins, desk: own.glow, stalls, cards, smokeAt: new THREE.Vector3(n.x + cx, wy1 + 3.5, n.z + cz), smoke: slot, busy: false };
   }
 
   private drop(h: Home) {
@@ -251,10 +252,46 @@ export class VoxelHomes {
     return this.homes.size;
   }
 
+  /** Resident `id`'s home: its meshes and world bounds, for the hover highlight. */
+  home(id: string): { meshes: THREE.Mesh[]; box: THREE.Box3 } | null {
+    for (const h of this.homes.values())
+      if (h.id === id) {
+        const meshes: THREE.Mesh[] = [];
+        h.group.traverse((o) => (o as THREE.Mesh).isMesh && meshes.push(o as THREE.Mesh));
+        return { meshes, box: new THREE.Box3().setFromObject(h.group) };
+      }
+    return null;
+  }
+
+  /** Every home mesh, for the light field. */
+  meshes(): THREE.Mesh[] {
+    const out: THREE.Mesh[] = [];
+    for (const h of this.homes.values()) h.group.traverse((o) => (o as THREE.Mesh).isMesh && out.push(o as THREE.Mesh));
+    return out;
+  }
+
+  /** The middle of every lit window of a busy home, a little out from its face, in world space. */
+  litWindows(): THREE.Vector3[] {
+    const out: THREE.Vector3[] = [];
+    for (const h of this.homes.values()) if (h.busy) for (const w of h.wins) out.push(markCentre(w).add(h.group.position));
+    return out;
+  }
+
   dispose() {
     for (const h of this.homes.values()) this.drop(h);
     this.homes.clear();
     this.smoke.geometry.dispose();
     this.smoke.dispose();
   }
+}
+
+/** The middle of a marked range, pushed 25 cm out of its face, in its geometry's frame. */
+export function markCentre(m: Mark): THREE.Vector3 {
+  const c = new THREE.Vector3();
+  if (!m.geo) return c;
+  const p = m.geo.attributes.position as THREE.BufferAttribute,
+    n = m.geo.attributes.normal as THREE.BufferAttribute;
+  for (let i = m.start; i < m.end; i++) c.set(c.x + p.getX(i), c.y + p.getY(i), c.z + p.getZ(i));
+  c.divideScalar(Math.max(1, m.end - m.start));
+  return c.add(new THREE.Vector3(n.getX(m.start), n.getY(m.start), n.getZ(m.start)).normalize().multiplyScalar(0.25));
 }

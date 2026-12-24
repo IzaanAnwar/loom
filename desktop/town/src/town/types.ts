@@ -107,9 +107,11 @@ export interface Summary {
   everyone?: { from: string; text: string; at: string };
 }
 
+/** Opaque to the page: it sends back the last one loom gave. */
 export interface TownCursor {
   epoch: string;
   seq: number;
+  tick?: number;
   v: number;
 }
 

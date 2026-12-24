@@ -1,6 +1,7 @@
 // The Room page's town: loom town from desktop/town in a web view, so WebGL draws through Metal; a home's inside is
 // the office. Its files come from the app's resources, never a server; its calls go to loom's core through the
 // window's client, as the owner, like every other page's actions.
+import IOKit.ps
 import SwiftUI
 import WebKit
 
@@ -75,6 +76,10 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var look: (night: Bool, reduced: Bool)?
     private var wakes: Int?
     private let files = OfficeSchemeHandler()
+    private var tick: Timer?
+    private var power: (any NSObjectProtocol)?
+    /// Where the owner's town settings are kept.
+    var store: UserDefaults = .standard
 
     init(model: TodayModel) {
         self.model = model
@@ -92,8 +97,33 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         web.setAccessibilityLabel("loom town")
         self.web = web
         look = (night, reduced)
-        web.load(URLRequest(url: OfficeFiles.page(night: night, reduced: reduced)))
+        web.load(URLRequest(url: page(night: night, reduced: reduced)))
+        // the hour once a minute, never per frame; the power state when it changes
+        tick = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sendClock() }
+        }
+        power = NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sendClock() }
+        }
         return web
+    }
+
+    private func page(night: Bool, reduced: Bool) -> URL {
+        OfficeFiles.page(night: night, reduced: reduced, prefs: OfficePrefs(store: store), clock: Self.clock())
+    }
+
+    /// The hour now and the power state: on battery when the Mac draws from its battery.
+    static func clock(at date: Date = .now) -> OfficeClock {
+        var battery = false
+        if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() {
+            battery = (source as String) == kIOPMBatteryPowerKey
+        }
+        return OfficeClock(hour: OfficeClock.hour(of: date), battery: battery, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
+
+    private func sendClock() {
+        let c = Self.clock()
+        run("window.loomOffice && window.loomOffice.clock(hour, battery, lowPower)", ["hour": c.hour, "battery": c.battery, "lowPower": c.lowPower])
     }
 
     func update(night: Bool, reduced: Bool, wakes count: Int) {
@@ -110,6 +140,10 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     func tearDown(_ view: WKWebView) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: Self.handler, contentWorld: .page)
         view.navigationDelegate = nil
+        tick?.invalidate()
+        tick = nil
+        if let power { NotificationCenter.default.removeObserver(power) }
+        power = nil
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -123,6 +157,12 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
         if call.op == .open {
             if let session = call.args["session"].string { open(session) }
+            return
+        }
+        // the town's settings stay in the app; loom's core never sees them
+        if call.op == .prefs {
+            OfficePrefs.keep(call.args, in: store)
+            answer(call.id, .value(["kept": true]))
             return
         }
         guard let client = model.client else {
@@ -148,7 +188,7 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// The page's process died (memory pressure or a crash): load the office again, with the current look.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         let look = look ?? (false, false)
-        webView.load(URLRequest(url: OfficeFiles.page(night: look.night, reduced: look.reduced)))
+        webView.load(URLRequest(url: page(night: look.night, reduced: look.reduced)))
     }
 
     private func answer(_ id: Int, _ answer: OfficeAnswer) {

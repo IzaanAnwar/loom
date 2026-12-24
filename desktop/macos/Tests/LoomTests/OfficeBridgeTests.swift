@@ -31,6 +31,28 @@ import Testing
         #expect(try call(["id": 0, "op": "room.open", "args": ["session": "s-1"]]).op == .open)
     }
 
+    @Test func readsTheTownsSettings() throws {
+        #expect(try call(["id": 1, "op": "town.prefs.set", "args": ["look": "smooth", "tier": "low", "ambient": "off"]]).args
+            == ["look": "smooth", "tier": "low", "ambient": "off"])
+        #expect(try call(["id": 2, "op": "town.prefs.set", "args": ["tier": "auto"]]).args == ["tier": "auto"])
+        #expect(refused(["id": 3, "op": "town.prefs.set", "args": ["tier": "ultra"]]) == "town.prefs.set: tier is one of auto, balanced, high, low")
+        #expect(refused(["id": 4, "op": "town.prefs.set", "args": ["look": 1]]) != nil)
+        #expect(refused(["id": 5, "op": "town.prefs.set", "args": Body()]) == "town.prefs.set: a setting is needed")
+        #expect(refused(["id": 6, "op": "town.prefs.set", "args": ["theme": "dark"]]) == "town.prefs.set: unknown argument theme")
+        #expect(!OfficeOp.prefs.writes)
+    }
+
+    @Test func keepsTheSettingsInThePreferences() throws {
+        let store = try #require(UserDefaults(suiteName: "office-prefs-\(UUID().uuidString)"))
+        #expect(OfficePrefs(store: store) == OfficePrefs())
+        OfficePrefs.keep(["look": "smooth", "tier": "high"], in: store)
+        let kept = OfficePrefs(store: store)
+        #expect(kept.values == ["look": "smooth", "tier": "high", "ambient": "attended"])
+        // a value the app no longer knows reads as the default
+        store.set("neon", forKey: "town.look")
+        #expect(OfficePrefs(store: store).values["look"] == "blocks")
+    }
+
     @Test func onlyTheDeskOpsWrite() {
         #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .townPin, .townUnpin])
     }
@@ -42,6 +64,8 @@ import Testing
         #expect(try call(["id": 3, "op": "town.pin", "args": ["resident": "s-kai", "district": "loom", "x": -38.25, "z": -14] as Body]).args
             == ["resident": "s-kai", "district": "loom", "x": -38.25, "z": -14])
         #expect(try call(["id": 4, "op": "town.unpin", "args": ["resident": "s-kai"]]).op == .townUnpin)
+        let ticked: Body = ["epoch": "e1", "seq": 41, "tick": 9, "v": 1]
+        #expect(try call(["id": 5, "op": "town.next", "args": ["cursor": ticked]]).args == ["cursor": ["epoch": "e1", "seq": 41, "tick": 9, "v": 1]])
     }
 
     @Test func holdsTheTownsShapes() {
@@ -51,6 +75,7 @@ import Testing
         #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "", "seq": 0, "v": 1] as Body]]) != nil)
         #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": 0, "v": 1, "all": true] as Body]]) == "town.next: unknown cursor field all")
         #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": 0.5, "v": 1] as Body]]) != nil)
+        #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": 0, "tick": -1, "v": 1] as Body]]) != nil)
         #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "x": 0, "z": 0] as Body]) == "town.pin: a district is needed")
         #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "district": "loom", "x": 0, "z": 250] as Body]) != nil)
         #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "district": String(repeating: "d", count: 65), "x": 0, "z": 0] as Body]) != nil)
@@ -147,8 +172,18 @@ import Testing
     }
 
     @Test func thePageStartsInTheWindowsLook() {
-        #expect(OfficeFiles.page(night: true, reduced: false).absoluteString == "loom-room://office/index.html?theme=dark&rm=0")
-        #expect(OfficeFiles.page(night: false, reduced: true).absoluteString == "loom-room://office/index.html?theme=light&rm=1")
+        #expect(OfficeFiles.page(night: true, reduced: false).absoluteString == "loom-room://office/index.html?theme=dark&rm=0&look=blocks&tier=auto&ambient=attended")
+        #expect(OfficeFiles.page(night: false, reduced: true).absoluteString.hasPrefix("loom-room://office/index.html?theme=light&rm=1&"))
+    }
+
+    @Test func thePageCarriesTheSettingsAndTheHour() {
+        var prefs = OfficePrefs()
+        prefs.values["tier"] = "low"
+        let url = OfficeFiles.page(night: false, reduced: false, prefs: prefs, clock: OfficeClock(hour: 21.5, battery: true, lowPower: false))
+        #expect(url.absoluteString == "loom-room://office/index.html?theme=light&rm=0&look=blocks&tier=low&ambient=attended&hour=21.50&power=battery&lp=0")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        #expect(OfficeClock.hour(of: Date(timeIntervalSince1970: 21 * 3600 + 30 * 60), in: calendar) == 21.5)
     }
 
     @Test func thePolicyAllowsNoNetwork() {

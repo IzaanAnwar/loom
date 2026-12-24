@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crosses, declutter, type Box, type Item } from './declutter';
+import { crosses, declutter, type Box } from './declutter';
 
 const box = (left: number, top: number, w: number, h: number): Box => ({ left, top, right: left + w, bottom: top + h });
 const centre = (r: Box) => [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
@@ -38,16 +38,21 @@ describe('label placement', () => {
   });
 
   it("takes no spot whose line would cross another resident's name, even when the spot is free", () => {
-    const names = [box(60, 100, 60, 20), box(160, 100, 60, 20), box(110, 60, 60, 20), box(100, 126, 80, 12)];
-    // the chip overlaps the left name, so it must move
-    const chip = box(110, 100, 26, 20);
-    const items: Item[] = [...names.map((r, i) => ({ id: `r:${i}`, kind: 'name' as const, rect: r })), { id: 'k:x', kind: 'chip', rect: chip }];
-    const p = declutter(items).get('k:x')!;
-    expect(p.hidden || p.led).toBe(true);
-    if (!p.hidden) {
-      const [x0, y0, x1, y1] = line(chip, p);
-      for (const r of names) expect(crosses(x0, y0, x1, y1, r)).toBe(false);
-    }
+    // a district label covers the chip's right half; above is free room, but its line down would cut through
+    // Sora's tag, so the chip goes below
+    const district = box(115, 100, 55, 20),
+      sora = box(90, 97, 40, 9),
+      chip = box(100, 100, 20, 20);
+    const p = declutter([
+      { id: 'd:x', kind: 'fixed', rect: district },
+      { id: 'r:sora', kind: 'name', rect: sora },
+      { id: 'k:x', kind: 'chip', rect: chip },
+    ]).get('k:x')!;
+    expect(p.hidden).toBe(false);
+    expect(p.led).toBe(true);
+    const [x0, y0, x1, y1] = line(chip, p);
+    for (const r of [district, sora]) expect(crosses(x0, y0, x1, y1, r)).toBe(false);
+    expect(p.dy).toBeGreaterThan(0);
   });
 
   it('keeps the more important of two clashing names and hides the other', () => {
