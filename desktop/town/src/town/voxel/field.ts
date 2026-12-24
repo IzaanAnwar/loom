@@ -34,6 +34,9 @@ export class LightField {
   private size = 160;
   bakes = 0;
   bakeMs = 0;
+  /** The longest step of a bake spread over tasks, for the budget. */
+  sliceMs = 0;
+  private later: object | null = null;
 
   constructor(private readonly U: VoxelUniforms) {
     this.texture = new THREE.DataTexture(this.data, FIELD_N, FIELD_N, THREE.RGBAFormat, THREE.UnsignedByteType);
@@ -57,21 +60,57 @@ export class LightField {
     this.U.fieldInv.value = 1 / size;
   }
 
-  /** Bakes the field: `statics` (the world's chunks) only the first time after `cover`, `dynamics` every time. */
+  /** Bakes the field at once: `statics` (the world's chunks) only the first time after `cover`, `dynamics` every time. */
   bake(statics: THREE.Mesh[], dynamics: THREE.Mesh[], sunDir: THREE.Vector3) {
+    this.later = null;
     const t0 = performance.now();
-    if (!this.statics) {
-      this.statics = new Float32Array(FIELD_N * FIELD_N).fill(FIELD_LO);
-      for (const m of statics) this.stamp(this.statics, m);
-    }
-    this.H.set(this.statics);
-    for (const m of dynamics) this.stamp(this.H, m);
-    this.blur(this.H, this.R, 3);
-    this.blur(this.H, this.G, 10);
-    this.sweep(sunDir);
-    this.pack(true);
+    for (const step of this.steps(statics, dynamics, sunDir)) step();
     this.bakeMs = +(performance.now() - t0).toFixed(1);
-    this.bakes++;
+  }
+
+  /** Bakes the field a step per task (each a few ms), so a change never holds the main thread for a whole bake;
+   *  `done` runs once the texture holds the new field. A later bake supersedes one still going. */
+  bakeLater(statics: THREE.Mesh[], dynamics: THREE.Mesh[], sunDir: THREE.Vector3, done: () => void) {
+    const steps = this.steps(statics, dynamics, sunDir);
+    const run = { ms: 0 };
+    this.later = run;
+    const next = () => {
+      if (this.later !== run) return;
+      const t0 = performance.now();
+      steps.shift()!();
+      run.ms += performance.now() - t0;
+      this.sliceMs = Math.max(this.sliceMs, performance.now() - t0);
+      if (steps.length) return void setTimeout(next, 0);
+      this.later = null;
+      this.bakeMs = +run.ms.toFixed(1);
+      done();
+    };
+    setTimeout(next, 0);
+  }
+
+  /** The bake in steps of about equal cost. */
+  private steps(statics: THREE.Mesh[], dynamics: THREE.Mesh[], sunDir: THREE.Vector3): (() => void)[] {
+    const dir = sunDir.clone();
+    return [
+      () => {
+        if (!this.statics) {
+          this.statics = new Float32Array(FIELD_N * FIELD_N).fill(FIELD_LO);
+          for (const m of statics) this.stamp(this.statics, m);
+        }
+        this.H.set(this.statics);
+      },
+      // a step per moving mesh (the homes, the tower floors), then each blur pass on its own
+      ...dynamics.map((m) => () => this.stamp(this.H, m)),
+      () => (this.R.set(this.H), this.blurPass(this.R, 3)),
+      () => this.blurPass(this.R, 3),
+      () => (this.G.set(this.H), this.blurPass(this.G, 10)),
+      () => this.blurPass(this.G, 10),
+      () => this.sweep(dir),
+      () => {
+        this.pack(true);
+        this.bakes++;
+      },
+    ];
   }
 
   /** The sun moved: only the shadow line changes. */
@@ -147,29 +186,31 @@ export class LightField {
     }
   }
 
-  /** A box blur of radius r along x then z, twice, which looks Gaussian enough. */
-  private blur(src: Float32Array, dst: Float32Array, r: number) {
+  /** One box-blur pass of radius r in place, along x then z, the edges clamped; two of them look Gaussian enough. */
+  private blurPass(dst: Float32Array, r: number) {
     const N = FIELD_N,
+      M = N - 1,
       t = this.tmp,
-      cl = (v: number) => Math.min(N - 1, Math.max(0, v));
-    dst.set(src);
-    for (let p = 0; p < 2; p++) {
-      for (let z = 0; z < N; z++) {
-        const o = z * N;
-        let s = 0;
-        for (let x = -r; x <= r; x++) s += dst[o + cl(x)];
-        for (let x = 0; x < N; x++) {
-          t[o + x] = s / (2 * r + 1);
-          s += dst[o + cl(x + r + 1)] - dst[o + cl(x - r)];
-        }
-      }
+      k = 1 / (2 * r + 1);
+    for (let z = 0; z < N; z++) {
+      const o = z * N;
+      let s = 0;
+      for (let x = -r; x <= r; x++) s += dst[o + (x < 0 ? 0 : x > M ? M : x)];
       for (let x = 0; x < N; x++) {
-        let s = 0;
-        for (let z = -r; z <= r; z++) s += t[cl(z) * N + x];
-        for (let z = 0; z < N; z++) {
-          dst[z * N + x] = s / (2 * r + 1);
-          s += t[cl(z + r + 1) * N + x] - t[cl(z - r) * N + x];
-        }
+        t[o + x] = s * k;
+        const a = x + r + 1,
+          b = x - r;
+        s += dst[o + (a > M ? M : a)] - dst[o + (b < 0 ? 0 : b)];
+      }
+    }
+    for (let x = 0; x < N; x++) {
+      let s = 0;
+      for (let z = -r; z <= r; z++) s += t[(z < 0 ? 0 : z > M ? M : z) * N + x];
+      for (let z = 0; z < N; z++) {
+        dst[z * N + x] = s * k;
+        const a = z + r + 1,
+          b = z - r;
+        s += t[(a > M ? M : a) * N + x] - t[(b < 0 ? 0 : b) * N + x];
       }
     }
   }

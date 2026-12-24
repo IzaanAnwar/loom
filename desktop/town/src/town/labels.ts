@@ -95,7 +95,6 @@ export class Labels {
     lm('door', 'Your door', `${s.need_you} need you`, [places.owner.x, 12.2, places.owner.z], s.need_you > 0);
     lm('hall', 'Town hall', `${s.laws} laws`, [places.hall.x, 13.8, places.hall.z]);
     lm('everyone', 'Everyone', 'the plaza', [0, 3.8, 3.5]);
-    lm('ideas', 'Idea board', `${s.ideas} ideas`, [places.ideas.x, 4.8, places.ideas.z]);
     lm('yard', 'Workshop yard', `${s.yard} experiments`, [places.yard.x, 4.6, places.yard.z - places.yard.d / 2]);
     lm('memory', 'Memory lane', `${s.plaques} plaques`, [0, 3.2, places.memory.z + 4]);
     if (s.disk_free_gb !== undefined) lm('disk', 'Disk', `${s.disk_free_gb} GB free`, [places.waterTower.x, 13.4, places.waterTower.z], s.disk_free_gb < 5);

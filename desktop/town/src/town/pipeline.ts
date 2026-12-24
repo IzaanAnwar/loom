@@ -57,14 +57,24 @@ export class Pipeline {
   constructor(host: HTMLElement, capture: boolean) {
     // stencil: the selection outline draws only outside the body it outlines
     this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, stencil: true, preserveDrawingBuffer: capture, powerPreference: 'default' });
-    this.renderer.setClearColor(0x88b0c8, 1);
-    // a frame's numbers cover every pass (shadows too), reset at the start of each frame
-    this.renderer.info.autoReset = false;
-    this.renderer.shadowMap.enabled = true;
+    this.reapply();
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.domElement.className = 'town-canvas';
     host.appendChild(this.renderer.domElement);
+  }
+
+  /** The renderer state the town draws with, set again after the office borrowed the context. */
+  reapply() {
+    const r = this.renderer;
+    r.setClearColor(0x88b0c8, 1);
+    // a frame's numbers cover every pass (shadows too), reset at the start of each frame
+    r.info.autoReset = false;
+    r.autoClear = true;
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.shadowMap.enabled = !!this.tier.shadow;
+    r.shadowMap.autoUpdate = false;
+    r.domElement.className = 'town-canvas';
+    r.domElement.style.touchAction = 'none';
+    this.shadowDirty = true;
   }
 
   setTier(name: TierName) {
@@ -123,7 +133,6 @@ export class Pipeline {
     this.renderer.setSize(w, h);
   }
 
-  /** Draws one frame with the sun along `sunDir`; `after` adds passes over it (the look's night bloom). */
   /** One frame: `before` draws into targets of its own, then the scene and `after` go to the canvas in one pass. */
   render(scene: THREE.Scene, camera: THREE.Camera, sunDir: THREE.Vector3, before?: () => void, after?: () => void) {
     const r = this.renderer;
@@ -147,8 +156,10 @@ export class Pipeline {
     after?.();
   }
 
+  /** The page closes: the context goes now, not when the collector gets to it (WebKit keeps 16 at most). */
   dispose() {
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
 }

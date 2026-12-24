@@ -1,7 +1,8 @@
-// The block town's static world: the island, roads, plaza and fountain, district pads with their skyline towers
-// and free lots, the owner's house, the town hall, the boards, the water tower, the yard, memory lane, lamps and
-// trees. Static blocks merge into 48 m chunk meshes, a draw each; tower floors are instances. Anything that shows
-// loom's numbers keeps a handle: a sign slot, a switchable range or an instance.
+// The block town's world: the island, roads, plaza and fountain, district pads with their skyline towers and free
+// lots, the owner's house, the town hall, the boards, the water tower, the yard, memory lane, lamps and trees.
+// What the layout fixes merges into 48 m chunk meshes, a draw each, built once per layout. What loom's counts shape
+// is a part of its own (each tower's top and crane, the hall's banners, the yard's sheds, memory lane's plaques),
+// rebuilt alone when its count changes; tower floors are instances. Numbers on signs keep a slot.
 import * as THREE from 'three';
 import { islandCentreZ, isFree, lotsOf, padSize, type TownLayout } from '../layout';
 import type { DistrictView, PlaqueView, ResidentView, Summary } from '../types';
@@ -40,8 +41,22 @@ export interface Floors {
   ribbons: THREE.InstancedMesh;
 }
 
+/** A piece of the world shaped by loom's counts, rebuilt alone when its key changes. */
+interface Part {
+  key: string;
+  meshes: THREE.Mesh[];
+  lamps: Lamp[];
+}
+
 export interface VoxelWorld {
   group: THREE.Group;
+  /** The parts by name: `tower:<district>`, `banners`, `sheds`, `plaques`. */
+  parts: Map<string, Part>;
+  /** Memory lane's sign slots, and which plaque each holds: a new plaque paints only the slot it takes. */
+  laneSlots: (Slot | null)[];
+  laneHolds: (string | null)[];
+  /** The light last set, so a rebuilt part comes up lit as the rest. */
+  lit: { night: boolean; storm: boolean };
   /** The static chunk meshes: stamped into the light field once, then their CPU copies are released. */
   chunks: THREE.Mesh[];
   sea: THREE.Mesh;
@@ -56,8 +71,8 @@ export interface VoxelWorld {
   jet: THREE.Mesh;
   ownerBoard: Slot | null;
   everyone: Slot | null;
-  /** What the boards show now, so a repaint happens only on change. */
-  shown: { need?: number; everyone?: string; disk?: number };
+  /** What the boards, the tank (its drawn level) and the floors show now, so a repaint happens only on change. */
+  shown: { need?: number; everyone?: string; disk?: number; floors?: string };
 }
 
 interface Ctx {
@@ -187,7 +202,7 @@ function plaza(B: Blocks, WB: Blocks) {
 }
 
 /* ============ districts ============ */
-function districtPad(c: Ctx, B: Blocks, Free: Blocks, d: DistrictView, taken: Set<string>, floors: Floor[]) {
+function districtPad(c: Ctx, B: Blocks, Free: Blocks, d: DistrictView, taken: Set<string>) {
   const { w, d: dp } = padSize(d);
   const tint = mix('#BFE59A', d.hue, 0.2);
   const x0 = d.x - w / 2,
@@ -209,7 +224,7 @@ function districtPad(c: Ctx, B: Blocks, Free: Blocks, d: DistrictView, taken: Se
   const toZ = d.z < 0 ? 0 : c.lay.southStreet,
     sx = d.z < 0 ? (d.x < 0 ? x1 - 3 : x0 + 3) : d.x;
   B.box(sx - 1.125, 0, Math.min(lz, toZ), sx + 1.125, ROAD_Y + 0.0001, Math.max(lz, toZ), 'cobble');
-  tower(B, d, floors);
+  towerBase(B, d);
   lotsOf(d).forEach((l, i) => {
     if (!taken.has(`${d.id}:${Math.round(l.x * 10)}`)) freeLot(c, B, Free, l.x, l.z, i);
   });
@@ -268,14 +283,25 @@ function floorGeo(night: boolean) {
   return g;
 }
 
-function tower(B: Blocks, d: DistrictView, floors: Floor[]) {
-  const { x, z, side } = towerPos(d);
+/** A tower's lobby, which the layout fixes. */
+function towerBase(B: Blocks, d: DistrictView) {
+  const { x, z } = towerPos(d);
   B.box(x - 3, 0, z - 3, x + 3, 0.375, z + 3, 'brick', '#B9B1A2');
   B.box(x - 2.5, 0.375, z - 2.5, x + 2.5, 1.875, z + 2.5, 'brick');
   B.box(x - 1, 0.375, z + 2.5, x + 1, 1.5, z + 2.5625, 'glass', '#ffffff', { faces: ['pz'], fit: true });
-  const n = d.shipped;
-  for (let k = 0; k < n; k++) floors.push({ x, z, y: 1.875 + k * FLOOR_H, isNew: k >= n - d.landed, hue: d.hue });
-  const top = 1.875 + n * FLOOR_H;
+}
+
+/** A tower's floors: one per item in prod, the ones that landed overnight ribboned. */
+function floorsOf(d: DistrictView): Floor[] {
+  const { x, z } = towerPos(d),
+    n = d.shipped;
+  return Array.from({ length: n }, (_, k) => ({ x, z, y: 1.875 + k * FLOOR_H, isNew: k >= n - d.landed, hue: d.hue }));
+}
+
+/** A tower's roof on its floors, and the crane with a crate per item in review. */
+function towerTop(B: Blocks, d: DistrictView) {
+  const { x, z, side } = towerPos(d);
+  const top = 1.875 + d.shipped * FLOOR_H;
   B.box(x - 2.375, top, z - 2.375, x + 2.375, top + 0.25, z + 2.375, 'brick', '#B9B1A2');
   if (d.review <= 0) return;
   // the crane: a lattice mast, a jib over the street, a counterweight, crates on the hook
@@ -294,33 +320,49 @@ function tower(B: Blocks, d: DistrictView, floors: Floor[]) {
   for (let k = 0; k < Math.min(d.review, 8); k++) B.box(hx - 0.35, mt - 1.25 - (k + 1) * 0.56, mz - 0.35, hx + 0.35, mt - 1.25 - k * 0.56 - 0.06, mz + 0.35, 'crate', k % 2 ? '#7EA6E8' : '#EE8A8F', { fit: true });
 }
 
+/** Instances to spare, so a ship adds a floor without a new mesh. */
+const FLOOR_ROOM = 64;
+
 function towerFloors(c: Ctx, floors: Floor[]): Floors {
-  const n = Math.max(1, floors.length);
+  const n = floors.length + FLOOR_ROOM;
   const day = new THREE.InstancedMesh(floorGeo(false), c.M.solidInstanced, n),
     night = new THREE.InstancedMesh(floorGeo(true), c.M.solidInstanced, n);
   const rb = new Blocks();
   rb.box(-FLOOR_W / 2 - 0.09, 0, -FLOOR_W / 2 - 0.09, FLOOR_W / 2 + 0.09, 0.125, FLOOR_W / 2 + 0.09, 'glow', '#ffffff', { glow: 1, ao: 1 });
-  const fresh = floors.filter((f) => f.isNew);
-  const ribbons = new THREE.InstancedMesh(rb.geometry(), c.M.solidInstanced, Math.max(1, fresh.length));
-  const m = new THREE.Matrix4();
-  floors.forEach((f, i) => {
-    m.makeTranslation(f.x, f.y, f.z);
-    day.setMatrixAt(i, m);
-    night.setMatrixAt(i, m);
-  });
-  fresh.forEach((f, i) => {
-    ribbons.setMatrixAt(i, m.makeTranslation(f.x, f.y + 0.02, f.z));
-    ribbons.setColorAt(i, new THREE.Color(f.hue).lerp(new THREE.Color('#ffffff'), 0.12));
-  });
-  day.count = night.count = floors.length;
-  ribbons.count = fresh.length;
+  const ribbons = new THREE.InstancedMesh(rb.geometry(), c.M.solidInstanced, n);
   for (const im of [day, night, ribbons]) {
     im.castShadow = im.receiveShadow = true;
     im.raycast = () => {};
     c.world.add(im);
   }
   night.visible = false;
-  return { day, night, ribbons };
+  const out = { day, night, ribbons };
+  placeFloors(out, floors);
+  return out;
+}
+
+/** Puts the floors where loom's counts say; false when they no longer fit the instances (the world is rebuilt). */
+function placeFloors(f: Floors, floors: Floor[]): boolean {
+  if (floors.length > f.day.instanceMatrix.count) return false;
+  const m = new THREE.Matrix4();
+  floors.forEach((x, i) => {
+    m.makeTranslation(x.x, x.y, x.z);
+    f.day.setMatrixAt(i, m);
+    f.night.setMatrixAt(i, m);
+  });
+  const fresh = floors.filter((x) => x.isNew);
+  fresh.forEach((x, i) => {
+    f.ribbons.setMatrixAt(i, m.makeTranslation(x.x, x.y + 0.02, x.z));
+    f.ribbons.setColorAt(i, new THREE.Color(x.hue).lerp(new THREE.Color('#ffffff'), 0.12));
+  });
+  f.day.count = f.night.count = floors.length;
+  f.ribbons.count = fresh.length;
+  for (const im of [f.day, f.night, f.ribbons]) {
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    im.computeBoundingSphere();
+  }
+  return true;
 }
 
 /* ============ your house, on its terrace ============ */
@@ -401,7 +443,7 @@ export function drawOwnerBoard(signs: SignSheet, s: Slot, n: number) {
 /* ============ the town hall, the boards, the water tower ============ */
 const LAW_COLS = ['#4A80DD', '#2FA7A0', '#C9A13B', '#8C67D6'];
 
-function townHall(c: Ctx, B: Blocks, laws: number) {
+function townHall(c: Ctx, B: Blocks) {
   const { x, z } = c.lay.places.hall;
   for (let k = 0; k < 3; k++) B.box(x - 6.5 + k * 0.375, k * 0.25, z - 4.25 + k * 0.25, x + 6.5 - k * 0.375, (k + 1) * 0.25, z + 5.0 - k * 0.375, 'brick', '#E7E0D2');
   const zf = z + 2.5;
@@ -425,7 +467,12 @@ function townHall(c: Ctx, B: Blocks, laws: number) {
   for (let k = 0; k < 4; k++) B.box(x - 1.375 + k * 0.3125, 11.25 + k * 0.5, z - 1.625 + k * 0.3125, x + 1.375 - k * 0.3125, 11.75 + k * 0.5, z + 1.125 - k * 0.3125, 'roof', '#7DBBA4');
   B.box(x - 0.0625, 13.25, z - 0.3125, x + 0.0625, 14.0, z - 0.1875, 'gold');
   B.box(x - 0.875, 0.75, zf, x + 0.875, 3.5, zf + 0.0625, { pz: 'door', side: 'darkwood' }, '#ffffff', { fit: true });
-  // a cloth banner per standing law, as many as loom counts (five fit between the columns)
+}
+
+/** A cloth banner per standing law, as many as loom counts (five fit between the hall's columns). */
+function hallBanners(lay: TownLayout, B: Blocks, laws: number) {
+  const { x, z } = lay.places.hall;
+  const zf = z + 2.5;
   for (let i = 0; i < Math.min(laws, 5); i++) {
     const bx = x - 3.6 + i * 1.8,
       col = LAW_COLS[i % 4];
@@ -467,19 +514,11 @@ export function drawEveryone(signs: SignSheet, s: Slot, msg?: { from: string; te
   });
 }
 
-function ideaBoard(c: Ctx, B: Blocks, ideas: number) {
+function ideaBoard(c: Ctx, B: Blocks) {
   const { x, z } = c.lay.places.ideas;
   for (const sx of [-1.75, 1.625]) B.box(x + sx, 0, z - 0.125, x + sx + 0.125, 2.75, z, 'darkwood');
   B.box(x - 1.9375, 1.25, z - 0.125, x + 1.9375, 3.5, z + 0.0625, 'plank');
   B.box(x - 1.75, 1.4375, z + 0.0625, x + 1.75, 3.3125, z + 0.125, 'cork');
-  const cols = ['#FFF1B8', '#C8F0D8', '#FFD6E0'];
-  // a paper note per idea loom counts, three at most on the cork
-  for (let i = 0; i < Math.min(ideas, 3); i++) {
-    const nx = x - 1.1 + i * 1.1,
-      ny = 2.45 + (i % 2) * 0.15;
-    B.box(nx - 0.4375, ny - 0.4375, z + 0.125, nx + 0.4375, ny + 0.4375, z + 0.1875, 'paper', cols[i % 3], { fit: true });
-    B.box(nx - 0.0625, ny + 0.3, z + 0.1875, nx + 0.0625, ny + 0.425, z + 0.25, 'white', PAL.red);
-  }
 }
 
 function waterTower(c: Ctx, B: Blocks, GB: Blocks): THREE.Mesh {
@@ -513,12 +552,13 @@ function waterTower(c: Ctx, B: Blocks, GB: Blocks): THREE.Mesh {
 }
 
 /** The water block's height is free disk against 30 GB. */
-export function setTank(tank: THREE.Mesh, freeGb: number) {
-  tank.scale.y = Math.max(0.04, Math.min(1, freeGb / 30)) * 3.9;
+/** The tank at `fill` (0 to 1, from `tankLevel`). */
+export function setTank(tank: THREE.Mesh, fill: number) {
+  tank.scale.y = fill * 3.9;
 }
 
 /* ============ the yard, memory lane, the park ============ */
-function yard(c: Ctx, B: Blocks, experiments: number) {
+function yard(c: Ctx, B: Blocks) {
   const { x, z, w, d } = c.lay.places.yard;
   B.box(x - w / 2, 0, z - d / 2, x + w / 2, 0.0625, z + d / 2, 'sand');
   const fence = '#F5F1E8';
@@ -535,7 +575,14 @@ function yard(c: Ctx, B: Blocks, experiments: number) {
     B.box(x - 1.4, ry, z - d / 2 - 0.03, x + w / 2, ry + 0.09, z - d / 2 + 0.03, 'plank', fence);
     for (const px of [x - w / 2, x + w / 2]) B.box(px - 0.03, ry, z - d / 2, px + 0.03, ry + 0.09, z + d / 2, 'plank', fence);
   }
-  // a shed and a flag per experiment loom counts, three at most
+  for (const [cx, cz] of [[-5, -5], [5.5, 5], [-4.5, 5.5], [0.5, 4.5]]) cone(B, x + cx, z + cz, true);
+  B.box(x + 3.75, 0.0625, z + 2.0, x + 5.25, 0.875, z + 3.0, 'crate', '#E3C49A', { fit: true });
+  B.box(x + 4.0, 0.875, z + 2.25, x + 5.0, 1.5, z + 2.875, 'crate', '#E3C49A', { fit: true });
+}
+
+/** A shed and a flag per experiment loom counts, three at most. */
+function yardSheds(lay: TownLayout, B: Blocks, experiments: number) {
+  const { x, z } = lay.places.yard;
   const sheds = [{ dx: -2.8, dz: 1.5, c: '#E15D6A' }, { dx: 3.0, dz: -1.5, c: '#4A80DD' }, { dx: -3.2, dz: -4.0, c: '#2FA7A0' }];
   for (const e of sheds.slice(0, Math.min(experiments, 3))) {
     const sx = x + e.dx,
@@ -546,48 +593,71 @@ function yard(c: Ctx, B: Blocks, experiments: number) {
     B.box(sx + 1.0, 2.0, sz + 0.75, sx + 1.125, 4.5, sz + 0.875, 'white', '#F5F1E8');
     B.box(sx + 1.125, 3.875, sz + 0.78, sx + 2.0, 4.4375, sz + 0.845, 'cloth', e.c);
   }
-  for (const [cx, cz] of [[-5, -5], [5.5, 5], [-4.5, 5.5], [0.5, 4.5]]) cone(B, x + cx, z + cz, true);
-  B.box(x + 3.75, 0.0625, z + 2.0, x + 5.25, 0.875, z + 3.0, 'crate', '#E3C49A', { fit: true });
-  B.box(x + 4.0, 0.875, z + 2.25, x + 5.0, 1.5, z + 2.875, 'crate', '#E3C49A', { fit: true });
 }
 
 /** Memory lane holds this many plaques; the rest are in the plaques list. */
 export const LANE_PLAQUES = 10;
 
-function memoryLane(c: Ctx, B: Blocks, plaques: PlaqueView[]) {
-  const z = c.lay.places.memory.z;
-  B.box(-33, 0, z - 0.2, 33, 0.0625, z + 3.4, 'path');
-  B.box(-1.5, 0, c.lay.southStreet + 0.9, 1.5, 0.0625, z - 0.2, 'path');
+const PLAQUE_W = 256,
+  PLAQUE_H = 160;
+
+/** The sign slot that holds `pl`: kept while it is shown; a new plaque takes a slot no shown plaque holds, and
+ *  only that slot is painted. */
+function laneSlot(w: VoxelWorld, signs: SignSheet, pl: PlaqueView, shown: PlaqueView[]): Slot | null {
+  const key = JSON.stringify(pl);
+  let i = w.laneHolds.indexOf(key);
+  if (i < 0) {
+    const kept = new Set(shown.map((p) => JSON.stringify(p)));
+    i = w.laneHolds.findIndex((h) => h === null || !kept.has(h));
+    if (i < 0 || !w.laneSlots[i]) return null;
+    w.laneHolds[i] = key;
+    signs.paint(w.laneSlots[i]!, 2, (g, sw, sh) => paintPlaque(g, sw, sh, pl));
+  }
+  return w.laneSlots[i];
+}
+
+/** A plaque's face: its name, its role and session, its dates and what it built. */
+function paintPlaque(g: CanvasRenderingContext2D, w: number, h: number, pl: PlaqueView) {
+  g.fillStyle = '#8A8276';
+  g.fillRect(0, 0, w, h);
+  g.fillStyle = '#7A7266';
+  g.fillRect(0, h - 6, w, 6);
+  g.fillStyle = '#E9DDBE';
+  g.fillRect(4, 4, w - 8, 1);
+  g.fillRect(4, h - 10, w - 8, 1);
+  g.fillRect(4, 4, 1, h - 13);
+  g.fillRect(w - 5, 4, 1, h - 13);
+  g.fillStyle = '#FFF4DA';
+  fitText(g, pl.name, w / 2, 19, w - 16, 20, 800);
+  g.fillStyle = '#F2E6C9';
+  fitText(g, `${pl.role}${pl.of ? ` · ${pl.of}` : ''}`, w / 2, 39, w - 16, 11, 700);
+  fitText(g, `${pl.from} – ${pl.to}`, w / 2, 52, w - 16, 10, 600);
+  fitText(g, pl.built, w / 2, 66, w - 14, 10, 700);
+}
+
+/** Memory lane's plaques, newest first, each on the sign slot that holds it. */
+function lanePlaques(lay: TownLayout, slotFor: (pl: PlaqueView) => Slot | null, B: Blocks, lamps: Lamp[], plaques: PlaqueView[]) {
+  const z = lay.places.memory.z;
   const shown = plaques.slice(0, LANE_PLAQUES);
   shown.forEach((pl, i) => {
     const px = -((shown.length - 1) * 3) + i * 6,
       pz = z - 0.4;
     B.box(px - 1.25, 0, pz - 0.75, px + 1.25, 0.5, pz + 0.75, 'brick', '#B8B0A2');
-    const s = c.signs.sign(256, 160, 2, (g, w, h) => {
-      g.fillStyle = '#8A8276';
-      g.fillRect(0, 0, w, h);
-      g.fillStyle = '#7A7266';
-      g.fillRect(0, h - 6, w, 6);
-      g.fillStyle = '#E9DDBE';
-      g.fillRect(4, 4, w - 8, 1);
-      g.fillRect(4, h - 10, w - 8, 1);
-      g.fillRect(4, 4, 1, h - 13);
-      g.fillRect(w - 5, 4, 1, h - 13);
-      g.fillStyle = '#FFF4DA';
-      fitText(g, pl.name, w / 2, 19, w - 16, 20, 800);
-      g.fillStyle = '#F2E6C9';
-      fitText(g, `${pl.role}${pl.of ? ` · ${pl.of}` : ''}`, w / 2, 39, w - 16, 11, 700);
-      fitText(g, `${pl.from} – ${pl.to}`, w / 2, 52, w - 16, 10, 600);
-      fitText(g, pl.built, w / 2, 66, w - 14, 10, 700);
-    });
+    const s = slotFor(pl);
     B.box(px - 1.125, 0.5, pz - 0.0625, px + 1.125, 2.0, pz + 0.1875, 'brick', '#9C9488');
     if (s) B.box(px - 1.0625, 0.5625, pz + 0.1875, px + 1.0625, 1.9375, pz + 0.2, 'sign', '#ffffff', { faces: ['pz'], rect: s.rect });
     B.box(px - 1.25, 2.0, pz - 0.125, px + 1.25, 2.1875, pz + 0.25, 'brick', '#B8B0A2');
     B.box(px - 1.0, 0.5, pz - 0.6, px - 0.5, 0.875, pz - 0.15, 'blossom');
     B.box(px + 0.65, 0.5, pz + 0.3, px + 0.8125, 0.75, pz + 0.4625, 'white', '#FFF8EA');
     const flame = B.mark(() => B.box(px + 0.6875, 0.75, pz + 0.34, px + 0.775, 0.875, pz + 0.425, 'glow', '#FFD27A', { glow: 0 }));
-    c.lamps.push({ bulb: flame, small: true, x: px + 0.73, z: pz + 0.38 });
+    lamps.push({ bulb: flame, small: true, x: px + 0.73, z: pz + 0.38 });
   });
+}
+
+function memoryLane(c: Ctx, B: Blocks) {
+  const z = c.lay.places.memory.z;
+  B.box(-33, 0, z - 0.2, 33, 0.0625, z + 3.4, 'path');
+  B.box(-1.5, 0, c.lay.southStreet + 0.9, 1.5, 0.0625, z - 0.2, 'path');
   // fallen petals under the blossoms
   const pr = rng(321);
   for (let i = 0; i < 160; i++) {
@@ -742,15 +812,16 @@ export function buildWorld(M: VoxelMaterials, sea: THREE.Material, signs: SignSh
   roads(c, B);
   plaza(B, WB);
   const taken = new Set(homesAt.map((r) => `${r.district}:${Math.round(r.lot!.x * 10)}`));
-  const floors: Floor[] = [];
-  for (const d of districts) districtPad(c, B, Free, d, taken, floors);
+  for (const d of districts) districtPad(c, B, Free, d, taken);
   const owner = ownerHouse(c, B);
-  townHall(c, B, summary.laws);
+  townHall(c, B);
   const everyone = everyoneBoard(c, B);
-  ideaBoard(c, B, summary.ideas);
+  ideaBoard(c, B);
   const tank = waterTower(c, B, GB);
-  yard(c, B, summary.yard);
-  memoryLane(c, B, plaques);
+  yard(c, B);
+  memoryLane(c, B);
+  // the lane's plaque signs keep their slots, so a new plaque repaints one instead of taking more of the sheet
+  const laneSlots = Array.from({ length: LANE_PLAQUES }, () => signs.shelves.take(PLAQUE_W, PLAQUE_H));
   park(B);
   const pools = lamps(c, B);
   trees(c, B, districts);
@@ -766,16 +837,82 @@ export function buildWorld(M: VoxelMaterials, sea: THREE.Material, signs: SignSh
     outline.raycast = () => {};
     world.add(outline);
   }
-  return { group: world, chunks, sea: seaMesh, field: { x0: -size / 2, z0: cz - size / 2, size }, lamps: c.lamps, ownerWins: c.ownerWins, ownerLamp: owner.lamp, pools, floors: towerFloors(c, floors), tank, jet: jet(c), ownerBoard: owner.board, everyone, shown: {} };
+  const w: VoxelWorld = {
+    group: world, parts: new Map(), laneSlots, laneHolds: laneSlots.map(() => null), lit: { night: false, storm: false }, chunks, sea: seaMesh, field: { x0: -size / 2, z0: cz - size / 2, size },
+    lamps: c.lamps, ownerWins: c.ownerWins, ownerLamp: owner.lamp, pools, floors: towerFloors(c, districts.flatMap(floorsOf)), tank, jet: jet(c), ownerBoard: owner.board, everyone, shown: {},
+  };
+  showCounts(w, M, signs, lay, districts, plaques, summary);
+  return w;
+}
+
+/** Brings the count-shaped parts to loom's numbers, rebuilding only those whose count moved: what changed. A tower
+ *  that outgrew its spare floors is the caller's (`floorsFit`), which builds the world again. */
+export function showCounts(w: VoxelWorld, M: VoxelMaterials, signs: SignSheet, lay: TownLayout, districts: DistrictView[], plaques: PlaqueView[], summary: Summary): { parts: boolean; floors: boolean } {
+  let changed = false,
+    floorsMoved = false;
+  const part = (name: string, key: string, draw: (B: Blocks, lamps: Lamp[]) => void) => {
+    const had = w.parts.get(name);
+    if (had?.key === key) return;
+    if (had) dropPart(had);
+    const B = new Blocks(),
+      lamps: Lamp[] = [];
+    draw(B, lamps);
+    // parts stay out of the light field (a roof, a crane, banners: too small to shade the ground), so a count
+    // change bakes nothing; their geometry leaves the CPU once uploaded
+    const meshes = B.build(w.group, M.solid);
+    for (const m of meshes) if (!m.geometry.userData.marked) releaseAfterUpload(m.geometry);
+    w.parts.set(name, { key, meshes, lamps });
+    lightLamps(lamps, w.lit.night, w.lit.storm);
+    changed = true;
+  };
+  const live = new Set<string>();
+  for (const d of districts) {
+    live.add(`tower:${d.id}`);
+    part(`tower:${d.id}`, `${d.shipped}|${d.review}`, (B) => towerTop(B, d));
+  }
+  for (const [name, p] of w.parts) if (name.startsWith('tower:') && !live.has(name)) (dropPart(p), w.parts.delete(name), (changed = true));
+  part('banners', String(summary.laws), (B) => hallBanners(lay, B, summary.laws));
+  part('sheds', String(summary.yard), (B) => yardSheds(lay, B, summary.yard));
+  const shown = plaques.slice(0, LANE_PLAQUES);
+  part('plaques', JSON.stringify(shown), (B, lamps) => lanePlaques(lay, (pl) => laneSlot(w, signs, pl, shown), B, lamps, shown));
+  const floors = districts.flatMap(floorsOf);
+  const key = floors.map((f) => `${f.x},${f.y},${f.isNew ? 1 : 0}`).join(';');
+  if (key !== w.shown.floors && placeFloors(w.floors, floors)) {
+    w.shown.floors = key;
+    floorsMoved = true;
+  }
+  return { parts: changed, floors: floorsMoved };
+}
+
+/** Whether the floors still fit their instances; a tower that outgrew them needs the world built again. */
+export function floorsFit(w: VoxelWorld, districts: DistrictView[]): boolean {
+  return districts.reduce((n, d) => n + d.shipped, 0) <= w.floors.day.instanceMatrix.count;
+}
+
+function dropPart(p: Part) {
+  for (const m of p.meshes) {
+    m.removeFromParent();
+    m.geometry.dispose();
+  }
+}
+
+/** Every lamp: the static ones and those of the parts (memory lane's flames). */
+export function allLamps(w: VoxelWorld): Lamp[] {
+  return [...w.lamps, ...[...w.parts.values()].flatMap((p) => p.lamps)];
+}
+
+function lightLamps(lamps: Lamp[], night: boolean, storm: boolean) {
+  for (const l of lamps) {
+    const on = night || (storm && !l.small);
+    setRange(l.bulb, on ? { color: l.small ? '#FFD27A' : '#ffffff', glow: 1 } : { color: l.small ? '#EADFC6' : '#CFC8B8', glow: 0 });
+  }
 }
 
 /** Lamps, windows and floors for the hour: lit at night (and the big lamps in a storm). */
 export function lightWorld(w: VoxelWorld, night: boolean, storm: boolean) {
+  w.lit = { night, storm };
   for (const win of w.ownerWins) setRange(win, night ? { tile: 'windowLit', color: '#ffffff', glow: 1 } : { tile: 'window', color: '#ffffff', glow: 0 });
-  for (const l of w.lamps) {
-    const on = night || (storm && !l.small);
-    setRange(l.bulb, on ? { color: l.small ? '#FFD27A' : '#ffffff', glow: 1 } : { color: l.small ? '#EADFC6' : '#CFC8B8', glow: 0 });
-  }
+  lightLamps(allLamps(w), night, storm);
   if (w.ownerLamp) setRange(w.ownerLamp, night ? { color: '#ffffff', glow: 1 } : { color: '#CFC8B8', glow: 0 });
   w.pools.visible = night;
   w.floors.day.visible = !night;

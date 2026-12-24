@@ -112,7 +112,7 @@ export function specOf(model: TownModel, places: Places, view: ViewState): Scene
     homes.set(`home:${s.id}`, {
       key: `home:${s.id}`, id: s.id, x: s.lot!.x, z: s.lot!.z, hue: hueOf(s.district), district: s.district, seed: s.look_seed ?? 0,
       items: helpers.map((h) => h.work ?? ''),
-      panes: [paneOf(s), ...helpers.map(paneOf)], bang: (s.needs_you ?? 0) > 0, flag: (s.unread ?? 0) > 0,
+      panes: [paneOf(s), ...helpers.map(paneOf)], bang: (s.needs_you ?? 0) > 0, flag: (s.letters ?? 0) > 0,
     });
     const waits = (s.needs_you ?? 0) > 0 && atDoor < DOOR_SPOTS && s.status !== 'dark';
     const at = waits ? doorSpot(places, atDoor++) : porchAt(s.lot!);

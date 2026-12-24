@@ -34,14 +34,18 @@ export interface Mark {
 
 type Box = [number, number, number, number, number, number];
 type V3 = [number, number, number];
+/** The box being built, reused: building allocates nothing per box. */
+const BOX: Box = [0, 0, 0, 0, 0, 0];
 
-const FACES: Record<Face, { n: V3; c: (b: Box) => V3[]; uv: (p: V3) => [number, number] }> = {
-  px: { n: [1, 0, 0], c: (b) => [[b[3], b[1], b[5]], [b[3], b[1], b[2]], [b[3], b[4], b[2]], [b[3], b[4], b[5]]], uv: (p) => [-p[2], p[1]] },
-  nx: { n: [-1, 0, 0], c: (b) => [[b[0], b[1], b[2]], [b[0], b[1], b[5]], [b[0], b[4], b[5]], [b[0], b[4], b[2]]], uv: (p) => [p[2], p[1]] },
-  py: { n: [0, 1, 0], c: (b) => [[b[0], b[4], b[5]], [b[3], b[4], b[5]], [b[3], b[4], b[2]], [b[0], b[4], b[2]]], uv: (p) => [p[0], -p[2]] },
-  ny: { n: [0, -1, 0], c: (b) => [[b[0], b[1], b[2]], [b[3], b[1], b[2]], [b[3], b[1], b[5]], [b[0], b[1], b[5]]], uv: (p) => [p[0], p[2]] },
-  pz: { n: [0, 0, 1], c: (b) => [[b[0], b[1], b[5]], [b[3], b[1], b[5]], [b[3], b[4], b[5]], [b[0], b[4], b[5]]], uv: (p) => [p[0], p[1]] },
-  nz: { n: [0, 0, -1], c: (b) => [[b[3], b[1], b[2]], [b[0], b[1], b[2]], [b[0], b[4], b[2]], [b[3], b[4], b[2]]], uv: (p) => [-p[0], p[1]] },
+/** Each face: its normal, its four corners as indices into a box (x0 y0 z0 x1 y1 z1), and its tiling uv as
+ *  (corner axis, sign) for u and v. Tables, not functions, so building a box allocates nothing. */
+const FACES: Record<Face, { n: V3; c: number[]; u: [number, number]; v: [number, number] }> = {
+  px: { n: [1, 0, 0], c: [3, 1, 5, 3, 1, 2, 3, 4, 2, 3, 4, 5], u: [2, -1], v: [1, 1] },
+  nx: { n: [-1, 0, 0], c: [0, 1, 2, 0, 1, 5, 0, 4, 5, 0, 4, 2], u: [2, 1], v: [1, 1] },
+  py: { n: [0, 1, 0], c: [0, 4, 5, 3, 4, 5, 3, 4, 2, 0, 4, 2], u: [0, 1], v: [2, -1] },
+  ny: { n: [0, -1, 0], c: [0, 1, 2, 3, 1, 2, 3, 1, 5, 0, 1, 5], u: [0, 1], v: [2, 1] },
+  pz: { n: [0, 0, 1], c: [0, 1, 5, 3, 1, 5, 3, 4, 5, 0, 4, 5], u: [0, 1], v: [1, 1] },
+  nz: { n: [0, 0, -1], c: [3, 1, 2, 0, 1, 2, 0, 4, 2, 3, 4, 2], u: [0, -1], v: [1, 1] },
 };
 const ALL: Face[] = ['px', 'nx', 'py', 'ny', 'pz', 'nz'];
 const SIDES = new Set<Face>(['px', 'nx', 'pz', 'nz']);
@@ -64,13 +68,27 @@ class Grow<T extends Typed> {
   constructor(private readonly make: (n: number) => T) {
     this.a = make(1024);
   }
-  push(...v: number[]) {
-    if (this.n + v.length > this.a.length) {
-      const b = this.make(this.a.length * 2);
-      b.set(this.a);
-      this.a = b;
-    }
-    for (const x of v) this.a[this.n++] = x;
+  /** Room for `k` more values; the writes after it go straight to `a`. */
+  room(k: number) {
+    if (this.n + k <= this.a.length) return;
+    const b = this.make(Math.max(this.a.length * 2, this.n + k));
+    b.set(this.a);
+    this.a = b;
+  }
+  push1(x: number) {
+    this.room(1);
+    this.a[this.n++] = x;
+  }
+  push2(x: number, y: number) {
+    this.room(2);
+    this.a[this.n++] = x;
+    this.a[this.n++] = y;
+  }
+  push3(x: number, y: number, z: number) {
+    this.room(3);
+    this.a[this.n++] = x;
+    this.a[this.n++] = y;
+    this.a[this.n++] = z;
   }
   done(): T {
     return this.a.slice(0, this.n) as T;
@@ -109,19 +127,34 @@ export class Blocks {
     return this;
   }
 
-  private bucket(cx: number, cz: number): [string, Bucket] {
-    const k = this.forced ?? (this.chunk ? `${Math.floor(cx / this.chunk)},${Math.floor(cz / this.chunk)}` : '0');
+  private bucket(cx: number, cz: number): Bucket {
+    return this.bucketAt(this.keyOf(cx, cz));
+  }
+
+  private keyOf(cx: number, cz: number): string {
+    return this.forced ?? (this.chunk ? `${Math.floor(cx / this.chunk)},${Math.floor(cz / this.chunk)}` : '0');
+  }
+
+  private bucketAt(k: string): Bucket {
     let b = this.buckets.get(k);
     if (!b) this.buckets.set(k, (b = new Bucket()));
-    return [k, b];
+    return b;
   }
 
   /** The box from (x0, y0, z0) to (x1, y1, z1) in the current frame. */
   box(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, tiles: Tiles, color = '#ffffff', o: BoxOpts = {}) {
-    const b: Box = [Math.min(x0, x1) + this.ox, Math.min(y0, y1) + this.oy, Math.min(z0, z1) + this.oz, Math.max(x0, x1) + this.ox, Math.max(y0, y1) + this.oy, Math.max(z0, z1) + this.oz];
-    const [, bk] = this.bucket((b[0] + b[3]) / 2, (b[2] + b[5]) / 2);
+    const b = BOX;
+    b[0] = Math.min(x0, x1) + this.ox;
+    b[1] = Math.min(y0, y1) + this.oy;
+    b[2] = Math.min(z0, z1) + this.oz;
+    b[3] = Math.max(x0, x1) + this.ox;
+    b[4] = Math.max(y0, y1) + this.oy;
+    b[5] = Math.max(z0, z1) + this.oz;
+    const bk = this.bucket((b[0] + b[3]) / 2, (b[2] + b[5]) / 2);
     C.set(color);
-    const base3 = [C.r, C.g, C.b];
+    const r0 = C.r,
+      g0 = C.g,
+      b0 = C.b;
     const ao = o.ao ?? 0.84,
       glow = b255(o.glow ?? 0),
       sc = o.uvScale ?? 1;
@@ -135,27 +168,33 @@ export class Blocks {
       const tl = tn === 'sign' ? SIGN_TILE : TILE[tn];
       if (!tl) throw new Error(`no tile ${tn}`);
       const F = FACES[f],
-        cs = F.c(b),
         start = bk.count,
         side = SIDES.has(f);
       const fc = o.colors?.[f];
-      const [cr, cg, cb] = fc ? (C.set(fc), [C.r, C.g, C.b]) : base3;
+      if (fc) C.set(fc);
+      const cr = fc ? C.r : r0,
+        cg = fc ? C.g : g0,
+        cb = fc ? C.b : b0;
       for (let k = 0; k < 4; k++) {
-        const p = cs[k];
-        bk.p.push(p[0], p[1], p[2]);
-        bk.n.push(F.n[0] * 127, F.n[1] * 127, F.n[2] * 127);
+        const px = b[F.c[k * 3]],
+          py = b[F.c[k * 3 + 1]],
+          pz = b[F.c[k * 3 + 2]];
+        bk.p.push3(px, py, pz);
+        bk.n.push3(F.n[0] * 127, F.n[1] * 127, F.n[2] * 127);
         const s = side && k < 2 ? ao : 1;
-        bk.c.push(b255(cr * s), b255(cg * s), b255(cb * s));
-        bk.t.push(tl[0], tl[1]);
-        bk.g.push(glow);
-        if (o.rect) bk.uv.push(k === 0 || k === 3 ? o.rect[0] : o.rect[2], k < 2 ? o.rect[1] : o.rect[3]);
-        else if (o.fit) bk.uv.push(k === 0 || k === 3 ? 0 : 1, k < 2 ? 0 : 1);
+        bk.c.push3(b255(cr * s), b255(cg * s), b255(cb * s));
+        bk.t.push2(tl[0], tl[1]);
+        bk.g.push1(glow);
+        if (o.rect) bk.uv.push2(k === 0 || k === 3 ? o.rect[0] : o.rect[2], k < 2 ? o.rect[1] : o.rect[3]);
+        else if (o.fit) bk.uv.push2(k === 0 || k === 3 ? 0 : 1, k < 2 ? 0 : 1);
         else {
-          const uv = F.uv(p);
-          bk.uv.push(uv[0] * sc, uv[1] * sc);
+          const u = F.u[0] === 0 ? px : F.u[0] === 1 ? py : pz,
+            v = F.v[0] === 0 ? px : F.v[0] === 1 ? py : pz;
+          bk.uv.push2(F.u[1] * u * sc, F.v[1] * v * sc);
         }
       }
-      bk.i.push(start, start + 1, start + 2, start, start + 2, start + 3);
+      bk.i.push3(start, start + 1, start + 2);
+      bk.i.push3(start, start + 2, start + 3);
     }
     return this;
   }
@@ -164,7 +203,8 @@ export class Blocks {
   mark(fn: () => void): Mark {
     const prev = this.forced;
     this.forced = prev ?? 'm';
-    const [key, b] = this.bucket(0, 0),
+    const key = this.keyOf(0, 0),
+      b = this.bucketAt(key),
       start = b.count;
     fn();
     this.forced = prev;

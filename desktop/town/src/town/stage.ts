@@ -6,13 +6,14 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { phaseOf } from './clock';
 import { Labels, type Target } from './labels';
 import { islandCentreZ, layoutOf, lotsOf, nearestLot, padSize, type TownLayout } from './layout';
 import { LOOKS, type LookHomes, type LookInstance, type LookName, type LookPeople, type LookWeather, type LookWorld } from './look';
 import type { TownModel } from './model';
 import { PickGrid, type Pickable } from './pick';
 import { autoTier, Pipeline, TIERS, type TierName } from './pipeline';
-import { FAR_M, specOf, type Lod, type SceneSpec } from './spec';
+import { diff, FAR_M, specOf, type Lod, type SceneSpec } from './spec';
 
 export type PlaceId = 'door' | 'hall' | 'everyone' | 'ideas' | 'yard' | 'memory' | 'disk';
 export type View = { kind: 'city' } | { kind: 'district'; id: string } | { kind: 'home'; id: string } | { kind: 'place'; id: PlaceId };
@@ -70,8 +71,7 @@ export class TownStage {
   readonly camera = new THREE.PerspectiveCamera(26, 1, 1, 2000);
   readonly controls: OrbitControls;
   private look!: LookInstance;
-  private pmrem: THREE.PMREMGenerator;
-  private env: THREE.Texture | null = null;
+  private env: THREE.WebGLRenderTarget | null = null;
   private sun = new THREE.DirectionalLight('#FFF1DC', 2.6);
   private hemi = new THREE.HemisphereLight('#CFE8FF', '#9CB77A', 1.0);
   private world: LookWorld | null = null;
@@ -111,8 +111,9 @@ export class TownStage {
   private carry: { id: string; district: string; lot: number } | null = null;
   /** Where a carried home would land: a lit pad on that lot. */
   private ghost = new THREE.Mesh(new THREE.PlaneGeometry(9.4, 13.4).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#0A84FF', transparent: true, opacity: 0.32, depthWrite: false, toneMapped: false }));
-  /** Frames drawn, for tests. */
+  /** Frames drawn, and whole worlds built, for tests. */
   drawn = 0;
+  worldBuilds = 0;
   /** Shaders compiled ahead of the first frames, once per look. */
   compiled: Promise<void> = Promise.resolve();
 
@@ -128,7 +129,6 @@ export class TownStage {
     this.pipe = new Pipeline(host, !!opts.capture);
     this.labels.domElement.className = 'town-labels';
     host.appendChild(this.labels.domElement);
-    this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.add(this.sun, this.sun.target, this.hemi);
     this.pipe.useSun(this.sun);
     this.pipe.setTier(this.startTier());
@@ -167,11 +167,22 @@ export class TownStage {
     if (this.look && !this.dropped) this.dropLook();
     this.dropped = false;
     this.look = LOOKS[name]();
+    this.look.redraw = () => this.invalidate();
     const r = this.look.render;
     this.renderer.toneMapping = r.toneMapping;
     this.renderer.shadowMap.type = r.shadowType;
-    if (r.env && !this.env) this.env = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = r.env ? this.env : null;
+    // the environment is made for a look that wants it and freed with its generator for one that doesn't
+    if (r.env && !this.env) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const room = new RoomEnvironment();
+      this.env = pmrem.fromScene(room, 0.04);
+      room.dispose();
+      pmrem.dispose();
+    } else if (!r.env && this.env) {
+      this.env.dispose();
+      this.env = null;
+    }
+    this.scene.environment = r.env ? this.env!.texture : null;
     this.scene.fog = r.fog ? new THREE.Fog('#E8F3F6', ...r.fog) : null;
     this.homes = this.look.homes(128);
     this.people = this.look.people(this.capacity);
@@ -208,14 +219,16 @@ export class TownStage {
     if (this.lost) return;
     const districts = [...model.districts.values()];
     const homesAt = [...model.residents.values()].filter((r) => r.kind === 'session' && r.lot);
-    const key = JSON.stringify([districts, [...model.plaques.values()], homesAt.map((r) => [r.district, r.lot!.x]), this.look.worldKey(model.summary)]);
+    const plaques = [...model.plaques.values()];
+    const key = this.look.worldKey(districts, plaques, homesAt, model.summary);
     if (key !== this.worldKey) {
       if (this.world) {
         this.world.group.removeFromParent();
         this.look.disposeWorld(this.world);
       }
       this.layout = layoutOf(districts);
-      this.world = this.look.world(this.layout, districts, [...model.plaques.values()], homesAt, model.summary);
+      this.worldBuilds++;
+      this.world = this.look.world(this.layout, districts, plaques, homesAt, model.summary);
       this.scene.add(this.world.group);
       const first = !this.worldKey;
       this.worldKey = key;
@@ -224,16 +237,20 @@ export class TownStage {
       this.relight(0);
       this.look.prepare(this.world);
       if (first) this.open();
-      this.world.show(model.summary);
+      this.world.show(model.summary, districts, plaques);
       this.refresh();
+      this.invalidate();
       if (first) this.compile();
       return;
     }
-    this.world!.show(model.summary);
+    // a count changed: only its part is built again, and the shadows draw once
+    const shown = this.world!.show(model.summary, districts, plaques);
+    if (shown === 'shape') this.pipe.invalidateShadow();
     const storm = this.weather.storm;
     this.weather.sync(model, this.layout!);
     if (storm !== this.weather.storm) this.relight(LIGHT_SECS);
-    this.refresh();
+    // a delta that changes nothing drawn (the clock, the figures in the bars) draws no frame
+    if (this.refresh() || shown || storm !== this.weather.storm) this.invalidate();
   }
 
   /** The first view: an ease in from a little further out, whose frames tell the town how this Mac copes. */
@@ -276,19 +293,22 @@ export class TownStage {
   }
 
   /** Recomputes the scene from the model and the camera, and applies what changed. */
-  private refresh() {
-    if (!this.model || !this.layout) return;
+  /** Brings the scene to the model; true when something drawn changed (the caller asks for the frame). */
+  private refresh(): boolean {
+    if (!this.model || !this.layout) return false;
     const cam = this.camera.position;
+    const was = this.spec;
     this.spec = specOf(this.model, this.layout.places, { cam: { x: cam.x, y: cam.y, z: cam.z }, selected: this.selected, tiers: this.tiers });
     const spec = this.spec;
+    const moved = !was || [diff(was.residents, spec.residents), diff(was.homes, spec.homes), diff(was.blocks, spec.blocks)].some((p) => p.add.length || p.update.length || p.remove.length);
     for (const n of spec.residents.values()) this.tiers.set(n.key, n.lod);
     for (const k of this.tiers.keys()) if (!spec.residents.has(k)) this.tiers.delete(k);
     if (this.homes.sync(spec.homes, this.opts.night)) this.pipe.invalidateShadow();
     this.people.sync(spec.residents.values(), this.opts.reduced);
     this.words.sync(this.model, spec, this.layout.places, this.camDistance);
     // built on the first pick after a change: a moving camera with no pointer never needs it
-    this.grid = null;
-    this.invalidate();
+    if (moved) this.grid = null;
+    return moved;
   }
 
   get selected(): string | null {
@@ -335,6 +355,7 @@ export class TownStage {
     const el = this.renderer.domElement;
     let down: { x: number; y: number; target: Target | null } | null = null;
     el.addEventListener('pointerdown', (e) => {
+      if (this.lent) return;
       down = { x: e.clientX, y: e.clientY, target: this.pickAt(e.clientX, e.clientY) };
       const t = down.target;
       // a session's home can be carried to another lot of its street, up close
@@ -353,6 +374,7 @@ export class TownStage {
       }
     });
     el.addEventListener('pointermove', (e) => {
+      if (this.lent) return;
       if (!this.carry) return this.hoverSoon(e.clientX, e.clientY);
       if (!this.model) return;
       const g = this.ground(e.clientX, e.clientY);
@@ -366,6 +388,7 @@ export class TownStage {
       this.placeGhost();
     });
     el.addEventListener('pointerup', (e) => {
+      if (this.lent) return;
       if (this.carry) return this.endCarry(true);
       if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5 && down.target) this.opts.onPick(down.target);
       down = null;
@@ -575,8 +598,10 @@ export class TownStage {
   }
 
   /** The hour moved on (the app ticks once a minute): the sun follows, eased. */
+  /** The app's minute tick: the light changes only when the hour crosses into another phase, so a tick at rest
+   *  draws nothing. */
   setHour(hour: number) {
-    if (Math.abs(hour - this.hour) < 1 / 120) return;
+    if (phaseOf(hour) === phaseOf(this.hour)) return;
     this.hour = hour;
     this.relight(this.opts.reduced ? 0 : LIGHT_SECS);
   }
@@ -652,6 +677,35 @@ export class TownStage {
     this.wake();
   }
 
+  /** The canvas is the office's while a home's inside shows. */
+  private lent = false;
+
+  /** Lends the town's WebGL context to a home's inside, so one context serves both: the canvas moves to `host`, and
+   *  the town neither draws nor listens until `reclaim`. */
+  lend(host: HTMLElement): { renderer: THREE.WebGLRenderer; pixelRatio: number } {
+    this.pause(true);
+    this.lent = true;
+    this.controls.enabled = false;
+    this.hoverOn(null);
+    host.append(this.renderer.domElement);
+    return { renderer: this.renderer, pixelRatio: Math.min(this.renderer.getPixelRatio(), this.pipe.tier.dpr) };
+  }
+
+  /** The inside closed: the canvas comes home, with the town's own renderer state, and the town draws again. */
+  reclaim() {
+    if (!this.lent) return;
+    this.lent = false;
+    this.host.prepend(this.renderer.domElement);
+    this.pipe.reapply();
+    this.renderer.toneMapping = this.look.render.toneMapping;
+    this.renderer.shadowMap.type = this.look.render.shadowType;
+    this.controls.enabled = true;
+    // the light sets the exposure and the sky, which the office may have changed
+    this.relight(0);
+    this.resize();
+    this.pause(false);
+  }
+
   /** Stops drawing while hidden; one frame when shown again. */
   pause(paused: boolean) {
     this.paused = paused;
@@ -663,14 +717,18 @@ export class TownStage {
   }
 
   private wake() {
-    if (!this.raf && !this.paused && !this.lost) this.raf = requestAnimationFrame(this.onFrame);
+    if (!this.raf && !this.paused && !this.lost && !this.lent) this.raf = requestAnimationFrame(this.onFrame);
   }
 
   private readonly onFrame = (now: number) => {
     this.raf = 0;
-    this.tick(now);
+    const t0 = performance.now();
+    if (this.tick(now)) this.frameMs = performance.now() - t0;
     if (this.wants(performance.now())) this.wake();
   };
+
+  /** Main-thread time of the last drawn frame, for the budget. */
+  frameMs = 0;
 
   /** Gentle life may run: motion allowed, something alive on screen, and the owner here (or always on). */
   private lifeOn(now: number) {
@@ -732,7 +790,7 @@ export class TownStage {
   private maybeRetier() {
     if (this.camera.position.distanceTo(this.retierAt) < Math.max(2, RETIER_SHARE * this.camDistance)) return;
     this.retierAt.copy(this.camera.position);
-    this.refresh();
+    if (this.refresh()) this.invalidate();
   }
 
   private movingFrames = 0;
@@ -784,7 +842,6 @@ export class TownStage {
     this.ghost.geometry.dispose();
     (this.ghost.material as THREE.Material).dispose();
     this.env?.dispose();
-    this.pmrem.dispose();
     this.controls.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onRestored);

@@ -376,8 +376,9 @@ function waterTower(k: TownKit, p: THREE.Object3D, live: THREE.Object3D, lay: To
 }
 
 /** The tank's water level: free disk on a 0 to 30 GB scale. */
-export function setTank(tank: THREE.Mesh, freeGb: number) {
-  const level = Math.max(0.04, Math.min(1, freeGb / 30)) * 4;
+/** The tank at `level` (0 to 1, from `tankLevel`). */
+export function setTank(tank: THREE.Mesh, fill: number) {
+  const level = fill * 4;
   tank.scale.y = level;
   tank.position.y = 7.0 + level / 2;
 }

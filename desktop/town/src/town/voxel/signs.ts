@@ -2,6 +2,8 @@
 // the system face, snapped to whole pixels, then scaled up nearest-neighbour, so it reads as pixel lettering that
 // matches the blocks. The top of the sheet holds the world's signs and is cleared with the world; desk cards
 // come from a fixed pool below it, counted by use, so homes can come and go for ever without filling the sheet.
+// The sheet is plain pixels in a data texture, not a canvas: after its first upload, a new sign sends the GPU
+// only its own rectangle, one copy each (`flush`, before a frame).
 import * as THREE from 'three';
 
 const W = 2048,
@@ -115,18 +117,22 @@ export class CardPool {
 }
 
 export class SignSheet {
-  readonly texture: THREE.CanvasTexture;
-  private ctx: CanvasRenderingContext2D;
+  readonly texture: THREE.DataTexture;
+  /** RGBA, the bottom row first, as the texture is uploaded; let go once the GPU has it (8 MB). */
+  private px: Uint8Array | null = new Uint8Array(W * H * 4);
+  private pending: { x: number; y: number; tex: THREE.DataTexture }[] = [];
+  private readonly at = new THREE.Vector2();
   readonly shelves = new Shelves();
   readonly cards = new CardPool();
 
   constructor() {
-    const sheet = document.createElement('canvas');
-    sheet.width = W;
-    sheet.height = H;
-    this.ctx = sheet.getContext('2d')!;
-    this.ctx.imageSmoothingEnabled = false;
-    this.texture = new THREE.CanvasTexture(sheet);
+    this.texture = new THREE.DataTexture(this.px, W, H, THREE.RGBAFormat, THREE.UnsignedByteType);
+    // the GPU holds the sheet from here on: the CPU copy goes, and later signs are sent as their own rectangles
+    this.texture.onUpdate = () => {
+      this.px = null;
+      this.texture.image.data = null;
+    };
+    this.texture.generateMipmaps = true;
     this.texture.colorSpace = THREE.SRGBColorSpace;
     this.texture.magFilter = THREE.NearestFilter;
     this.texture.minFilter = THREE.LinearMipmapLinearFilter;
@@ -136,8 +142,21 @@ export class SignSheet {
   /** Clears the world's signs; the desk cards stay. */
   resetShelves() {
     this.shelves.reset();
-    this.ctx.clearRect(0, 0, W, SHELF_H);
-    this.texture.needsUpdate = true;
+    this.dropPending();
+    // the shelf rows are the top of the sheet: the last rows as uploaded
+    if (this.px) this.px.fill(0, (H - SHELF_H) * W * 4);
+    else this.pending.push({ x: 0, y: H - SHELF_H, tex: new THREE.DataTexture(new Uint8Array(W * SHELF_H * 4), W, SHELF_H, THREE.RGBAFormat, THREE.UnsignedByteType) });
+  }
+
+  /** Sends the slots painted since the last frame to the GPU, each as one small copy. */
+  flush(renderer: THREE.WebGLRenderer) {
+    for (const p of this.pending) renderer.copyTextureToTexture(p.tex, this.texture, null, this.at.set(p.x, p.y));
+    this.dropPending();
+  }
+
+  private dropPending() {
+    for (const p of this.pending) p.tex.dispose();
+    this.pending.length = 0;
   }
 
   /** A painted shelf slot, or null once the shelf is full. */
@@ -162,26 +181,63 @@ export class SignSheet {
     return got.slot;
   }
 
+  private pad: CanvasRenderingContext2D | null = null;
+
+  /** One small canvas to letter on, reused, cleared to `w`×`h` (a new canvas per sign costs more than its text). */
+  private scratch(w: number, h: number): CanvasRenderingContext2D {
+    const c = this.pad?.canvas;
+    if (!c || c.width < w || c.height < h) {
+      const n = document.createElement('canvas');
+      n.width = Math.max(w, c?.width ?? 0, 256);
+      n.height = Math.max(h, c?.height ?? 0, 128);
+      this.pad = n.getContext('2d', { willReadFrequently: true })!;
+    }
+    const g = this.pad!;
+    g.clearRect(0, 0, w, h);
+    return g;
+  }
+
   /** Draws at 1/`scale`, snaps every pixel's alpha, then blows it up into the slot. */
   paint(s: Slot, scale: number, draw: Draw): Slot {
     const lw = Math.round(s.w / scale),
       lh = Math.round(s.h / scale);
-    const c = document.createElement('canvas');
-    c.width = lw;
-    c.height = lh;
-    const g = c.getContext('2d')!;
+    const g = this.scratch(lw, lh);
+    g.save();
     draw(g, lw, lh);
-    const img = g.getImageData(0, 0, lw, lh),
-      d = img.data;
-    for (let i = 3; i < d.length; i += 4) d[i] = d[i] > 110 ? 255 : 0;
-    g.putImageData(img, 0, 0);
-    this.ctx.clearRect(s.x, s.y, s.w, s.h);
-    this.ctx.drawImage(c, 0, 0, lw, lh, s.x, s.y, s.w, s.h);
-    this.texture.needsUpdate = true;
+    g.restore();
+    const d = g.getImageData(0, 0, lw, lh).data;
+    // nearest-neighbour up into the slot, alpha snapped, rows bottom first as the texture is uploaded
+    const px = this.px,
+      own = px ? null : new Uint8Array(s.w * s.h * 4);
+    for (let ty = 0; ty < s.h; ty++) {
+      const sy = Math.floor((ty * lh) / s.h),
+        at = ((H - 1 - (s.y + ty)) * W + s.x) * 4,
+        ownAt = (s.h - 1 - ty) * s.w * 4;
+      for (let tx = 0; tx < s.w; tx++) {
+        const from = (sy * lw + Math.floor((tx * lw) / s.w)) * 4,
+          to = at + tx * 4,
+          a = d[from + 3] > 110 ? 255 : 0;
+        if (px) {
+          px[to] = d[from];
+          px[to + 1] = d[from + 1];
+          px[to + 2] = d[from + 2];
+          px[to + 3] = a;
+        } else if (own) {
+          const o = ownAt + tx * 4;
+          own[o] = d[from];
+          own[o + 1] = d[from + 1];
+          own[o + 2] = d[from + 2];
+          own[o + 3] = a;
+        }
+      }
+    }
+    if (own) this.pending.push({ x: s.x, y: H - s.y - s.h, tex: new THREE.DataTexture(own, s.w, s.h, THREE.RGBAFormat, THREE.UnsignedByteType) });
+    else this.texture.needsUpdate = true;
     return s;
   }
 
   dispose() {
+    this.dropPending();
     this.texture.dispose();
   }
 }

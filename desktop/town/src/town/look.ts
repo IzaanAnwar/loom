@@ -19,9 +19,16 @@ export type LookName = 'blocks' | 'smooth';
 /** The static town: built once per layout, then told what loom's numbers are now. */
 export interface LookWorld {
   readonly group: THREE.Object3D;
-  /** Shows the summary's numbers (the owner's board, the plaza board, the water tower). */
-  show(summary: Summary): void;
+  /** Shows loom's numbers in place (the boards, the water tower, and in the block look each tower, the hall's
+   *  banners, the yard's sheds and memory lane's plaques). Says what changed on screen: a shape (the shadows draw
+   *  again), only paint, or nothing (no frame is drawn). */
+  show(summary: Summary, districts: DistrictView[], plaques: PlaqueView[]): Shown;
 }
+
+export type Shown = 'shape' | 'paint' | null;
+
+/** The water tower's level as drawn: whole sixteenths of its height, so a disk figure that moves a little draws nothing. */
+export const tankLevel = (freeGb: number) => Math.round(Math.max(0.04, Math.min(1, freeGb / 30)) * 16) / 16;
 
 export interface LookHomes {
   readonly group: THREE.Object3D;
@@ -84,11 +91,13 @@ export interface LookInstance {
   /** Where the sun is, as a direction; live while the light eases. */
   readonly sunDir: THREE.Vector3;
   world(lay: TownLayout, districts: DistrictView[], plaques: PlaqueView[], homesAt: ResidentView[], summary: Summary): LookWorld;
-  /** The summary numbers the world is built from (not just shown), so a change rebuilds it. */
-  worldKey(summary: Summary): unknown;
+  /** What the world is built from, not just shown: a change to it builds the world again. */
+  worldKey(districts: DistrictView[], plaques: PlaqueView[], homesAt: ResidentView[], summary: Summary): string;
   disposeWorld(w: LookWorld): void;
   /** Readies a new world before its first frame (the block look bakes its light field). */
   prepare(w: LookWorld): void;
+  /** Set by the stage: work the look finished between frames (a light field baked in steps) needs a frame. */
+  redraw: () => void;
   homes(capacity: number): LookHomes;
   people(capacity: number): LookPeople;
   weather(): LookWeather;
@@ -132,20 +141,27 @@ export const toyLook: TownLook = () => {
     extras: new THREE.Group(),
     sunDir,
     prepare() {},
+    redraw() {},
     world(lay, districts, plaques, homesAt) {
       const p = buildWorld(kit, lay, districts, plaques, homesAt);
+      const shown: { need?: number; everyone?: string; tank?: number } = {};
       const w: LookWorld = {
         group: p.group,
         show(s) {
-          drawOwnerBoard(p.ownerBoard, s.need_you);
-          drawEveryone(p.everyone, s.everyone);
-          if (s.disk_free_gb !== undefined) setTank(p.tank, s.disk_free_gb);
+          let out: Shown = null;
+          if (shown.need !== s.need_you) drawOwnerBoard(p.ownerBoard, (shown.need = s.need_you)), (out = 'paint');
+          const msg = s.everyone ? `${s.everyone.from}|${s.everyone.at}|${s.everyone.text}` : '';
+          if (shown.everyone !== msg) (shown.everyone = msg), drawEveryone(p.everyone, s.everyone), (out = 'paint');
+          const tank = s.disk_free_gb === undefined ? undefined : tankLevel(s.disk_free_gb);
+          if (tank !== undefined && shown.tank !== tank) setTank(p.tank, (shown.tank = tank)), (out = 'paint');
+          return out;
         },
       };
       parts.set(w, p);
       return w;
     },
-    worldKey: () => null,
+    // the smooth town draws its counts into its one build, so any of them builds it again
+    worldKey: (districts, plaques, homesAt) => JSON.stringify([districts, plaques, homesAt.map((r) => [r.district, r.lot!.x])]),
     disposeWorld(w) {
       const p = parts.get(w);
       if (p) disposeWorld(p);

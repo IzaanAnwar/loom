@@ -3,7 +3,7 @@
 // residents are two instanced draws and a blob each, and the light comes from a baked light field, an eased sky
 // and the materials' own fog and grade: no post chain, and a half-size bloom only on High at night.
 import * as THREE from 'three';
-import type { LookHomes, LookInstance, LookWorld, TownLook } from '../look';
+import { tankLevel, type LookHomes, type LookInstance, type LookWorld, type TownLook } from '../look';
 import { paintAtlas } from './atlas';
 import { Bloom } from './bloom';
 import { Blocks, makeMaterials } from './blocks';
@@ -17,7 +17,7 @@ import { SignSheet } from './signs';
 import { Light, lightingFor, makeSky } from './sky';
 import { seaMaterial } from './water';
 import { rainMat, splashMat, VoxelWeather } from './weather';
-import { buildWorld, disposeWorld, drawEveryone, drawOwnerBoard, lightWorld, setTank, type VoxelWorld } from './world';
+import { allLamps, buildWorld, disposeWorld, drawEveryone, drawOwnerBoard, floorsFit, lightWorld, setTank, showCounts, type VoxelWorld } from './world';
 
 // haze from 0.6 to 2.1 times the camera's distance: the far side of a district softens, the horizon goes
 const HAZE_FROM = 0.6,
@@ -53,7 +53,7 @@ export const voxelLook: TownLook = () => {
     glow.clear();
     const { night, storm } = lit;
     if (world && (night || storm))
-      for (const l of world.lamps) {
+      for (const l of allLamps(world)) {
         if (!l.small) glow.add(l.x, 3.45, l.z, '#FFC27A', 4.2);
         else if (night) glow.add(l.x, 0.84, l.z, '#FFB861', 0.9);
       }
@@ -67,7 +67,9 @@ export const voxelLook: TownLook = () => {
     glow.commit(night ? 1 : storm ? 0.55 : 0);
   };
 
-  const look: LookInstance = {
+  // the field rides along for tests and the budget (its bake times)
+  const look: LookInstance & { field: LightField } = {
+    field,
     name: 'blocks',
     render: { toneMapping: THREE.NoToneMapping, shadowType: THREE.PCFShadowMap, env: false, fog: null },
     extras,
@@ -77,27 +79,39 @@ export const voxelLook: TownLook = () => {
       world = v;
       const w: LookWorld = {
         group: v.group,
-        show(s) {
-          if (v.ownerBoard && v.shown.need !== s.need_you) drawOwnerBoard(signs, v.ownerBoard, (v.shown.need = s.need_you));
+        show(s, districts, plaques) {
+          const counts = showCounts(v, M, signs, lay, districts, plaques, s);
+          // a new floor shades its street (the field); a new plaque brings its flame (the glow)
+          if (counts.floors) fieldDirty = true;
+          if (counts.parts) glowDirty = true;
+          const shaped = counts.parts || counts.floors;
+          let painted = false;
+          if (v.ownerBoard && v.shown.need !== s.need_you) drawOwnerBoard(signs, v.ownerBoard, (v.shown.need = s.need_you)), (painted = true);
           const msg = s.everyone ? `${s.everyone.from}|${s.everyone.at}|${s.everyone.text}` : '';
           if (v.everyone && v.shown.everyone !== msg) {
             v.shown.everyone = msg;
             drawEveryone(signs, v.everyone, s.everyone);
+            painted = true;
           }
-          if (s.disk_free_gb !== undefined && v.shown.disk !== s.disk_free_gb) setTank(v.tank, (v.shown.disk = s.disk_free_gb));
+          const tank = s.disk_free_gb === undefined ? undefined : tankLevel(s.disk_free_gb);
+          if (tank !== undefined && v.shown.disk !== tank) setTank(v.tank, (v.shown.disk = tank)), (painted = true);
+          return shaped ? 'shape' : painted ? 'paint' : null;
         },
       };
       parts.set(w, v);
       return w;
     },
-    // banners, idea notes and yard sheds are built from these counts
-    worldKey: (s) => [s.laws, s.ideas, s.yard],
+    // the layout: where each district, its lots and the homes on them stand; counts are parts shown in place, and
+    // a tower that outgrew its spare floors builds the world again
+    worldKey: (districts, _plaques, homesAt) =>
+      JSON.stringify([districts.map((d) => [d.id, d.name, d.hue, d.x, d.z, d.lots]), homesAt.map((r) => [r.district, r.lot!.x]), world && !floorsFit(world, districts) ? districts.map((d) => d.shipped) : 0]),
     disposeWorld(w) {
       const v = parts.get(w);
       if (!v) return;
       disposeWorld(v, shared);
       if (world === v) world = null;
     },
+    redraw() {},
     prepare(w) {
       const v = parts.get(w);
       if (!v) return;
@@ -140,8 +154,9 @@ export const voxelLook: TownLook = () => {
       U.time.value = reduced ? 0 : t;
       homes?.step(t);
       if (world) world.jet.scale.y = 1.0 + (reduced ? 0 : Math.round(Math.sin(t * 3) * 2) * 0.0625);
+      // a home or a floor changed: the field bakes a step per task between frames, then asks for one frame
       if (fieldDirty && world) {
-        field.bake(world.chunks, dynamics(), U.sunDir.value);
+        field.bakeLater(world.chunks, dynamics(), U.sunDir.value, () => look.redraw());
         fieldDirty = false;
       }
       if (glowDirty) relight();
@@ -163,6 +178,7 @@ export const voxelLook: TownLook = () => {
       U.fogRange.value.y = distance * HAZE_TO;
     },
     before(renderer, scene, camera, t, night) {
+      signs.flush(renderer);
       if (t.bloom && night) bloom.prepare(renderer, scene, camera);
       else bloom.drop();
     },
