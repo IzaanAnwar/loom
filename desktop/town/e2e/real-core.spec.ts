@@ -52,7 +52,12 @@ function tankSteps(reads: Logged[], from: number | null | undefined): number {
   return steps;
 }
 
-const diskNow = (page: Page) => page.evaluate(() => (window as any).townPage.model.summary.disk_free_gb as number | undefined);
+/** The free disk figure the page shows now ("disk 41.2 GB" in its top bar), else the core's (the bar names CI
+ *  clouds instead of the disk). */
+async function diskNow(page: Page, core: RealCore): Promise<number | undefined> {
+  const m = /disk ([\d.]+) GB/.exec((await page.locator('.top-bar').textContent()) ?? '');
+  return m ? Number(m[1]) : (await core.call<TownSnapshot>('town.snapshot')).summary.disk_free_gb;
+}
 
 const residentRow = (page: Page, id: string) => page.locator(`li[data-key="resident:${id}"]`);
 const districtRow = (page: Page, id: string) => page.locator(`li[data-key="district:${id}"]`);
@@ -153,7 +158,7 @@ test.describe('the page on the real town core', () => {
     const errors = await open(page);
     // the opening flight lands, then two seconds pass
     await untilQuiet(page);
-    const disk0 = await diskNow(page);
+    const disk0 = await diskNow(page, core);
     const counter = await restCounter(page);
     const cpu = await cpuMeter(page, browserName);
     const from = Date.now();
@@ -203,7 +208,7 @@ test.describe('the page on the real town core', () => {
       const toMinute = () => 60_000 - (Date.now() % 60_000);
       if (toMinute() < 5_000) await page.waitForTimeout(toMinute() + 1_000);
       await page.waitForTimeout(toMinute() - 3_000);
-      const disk0 = await diskNow(page);
+      const disk0 = await diskNow(page, core);
       const counter = await restCounter(page);
       const from = Date.now();
       await page.waitForTimeout(toMinute() + 1_000);

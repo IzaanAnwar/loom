@@ -120,7 +120,8 @@ test('the minute tick draws nothing unless the light crosses into another phase'
 
 test('ages and resident-minutes follow the device clock on the minute tick, with no frame', async ({ page }) => {
   await ready(page, '/harness.html?town=small&theme=light&hour=10.5');
-  await expect.poll(() => page.evaluate(() => (window as any).townPage.stage.mode), { timeout: 10_000 }).toBe('rest');
+  // a selection flies the camera and outlines the pick: the tick is measured once that has settled
+  const rest = () => expect.poll(() => page.evaluate(() => (window as any).townPage.stage.mode), { timeout: 10_000 }).toBe('rest');
   const card = page.locator('.panel .card');
   const minutes = async (re: RegExp) => Number(re.exec((await card.textContent()) ?? '')?.[1]);
   // five minutes on, as the app's tick says: the card's text moves, and nothing is drawn or asked for
@@ -138,12 +139,14 @@ test('ages and resident-minutes follow the device clock on the minute tick, with
       return { asked, drawn: (w.townPage.stage.drawn as number) - drawn };
     }, mins);
   await page.evaluate(() => (window as any).townPage.select({ kind: 'resident', id: 's-haru' }, false));
+  await rest();
   const age = /· (\d+) min ago/;
   await expect(card).toContainText(age);
   const before = await minutes(age);
   expect(await tick(5)).toEqual({ asked: 0, drawn: 0 });
   expect(await minutes(age)).toBe(before + 5);
   await page.evaluate(() => (window as any).townPage.select({ kind: 'block', id: 'ci' }, false));
+  await rest();
   const lost = /(\d+) resident-minutes so far/;
   expect(await minutes(lost)).toBe(232 + 5);
   expect(await tick(15)).toEqual({ asked: 0, drawn: 0 });

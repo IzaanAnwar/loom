@@ -1,6 +1,6 @@
 {
   "cursor": {
-    "epoch": "01MAKGQ09C1GBAA84GXH7CZRGZ.1798098879800",
+    "epoch": "01MAKT3MDXMT7J6J0D689YS5M6.1798108730574",
     "seq": 1332,
     "tick": 2,
     "v": 1
@@ -105,7 +105,7 @@
         "action": null,
         "handle": "ann/builder-1",
         "seat": 8,
-        "since": "2026-12-24T07:54:39.844Z",
+        "since": "2026-12-24T10:38:50.606Z",
         "status": "parked",
         "work": null
       },
@@ -171,7 +171,7 @@
     {
       "f": {
         "action": "starting · 8 subagents",
-        "since": "2026-12-24T07:54:39.844Z",
+        "since": "2026-12-24T10:38:50.606Z",
         "status": "idle"
       },
       "id": "s_s00",
@@ -354,10 +354,10 @@
           "on": false
         },
         "yard": {
-          "budget_pct": 5,
+          "budget": 72,
           "push": false,
           "slots": 1,
-          "spent_pct": 0,
+          "spent": 0,
           "used": 0
         }
       },
