@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
+use common::started::Start;
 use common::*;
 /// Every value set, for a made-up company (the built-in defaults are neutral).
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
@@ -653,6 +654,7 @@ impl Bin {
         for (k, v) in env {
             c.env(k, v);
         }
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
@@ -999,8 +1001,7 @@ fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
     let first = b
         .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
         .current_dir(&b.dir)
-        .spawn()
-        .unwrap();
+        .start();
     until_held(&b, 1);
     let out = b
         .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
@@ -1014,8 +1015,7 @@ fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
     let second = b
         .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
         .current_dir(&b.dir)
-        .spawn()
-        .unwrap();
+        .start();
     until_held(&b, 2);
     let out =
         b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
@@ -1400,7 +1400,7 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
     write_facts(&facts, 40.0, 6.5, 50);
     let f = facts.display().to_string();
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let mut first = b.cmd(&["lock", "run", "heavy", "--", "sleep", "6"], &[("LOOM_HOST_FACTS", &f)]).spawn().unwrap();
+    let mut first = b.cmd(&["lock", "run", "heavy", "--", "sleep", "6"], &[("LOOM_HOST_FACTS", &f)]).start();
     until("the first lease", 5, || held(&b) == 1);
     let out = b.cmd(&["health"], &[("LOOM_HOST_FACTS", &f)]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
@@ -1411,8 +1411,7 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
     let second = b
         .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     std::thread::sleep(std::time::Duration::from_millis(2500));
     write_facts(&facts, 40.0, 2.0, 50);
     let out = second.wait_with_output().unwrap();
@@ -1423,15 +1422,18 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
     assert!(first.wait().unwrap().success());
 }
 
+/// Dates everything under `dir` years back, so `clean.build_idle` holds for it.
+#[cfg(unix)] // find and touch
+fn age(dir: &std::path::Path) {
+    let _ = Command::new("find").arg(dir).args(["-exec", "touch", "-t", "202001010000", "{}", "+"]).status();
+}
+
 /// Low disk cleans what is safe first (an orphaned build folder here) and blocks only if that
 /// isn't enough.
 #[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]
 fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     let b = Bin::new("coord-disk", 3);
-    let age = |dir: &std::path::Path| {
-        let _ = Command::new("find").arg(dir).args(["-exec", "touch", "-t", "202001010000", "{}", "+"]).status();
-    };
     b.hook(
         "session-start",
         json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "SessionStart", "source": "startup"}),
@@ -1477,12 +1479,233 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     let run = b
         .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     until("the clean", 10, || !orphan.exists());
     write_facts(&facts, 60.0, 1.0, 40);
     let out = run.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "enough after the clean: it runs: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// The caches `loom clean` lists, by name, with why each is skipped (null when it would go).
+fn caches(v: &Value) -> Vec<(String, Value)> {
+    let items = v["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "cache");
+    items.map(|i| (i["what"].as_str().unwrap().to_string(), i["skipped"].clone())).collect()
+}
+
+/// A test's `loom clean --apply` reaches only the stand-in: each prune loom would run resolves to a fake, and each
+/// fake ran with the stand-in HOME. A low-disk heavy run prunes no shared cache at all.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn a_tests_cleanup_never_reaches_the_real_machine() {
+    let b = Bin::new("coord-clean-stand-in", 3);
+    let low_disk = b.facts_disk(60.0, 5);
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stand_in::cleanup_log(&b.dir), "", "shared caches are only `loom clean`'s: {err}");
+    let (code, _, err) = b.json(&["clean", "--apply"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let root = stand_in::root(&b.dir);
+    let pruned = stand_in::cleanup_log(&b.dir);
+    for (tool, args) in
+        [("go", "clean -testcache"), ("pnpm", "store prune"), ("docker", "builder prune -f --filter until=72h")]
+    {
+        let line = format!("{} {args}", root.join("bin").join(tool).display());
+        assert!(pruned.lines().any(|l| l == line), "{tool} is the stand-in's: {pruned}\n{err}");
+    }
+    assert_eq!(pruned.lines().count(), 3, "{pruned}");
+    let calls = stand_in::tools_log(&b.dir);
+    let home = format!("HOME={}", root.join("home").display());
+    assert!(!calls.is_empty() && calls.lines().all(|l| l.ends_with(&home)), "{calls}");
+    assert!(!calls.contains("prune") && !calls.contains("-testcache"), "probes only, prunes are recorded: {calls}");
+}
+
+/// A heavy run going on the machine keeps the caches even when this loom's own database holds no heavy lease.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn caches_wait_for_a_heavy_run_from_another_database() {
+    let b = Bin::new("coord-clean-machine-busy", 3);
+    stand_in::set_processes(&b.dir, "4000 1 /usr/local/bin/loom lock run heavy -- cargo test\n4001 4000 cargo test\n");
+    let low_disk = b.facts_disk(60.0, 5);
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .output()
+        .unwrap();
+    assert_eq!(stand_in::cleanup_log(&b.dir), "", "{}", String::from_utf8_lossy(&out.stderr));
+    let (code, v, err) = b.json(&["clean"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let listed = caches(&v);
+    let names: Vec<&str> = listed.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["go test cache", "pnpm store", "docker build cache"], "each listed as skipped: {v}");
+    assert!(listed.iter().all(|(_, s)| s.as_str().is_some_and(|s| s.contains("heavy run pid 4000"))), "{v}");
+
+    stand_in::set_processes(&b.dir, "");
+    let (_, v, _) = b.json(&["clean"], &[]);
+    let going: Vec<String> = caches(&v).into_iter().filter(|(_, s)| s.is_null()).map(|(n, _)| n).collect();
+    assert_eq!(going, ["go test cache", "pnpm store", "docker build cache"], "a quiet machine: {v}");
+}
+
+/// Docker's build cache is left while an image build is going; the other caches still go.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn docker_build_cache_waits_for_an_image_build() {
+    let b = Bin::new("coord-clean-image-build", 3);
+    stand_in::set_processes(&b.dir, "5000 1 docker buildx build -t app .\n");
+    let (_, listed, _) = b.json(&["clean"], &[]);
+    let docker = caches(&listed).into_iter().find(|(n, _)| n == "docker build cache").unwrap();
+    assert!(docker.1.as_str().unwrap().contains("container build pid 5000"), "listed as skipped: {listed}");
+    let (code, v, err) = b.json(&["clean", "--apply"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let listed = caches(&v);
+    assert!(listed.iter().any(|(n, s)| n == "go test cache" && s.is_null()), "{v}");
+    let docker = listed.iter().find(|(n, _)| n == "docker build cache").unwrap();
+    assert!(docker.1.as_str().unwrap().contains("container build pid 5000"), "{v}");
+    let pruned = stand_in::cleanup_log(&b.dir);
+    assert!(pruned.contains("go clean") && pruned.contains("pnpm store prune"), "{pruned}");
+    assert!(!pruned.contains("docker"), "{pruned}");
+}
+
+/// A build that starts while the other caches are pruned still stops Docker's prune: it is checked again right
+/// before it runs.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn docker_prune_checks_again_right_before_it_runs() {
+    let b = Bin::new("coord-clean-late-build", 3);
+    let root = stand_in::root(&b.dir);
+    let build = format!("[ \"$1\" = store ] && echo '5000 1 docker build .' > '{}'", root.join("processes").display());
+    stand_in::fake(&root, "pnpm", &build);
+    let (code, v, err) = b.json(&["clean", "--apply"], &[("LOOM_TEST_CLEANUP_LOG", "run")]);
+    assert_eq!(code, 0, "{err}");
+    let calls = stand_in::tools_log(&b.dir);
+    assert!(calls.contains("pnpm store prune"), "the fakes ran: {calls}");
+    assert!(!calls.contains("docker builder prune"), "{calls}");
+    let docker = caches(&v).into_iter().find(|(n, _)| n == "docker build cache").unwrap();
+    assert!(docker.1.as_str().unwrap().contains("container build pid 5000"), "{v}");
+}
+
+/// Scripts named like the cleanup tools in `dir/real`; each logs a prune it is asked for to `dir/real-pruned`.
+#[cfg(all(unix, feature = "test-fault"))]
+fn tools_off_the_stand_in(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    let real = dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let pruned = dir.join("real-pruned");
+    for tool in stand_in::CLEANUP_TOOLS {
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\n  clean|store|builder) echo \"{tool} $*\" >> '{}' ;;\n  env) echo /x ;;\n  \
+             --version) echo 9 ;;\n  info) echo 27 ;;\nesac\nexit 0\n",
+            pruned.display()
+        );
+        std::fs::write(real.join(tool), script).unwrap();
+        std::fs::set_permissions(real.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    (real, pruned)
+}
+
+/// `run` mode runs only the stand-in's own fakes: not a tool found ahead of them on PATH, and not a link out of the
+/// stand-in's folder.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn run_mode_runs_only_the_stand_ins_fakes() {
+    let b = Bin::new("coord-clean-run-ahead", 3);
+    let root = stand_in::root(&b.dir);
+    let (real, pruned) = tools_off_the_stand_in(&b.dir);
+    let path = std::env::join_paths([real.clone(), root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap();
+    let env = [("LOOM_TEST_CLEANUP_LOG", "run"), ("PATH", path.to_str().unwrap())];
+    let (code, v, err) = b.json(&["clean", "--apply"], &env);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&pruned).unwrap_or_default(), "", "a tool ahead of the fakes: {v}");
+
+    let go = root.join("bin/go");
+    std::fs::remove_file(&go).unwrap();
+    std::os::unix::fs::symlink(real.join("go"), &go).unwrap();
+    let (code, v, err) = b.json(&["clean", "--apply"], &[("LOOM_TEST_CLEANUP_LOG", "run")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&pruned).unwrap_or_default(), "", "a link out of the stand-in: {v}");
+    assert!(stand_in::tools_log(&b.dir).contains("pnpm store prune"), "the stand-in's own fakes ran: {v}");
+}
+
+/// A Docker that doesn't answer `docker info` within 5 s is noted, not waited on, and its cache is not pruned.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn a_docker_that_does_not_answer_is_skipped_after_five_seconds() {
+    let b = Bin::new("coord-clean-docker-hangs", 3);
+    let root = stand_in::root(&b.dir);
+    stand_in::fake(&root, "docker", "[ \"$1\" = info ] && exec tail -f /dev/null");
+    let started = std::time::Instant::now();
+    let (code, v, err) = b.json(&["clean", "--apply"], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "{:?}", started.elapsed());
+    let docker = caches(&v).into_iter().find(|(n, _)| n == "docker build cache").unwrap();
+    assert_eq!(docker.1, "`docker info` gave no answer within 5 s and was stopped", "{v}");
+    let pruned = stand_in::cleanup_log(&b.dir);
+    assert!(pruned.contains("go clean") && !pruned.contains("builder prune"), "{pruned}");
+}
+
+/// A heavy run that starts after the plan keeps every cache: each is checked again right before its prune.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn every_cache_checks_again_right_before_its_prune() {
+    let b = Bin::new("coord-clean-late-heavy", 3);
+    let root = stand_in::root(&b.dir);
+    let rows = "4000 1 loom lock run heavy -- cargo test\n4001 4000 cargo test\n";
+    let late = format!("[ \"$1\" = --version ] && printf '{rows}' > '{}'", root.join("processes").display());
+    stand_in::fake(&root, "pnpm", &late);
+    let (code, v, err) = b.json(&["clean", "--apply"], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(stand_in::cleanup_log(&b.dir), "", "{v}");
+    let listed = caches(&v);
+    assert_eq!(listed.len(), 3, "{v}");
+    assert!(listed.iter().all(|(_, s)| s.as_str().is_some_and(|s| s.contains("heavy run pid 4000"))), "{v}");
+}
+
+/// A loom a test starts without the stand-in removes nothing and runs no prune, whatever it would clean.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn a_loom_started_without_the_stand_in_cleans_nothing() {
+    let b = Bin::new("coord-clean-no-stand-in", 3);
+    let orphan = b.dir.join("builds/gone-worktree");
+    std::fs::create_dir_all(orphan.join("debug")).unwrap();
+    let gone = b.dir.join("worktrees/gone-worktree");
+    std::fs::write(orphan.join(".loom-worktrees"), format!("{}\n", gone.display())).unwrap();
+    age(&orphan);
+    let (_, plan, _) = b.json(&["clean"], &[]);
+    let items = plan["items"].as_array().unwrap();
+    assert!(items.iter().any(|i| i["kind"] == "build" && i["what"] == orphan.display().to_string()), "{plan}");
+
+    let out = b.cmd(&["--json", "clean", "--apply"], &[]).env_remove("LOOM_TEST_CLEANUP_LOG").output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(orphan.exists(), "{v}");
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4, "the build folder and three caches: {v}");
+    assert!(items.iter().all(|i| i["error"].as_str().is_some_and(|e| e.contains("test stand-in"))), "{v}");
+    let calls = stand_in::tools_log(&b.dir);
+    assert!(!calls.contains("prune") && !calls.contains("-testcache"), "{calls}");
+    assert_eq!(stand_in::cleanup_log(&b.dir), "");
+}
+
+/// An orphaned build folder goes before a low-disk heavy run only for a loom on the test stand-in.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn orphaned_build_folders_go_before_a_heavy_run_only_on_the_stand_in() {
+    let b = Bin::new("coord-orphan-stand-in", 3);
+    let orphan = b.dir.join("builds/gone-worktree");
+    std::fs::create_dir_all(orphan.join("debug")).unwrap();
+    let gone = b.dir.join("worktrees/gone-worktree");
+    std::fs::write(orphan.join(".loom-worktrees"), format!("{}\n", gone.display())).unwrap();
+    let low_disk = b.facts_disk(60.0, 5);
+    let heavy_run = |on_stand_in: bool| {
+        let mut c = b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)]);
+        if !on_stand_in {
+            c.env_remove("LOOM_TEST_CLEANUP_LOG");
+        }
+        String::from_utf8_lossy(&c.output().unwrap().stderr).into_owned()
+    };
+    let err = heavy_run(false);
+    assert!(orphan.exists(), "off the stand-in it stays: {err}");
+    let err = heavy_run(true);
+    assert!(!orphan.exists(), "on the stand-in it goes: {err}");
 }
 
 /// Dev servers are a lock domain with its own limit (M-540523).
@@ -1491,8 +1714,8 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
 fn dev_servers_take_a_devserver_slot() {
     let b = Bin::new("coord-devserver", 3);
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let mut one = b.cmd(&["lock", "run", "devserver", "--", "sleep", "4"], &[]).spawn().unwrap();
-    let mut two = b.cmd(&["lock", "run", "devserver", "--", "sleep", "4"], &[]).spawn().unwrap();
+    let mut one = b.cmd(&["lock", "run", "devserver", "--", "sleep", "4"], &[]).start();
+    let mut two = b.cmd(&["lock", "run", "devserver", "--", "sleep", "4"], &[]).start();
     until("two dev servers", 5, || held(&b) == 2);
     let out = b.cmd(&["lock", "run", "devserver", "--wait", "1s", "--", "true"], &[]).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1667,6 +1890,7 @@ fn resume_all_brings_back_clean_worktrees_and_says_why_not_for_the_rest() {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
+            .envs(stand_in::envs(&env.dir))
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -1734,6 +1958,7 @@ fn resume_all_uses_the_runs_worktree_and_one_run_per_item() {
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDECODE")
         .env_remove("CODEX_THREAD_ID")
+        .envs(stand_in::envs(&env.dir))
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -1765,13 +1990,11 @@ fn review_two_waiting_heavy_runs_do_not_block_each_other() {
     let one = b
         .cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     let two = b
         .cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     std::thread::sleep(std::time::Duration::from_millis(800));
     assert_eq!(held(&b), 0, "runs waiting on the machine hold no slot, so neither can block the other");
     write(2.0);
@@ -1823,13 +2046,11 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
         c
     };
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let mut first = run(&one, &shared, &["lock", "run", "heavy", "--", &cargo, "8"]).spawn().unwrap();
+    let mut first = run(&one, &shared, &["lock", "run", "heavy", "--", &cargo, "8"]).start();
     until("the first run's slot", 5, || held(&b) == 1);
 
-    let waiter = run(&two, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", &cargo, "0"])
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let waiter =
+        run(&two, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", &cargo, "0"]).stderr(Stdio::piped()).start();
     until("the waiter in coord", 5, || {
         let coord = b.json(&["coord"], &[]).1;
         coord["machine_waits"].as_array().is_some_and(|w| {
@@ -1923,8 +2144,7 @@ fn waiters_for_a_target_folder_go_in_order() {
             .cmd(&["lock", "run", "heavy", "--wait", "60s", "--", &cargo, name], &env)
             .current_dir(&dir)
             .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .start();
         let pid = child.id();
         runs.kids.push(child);
         pid
@@ -1966,19 +2186,16 @@ fn waiters_for_a_target_folder_go_in_order() {
 /// nothing waiting.
 #[cfg(unix)]
 struct Reap {
-    kids: Vec<std::process::Child>,
+    kids: Vec<common::started::Started>,
     release: Vec<PathBuf>,
 }
 
+// The release files go first, then each started loom is stopped as its guard drops.
 #[cfg(unix)]
 impl Drop for Reap {
     fn drop(&mut self) {
         for f in &self.release {
             let _ = std::fs::write(f, "");
-        }
-        for k in &mut self.kids {
-            let _ = k.kill();
-            let _ = k.wait();
         }
     }
 }
@@ -1992,8 +2209,7 @@ fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
     let waiter = b
         .cmd(&["lock", "run", "heavy", "--wait", "3s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(held(&b), 0, "a run waiting on disk holds no lease");
     let out =
@@ -2021,15 +2237,13 @@ fn a_run_rechecks_the_machine_when_its_slot_comes_up() {
     let first = b
         .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "sleep", "2"], &[("LOOM_HOST_FACTS", &f)])
         .current_dir(&b.dir)
-        .spawn()
-        .unwrap();
+        .start();
     until("the first run's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
     let second = b
         .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .current_dir(&b.dir)
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     std::thread::sleep(std::time::Duration::from_millis(500));
     // Memory fills, not disk: a fall of free disk during the first run would be its measured cost, read again on admit.
     write_facts(&facts, 5.0, 1.0, 40);
@@ -2721,8 +2935,7 @@ fn a_shared_target_set_inside_the_command_takes_turns() {
     let mut first = b
         .cmd(&["lock", "run", "heavy", "--", "env", &given, &cargo, "8"], &[("LOOM_HOST_FACTS", ok.as_str())])
         .current_dir(&one)
-        .spawn()
-        .unwrap();
+        .start();
     until("the first run's slot", 5, || held(&b) == 1);
     let out = b
         .cmd(
@@ -2757,7 +2970,7 @@ fn a_test_runner_that_runs_the_targets_binary_takes_turns() {
     let shared = b.dir.join("shared-target").display().to_string();
     let env = [("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", shared.as_str())];
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let mut first = b.cmd(&["lock", "run", "heavy", "--", &cargo, "8"], &env).current_dir(&one).spawn().unwrap();
+    let mut first = b.cmd(&["lock", "run", "heavy", "--", &cargo, "8"], &env).current_dir(&one).start();
     until("the first run's slot", 5, || held(&b) == 1);
     let out = b
         .cmd(&["lock", "run", "heavy", "--wait", "2s", "--", &playwright, "test"], &env)

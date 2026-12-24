@@ -111,7 +111,7 @@ fn owner_state(r: &dyn Reader, path: &str) -> crate::error::Result<Owner> {
     if !Path::new(path).exists() {
         return Ok(Owner::Gone);
     }
-    let Some(branch) = super::run(Some(Path::new(path)), "git", &["rev-parse", "--abbrev-ref", "HEAD"]) else {
+    let Some(branch) = super::run(Some(Path::new(path)), "git", &["rev-parse", "--abbrev-ref", "HEAD"]).ok() else {
         return Ok(Owner::Live);
     };
     Ok(if super::branch_done(r, &branch)? { Owner::Merged } else { Owner::Live })

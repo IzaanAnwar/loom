@@ -1,10 +1,14 @@
 //! `loom serve` from the outside: the token cookie, Host and Origin checks, loopback-only listening.
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+
+use common::stand_in;
 
 /// Every value set, for a made-up company (the built-in defaults are neutral).
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
@@ -71,6 +75,7 @@ fn loom_at(bin: &Path, dir: &Path, now: &str) -> Command {
     ] {
         c.env_remove(k);
     }
+    stand_in::apply(&mut c, dir);
     c
 }
 
@@ -365,7 +370,7 @@ fn ui_with(dir: &Path, port: u16, env: &[(&str, &str)]) -> std::process::Output 
     let opener = bin.join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
     std::fs::write(&opener, format!("#!/bin/sh\necho \"$1\" >> {}\n", dir.join("opened").display())).unwrap();
     std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let path = stand_in::path_with(&dir, format!("{}:/usr/bin:/bin", bin.display()));
     loom(dir, T0)
         .env("PATH", path)
         .envs(env.iter().copied())
@@ -1369,7 +1374,7 @@ fn doc_open_records_the_doc_and_an_agent_opens_a_running_board_but_never_starts_
     let opener = bin.join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
     std::fs::write(&opener, format!("#!/bin/sh\necho \"$1\" >> {}\n", dir.join("opened").display())).unwrap();
     std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let path = stand_in::path_with(&dir, format!("{}:/usr/bin:/bin", bin.display()));
     let doc_open = |port: u16, file: &Path| {
         loom(&dir, T0)
             .env("PATH", &path)

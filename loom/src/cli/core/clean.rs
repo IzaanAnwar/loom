@@ -1,17 +1,21 @@
 //! `loom clean` (v3, the machine guardian): frees disk from what is safe to remove. Worktrees whose branch merged
 //! and that have no changes and no live owner, build folders of worktrees that are gone, loom's own build units that
-//! are provably unused (`units`), and, while no heavy run holds the machine, the Go test cache, the pnpm store's unused
-//! packages and Docker's old build cache. It prints what it would remove unless `--apply`. Nothing goes by age. When a
-//! heavy run does not fit, `lock run heavy` frees the build units and orphaned build folders loom can prove unused by
-//! itself (never a shared cache, never a worktree), and the room hears what it freed. A worktree is only ever removed
-//! by `loom clean --apply`, and never one with uncommitted, untracked or ignored files (caches aside) or commits that
-//! are on no remote and in no merged PR.
+//! are provably unused (`units`), and, while the machine is quiet (`busy`), the Go test cache, the pnpm store's unused
+//! packages and Docker's old build cache. Every external command it runs is stopped after a deadline (`command`). It
+//! prints what it would remove unless `--apply`. Nothing goes by age. When a heavy run does not fit, `lock run heavy`
+//! frees the build units and orphaned build folders loom can prove unused by itself (never a shared cache, never a
+//! worktree), and the room hears what it freed. A worktree is only ever removed by `loom clean --apply`, and never one
+//! with uncommitted, untracked or ignored files (caches aside) or commits that are on no remote and in no merged PR.
 
+mod busy;
 pub(super) mod cargo;
+mod command;
 pub(super) mod units;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use command::{Ran, cut_words};
 
 use serde::Serialize;
 
@@ -37,6 +41,9 @@ pub struct Item {
     pub why: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why it is left alone this time (a cache while the machine is busy); never removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -59,19 +66,17 @@ fn expand(p: &str) -> PathBuf {
     }
 }
 
-fn run(dir: Option<&Path>, prog: &str, args: &[&str]) -> Option<String> {
-    let mut c = Command::new(prog);
-    c.args(args).stdin(Stdio::null()).stderr(Stdio::null());
-    if let Some(d) = dir {
-        c.current_dir(d);
-    }
-    let out = c.output().ok().filter(|o| o.status.success())?;
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// How long `docker info` may take before Docker counts as not answering.
+const DOCKER_ANSWER: Duration = Duration::from_secs(5);
+
+fn run(dir: Option<&Path>, prog: &str, args: &[&str]) -> Ran {
+    command::run_for(dir, prog, args, command::DEADLINE)
 }
 
 /// Bytes under `p` (`du -sk`), never following links.
 fn size(p: &Path) -> u64 {
     run(None, "du", &["-skP", &p.to_string_lossy()])
+        .ok()
         .and_then(|o| o.split_whitespace().next()?.parse::<u64>().ok())
         .map_or(0, |k| k * 1024)
 }
@@ -82,8 +87,10 @@ const CACHES: &[&str] = &["node_modules", "target", ".svelte-kit", "dist", "buil
 /// Why a merged worktree must stay, if anything in it would be lost: uncommitted, untracked or ignored files other
 /// than caches, or commits on no remote that no merged PR's head contains.
 fn keeps_work(dir: &Path, merged_heads: &[String]) -> Option<String> {
-    let Some(status) = run(Some(dir), "git", &["status", "--porcelain", "--ignored", "--untracked-files=all"]) else {
-        return Some("git status failed".into());
+    let status = match run(Some(dir), "git", &["status", "--porcelain", "--ignored", "--untracked-files=all"]) {
+        Ran::Done(status) => status,
+        Ran::Failed => return Some("git status failed".into()),
+        Ran::Cut(after) => return Some(format!("git status {}", cut_words(after))),
     };
     let kept: Vec<&str> = status
         .lines()
@@ -93,16 +100,9 @@ fn keeps_work(dir: &Path, merged_heads: &[String]) -> Option<String> {
     if let Some(first) = kept.first() {
         return Some(format!("{} file(s) not in git or not committed, e.g. {first}", kept.len()));
     }
-    let local = run(Some(dir), "git", &["rev-list", "HEAD", "--not", "--remotes"]).unwrap_or_default();
+    let local = run(Some(dir), "git", &["rev-list", "HEAD", "--not", "--remotes"]).ok().unwrap_or_default();
     let shipped = |sha: &str| {
-        merged_heads.iter().any(|h| {
-            Command::new("git")
-                .current_dir(dir)
-                .args(["merge-base", "--is-ancestor", sha, h])
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        })
+        merged_heads.iter().any(|h| run(Some(dir), "git", &["merge-base", "--is-ancestor", sha, h]).ok().is_some())
     };
     let unpushed = local.lines().filter(|sha| !shipped(sha)).count();
     (unpushed > 0).then(|| format!("{unpushed} commit(s) on no remote and in no merged PR"))
@@ -136,7 +136,7 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             names.insert(name.clone());
-            let Some(branch) = run(Some(&dir), "git", &["rev-parse", "--abbrev-ref", "HEAD"]) else { continue };
+            let Some(branch) = run(Some(&dir), "git", &["rev-parse", "--abbrev-ref", "HEAD"]).ok() else { continue };
             if !worktrees_too {
                 continue;
             }
@@ -159,6 +159,7 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
                     bytes: size(&dir),
                     why: format!("{branch} merged, no changes, nobody holds it"),
                     error: None,
+                    skipped: None,
                 });
                 names.remove(&name);
             }
@@ -198,59 +199,114 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
                 bytes: size(&dir),
                 why: format!("{why} ({name})"),
                 error: None,
+                skipped: None,
             });
         }
     }
-    // Shared caches are the user's, not loom's: only an explicit `loom clean` touches them, and only while no heavy
-    // command runs. A lease whose command has not started is not a build in progress.
-    let quiet = ops::lock::held(r, "heavy", ctx.now)?.iter().all(|l| l.child_pid.is_none());
-    if quiet && worktrees_too {
-        if let Some(go) = run(None, "go", &["env", "GOCACHE"]).filter(|p| !p.is_empty()) {
-            items.push(Item {
-                kind: "cache",
-                what: "go test cache".into(),
-                bytes: 0,
-                why: format!("{go}, rebuilt on demand"),
-                error: None,
-            });
-        }
-        if run(None, "pnpm", &["--version"]).is_some() {
-            items.push(Item {
-                kind: "cache",
-                what: "pnpm store".into(),
-                bytes: 0,
-                why: "packages no project uses".into(),
-                error: None,
-            });
-        }
-        if run(None, "docker", &["info", "--format", "{{.ServerVersion}}"]).is_some() {
-            items.push(Item {
-                kind: "cache",
-                what: "docker build cache".into(),
-                bytes: 0,
-                why: "older than 3 days".into(),
-                error: None,
-            });
-        }
+    // Shared caches are the user's, not loom's: only an explicit `loom clean` touches them, and only while the machine
+    // is quiet. A lease whose command has not started (this run's own, waiting on disk) is not a build in progress.
+    if worktrees_too {
+        let leased = ops::lock::held(r, "heavy", ctx.now)?.iter().any(|l| l.child_pid.is_some());
+        let busy = if leased { Some("a heavy run holds the lock".to_string()) } else { busy::heavy_run(ctx.cfg) };
+        items.extend(caches(busy));
     }
     Ok(items)
 }
 
-fn remove(item: &mut Item) {
-    let ok = match (item.kind, item.what.as_str()) {
-        ("worktree", dir) => run(None, "git", &["-C", dir, "worktree", "remove", dir]).is_some(),
-        ("build", dir) => std::fs::remove_dir_all(dir).is_ok(),
-        (_, "go test cache") => run(None, "go", &["clean", "-testcache"]).is_some(),
-        (_, "pnpm store") => run(None, "pnpm", &["store", "prune"]).is_some(),
-        (_, "docker build cache") => {
-            run(None, "docker", &["builder", "prune", "-f", "--filter", "until=72h"]).is_some()
+fn cache(what: &str, why: impl Into<String>) -> Item {
+    Item { kind: "cache", what: what.into(), bytes: 0, why: why.into(), error: None, skipped: None }
+}
+
+fn skip(mut item: Item, why: String) -> Item {
+    item.skipped = Some(why);
+    item
+}
+
+/// The machine-wide caches, pruned only while the machine is quiet (`busy` is None); one left alone (the machine
+/// is busy, or its tool hangs on the probe) is noted as skipped.
+fn caches(busy: Option<String>) -> Vec<Item> {
+    let go = cache("go test cache", "rebuilt on demand");
+    let pnpm = cache("pnpm store", "packages no project uses");
+    let mut items = Vec::new();
+    if let Some(why) = &busy {
+        let installed = [("go", go), ("pnpm", pnpm)].into_iter().filter(|(tool, _)| command::on_path(tool).is_some());
+        items.extend(installed.map(|(_, item)| skip(item, why.clone())));
+    } else {
+        match run(None, "go", &["env", "GOCACHE"]) {
+            Ran::Done(dir) if !dir.is_empty() => {
+                items.push(cache("go test cache", format!("{dir}, rebuilt on demand")))
+            }
+            Ran::Cut(after) => items.push(skip(go, format!("`go env` {}", cut_words(after)))),
+            _ => {}
         }
-        _ => false,
-    };
-    if !ok {
-        item.error = Some("not removed".into());
-        item.bytes = 0;
+        match run(None, "pnpm", &["--version"]) {
+            Ran::Done(_) => items.push(pnpm),
+            Ran::Cut(after) => items.push(skip(pnpm, format!("`pnpm --version` {}", cut_words(after)))),
+            Ran::Failed => {}
+        }
     }
+    items.extend(docker_cache(busy));
+    items
+}
+
+/// Docker's old build cache, when Docker is installed. It is pruned only while no heavy run or container build is
+/// going and `docker info` answers within `DOCKER_ANSWER`; otherwise it is noted as skipped.
+fn docker_cache(busy: Option<String>) -> Option<Item> {
+    command::on_path("docker")?;
+    let item = cache("docker build cache", "older than 3 days");
+    if let Some(why) = busy.or_else(busy::container_build_going) {
+        return Some(skip(item, why));
+    }
+    match command::run_for(None, "docker", &["info", "--format", "{{.ServerVersion}}"], DOCKER_ANSWER) {
+        Ran::Done(_) => Some(item),
+        Ran::Cut(after) => Some(skip(item, format!("`docker info` {}", cut_words(after)))),
+        Ran::Failed => None,
+    }
+}
+
+fn remove(item: &mut Item, cfg: &crate::config::Config) {
+    if item.skipped.is_some() {
+        return;
+    }
+    if let Some(why) = command::refused() {
+        item.error = Some(format!("not removed: {why}"));
+        item.bytes = 0;
+        return;
+    }
+    // The machine may have got busy since the plan.
+    if item.kind == "cache" {
+        let busy = if item.what == "docker build cache" { busy::container_busy(cfg) } else { busy::heavy_run(cfg) };
+        if let Some(why) = busy {
+            item.skipped = Some(why);
+            return;
+        }
+    }
+    let ran = match (item.kind, item.what.as_str()) {
+        ("worktree", dir) => run(None, "git", &["-C", dir, "worktree", "remove", dir]),
+        ("build", dir) => {
+            if std::fs::remove_dir_all(dir).is_ok() {
+                Ran::Done(String::new())
+            } else {
+                Ran::Failed
+            }
+        }
+        (_, "go test cache") => command::prune("go", &["clean", "-testcache"]),
+        (_, "pnpm store") => command::prune("pnpm", &["store", "prune"]),
+        (_, "docker build cache") => command::prune("docker", &["builder", "prune", "-f", "--filter", "until=72h"]),
+        _ => Ran::Failed,
+    };
+    let error = match ran {
+        Ran::Done(_) => return,
+        Ran::Failed => "not removed".to_string(),
+        Ran::Cut(after) => format!("not removed: it {}", cut_words(after)),
+    };
+    item.error = Some(error);
+    item.bytes = 0;
+}
+
+/// Removed or about to be: neither failed nor skipped.
+fn counts(i: &Item) -> bool {
+    i.error.is_none() && i.skipped.is_none()
 }
 
 pub fn clean(app: &mut App, apply: bool) -> Result<Report> {
@@ -266,8 +322,15 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report>
     items.extend(trim_items(&scans, cap));
     if apply {
         let before = crate::host::facts(&crate::server::machine::work_dir(&app.cfg)).disk_free_bytes;
-        items.iter_mut().filter(|i| i.kind != UNITS).for_each(remove);
-        if items.iter().any(|i| i.kind == UNITS) {
+        for item in items.iter_mut().filter(|i| i.kind != UNITS) {
+            remove(item, &app.cfg);
+        }
+        if let Some(why) = command::refused() {
+            for item in items.iter_mut().filter(|i| i.kind == UNITS) {
+                item.error = Some(format!("not removed: {why}"));
+                item.bytes = 0;
+            }
+        } else if items.iter().any(|i| i.kind == UNITS) {
             let freed = cargo::reclaim(app, u64::MAX)?;
             crate::errln!("loom clean: freed {} build units ({})", freed.units.len(), gb(freed.bytes));
         }
@@ -295,6 +358,7 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
                 bytes: crate::host::usage::dir_bytes(&t.target),
                 why: format!("the whole folder: {why}"),
                 error: None,
+                skipped: None,
             })
         })
         .collect();
@@ -313,6 +377,7 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
             "{n} of the workspace's own build outputs past the {cap_gb} GB all shared folders keep, least recently used"
         ),
         error: None,
+        skipped: None,
     }));
     items
 }
@@ -337,7 +402,7 @@ fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
         .into_iter()
         .map(|((what, why, cache), (bytes, n))| {
             let n = if cache { format!("{n} folder(s)") } else { format!("{n} build unit(s)") };
-            Item { kind: UNITS, what, bytes, why: format!("{n}: {why}"), error: None }
+            Item { kind: UNITS, what, bytes, why: format!("{n}: {why}"), error: None, skipped: None }
         })
         .collect();
     let unknown: u64 = scans.iter().map(|t| t.scan.owner_unknown).sum();
@@ -414,10 +479,13 @@ pub fn text(r: &Report) -> String {
         .map(|i| {
             let size = if i.bytes > 0 { format!(" ({})", gb(i.bytes)) } else { String::new() };
             let err = i.error.as_deref().map(|e| format!(" — {e}")).unwrap_or_default();
-            format!("{:<8} {}{size}: {}{err}", i.kind, i.what, i.why)
+            let skipped = i.skipped.as_deref().map(|s| format!(" — skipped: {s}")).unwrap_or_default();
+            format!("{:<8} {}{size}: {}{err}{skipped}", i.kind, i.what, i.why)
         })
         .collect();
-    lines.push(if r.applied {
+    lines.push(if r.items.iter().all(|i| i.skipped.is_some()) {
+        "Nothing to clean now.".into()
+    } else if r.applied {
         format!("Freed {}.", gb(r.freed_bytes))
     } else {
         format!("Would free at least {}. next: `loom clean --apply`", gb(r.freed_bytes))
@@ -446,7 +514,7 @@ pub fn tell_room(app: &mut App, r: &Report) {
     let what: Vec<String> = r
         .items
         .iter()
-        .filter(|i| i.error.is_none())
+        .filter(|i| counts(i))
         .map(|i| i.what.rsplit('/').next().unwrap_or(&i.what).to_string())
         .collect();
     let text = format!("loom clean freed {} ({})", gb(r.freed_bytes), what.join(", "));
@@ -472,6 +540,9 @@ pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
             return None;
         }
     }
+    if command::refused().is_some() {
+        return None;
+    }
     let orphans = match app.read(|r, ctx| plan_with(r, ctx, false)) {
         Ok(items) => items,
         Err(e) => {
@@ -480,8 +551,10 @@ pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
         }
     };
     let mut items: Vec<Item> = orphans.into_iter().filter(|i| i.kind == "build").collect();
-    items.iter_mut().for_each(remove);
-    let mut freed: u64 = items.iter().filter(|i| i.error.is_none()).map(|i| i.bytes).sum();
+    for item in &mut items {
+        remove(item, &app.cfg);
+    }
+    let mut freed: u64 = items.iter().filter(|i| counts(i)).map(|i| i.bytes).sum();
     match cargo::reclaim(app, enough.saturating_sub(freed)) {
         Ok(f) => {
             freed += f.bytes;
@@ -493,6 +566,7 @@ pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
                     bytes: f.bytes,
                     why: "unused or past the shared cap".into(),
                     error: None,
+                    skipped: None,
                 });
             }
         }
@@ -509,6 +583,7 @@ pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
@@ -531,7 +606,7 @@ mod tests {
         std::fs::write(dir.join(".gitignore"), ".env*\nnode_modules\n").unwrap();
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-q", "-m", "base"]);
-        let head = run(Some(&dir), "git", &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let head = run(Some(&dir), "git", &["rev-parse", "HEAD"]).ok().unwrap();
         assert!(keeps_work(&dir, std::slice::from_ref(&head)).is_none(), "clean and in a merged PR");
 
         std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();

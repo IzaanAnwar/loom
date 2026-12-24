@@ -301,8 +301,18 @@ pub(crate) fn hold(
             target_hold = waited?;
         }
         let mut said_cleanup = false;
+        let mut said_busy = false;
         loop {
-            let turn = match app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority))? {
+            let polled = app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority));
+            let Some(turn) = busy_poll(polled, &mut said_busy)? else {
+                if wait.is_some_and(|w| started.elapsed() >= w) {
+                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                    return Err(Error::new(ErrorCode::Timeout, format!("{domain}'s queue stayed busy")));
+                }
+                std::thread::sleep(POLL);
+                continue;
+            };
+            let turn = match turn {
                 Turn::Cleanup(pruner) => {
                     if !said_cleanup {
                         crate::errln!("loom: waiting for pid {pruner} to finish pruning stale Cargo artifacts");
@@ -319,7 +329,8 @@ pub(crate) fn hold(
             match turn {
                 Ok(_) => {
                     let others: Vec<String> = app
-                        .read(|r, ctx| lock::held(r, domain, ctx.now))?
+                        .read(|r, ctx| lock::held(r, domain, ctx.now))
+                        .unwrap_or_default()
                         .into_iter()
                         .filter(|l| !(l.pid == pid && l.host == host))
                         .map(|l| {
@@ -330,8 +341,9 @@ pub(crate) fn hold(
                             )
                         })
                         .collect();
-                    if !others.is_empty() {
-                        let n = app.read(|r, ctx| lock::holders(r, ctx.cfg, domain))?;
+                    if !others.is_empty()
+                        && let Ok(n) = app.read(|r, ctx| lock::holders(r, ctx.cfg, domain))
+                    {
                         crate::errln!(
                             "loom: {domain} runs {n} at once (the owner's `loom capacity set {domain} N`); also running: {}",
                             others.join(", ")
@@ -367,7 +379,10 @@ pub(crate) fn hold(
         if build.is_none() {
             break 'admitted;
         }
-        let v = super::heavy::admit_and_reserve(app, &price, pid, &host)?;
+        // A busy database leaves the machine as it was measured before the queue.
+        let Some(v) = busy_poll(super::heavy::admit_and_reserve(app, &price, pid, &host), &mut false)? else {
+            break 'admitted;
+        };
         if v.ok {
             break 'admitted;
         }
@@ -453,12 +468,31 @@ pub(crate) fn hold(
         }
     }
     drop(shim);
-    app.write(Source::Cli, |tx, ctx| {
+    // The command's exit code is the result; the lease frees itself once this process is gone (`holder_alive`).
+    let released = app.write(Source::Cli, |tx, ctx| {
         crate::domain::ops::heavy::stop_running(tx, pid, &host)?;
         lock::release(tx, ctx, domain, pid, &host, Some(code), usage.clone())
-    })?;
+    });
+    if let Err(e) = released {
+        crate::errln!("loom: could not release the {domain} lease ({}); it frees once this process exits", e.message);
+    }
     drop(target_hold);
     Ok(code)
+}
+
+/// A poll of the queue that found the database busy: None, and the waiter polls again. Its place stays: a queue row
+/// lasts two minutes past its last poll (`ops::lock`). The first such poll says so, once.
+fn busy_poll<T>(polled: Result<T>, said: &mut bool) -> Result<Option<T>> {
+    match polled {
+        Err(e) if e.code == ErrorCode::Busy => {
+            if !*said {
+                crate::errln!("loom: {}; this run keeps its place in the queue", e.message);
+                *said = true;
+            }
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
 }
 
 /// A heavy command being measured: its sampler, whether another heavy command was going when it started, and when it
@@ -627,10 +661,21 @@ fn wait_for_machine(
             let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, q, pid, host));
         }
     };
+    let mut said_busy = false;
     loop {
-        let cost = app.read(|r, ctx| price.cost(r, ctx.now))?;
+        let measured = app
+            .read(|r, ctx| price.cost(r, ctx.now))
+            .and_then(|c| super::heavy::verdict(app, &c, pid).map(|(_, v)| (v, c)));
+        let Some((mut v, cost)) = busy_poll(measured, &mut said_busy)? else {
+            let left = limit.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                leave(app);
+                return Err(Error::new(ErrorCode::Timeout, "loom's database stayed busy while this run waited"));
+            }
+            std::thread::sleep(GUARD_POLL.min(left));
+            continue;
+        };
         let cost = &cost;
-        let (_, mut v) = super::heavy::verdict(app, cost, pid)?;
         let short = |v: &crate::domain::health::Verdict| v.checks.iter().find(|c| c.name == "disk" && !c.ok).cloned();
         if let Some(disk) = short(&v).filter(|_| reclaim_due(reclaimed, Instant::now())) {
             let floor = disk.limit * (1u64 << 30) as f64;
@@ -645,8 +690,11 @@ fn wait_for_machine(
             }
         }
         queued |= v.ok && queue.is_some();
+        // A busy database keeps the run's place unknown: it waits as if a run were ahead.
         let ahead = if queued {
-            app.write(Source::Cli, |tx, ctx| lock::ahead_in_queue(tx, ctx, &claim, priority, &holder_alive))?
+            let place =
+                app.write(Source::Cli, |tx, ctx| lock::ahead_in_queue(tx, ctx, &claim, priority, &holder_alive));
+            busy_poll(place, &mut said_busy)?.unwrap_or(1)
         } else {
             0
         };

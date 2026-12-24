@@ -4,7 +4,7 @@ mod common;
 
 use std::process::Output;
 
-use common::{Env, T0, session, temp_dir};
+use common::{Env, T0, session, stand_in, temp_dir};
 use loom::domain::model::Source;
 use loom::domain::ops::settings::{self, Edit};
 use loom::error::ErrorCode;
@@ -49,6 +49,7 @@ impl Cli {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
+            .envs(stand_in::envs(&self.dir))
             .output()
             .unwrap()
     }

@@ -121,3 +121,15 @@ pub fn set_item_id(path: &Path, from: &str, to: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// Another connection's write lock on the database at `path`, held until the value is dropped.
+pub struct WriteLock {
+    _conn: Connection,
+}
+
+/// Takes the write lock of the database at `path` as another writer would, and holds it.
+pub fn hold_write_lock(path: &Path) -> Result<WriteLock> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch("BEGIN IMMEDIATE").map_err(|e| Error::internal(e.to_string()))?;
+    Ok(WriteLock { _conn: c })
+}
