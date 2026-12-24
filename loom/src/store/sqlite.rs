@@ -4646,8 +4646,12 @@ mod tests {
     fn a_slow_write_is_logged_with_its_op() {
         let mut store = busy_store("slow");
         let log = PathBuf::from(format!("{}-slow.log", store.path().display()));
+        let started = std::time::Instant::now();
         store.write(|tx| tx.set_meta("busy.test", "1")).unwrap();
-        assert!(!log.exists(), "a quick write is not logged");
+        // A slow disk (a CI runner's, on Windows) can take 50 ms for any write; only a quick one proves this.
+        if started.elapsed() < Duration::from_millis(40) {
+            assert!(!log.exists(), "a quick write is not logged");
+        }
         store
             .write(|tx| {
                 std::thread::sleep(Duration::from_millis(80));
