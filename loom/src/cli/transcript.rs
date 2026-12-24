@@ -365,9 +365,10 @@ impl Spans {
     }
 }
 
-/// A prompt as its writer typed it: machine and pasted blocks cut out.
+/// A prompt as its writer typed it, machine and pasted blocks cut out; empty when it may not be typed at all, so text
+/// no one typed never limits a claim.
 fn principles_typed(prompt: &str) -> String {
-    crate::domain::ops::prompt_answer::typed_text(prompt)
+    crate::domain::ops::prompt_answer::typed_text(prompt).unwrap_or_default()
 }
 
 /// When a transcript line was written, when it says.
@@ -859,7 +860,7 @@ mod tests {
         let t = turn_of(lines.iter().map(String::as_str));
         assert_eq!(t.since.map(|t| t.to_string()), Some("2026-12-24T02:00:00.000Z".into()));
         assert_eq!(t.prompts[0], "Build the lexer. Never merge.", "the brief is kept past the window");
-        assert_eq!(t.prompts.len(), 4, "{:?}", t.prompts);
+        assert_eq!(t.prompts, ["Build the lexer. Never merge.", "More", "Again"], "a slash command is no one's typing");
     }
 
     /// Only a regular file is a rollout: a pipe named like one is never opened.

@@ -2,15 +2,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, Value as SqlValue, ValueRef};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, ToSql, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::busy::{self, Holder};
 use super::*;
 use crate::error::Error;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const BEGIN_ATTEMPTS: u32 = 12;
 /// Distinct statements a connection keeps prepared (rusqlite's default is 16; one board read runs about 60).
 const STATEMENT_CACHE: usize = 256;
 /// How much of the database file a server connection maps (`map_for_reads`); the rest is read as before.
@@ -41,6 +41,10 @@ pub struct SqliteStore {
     viewer: Option<Viewer>,
     /// When set, no wait for the writer lock goes past it (`set_deadline`).
     deadline: Option<Instant>,
+    /// The marker naming this database's writer while it holds the lock.
+    holder: Holder,
+    /// How long a write waits for the lock (`busy::budget`).
+    busy_budget: Duration,
 }
 
 /// An agent's session reading the store: every event and feed read in its process leaves out the room
@@ -56,11 +60,20 @@ pub struct Viewer {
 
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Error {
+        // A statement busy past SQLite's own wait is the same retryable failure as a write that gave up.
+        if busy::is_busy(&e) {
+            return busy::statement_busy();
+        }
         Error::internal(format!("sqlite: {e}"))
     }
 }
 
 impl SqliteStore {
+    fn on(conn: Connection, path: &Path) -> SqliteStore {
+        let (viewer, deadline, holder) = (None, None, Holder::new(path));
+        SqliteStore { conn, path: path.to_path_buf(), viewer, deadline, holder, busy_budget: busy::budget() }
+    }
+
     pub fn open(path: &Path) -> Result<SqliteStore> {
         create_private(path)?;
         let conn = Connection::open(path)?;
@@ -69,7 +82,7 @@ impl SqliteStore {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         plan_once(&conn)?;
-        let mut store = SqliteStore { conn, path: path.to_path_buf(), viewer: None, deadline: None };
+        let mut store = SqliteStore::on(conn, path);
         let born = store.schema_version()? == 0;
         if store.schema_version()? != SCHEMA_VERSION {
             // v15 rebuilds the run table, which other tables reference: SQLite's table rebuild needs foreign keys
@@ -336,7 +349,7 @@ impl SqliteStore {
         // The rollups are checked against the log at every writer's open, not by
         // `user_version` alone: an older writer that ran across the migration left events they don't hold.
         if super::rollup::behind(&store.conn)? {
-            store.conn.execute_batch("BEGIN IMMEDIATE")?;
+            store.begin_immediate()?;
             let done =
                 super::rollup::behind(&store.conn).and_then(|b| if b { rebuild_rollups(&store.conn) } else { Ok(0) });
             match done {
@@ -371,7 +384,7 @@ impl SqliteStore {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "query_only", true)?;
         plan_once(&conn)?;
-        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None, deadline: None };
+        let store = SqliteStore::on(conn, path);
         let v = store.schema_version()?;
         if v != SCHEMA_VERSION {
             return Err(Error::internal(format!("a read connection found schema v{v}, not v{SCHEMA_VERSION}")));
@@ -398,7 +411,7 @@ impl SqliteStore {
         conn.pragma_update(None, "query_only", true)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         plan_once(&conn)?;
-        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None, deadline: None };
+        let store = SqliteStore::on(conn, path);
         let v = store.schema_version()?;
         if v != SCHEMA_VERSION {
             return Err(Error::usage(format!("{} has schema v{v}; this loom reads v{SCHEMA_VERSION}", path.display())));
@@ -450,16 +463,25 @@ impl SqliteStore {
         Ok(self.conn.pragma_query_value(None, "quick_check", |r| r.get(0))?)
     }
 
+    /// Takes the write lock, trying again with jittered backoff (`busy::retry`) for up to `busy::budget()` or to the
+    /// deadline, whichever comes first. SQLite's own busy wait is off meanwhile, so the backoff alone paces the tries.
     fn begin_immediate(&mut self) -> Result<()> {
-        if let Some(at) = self.deadline {
-            let left = at.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(busy_past_deadline());
-            }
-            // SQLite's own wait for the lock ends with what is left, not with what was left when the deadline was set.
-            self.conn.busy_timeout(left)?;
+        let budget = self.busy_budget;
+        let by_budget = Instant::now() + budget;
+        let end = self.deadline.map_or(by_budget, |d| d.min(by_budget));
+        self.conn.busy_timeout(Duration::ZERO)?;
+        let got = busy::retry(end, || self.conn.execute_batch("BEGIN IMMEDIATE"));
+        self.conn.busy_timeout(self.statement_timeout())?;
+        match got? {
+            Some(()) => Ok(()),
+            None if self.deadline.is_some_and(|d| d < by_budget) => Err(busy_past_deadline()),
+            None => Err(busy::stayed_busy(budget, self.holder.named())),
         }
-        retry_busy_until(self.deadline, || self.conn.execute_batch("BEGIN IMMEDIATE"))
+    }
+
+    /// SQLite's busy wait for one statement: `BUSY_TIMEOUT`, cut to what is left before the deadline.
+    fn statement_timeout(&self) -> Duration {
+        self.deadline.map_or(BUSY_TIMEOUT, |at| at.saturating_duration_since(Instant::now()).min(BUSY_TIMEOUT))
     }
 
     /// No wait for the writer lock goes past `at`: a write that can't start by then fails with `Timeout`. A hook has
@@ -467,7 +489,14 @@ impl SqliteStore {
     /// busy, rather than be cut off and let the edit through unreserved.
     pub fn set_deadline(&mut self, at: Instant) -> Result<()> {
         self.deadline = Some(at);
-        self.conn.busy_timeout(at.saturating_duration_since(Instant::now()).min(BUSY_TIMEOUT))?;
+        self.conn.busy_timeout(self.statement_timeout())?;
+        Ok(())
+    }
+
+    /// Ends `set_deadline`: writes wait the whole busy budget again.
+    pub fn clear_deadline(&mut self) -> Result<()> {
+        self.deadline = None;
+        self.conn.busy_timeout(BUSY_TIMEOUT)?;
         Ok(())
     }
 
@@ -521,25 +550,8 @@ fn plan_once(conn: &Connection) -> Result<()> {
 /// The busy handler already waits `BUSY_TIMEOUT`; retrying covers longer contention and the startup
 /// steps (switching to WAL, reading the schema version) that can return busy without waiting.
 fn retry_busy<T>(f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
-    retry_busy_until(None, f)
-}
-
-/// `retry_busy`, giving up at `deadline`.
-fn retry_busy_until<T>(deadline: Option<Instant>, mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
-    let mut attempt = 0;
-    loop {
-        match f() {
-            Ok(v) => return Ok(v),
-            Err(e) if is_busy(&e) && deadline.is_some_and(|d| Instant::now() >= d) => return Err(busy_past_deadline()),
-            Err(e) if is_busy(&e) && attempt < BEGIN_ATTEMPTS => {
-                attempt += 1;
-                let pause = Duration::from_millis(20 * attempt as u64);
-                let left = deadline.map_or(pause, |d| d.saturating_duration_since(Instant::now()));
-                std::thread::sleep(pause.min(left));
-            }
-            Err(e) => return Err(e.into()),
-        }
-    }
+    let budget = busy::budget();
+    busy::retry(Instant::now() + budget, f)?.ok_or_else(|| busy::stayed_busy(budget, None))
 }
 
 fn busy_past_deadline() -> Error {
@@ -561,10 +573,6 @@ fn create_private(path: &Path) -> Result<()> {
     }
 }
 
-fn is_busy(e: &rusqlite::Error) -> bool {
-    matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
-}
-
 struct RollbackOnDrop<'a>(&'a Connection);
 
 impl Drop for RollbackOnDrop<'_> {
@@ -576,13 +584,21 @@ impl Drop for RollbackOnDrop<'_> {
 }
 
 impl Store for SqliteStore {
+    #[track_caller]
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T> {
+        let op = busy::op(std::panic::Location::caller());
         self.begin_immediate()?;
-        let rollback = RollbackOnDrop(&self.conn);
-        let mut tx = SqliteTx { c: rollback.0, seen: None, viewer: self.viewer.as_ref(), filtered: true };
-        let value = f(&mut tx)?;
-        rollback.0.execute_batch("COMMIT")?;
-        Ok(value)
+        let held = Instant::now();
+        let done = {
+            let mut marked = busy::Marked::new(&mut self.holder, &op);
+            let rollback = RollbackOnDrop(&self.conn);
+            let mut tx = SqliteTx { c: rollback.0, seen: None, viewer: self.viewer.as_ref(), filtered: true };
+            let value = f(&mut tx);
+            marked.clear();
+            value.and_then(|v| Ok(rollback.0.execute_batch("COMMIT").map(|_| v)?))
+        };
+        busy::log_slow(&self.path, held.elapsed(), &op);
+        done
     }
 
     fn read<T>(&mut self, f: impl FnOnce(&dyn Reader) -> Result<T>) -> Result<T> {
@@ -4550,6 +4566,98 @@ mod tests {
         }
         let st = store.conn.prepare_cached(sql).unwrap();
         assert_eq!(st.get_status(rusqlite::StatementStatus::RePrepare), 0);
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+
+    fn busy_store(name: &str) -> SqliteStore {
+        let dir = std::env::temp_dir().join(format!("loom-busy-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        SqliteStore::open(&dir.join("loom.db")).unwrap()
+    }
+
+    /// Holds the write lock of `path` from another loom store, on its own thread, for `held`.
+    fn hold_lock(path: &Path, held: Duration) -> std::thread::JoinHandle<()> {
+        let mut holder = SqliteStore::open(path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            holder
+                .write(|_| {
+                    tx.send(()).unwrap();
+                    std::thread::sleep(held);
+                    Ok(())
+                })
+                .unwrap();
+        });
+        rx.recv().unwrap();
+        t
+    }
+
+    /// A write waits out a lock held for less than its budget, trying again with backoff.
+    #[test]
+    fn a_write_waits_out_a_briefly_held_lock() {
+        let mut store = busy_store("brief");
+        let path = store.path().to_path_buf();
+        let holder = hold_lock(&path, Duration::from_millis(300));
+        let start = Instant::now();
+        store.write(|tx| tx.set_meta("busy.test", "1")).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(250), "it waited for the lock");
+        holder.join().unwrap();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Past its budget a write fails as busy (exit 75), naming the loom process that holds the lock and its op.
+    #[test]
+    fn a_write_busy_past_its_budget_names_the_holder() {
+        let mut store = busy_store("held");
+        store.busy_budget = Duration::from_millis(200);
+        let path = store.path().to_path_buf();
+        let holder = hold_lock(&path, Duration::from_millis(1500));
+        let start = Instant::now();
+        let e = store.write(|tx| tx.set_meta("busy.test", "1")).unwrap_err();
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(200) && waited < Duration::from_secs(1), "{waited:?}");
+        assert_eq!(e.exit, 75, "{e:?}");
+        let held_by = format!("(held by pid {}, loom", std::process::id());
+        assert!(
+            e.message.starts_with("loom's database stayed busy for 200ms ") && e.message.contains(&held_by),
+            "{e:?}"
+        );
+        assert!(e.message.contains("sqlite.rs:") && e.message.ends_with(": retry"), "the op names its line: {e:?}");
+        holder.join().unwrap();
+        assert!(Holder::new(&path).named().is_none(), "a released lock names no holder");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A write that panics still clears its holder mark, so the next busy failure doesn't name this process.
+    #[test]
+    fn a_panic_inside_a_write_clears_the_holder_mark() {
+        let mut store = busy_store("panic");
+        let path = store.path().to_path_buf();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.write(|_| -> Result<()> { panic!("inside a write") })
+        }));
+        assert!(panicked.is_err());
+        assert!(Holder::new(&path).named().is_none(), "the mark was cleared on unwind");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A write transaction over 50 ms is logged beside the database with its op; a quick one is not.
+    #[test]
+    fn a_slow_write_is_logged_with_its_op() {
+        let mut store = busy_store("slow");
+        let log = PathBuf::from(format!("{}-slow.log", store.path().display()));
+        store.write(|tx| tx.set_meta("busy.test", "1")).unwrap();
+        assert!(!log.exists(), "a quick write is not logged");
+        store
+            .write(|tx| {
+                std::thread::sleep(Duration::from_millis(80));
+                tx.set_meta("busy.test", "2")
+            })
+            .unwrap();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains(&format!("pid {} held ", std::process::id())) && text.contains("sqlite.rs:"), "{text}");
         let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }
 }
