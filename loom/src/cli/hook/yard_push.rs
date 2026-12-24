@@ -377,6 +377,7 @@ mod tests {
     }
 
     /// A yard ref packed by `git gc`, or named through a linked worktree's git dir or gitfile, still marks a yard repo.
+    #[cfg(unix)] // git refuses the \\?\ paths canonicalize gives on Windows
     #[test]
     fn a_yard_repo_is_known_however_its_refs_are_kept() {
         let dir = yard_repo("kept").canonicalize().unwrap();

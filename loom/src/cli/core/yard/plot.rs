@@ -163,6 +163,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(unix)]
     fn repo_with_remote(name: &str) -> (PathBuf, PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("loom-yard-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -181,6 +182,7 @@ mod tests {
     }
 
     /// No push leaves a plot, by any spelling, even with hooks off or a remote added back: git itself refuses.
+    #[cfg(unix)] // git refuses the \\?\ paths canonicalize gives on Windows
     #[test]
     fn a_plot_has_no_way_out() {
         let (root, main, bare) = repo_with_remote("plot");
@@ -225,6 +227,7 @@ mod tests {
     }
 
     /// A plot keeps its base after the repo deletes the branch it came from and collects its garbage.
+    #[cfg(unix)] // git refuses the \\?\ paths canonicalize gives on Windows
     #[test]
     fn a_plot_outlives_its_base_branch() {
         let (root, main, _) = repo_with_remote("gc");

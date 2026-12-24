@@ -1603,6 +1603,12 @@ export interface RoomMember {
   /** What it is doing in plain words, and since when. */
   action?: string;
   action_at?: string;
+  /** The agent runtime it runs under (`claude`, `codex`). */
+  runtime?: string;
+  /** Its desk on the room map. */
+  desk?: { x: number; z: number; pinned: boolean };
+  /** Its room mates, the one it hears first first. */
+  near?: string[];
 }
 
 export interface Supervisor {
@@ -1945,6 +1951,8 @@ export interface FeedPr {
 export interface FeedLine {
   id: string;
   at: string;
+  /** The event that made the line. */
+  seq: number;
   upd_seq: number;
   kind: FeedKind;
   verb: string;
