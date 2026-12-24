@@ -235,6 +235,7 @@ fn an_old_session_takes_its_account_and_folder_from_its_file() {
 }
 
 /// Restore reopens sessions cut off together, never running, left, short-lived or much older ones.
+#[cfg(unix)] // a resume line is a POSIX shell line, for a Unix folder
 #[test]
 fn restore_reopens_the_sessions_cut_off_together() {
     let mut env = Env::new("resume-restore");

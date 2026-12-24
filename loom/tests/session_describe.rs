@@ -184,6 +184,7 @@ fn refresh_with_stand_ins(
 
 /// A Claude session's refresh is one tool-less, MCP-less, unsaved Haiku call under the paying account, with
 /// secrets withheld from the prompt.
+#[cfg(unix)] // the stand-in claude is an sh script
 #[test]
 fn a_claude_refresh_asks_haiku_under_the_paying_account() {
     let said = "Ship the session list\nexport GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -212,6 +213,7 @@ fn a_codex_refresh_is_refused_and_codex_never_runs() {
 }
 
 /// `!` shell input and output, and the caveat around them, never reach the model; the person's words do.
+#[cfg(unix)] // the stand-in claude is an sh script
 #[test]
 fn shell_blocks_never_reach_the_model() {
     let said = [
@@ -229,6 +231,7 @@ fn shell_blocks_never_reach_the_model() {
 }
 
 /// A secret in the model's answer is withheld before the description is kept.
+#[cfg(unix)] // the stand-in claude is an sh script
 #[test]
 fn a_secret_in_the_models_answer_is_withheld() {
     let answer = "Reading GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789";

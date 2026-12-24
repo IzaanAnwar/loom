@@ -568,6 +568,7 @@ fn a_rename_reserved_first_holds_its_old_path() {
 }
 
 /// A conflict in a file whose name has a tab is found: git's conflict records are read NUL-delimited (S4).
+#[cfg(unix)] // Windows file names can't hold a tab
 #[test]
 fn a_conflict_in_a_name_with_a_tab_is_found() {
     let name = "src/a\tb.rs";
