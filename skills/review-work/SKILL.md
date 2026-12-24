@@ -48,9 +48,7 @@ The orchestrator arranges an independent reviewer for each round. Give the revie
   blocker = intended case wrong. should = real bug callers will hit, in intent. nit = the rest.
   Reply: VERDICT: APPROVE or CHANGES, then one line per finding:
   S1 [blocker|should|nit] <file>:<line> <claim>. Repro: <command and output>. Fix: <suggestion>
-  Then a "## First principles" section: what in this change is habit, is it right here, and what did it settle for?
   ```
-  While `principles.first_principles` is on, the gate counts a head review only when its recorded evidence (`loom evidence add --kind review`) carries that section with a real answer.
   For money, auth, personal data or schema changes add the security lens (the `secure-code-guardian` skill): money, tenancy, secrets and contact data in logs, rollout with old and new pods, migration safety.
 - **Round 1 is a full review** of the base diff. Round 2 reviews the changed code and the findings still open, and marks each old finding `resolved` or `still open: <reason>`. From round 3, the reviewer gets only the diff since the last round, the direct callers and callees of what it changed, and the ledger, and never raises a finding that was already answered.
 - **Severity:** `blocker` means the intended case is wrong. `should` means a real bug callers will hit, within the intent. `pre_existing` is a bug the PR didn't bring in: it never blocks the PR, and goes to a new item or a mistake class. `nit` covers everything else: other paths, rare cases, small performance gains, extra compatibility, style.

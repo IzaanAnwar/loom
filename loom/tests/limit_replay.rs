@@ -1,8 +1,9 @@
 //! The no-self-limits check replayed on real Claude Code transcripts, read-only: each subagent's last hand-back is
 //! judged as the hook would judge it, with an empty proof ledger and no guard events (old sessions have none). Main
 //! stops are not checked, so they are not replayed. Owner asks come from `LOOM_REPLAY_ASKS`, the JSON of a read-only
-//! `loom db query --json` with columns `session`, `at`, `closed` and `text`; an ask counts for its session while it
-//! was open at the hand-back. Ignored; run it by hand:
+//! `loom db query --json` with columns `session`, `at`, `closed` (when it stopped being open: answered, else
+//! closed) and `text`; an ask counts for its session while it was open at the hand-back, as the hook counts only open
+//! asks. Ignored; run it by hand:
 //!
 //! `LOOM_REPLAY_DIRS=<projects dir>[:<projects dir>…] LOOM_REPLAY_OUT=<file> cargo test --test limit_replay --
 //! --ignored --nocapture`
@@ -10,13 +11,14 @@
 //! Each `projects` dir holds one folder per project with `<session>/subagents/agent-*.jsonl`. Optional:
 //! `LOOM_REPLAY_CUTOFF` (an RFC 3339 time; lines after it are left out), `LOOM_REPLAY_SKIP` and `LOOM_REPLAY_TAKE`
 //! (which subagent transcripts, newest first, default all). The out file starts with the counts, then one line per
-//! challenge: file, line, claim and the hand-back it came from.
+//! challenge: file, line, claim and the hand-back it came from. `<out>.passed` lists the claims an instruction (`told`)
+//! or an owner ask (`ask`) let through, with what let each through.
 
 use std::path::{Path, PathBuf};
 
 use loom::cli::transcript::turn_of;
 use loom::domain::ops::principles::claims::same_claim;
-use loom::domain::ops::principles::{limit_claims, shown};
+use loom::domain::ops::principles::{Shown, limit_claims, shown};
 use serde_json::Value;
 
 /// How far back the hook reads a turn.
@@ -100,17 +102,25 @@ fn open_asks(all: &[Ask], session: &str, lines: &[String], end: usize) -> Vec<St
     all.iter().filter(|a| open(a)).map(|a| a.text.clone()).collect()
 }
 
-/// What the hook would challenge in a hand-back `message` after `lines`.
-fn judge(message: &str, lines: &[String], owned: &[String]) -> Vec<String> {
+/// What the hook would challenge in a hand-back `message` after `lines`, and the claims an instruction or an owner
+/// ask let through, each as `told|ask <tab> claim <tab> what let it through`.
+fn judge(message: &str, lines: &[String], owned: &[String]) -> (Vec<String>, Vec<String>) {
     let t = turn_of(lines.iter().map(String::as_str));
-    let mut open: Vec<String> = Vec::new();
+    let (mut open, mut passed): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     for c in limit_claims(message) {
-        let again = open.iter().any(|q| same_claim(q, &c));
-        if !again && shown(&c, message, &t.attempts, &t.attempts, &t.prompts, &[], owned).is_none() {
-            open.push(c);
+        if open.iter().any(|q| same_claim(q, &c)) {
+            continue;
+        }
+        match shown(&c, message, &t.attempts, &t.attempts, &t.prompts, &[], owned) {
+            None => open.push(c),
+            Some(Shown::Told(s)) => {
+                passed.push(format!("told\t{c}\t{}", s.split_whitespace().collect::<Vec<_>>().join(" ")))
+            }
+            Some(Shown::Recorded(s)) => passed.push(format!("ask\t{c}\t{s}")),
+            Some(_) => {}
         }
     }
-    open
+    (open, passed)
 }
 
 #[test]
@@ -124,7 +134,8 @@ fn replay() {
     let num = |name: &str, default: usize| var(name).and_then(|v| v.parse().ok()).unwrap_or(default);
     let owned = asks();
 
-    let (mut backs, mut challenged, mut claims, mut lines_out) = (0, 0, 0, String::new());
+    let (mut backs, mut challenged, mut claims, mut lines_out, mut passed_out) =
+        (0, 0, 0, String::new(), String::new());
     let subs = transcripts(&dirs);
     for f in subs.into_iter().skip(num("LOOM_REPLAY_SKIP", 0)).take(num("LOOM_REPLAY_TAKE", usize::MAX)) {
         let lines = lines_of(&f, cutoff.as_deref());
@@ -142,7 +153,11 @@ fn replay() {
         let Some((end, message)) = back else { continue };
         // A subagent's transcript sits in `<session>/subagents/`: its asks are its session's.
         let parent = f.parent().and_then(Path::parent).and_then(Path::file_name).unwrap_or_default();
-        let open = judge(&message, tail(&lines, end), &open_asks(&owned, &parent.to_string_lossy(), &lines, end));
+        let (open, passed) =
+            judge(&message, tail(&lines, end), &open_asks(&owned, &parent.to_string_lossy(), &lines, end));
+        for p in passed {
+            passed_out.push_str(&format!("{}\t{end}\t{p}\n", f.display()));
+        }
         backs += 1;
         challenged += usize::from(!open.is_empty());
         claims += open.len();
@@ -154,5 +169,6 @@ fn replay() {
     let pct = 100.0 * challenged as f64 / backs.max(1) as f64;
     let summary = format!("hand-backs: {challenged} of {backs} challenged ({pct:.2}%), {claims} claims\n");
     std::fs::write(&out, format!("{summary}{lines_out}")).unwrap();
+    std::fs::write(format!("{out}.passed"), passed_out).unwrap();
     println!("{summary}");
 }

@@ -10,9 +10,9 @@ use std::process::{Command, Output, Stdio};
 
 use common::*;
 use loom::domain::input::PlanFile;
-use loom::domain::model::Source;
+use loom::domain::model::{DecisionState, Source};
 use loom::domain::ops::{self, principles};
-use loom::store::{EventQuery, Store};
+use loom::store::{DecisionQuery, EventQuery, Store};
 use serde_json::{Value, json};
 
 const CONFIG: &str = include_str!("../fixtures/test-loom.toml");
@@ -176,12 +176,12 @@ fn a_stop_that_claims_a_limit_with_nothing_tried_is_pushed_back_once() {
     t.add(&[prompt("Status?"), said("All 42 tests pass and the PR is open.")]);
     assert!(!challenged(&stop_in(&env, Some(AG), "All 42 tests pass and the PR is open.", false, Some(&t.0))));
 
-    assert!(loom(&env, true, &["session", "name", "Kaito"], None).status.success());
+    assert!(loom(&env, true, &["session", "name", "Lead"], None).status.success());
     let report = loom(&env, false, &["--json", "principles", "report"], None);
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
     let member = ops::msg::Member { session: SID.into(), agent: Some(AG.into()) };
     let name = env.db_read(|r| ops::msg::handle(r, &member));
-    assert!(name.starts_with("Kaito"), "{name}");
+    assert!(name.starts_with("Lead"), "{name}");
     assert_eq!(report["by_member"][&name]["overturned"], 1, "{report}");
     assert_eq!((report["challenged"].as_u64(), report["overturned"].as_u64()), (Some(1), Some(1)), "{report}");
 }
@@ -701,6 +701,10 @@ fn each_switch_off_is_silent() {
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let brief = String::from_utf8_lossy(&loom(&env, true, &["hook", "session-start"], Some(start)).stdout).to_string();
     assert!(brief.contains(principles::QUESTION) && brief.contains("loom limit prove"), "{brief}");
+    assert!(
+        brief.contains("## First principles") && brief.contains("[plan] inherited"),
+        "plans and reviews are asked for it only while on: {brief}"
+    );
     assert!(challenged(&stop(&env, Some(AG), CLAIM, false)));
 
     switch(&mut env, principles::NO_SELF_LIMITS, false);
@@ -718,7 +722,7 @@ fn an_agents_owner_ask_answers_both_principles() {
     let ask = [
         "decide",
         "ask",
-        "From Haru: which queue for the reminders",
+        "From Lead: which queue for the reminders",
         "Postgres jobs or SQS?",
         "the scheduler build",
         "--option",
@@ -830,7 +834,7 @@ fn the_digest_shows_what_a_routine_ask_weighed() {
     let ask = [
         "decide",
         "ask",
-        "From Haru: which name for the retry helper",
+        "From Lead: which name for the retry helper",
         "retry_after or backoff_for?",
         "the scheduler build",
         "--option",
@@ -859,8 +863,9 @@ fn item(payload: Value) -> Value {
     json!({"type": "response_item", "payload": payload})
 }
 
-/// Under Codex the turn is read from its rollout (the hook's path, else found by session id): a tried limit is
-/// silent, an untried one is challenged, and with no rollout nothing is challenged and the stop counts as unread.
+/// Under Codex a subagent's turn is read from its own rollout (the hook's `agent_transcript_path`, else found by
+/// its agent id), never its parent's (`transcript_path`): a tried limit is silent, an untried one is challenged even
+/// when the parent tried it, and with no rollout of its own nothing is challenged and the stop counts as unread.
 #[test]
 fn codex_reads_its_rollout_and_never_challenges_blind() {
     let mut env = Env::new("principles-codex");
@@ -869,36 +874,49 @@ fn codex_reads_its_rollout_and_never_challenges_blind() {
     let day = env.now().to_string()[..10].replace('-', "/");
     let dir = env.dir.join("codex/sessions").join(day);
     std::fs::create_dir_all(&dir).unwrap();
-    let rollout = Transcript(dir.join(format!("rollout-2026-12-24T00-00-00-{SID}.jsonl")));
-    std::fs::write(&rollout.0, "").unwrap();
+    let user = |text: &str| {
+        item(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}))
+    };
+    let own = Transcript(dir.join(format!("rollout-2026-12-24T00-00-00-{AG}.jsonl")));
+    std::fs::write(&own.0, "").unwrap();
     let args = json!({"cmd": SIM_TEST}).to_string();
-    rollout.add(&[
-        json!({"type": "session_meta", "payload": {"id": SID, "cwd": "/tmp"}}),
-        item(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fix the parser"}]})),
+    own.add(&[
+        json!({"type": "session_meta", "payload": {"id": AG, "cwd": "/tmp"}}),
+        user("Fix the parser"),
         item(json!({"type": "function_call", "name": "exec_command", "arguments": args, "call_id": "c1"})),
         item(json!({"type": "function_call_output", "call_id": "c1",
             "output": format!("Process exited with code 70\n{SDK_ERROR}")})),
     ]);
-    let codex_stop = |agent: &str, said: &str, path: Option<&PathBuf>| -> Value {
+    // The parent tried what the subagent claims: read as the subagent's turn, it would let the claim through.
+    let parent = Transcript(dir.join(format!("rollout-2026-12-24T00-00-00-{SID}.jsonl")));
+    std::fs::write(&parent.0, "").unwrap();
+    let psql = json!({"cmd": "psql -h staging-db -c 'select 1' # reach the staging database"}).to_string();
+    parent.add(&[
+        json!({"type": "session_meta", "payload": {"id": SID, "cwd": "/tmp"}}),
+        user("Check the staging database"),
+        item(json!({"type": "function_call", "name": "exec_command", "arguments": psql, "call_id": "p1"})),
+        item(json!({"type": "function_call_output", "call_id": "p1", "output": "Process exited with code 0\n1 row"})),
+    ]);
+    let codex_stop = |agent: &str, said: &str, own: Option<&PathBuf>| -> Value {
         let mut input = json!({"session_id": SID, "hook_event_name": "SubagentStop", "agent_id": agent, "cwd": "/tmp",
-            "last_assistant_message": said, "stop_hook_active": false});
-        if let Some(p) = path {
-            input["transcript_path"] = p.display().to_string().into();
+            "last_assistant_message": said, "stop_hook_active": false,
+            "transcript_path": parent.0.display().to_string()});
+        if let Some(p) = own {
+            input["agent_transcript_path"] = p.display().to_string().into();
         }
         let out = loom(&env, true, &["hook", "--runtime", "codex", "subagent-stop"], Some(input));
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
     };
-    assert!(!challenged(&codex_stop(AG, CLAIM, None)), "found by its id, and the failed call is the proof");
+    assert!(!challenged(&codex_stop(AG, CLAIM, None)), "found by its agent id, and the failed call is the proof");
     let list: Value = serde_json::from_slice(&loom(&env, false, &["--json", "limit", "list"], None).stdout).unwrap();
     assert_eq!(list[0]["auto"], true, "{list}");
     let untried = "You'll need to reach the staging database from here.";
-    assert!(challenged(&codex_stop(AG, untried, Some(&rollout.0))), "nothing in the rollout tried it");
+    assert!(challenged(&codex_stop(AG, untried, Some(&own.0))), "its own rollout never tried it; its parent's did");
 
-    std::fs::remove_file(&rollout.0).unwrap();
     assert!(
         !challenged(&codex_stop("ag-8", "You'll need to build the docs site on your machine.", None)),
-        "another subagent with no rollout: no guess"
+        "a subagent with no rollout of its own: no guess from its parent's"
     );
     let report = loom(&env, false, &["--json", "principles", "report"], None);
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
@@ -920,7 +938,7 @@ fn codex_settles_a_challenge_from_its_rollout() {
     fn codex_stop(env: &Env, rollout: &Transcript, said: &str, after_block: bool) -> Value {
         let input = json!({"session_id": SID, "hook_event_name": "SubagentStop", "agent_id": AG, "cwd": "/tmp",
             "last_assistant_message": said, "stop_hook_active": after_block,
-            "transcript_path": rollout.0.display().to_string()});
+            "agent_transcript_path": rollout.0.display().to_string()});
         let out = loom(env, true, &["hook", "--runtime", "codex", "subagent-stop"], Some(input));
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
@@ -1001,7 +1019,6 @@ fn only_a_recorded_guard_settles_a_claim() {
 fn a_heavy_run_the_guard_refused_is_evidence() {
     let mut env = Env::new("principles-guard-run");
     env.start_session(SID);
-    switch(&mut env, principles::NO_SELF_LIMITS, true);
     let facts = env.dir.join("facts.json");
     let low =
         json!({"free_memory_pct": 10.0, "swap_used_bytes": 1u64 << 30, "disk_free_bytes": 50u64 << 30, "load_1m": 2.0});
@@ -1010,9 +1027,14 @@ fn a_heavy_run_the_guard_refused_is_evidence() {
     std::fs::create_dir_all(&home).unwrap();
     let vars = [("LOOM_HOST_FACTS", facts.to_str().unwrap()), ("HOME", home.to_str().unwrap())];
     let run = ["lock", "run", "heavy", "--wait", "1s", "--", "sh", "-c", "echo e2e suite"];
+    let q = EventQuery { kinds: vec!["guard.held".into()], ..Default::default() };
     let out = loom_with(&env, Some(SID), &run, None, &vars);
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
-    let q = EventQuery { kinds: vec!["guard.held".into()], ..Default::default() };
+    assert!(env.db_read(|r| r.events(&q)).is_empty(), "the switch off: no guard record");
+
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let out = loom_with(&env, Some(SID), &run, None, &vars);
+    assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
     let held = env.db_read(|r| r.events(&q));
     assert!(held.len() == 2 && held.iter().all(|e| e.session_id.as_deref() == Some(SID)), "{held:?}");
     assert!(held[1].data["why"].as_str().unwrap().starts_with("refused: free memory"), "{held:?}");
@@ -1115,6 +1137,12 @@ fn a_main_stop_is_never_checked() {
         t.add(&[prompt("Fix the parser"), said(said_here)]);
         assert!(!challenged(&stop_in(&env, None, said_here, false, Some(&t.0))), "{said_here}");
     }
+    let no_agent = json!({"session_id": SID, "hook_event_name": "PreToolUse", "cwd": "/tmp",
+        "tool_name": "SubagentHandback", "tool_input": {"message": "I couldn't run the browser suite."},
+        "transcript_path": t.0.display().to_string()});
+    let out = loom(&env, true, &["hook", "pre-handback"], Some(no_agent));
+    let out: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    assert_ne!(out["hookSpecificOutput"]["permissionDecision"], "deny", "a hand-back with no agent id: {out}");
     let after = env.db_read(|r| r.events(&EventQuery::default()));
     let kinds: Vec<String> = after[before..].iter().map(|e| e.kind.clone()).collect();
     assert!(kinds.iter().all(|k| !k.starts_with("limit.")), "{kinds:?}");
@@ -1137,7 +1165,7 @@ fn an_owner_ask_of_this_session_lets_a_claim_through() {
     let ask = [
         "decide",
         "ask",
-        "From Haru: rotate the deploy key before the release",
+        "From Lead: rotate the deploy key before the release",
         "Rotate the deploy key now or after the release?",
         "the release",
         "--option",
@@ -1157,6 +1185,11 @@ fn an_owner_ask_of_this_session_lets_a_claim_through() {
     let t = Transcript::new(&env, "main");
     t.add(&[prompt("Ship the release"), said(claim)]);
     assert!(!challenged(&stop_in(&env, Some(AG), claim, false, Some(&t.0))), "this session's open ask names it");
+    let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
+    let id = env.db_read(|r| r.decisions(&q)).into_iter().find(|d| d.what.contains("deploy key")).unwrap().id;
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Now"));
+    t.add(&[prompt("Go on"), said(claim)]);
+    assert!(challenged(&stop_in(&env, Some(AG), claim, false, Some(&t.0))), "answered, the ask excuses nothing");
 
     let tag = "You'll need to tag the prod release.";
     t.add(&[prompt("Status?"), said(tag)]);

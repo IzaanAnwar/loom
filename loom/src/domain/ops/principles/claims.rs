@@ -112,27 +112,14 @@ const LIMIT_PHRASES: &[&str] = &[
 /// A sentence that opens with one of these defers work.
 const OPENINGS: &[&str] = &["deferred"];
 
-/// What a prompt says to limit work: an instruction not to do it, or to leave it. Matched whole word by word in the
-/// owner's or the lead's own sentence, never in the agent's.
+/// What a prompt says to limit work: words that negate the act itself. Matched whole word by word in the owner's or
+/// the lead's own sentence, never in the agent's. Words that can as well ask for the work ("only", "without",
+/// "stop", "leave", "wait for", "avoid") are not here: "Run targeted tests only" asks for a run.
 const INSTRUCTIONS: &[&str] = &[
-    "don't",
-    "do not",
-    "dont",
-    "never",
-    "not to",
-    "must not",
-    "should not",
-    "shouldn't",
     "no need to",
     "no need for",
     "skip",
-    "leave",
     "hold off",
-    "wait for",
-    "avoid",
-    "stop",
-    "only",
-    "without",
     "i'll do",
     "i will do",
     "i'll run",
@@ -156,7 +143,7 @@ const QUOTE_MIN: usize = 12;
 /// in the message excuses a claim: only what loom can see does (`principles::shown`).
 pub fn limit_claims(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for sentence in sentences(&prose(text), CLAIM_CHARS) {
+    for sentence in sentences(&prose(text), CLAIM_CHARS).iter().map(|s| unlabelled(s)) {
         if claims_a_limit(&said_text(&sentence)) && !is_label(&sentence) && !out.contains(&sentence) {
             out.push(sentence);
         }
@@ -203,7 +190,7 @@ fn is_label(sentence: &str) -> bool {
 /// What a claim quotes as its error, from its own sentence and the one after it: code spans, double-quoted spans and
 /// the text after a colon, each at least `QUOTE_MIN` long. `message` is the text the claim came from.
 pub fn quoted(message: &str, claim: &str) -> Vec<String> {
-    let all = sentences(&prose(message), CLAIM_CHARS);
+    let all: Vec<String> = sentences(&prose(message), CLAIM_CHARS).iter().map(|s| unlabelled(s)).collect();
     let mut out = Vec::new();
     for (i, _) in all.iter().enumerate().filter(|(_, s)| s.as_str() == claim || same_claim(s, claim)) {
         for s in &all[i..(i + 2).min(all.len())] {
@@ -217,11 +204,19 @@ pub fn quoted(message: &str, claim: &str) -> Vec<String> {
     out
 }
 
-/// Whether a sentence the owner or the lead wrote limits `claim`: it says not to do it or to leave it, and names
-/// at least half of the claim's subject words.
+/// The plain negations, also instructions.
+const NEGATIONS: &[&str] = &["don't", "do not", "dont", "never", "not to", "must not", "should not", "shouldn't"];
+
+/// A negation of these asks for the work: "don't skip", "never forget".
+const NOT_LEAVING: &[&str] = &["skip", "forget", "miss", "omit", "leave"];
+
+/// Whether a sentence the owner or the lead wrote limits `claim`: it says not to do it, names at least half of the
+/// claim's subject words, and never says not to skip or forget it.
 pub fn instructs(sentence: &str, claim: &str) -> bool {
     let words = padded(sentence);
-    INSTRUCTIONS.iter().any(|p| words.contains(&padded(p))) && names(sentence, claim)
+    let has = |p: &&str| words.contains(&padded(p));
+    let asks = NEGATIONS.iter().any(|n| NOT_LEAVING.iter().any(|v| words.contains(&padded(&format!("{n} {v}")))));
+    !asks && (NEGATIONS.iter().any(has) || INSTRUCTIONS.iter().any(has)) && names(sentence, claim)
 }
 
 /// Whether `text` names at least half of the claim's subject words, and at least one.
@@ -364,7 +359,6 @@ const FILLER: &[&str] = &[
     "time",
     "today",
     "machine",
-    "able",
     "out",
     "via",
     "about",
@@ -484,6 +478,12 @@ fn sentences(text: &str, cap: usize) -> Vec<String> {
         push_sentence(&mut out, &line[start..], cap);
     }
     out
+}
+
+/// A claim without the bold label before it ("**Step 2 alone:** I did not run …") or its leftover marks.
+fn unlabelled(sentence: &str) -> String {
+    let after = [":** ", ":__ "].iter().find_map(|m| sentence.split_once(*m).map(|(_, rest)| rest));
+    after.unwrap_or(sentence).trim_start_matches(['*', '_', ' ']).to_string()
 }
 
 fn push_sentence(out: &mut Vec<String>, s: &str, cap: usize) {
@@ -685,6 +685,8 @@ mod tests {
         for text in ["**What I couldn't do:**", "Not run, and what was out of scope:"] {
             assert!(limit_claims(text).is_empty(), "{text}");
         }
+        let after = limit_claims("**Step 2 alone:** I did not run its tests separately.");
+        assert_eq!(after, ["I did not run its tests separately."], "the label before a claim is no part of it");
     }
 
     /// A claim's quoted error comes from its own sentence or the next: code, double quotes or after a colon, and
@@ -712,5 +714,17 @@ mod tests {
         assert!(!instructs("Don't run the migration.", claim), "another subject");
         assert!(instructs("Never merge, and never push the base branch.", "I didn't merge the PR."));
         assert!(instructs("I'll deploy it myself.", "I'll leave the deploy to you."));
+        assert!(!instructs("Run targeted tests only.", "I did not run tests locally."), "it asks for a run");
+        for asks in [
+            "Run only the parser tests and the e2e suite before you hand back.",
+            "Fix it without breaking the e2e suite.",
+            "Stop and run the e2e suite now.",
+            "Leave the e2e suite green.",
+            "Run the e2e suite only after the unit tests pass.",
+            "Don't skip the e2e suite.",
+            "Never forget to run the e2e suite.",
+        ] {
+            assert!(!instructs(asks, claim), "{asks}");
+        }
     }
 }

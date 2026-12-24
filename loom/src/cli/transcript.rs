@@ -483,7 +483,10 @@ pub fn codex_turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
                     .filter_map(|b| b.get("text").and_then(Value::as_str))
                     .collect::<Vec<_>>()
                     .join("\n");
-                if text.contains(CHALLENGE_MARK) && role != Some("assistant") {
+                // A hook's block comes back as `<hook_prompt …>`: ours when it carries the challenge, never a prompt.
+                if role == Some("user") && text.trim_start().starts_with("<hook_prompt") {
+                    s.block(text.contains(CHALLENGE_MARK));
+                } else if text.contains(CHALLENGE_MARK) && role != Some("assistant") {
                     s.block(true);
                 } else if role == Some("user") && !CODEX_INJECTED.iter().any(|i| text.trim_start().starts_with(i)) {
                     s.prompt(&text, line_time(&v));
@@ -814,6 +817,8 @@ mod tests {
                 item(json!({"type": "function_call_output", "call_id": "c", "output": "Script terminated"})),
                 item(json!({"type": "local_shell_call", "call_id": "d", "action": {"command": ["make", "docs"]}})),
                 item(json!({"type": "local_shell_call_output", "call_id": "d", "output": "ok"})),
+                item(json!({"type": "message", "role": "user", "content": [{"type": "input_text",
+                    "text": "<hook_prompt hook_run_id=\"h1\">Add the Needs you block.</hook_prompt>"}]})),
             ])
             .collect();
         let t = codex_turn_of(lines.iter().map(String::as_str));
@@ -825,7 +830,8 @@ mod tests {
             ("shell: make docs", false),
         ];
         assert_eq!(whats, want, "a call's own title is no part of what it did");
-        assert_eq!(t.prompts, ["Fix it"]);
+        assert_eq!(t.prompts, ["Fix it"], "another hook's block is no prompt");
+        assert_eq!(t.limit_block, Some(false), "and no limit block");
         assert!(codex_failed("{\"exit_code\":1}") && codex_failed("Exit code: 2") && !codex_failed("exit_code\":0"));
     }
 
@@ -842,7 +848,8 @@ mod tests {
     #[test]
     fn a_turn_keeps_its_prompts_text_and_time() {
         use serde_json::json;
-        let p = |text: &str, at: &str| json!({"type": "user", "timestamp": at, "message": {"content": text}}).to_string();
+        let p =
+            |text: &str, at: &str| json!({"type": "user", "timestamp": at, "message": {"content": text}}).to_string();
         let lines = [
             p("Build the lexer. Never merge.", "2026-12-24T01:00:00Z"),
             p("More", "2026-12-24T02:00:00Z"),

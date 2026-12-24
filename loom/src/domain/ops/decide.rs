@@ -757,7 +757,10 @@ pub fn gate_approves(kind: DecisionKind, options: &[String], answer: &str) -> bo
 /// An answer to an open gate that neither passes it nor turns it down (a request for more) keeps it open.
 fn asks_more_on_gate(d: &Decision, answer: &str) -> bool {
     let turned_down = refuses(answer) || pick(&d.options, answer).is_some_and(|i| refuses(&d.options[i]));
-    d.state == DecisionState::Open && d.gate_for.is_some() && !gate_approves(d.kind, &d.options, answer) && !turned_down
+    d.state == DecisionState::Open
+        && d.gate_for.is_some()
+        && !gate_approves(d.kind, &d.options, answer)
+        && !turned_down
 }
 
 /// Tells the session behind `d`: for a gate, its asker or the session holding its PR, whichever is live; else its

@@ -291,7 +291,7 @@ pub enum Shown {
     Quoted(String),
     /// A prompt in the window (the owner's, or the lead's to a subagent) says not to do it or to leave it.
     Told(String),
-    /// An owner ask of this session, still open or answered, names it.
+    /// An owner ask of this session, still open, names it.
     Recorded(String),
 }
 
@@ -326,12 +326,16 @@ pub fn shown(
     records.iter().find(|r| claims::names(r, claim)).map(|r| Shown::Recorded(r.clone()))
 }
 
-/// The owner asks a claim may rest on: this session's, still open or answered. Owner rules don't count: matched by
-/// subject, a rule that asks for a run ("run targeted tests locally") would excuse skipping it.
+/// The owner asks a claim may rest on: this session's, still open. Once answered, the answer is the record, and it
+/// may say to do the work. Owner rules don't count: matched by subject, one that asks for a run would excuse
+/// skipping it.
 fn records(r: &dyn Reader, session: &str) -> Result<Vec<String>> {
-    let q = DecisionQuery { states: vec![DecisionState::Open, DecisionState::Answered], ..Default::default() };
-    let asks = r.decisions(&q)?.into_iter().filter(|d| d.asked_by_session.as_deref() == Some(session));
-    Ok(asks.map(|d| format!("{} {} {}", d.what, d.ask, d.unblocks)).collect())
+    let q = DecisionQuery {
+        states: vec![DecisionState::Open],
+        asked_by_session: Some(session.to_string()),
+        ..Default::default()
+    };
+    Ok(r.decisions(&q)?.into_iter().map(|d| format!("{} {} {}", d.what, d.ask, d.unblocks)).collect())
 }
 
 /// The loom guards that hold an agent back, as events: a heavy-lock wait, a guard that held or refused a command
@@ -620,8 +624,12 @@ pub fn reminder(r: &dyn Reader, cfg: &Config, now: Ts, repo: Option<&str>) -> Re
     let limits = on(r, cfg, NO_SELF_LIMITS, repo)?;
     let mut lines = Vec::new();
     if first {
-        lines
-            .push(format!("loom principle: {QUESTION} Plans, reviews and owner asks answer it, or loom refuses them."));
+        // The skills carry none of this: only this line asks for it, so off it costs nothing.
+        lines.push(format!(
+            "loom principle: {QUESTION} A plan answers it in `[plan] inherited`; a review ends with a \"## First \
+             principles\" section (what in the change is habit, is it right here, what did it settle for); an \
+             agent's owner question gives `--alternatives`. loom refuses each without it."
+        ));
     }
     if limits {
         let w = report(r, now, Duration::from_secs(7 * 24 * 3600))?.total;

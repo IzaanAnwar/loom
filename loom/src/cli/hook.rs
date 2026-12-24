@@ -108,6 +108,9 @@ struct Input {
     /// Codex's `transcript_path`: its rollout, kept apart since loom reads no other Codex transcript.
     #[serde(skip)]
     rollout_path: Option<String>,
+    /// Codex's `agent_transcript_path`: a subagent's own rollout (`transcript_path` is then its parent's).
+    #[serde(skip)]
+    agent_rollout_path: Option<String>,
 }
 
 pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
@@ -164,7 +167,7 @@ fn parse_input(raw: &str, runtime: Runtime) -> Input {
     }
     if !runtime.transcripts {
         input.rollout_path = input.transcript_path.take();
-        input.agent_transcript_path = None;
+        input.agent_rollout_path = input.agent_transcript_path.take();
     }
     input.codex = runtime == runtime::CODEX;
     input
@@ -1842,11 +1845,10 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
 
 /// With `principles.no_self_limits` on: a subagent's final message that claims a limit with nothing tried in its
 /// last turns blocks its stop once; the turn after a block settles each claim. Main stops are not checked: the owner
-/// reads them himself, and in the replay almost every hand-off there was a fair escalation. The message is the
-/// subagent's hand-back made since the turn (or the block) began, else its last text: an older hand-back was already
-/// read. A subagent that stops after loom refused its hand-back has that report delivered to its session with a
-/// note, so no report is lost. A reply with no challenge waiting reads no transcript and writes nothing; off,
-/// neither is read.
+/// reads them. The message is the subagent's hand-back made since the turn (or the block) began, else its last text:
+/// an older hand-back was already read. A subagent that stops after loom refused its hand-back has that report
+/// delivered to its session with a note, so no report is lost. A reply with no challenge waiting reads no transcript
+/// and writes nothing; off, neither is read.
 fn limit_check(app: &mut App, input: &Input, sid: &str, agent: &str) -> Result<Option<String>> {
     let path = transcript_of(input);
     let message = |turn: Option<&ops::principles::Turn>| -> String {
@@ -1855,7 +1857,8 @@ fn limit_check(app: &mut App, input: &Input, sid: &str, agent: &str) -> Result<O
             .or_else(|| path.as_deref().and_then(system::last_assistant_text))
             .unwrap_or_default()
     };
-    // Its challenge may have come at its hand-back, so its next stop is no block reply.
+    // Its challenge may have come at its hand-back, so its next stop is no block reply. A stop after another hook's
+    // block settles only and challenges nothing new, so two hooks never loop on one subagent.
     let check = if input.stop_hook_active { Check::Settle } else { Check::Either };
     let gated = limit_gate(app, input, sid, check, None, message)?;
     if let (None, Some(turn)) = (&gated.challenge, &gated.turn)
@@ -1873,10 +1876,7 @@ fn deliver_held(app: &mut App, sid: &str, agent: &str, report: &str, claims: &[S
     let report = held_text(report);
     let done = app.write(Source::Hook, |tx, ctx| {
         let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.into(), agent: Some(agent.into()) })?;
-        let note = match claims.is_empty() {
-            true => "a limit it claimed was challenged, not shown tried".to_string(),
-            false => format!("challenged, not shown tried: {}", claims.join(" / ")),
-        };
+        let note = format!("challenged, not shown tried: {}", claims.join(" / "));
         let text = format!("loom: {handle}'s report, held at its hand-back and not sent again ({note}):\n\n{report}");
         ops::msg::send(tx, ctx, sid, &text).map(|_| ())
     });
@@ -1902,9 +1902,11 @@ fn held_text(report: &str) -> String {
 
 /// A subagent's hand-back is checked before it is delivered: a report that claims a limit with nothing tried is
 /// refused once with the challenge, saying it was not delivered. The next hand-back settles it, and a claim new to
-/// that one is checked there too.
+/// that one is checked there too. Without an agent id it is no subagent's, and nothing is checked.
 fn pre_handback(app: &mut App, input: &Input) -> Result<Out> {
-    let (Some(sid), Some(report)) = (input.session_id.as_deref(), input.tool_input["message"].as_str()) else {
+    let (Some(sid), Some(report), Some(_)) =
+        (input.session_id.as_deref(), input.tool_input["message"].as_str(), input.agent_id.as_deref())
+    else {
         return Ok(silent());
     };
     let gated = limit_gate(app, input, sid, Check::Fresh, Some(report), |_| report.to_string())?;
@@ -1941,21 +1943,26 @@ fn transcript_of(input: &Input) -> Option<String> {
     }
 }
 
-/// The member's last turns: from its Claude Code transcript, or under Codex from the session's rollout (the hook's
-/// `transcript_path`, else found by the session id under `CODEX_HOME` or `~/.codex`).
+/// The member's last turns: from its Claude Code transcript, or under Codex from its own rollout. A subagent's is
+/// the hook's `agent_transcript_path`, else found by its agent id; a session's is `transcript_path`, else found by
+/// the session id, under `CODEX_HOME` or `~/.codex`. A subagent is never judged on its parent's rollout.
 fn read_turn(input: &Input, sid: &str, now: crate::clock::Ts) -> Option<ops::principles::Turn> {
     use crate::cli::transcript as t;
     if !input.codex {
         return transcript_of(input).as_deref().and_then(t::turn);
     }
-    let given = input.rollout_path.clone().filter(|p| std::path::Path::new(p).is_file());
+    let (path, id) = match input.agent_id.as_deref().filter(|a| !a.is_empty()) {
+        Some(agent) => (&input.agent_rollout_path, agent),
+        None => (&input.rollout_path, sid),
+    };
+    let given = path.clone().filter(|p| std::path::Path::new(p).is_file());
     let home = || {
         std::env::var("CODEX_HOME")
             .ok()
             .map(std::path::PathBuf::from)
             .or_else(|| std::env::var("HOME").ok().map(|h| std::path::Path::new(&h).join(".codex")))
     };
-    let found = given.or_else(|| home().and_then(|dir| t::find_rollout(&dir, sid, now)));
+    let found = given.or_else(|| home().and_then(|dir| t::find_rollout(&dir, id, now)));
     found.as_deref().and_then(t::codex_turn)
 }
 
