@@ -103,6 +103,7 @@ fn loom_with(env: &Env, db: &Path, args: &[&str]) -> Output {
         .env("LOOM_DB", db)
         .env("LOOM_CONFIG", &config)
         .env_remove("LOOM_SESSION")
+        .envs(common::stand_in::envs(&env.dir))
         .output()
         .unwrap()
 }

@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-use common::{T0, temp_dir};
+use common::{T0, stand_in, temp_dir};
 use loom::store::{Db, Store};
 
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
@@ -80,7 +80,7 @@ impl Jira {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let path = format!("{}:{}", self.dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        let path = format!("{}:{}", self.dir.join("bin").display(), stand_in::path(&self.dir));
         let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
         c.args(args)
             .env("LOOM_DB", self.dir.join("loom.db"))
@@ -96,6 +96,7 @@ impl Jira {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID");
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 

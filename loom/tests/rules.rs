@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use common::{T0, temp_dir};
+use common::{T0, stand_in, temp_dir};
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 const SID: &str = "s-rules-0001";
 
@@ -77,6 +77,7 @@ impl Bin {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID");
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 

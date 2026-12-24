@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use common::{T0, temp_dir};
+#[cfg(unix)] // only Unix-only tests start a loom in the background
+use common::started::Start;
+use common::{T0, stand_in, temp_dir};
 use loom::clock::Ts;
 use loom::config::Config;
 /// Every value set, for a made-up company (the built-in defaults are neutral).
@@ -71,6 +73,7 @@ impl Cli {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID");
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
@@ -300,12 +303,11 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     let pidfile = cli.dir.join("child.pid");
     let marker = cli.dir.join("second.ran");
     let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
-    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).spawn().unwrap();
+    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
     wait_until("the first lock", Duration::from_secs(10), || heavy_held(&cli) == Some(holder.id() as i64));
 
     let second = format!("touch {}", marker.display());
-    let mut waiter =
-        cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &second]).stderr(Stdio::null()).spawn().unwrap();
+    let mut waiter = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &second]).stderr(Stdio::null()).start();
     std::thread::sleep(Duration::from_millis(1000));
     assert!(waiter.try_wait().unwrap().is_none(), "the second run did not wait");
     assert!(!marker.exists());
@@ -946,7 +948,7 @@ fn a_signal_to_loom_stops_the_command_and_releases_the_lock() {
         let cli = Cli::new(&format!("cli-lock-sig{name}"));
         let pidfile = cli.dir.join("child.pid");
         let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
-        let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).spawn().unwrap();
+        let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
         wait_until("the lock and the command", Duration::from_secs(10), || {
             heavy_held(&cli) == Some(holder.id() as i64) && pidfile.exists()
         });
@@ -966,6 +968,30 @@ fn a_signal_to_loom_stops_the_command_and_releases_the_lock() {
         assert!(gone, "SIG{name}: the command's group is gone");
         assert_eq!(heavy_held(&cli), None, "SIG{name}: released");
     }
+}
+
+/// A loom a test started in the background is stopped, with its command, when the test lets go of it.
+#[cfg(unix)] // Unix signals
+#[test]
+fn a_started_loom_stops_with_its_command_when_dropped() {
+    let cli = Cli::new("cli-lock-dropped");
+    let pidfile = cli.dir.join("child.pid");
+    let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
+    let holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
+    let loom = holder.id().to_string();
+    let read = || std::fs::read_to_string(&pidfile).unwrap_or_default().trim().to_string();
+    wait_until("the command", Duration::from_secs(10), || !read().is_empty());
+    let child = read();
+    drop(holder);
+    let alive = |pid: &str| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+    let loom_alive = alive(&loom);
+    if loom_alive {
+        let _ = Command::new("kill").args(["-9", &loom]).status();
+        kill_orphan(&pidfile);
+    }
+    assert!(!loom_alive, "loom outlived its guard");
+    wait_until("the command to stop", Duration::from_secs(10), || !alive(&child));
+    assert_eq!(heavy_held(&cli), None, "released");
 }
 
 #[test]
@@ -1027,7 +1053,7 @@ fn the_process_tree_is_read_once_per_process() {
     std::fs::write(&ps, format!("#!/bin/sh\necho call >> {}\nexec /bin/ps \"$@\"\n", log.display())).unwrap();
     std::fs::set_permissions(&ps, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let d = cli.ok(T0, &["decide", "ask", "Wait on me", "Yes or no", "nothing"]);
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let out = cli
         .cmd(T0, &["decide", "wait", d["id"].as_str().unwrap(), "--timeout", "1s"])
         .env("PATH", path)
@@ -1191,7 +1217,7 @@ fn a_hanging_or_signed_out_gh_is_a_recorded_failure_not_a_silent_stall() {
         std::fs::write(&gh, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     };
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let env_log = cli.dir.join("gh-env");
     fake(&format!("env > {}; exec sleep 30", env_log.display()));
     cli.ok(T0, &["setting", "set", "sync.gh_timeout", "1s"]);
@@ -1236,7 +1262,7 @@ fn a_tool_call_keeps_the_github_sync_going_without_loom_serve() {
     )
     .unwrap();
     std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let at = |secs: u64| T0.parse::<Ts>().unwrap().plus(Duration::from_secs(secs)).to_string();
     let tool_call = |now: &str, command: &str| {
         let input = serde_json::json!({
@@ -1329,7 +1355,7 @@ fn a_fresh_machine_gets_its_config_from_discovery_and_agents_cant_change_the_own
         |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success());
     git(&["init", "-q"]);
     git(&["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let fresh = |args: &[&str], agent: bool| {
         let mut c = cli.cmd(T0, args);
         c.env_remove("LOOM_CONFIG")
@@ -1748,7 +1774,7 @@ fn a_heavy_maven_run_is_refused_while_docker_is_down() {
     std::fs::write(&docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///x.sock' >&2\nexit 1\n")
         .unwrap();
     std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let out = cli.cmd(T0, &["lock", "run", "heavy", "--", "mvn", "-B", "test"]).env("PATH", &path).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{err}");
@@ -1860,7 +1886,7 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
         std::fs::write(bin.join(tool), "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let sh = |dir: &Path, script: &str| {
         let out = Command::new("sh").arg("-c").arg(script).current_dir(dir).output().unwrap();
         assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
@@ -2276,7 +2302,7 @@ fn fake_gh(cli: &Cli) -> FakeGh {
     );
     std::fs::write(&gh, script).unwrap();
     std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     FakeGh { answer, branch, calls, path }
 }
 
