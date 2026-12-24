@@ -249,6 +249,7 @@ impl App {
     }
 
     /// One write transaction with the caller resolved inside it.
+    #[track_caller]
     pub fn write<T>(&mut self, source: Source, f: impl FnOnce(&mut dyn Tx, &Ctx) -> Result<T>) -> Result<T> {
         let App { db, cfg, caller, clock, .. } = self;
         db.write(|tx| {

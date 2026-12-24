@@ -32,6 +32,7 @@ impl IntoResponse for ApiError {
             (_, 2) => StatusCode::BAD_REQUEST,
             (_, 3) | (_, 5) => StatusCode::CONFLICT,
             (_, 4) => StatusCode::TOO_MANY_REQUESTS,
+            (ErrorCode::Busy, _) => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(ErrorBody { error: self.0 })).into_response()

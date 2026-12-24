@@ -20,6 +20,10 @@ struct ItemMenu: View {
                     .help(lane == item.lane ? "It is planned for \(lane.title) already" : "")
             }
         }
+        if model.hasWaitingParts(item) {
+            Button("Put on Now With Its Parts") { Task { await model.perform(.putOnNow(item.id, short: item.short)) } }
+                .help("It and its parts still waiting go on Now")
+        }
         if item.kind == .shared {
             let labels = model.allLabels
             if !labels.isEmpty {
@@ -47,7 +51,7 @@ struct ItemMenu: View {
             Menu("Link to a Shared Item") {
                 ForEach(model.sharedItems.filter { $0.ended == nil && !$0.isArchived }) { shared in
                     Button(shared.short) {
-                        Task { await model.act("agent.link", ["id": .string(item.id), "shared": .string(shared.id)], done: "Linked to “\(shared.short)”") }
+                        Task { await model.act(.agentLink, ["id": .string(item.id), "shared": .string(shared.id)], done: "Linked to “\(shared.short)”") }
                     }
                 }
             }
@@ -95,3 +99,10 @@ struct TitleField: View {
     }
 }
 
+
+extension TodayModel {
+    /// A local item whose parts are not all on Now: Put on Now moves them with it.
+    func hasWaitingParts(_ item: BoardItem) -> Bool {
+        item.kind == .agent && agentItems.contains { $0.module == item.id && $0.lane != .now && !$0.isDone }
+    }
+}

@@ -5,7 +5,7 @@ struct RoomCatchUp: View {
     let model: TodayModel
     let open: (RoomTarget) -> Void
     @State private var hours = 24
-    @State private var data = PageData("room.digest", args: ["hours": 24])
+    @State private var data = PageData(.roomDigest, args: ["hours": 24])
     /// The one message several threads share, opened to show those threads.
     @State private var shared: String?
 
@@ -239,7 +239,7 @@ struct RoomSessionChat: View {
         self.model = model
         self.id = id
         self.name = name
-        let data = PageData("session.get", args: ["id": .string(id)], answered: model)
+        let data = PageData(.sessionGet, args: ["id": .string(id)], answered: model)
         _data = State(initialValue: data)
         _lines = State(initialValue: Self.lines(data.value))
     }
@@ -263,7 +263,7 @@ struct RoomSessionChat: View {
                 }
             } footer: {
                 Composer(placeholder: "Message \(name)", draft: $draft, hint: "\(name) reads it after its next step, usually within a minute.") {
-                    await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(name)")
+                    await data.act(model, .sessionMessage, ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(name)")
                 } extra: {
                     EmptyView()
                 }
@@ -408,7 +408,7 @@ struct RoomSecrets: View {
                             }
                             Spacer(minLength: 8)
                             ActionButton("Open") {
-                                opened = await waiting.fetch(model, "secret.open", ["id": send["id"]])
+                                opened = await waiting.fetch(model, .secretOpen, ["id": send["id"]])
                                 await waiting.load(model)
                             }
                             .buttonStyle(.secondary)
@@ -469,7 +469,7 @@ private struct OpenedSecret: View {
 struct SecretSendSheet: View {
     let model: TodayModel
     @Environment(\.dismiss) private var dismiss
-    @State private var data = PageData("secret.waiting")
+    @State private var data = PageData(.secretWaiting)
     @State private var to = ""
     @State private var label = ""
     @State private var value = ""
@@ -498,7 +498,7 @@ struct SecretSendSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }.buttonStyle(.secondary).keyboardShortcut(.cancelAction)
                 ActionButton("Send Secret") {
                     data.error = nil
-                    if await data.fetch(model, "secret.send", ["to": .string(to), "label": .string(label), "value": .string(value)]) != nil { dismiss() }
+                    if await data.fetch(model, .secretSend, ["to": .string(to), "label": .string(label), "value": .string(value)]) != nil { dismiss() }
                 }
                 .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)

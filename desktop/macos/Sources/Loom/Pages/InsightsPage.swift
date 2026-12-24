@@ -175,7 +175,7 @@ private struct InsightsLocal: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static func reading(days: Int) -> PageRead { PageRead("insights.get", ["window": .string("\(days)d")]) }
+    static func reading(days: Int) -> PageRead { PageRead(.insightsGet, ["window": .string("\(days)d")]) }
 
     init(model: TodayModel, days: Int) {
         self.model = model
@@ -266,7 +266,7 @@ private struct InsightsTeam: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static func reading(days: Int) -> PageRead { PageRead("insights.team", ["days": .number(Double(days)), "weeks": 12]) }
+    static func reading(days: Int) -> PageRead { PageRead(.insightsTeam, ["days": .number(Double(days)), "weeks": 12]) }
 
     init(model: TodayModel, days: Int) {
         self.model = model
@@ -341,7 +341,7 @@ private struct InsightsKpi: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static func reading(days: Int) -> PageRead { PageRead("kpi.get", ["window": .string("\(days)d")]) }
+    static func reading(days: Int) -> PageRead { PageRead(.kpiGet, ["window": .string("\(days)d")]) }
 
     init(model: TodayModel, days: Int) {
         self.model = model
@@ -421,7 +421,7 @@ private struct InsightsPullRequests: View {
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn. loom counts the same
     /// days Overview does, so both say one total.
-    static func reading(days: Int) -> PageRead { PageRead("team.get", ["days": .number(Double(days))]) }
+    static func reading(days: Int) -> PageRead { PageRead(.teamGet, ["days": .number(Double(days))]) }
 
     init(model: TodayModel, days: Int) {
         self.model = model
@@ -429,7 +429,7 @@ private struct InsightsPullRequests: View {
         _data = State(initialValue: PageData(Self.reading(days: days), answered: model))
     }
     /// The median time to merge over the same days, for the lead.
-    @State private var kpis = PageData("kpi.get")
+    @State private var kpis = PageData(.kpiGet)
     @State private var open: String?
 
     /// One author's pull requests merged in the window: loom's count, and its newest few.

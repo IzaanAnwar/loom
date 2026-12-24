@@ -355,7 +355,8 @@ pub struct Setting {
     pub set_at: Option<Ts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
-    /// A change asks for the owner's system check (Touch ID): who the owner is, money, who merges (`owner::Act`).
+    /// A change asks for the owner's system check (Touch ID): who the owner is or how he is proven, money, who
+    /// merges, a private link (`owner::Act`); never on a database born without owner proof.
     pub needs_proof: bool,
 }
 
@@ -731,6 +732,7 @@ fn write(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<String>, why: Opti
 pub fn list(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<Setting>> {
     let all = stored(r)?;
     let changes = r.events(&EventQuery { kinds: vec![ty::SETTING_SET.into()], ..Default::default() })?;
+    let proof_on = crate::owner::proof_on(r)?;
     Ok(SPECS
         .iter()
         .map(|s| {
@@ -748,7 +750,7 @@ pub fn list(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<Setting>>
                     .filter(|_| value.is_some())
                     .and_then(|e| e.data.get("why").and_then(|w| w.as_str()).map(str::to_string)),
                 value: value.unwrap_or_else(|| default_of(cfg, s)),
-                needs_proof: crate::owner::Act::of_key(s.key).critical(),
+                needs_proof: proof_on && crate::owner::Act::of_key(s.key).critical(),
             }
         })
         .collect())

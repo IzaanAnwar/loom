@@ -88,6 +88,13 @@ public class ContractFixtureTests
     }
 
     [Fact]
+    public void A_decision_row_carries_looms_words_for_who_answered()
+    {
+        using var row = JsonDocument.Parse(Fixture("decision-row.json"));
+        Assert.Equal("Kaze answered under your grant “Merge”", row.RootElement.Str("answered_words"));
+    }
+
+    [Fact]
     public void Github_status_repo_and_teammates()
     {
         var status = Read<GithubStatus>("github-status.json");

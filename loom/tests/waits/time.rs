@@ -12,6 +12,22 @@ use super::common::{Env, human, session};
 use super::{Fake, arm, arm_as, settle};
 use wait::{Arm, Probes, Trigger, WaitState};
 
+/// A wait whose end could not be recorded fires on a probe taken by its deadline, never on one taken after it.
+#[test]
+fn an_unrecorded_end_fires_only_on_a_probe_by_the_deadline() {
+    let mut env = Env::new("waits-unrecorded-deadline");
+    env.start_session("s1");
+    let fake = Fake::default();
+    let a = Arm { deadline: Duration::from_secs(60), ..arm(Trigger::Process { pid: 4242 }) };
+    let w = arm_as(&mut env, "s1", a, &fake);
+    fake.exited.set(true);
+    let at_deadline = Probes::take([&w.trigger], &fake, w.deadline);
+    let fired = wait::fired_unrecorded(&w, &at_deadline).expect("exited by the deadline");
+    assert_eq!((fired.state, fired.ended_at), (WaitState::Fired, Some(w.deadline)));
+    let late = Probes::take([&w.trigger], &fake, w.deadline.plus(Duration::from_millis(1)));
+    assert!(wait::fired_unrecorded(&w, &late).is_none(), "a probe after the deadline is a timeout");
+}
+
 /// A trigger counts by when it happened: a timer due after the deadline, or a port sampled listening only after it,
 /// is a timeout however late the settle; an answer recorded before the deadline fires even when settled after.
 #[test]

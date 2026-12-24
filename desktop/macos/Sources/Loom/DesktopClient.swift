@@ -1,7 +1,20 @@
 import Foundation
 import LoomCore
 
-actor DesktopClient {
+/// What the app asks of loom's core: an operation with its arguments, and the changes since a point. The app's own
+/// client is `DesktopClient`; a test can stand in for it.
+protocol LoomCalls: Actor {
+    func call<T: Decodable & Sendable, Args: Encodable & Sendable>(_ op: LoomOp, arguments: Args) throws -> T
+    func poll(after cursor: Int64) throws -> ChangePage
+}
+
+extension LoomCalls {
+    nonisolated func call<T: Decodable & Sendable>(_ op: LoomOp, args: [String: String] = [:]) async throws -> T {
+        try await call(op, arguments: args)
+    }
+}
+
+actor DesktopClient: LoomCalls {
     private let core: DesktopCore
     private let decoder = JSONDecoder()
 
@@ -18,17 +31,13 @@ actor DesktopClient {
         core = try DesktopCore.open(options: String(decoding: encoded, as: UTF8.self))
     }
 
-    func call<T: Decodable & Sendable>(_ name: String, args: [String: String] = [:]) throws -> T {
-        try call(name, arguments: args)
-    }
-
-    func call<T: Decodable & Sendable, Args: Encodable & Sendable>(_ name: String, arguments: Args) throws -> T {
+    func call<T: Decodable & Sendable, Args: Encodable & Sendable>(_ op: LoomOp, arguments: Args) throws -> T {
         let bytes = try JSONEncoder().encode(arguments)
-        return try decode(core.call(name: name, args: String(decoding: bytes, as: UTF8.self)))
+        return try decode(core.call(name: op.rawValue, args: String(decoding: bytes, as: UTF8.self)))
     }
 
     func poll(after cursor: Int64) throws -> ChangePage {
-        try decode(core.changesPoll(afterSeq: cursor, limit: 250))
+        try call(.changesPoll, arguments: ["after_seq": cursor, "limit": 250])
     }
 
     private func decode<T: Decodable>(_ response: String) throws -> T {

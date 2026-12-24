@@ -4,7 +4,7 @@ import SwiftUI
 /// every one cut off; Regenerate rewrites a description from the session's recent work.
 struct SessionsPage: View {
     let model: TodayModel
-    @State private var data = PageData("sessions.list")
+    @State private var data = PageData(.sessionsList)
     @State private var paste: PasteLines?
 
     var body: some View {
@@ -32,7 +32,7 @@ struct SessionsPage: View {
                     ActionButton {
                         let ids = JSON.array(restore.map { $0["session_id"] })
                         paste = nil
-                        guard let done = await data.fetch(model, "sessions.restore", ["ids": ids]) else { return }
+                        guard let done = await data.fetch(model, .sessionsRestore, ["ids": ids]) else { return }
                         model.notice = restoreNotice(done)
                         paste = PasteLines(failed: done["failed"].array)
                         await data.load(model)
@@ -147,7 +147,7 @@ private struct SessionRow: View {
             ActionButton(help: isRunning ? "Running now: opening it again would fork its conversation"
                          : session["missing"].string ?? "Open a terminal tab on this conversation") {
                 paste = nil
-                guard let done = await data.fetch(model, "session.resume", ["id": session["session_id"]]) else { return }
+                guard let done = await data.fetch(model, .sessionResume, ["id": session["session_id"]]) else { return }
                 paste = PasteLines(why: done["not_opened"].text, lines: done["paste"].string.map { [$0] } ?? [])
                 if paste == nil { model.notice = "Opened \(name(session))" }
                 await data.load(model)
@@ -168,7 +168,7 @@ private struct SessionRow: View {
             HStack(spacing: 6) {
                 TextField("What this session is on", text: $draft, axis: .vertical).lineLimit(1...2)
                 ActionButton {
-                    if await data.act(model, "session.describe", ["id": id, "text": .string(draft)], done: "Saved") {
+                    if await data.act(model, .sessionDescribe, ["id": id, "text": .string(draft)], done: "Saved") {
                         editing = false
                     }
                 } title: {
@@ -183,7 +183,7 @@ private struct SessionRow: View {
                     .font(TextStyle.body).foregroundStyle(Ink.secondary).lineLimit(2)
                 if described["stale"].bool { StateWord("Items changed", isBad: true) }
                 ActionButton(help: "Rewrite it from the session's recent messages, items and handoffs with a small model") {
-                    await data.act(model, "session.describe", ["id": id, "refresh": true], done: "Description updated")
+                    await data.act(model, .sessionDescribe, ["id": id, "refresh": true], done: "Description updated")
                 } title: {
                     Text("Regenerate description")
                 }

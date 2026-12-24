@@ -2296,8 +2296,8 @@ export interface NowCard extends DecisionRow {
   liveness?: string;
   /** Open three days or more: still needed? Never a gate. */
   still_needed: boolean;
-  /** Approving it asks for the owner's system check: a release or prod gate. */
-  needs_proof: boolean;
+  /** Which acts ask for the owner's system check: approving or dropping a release or prod gate. */
+  needs_proof: { approve: boolean; drop: boolean };
 }
 
 /** What the PR on a merge line gives the owner to judge. */

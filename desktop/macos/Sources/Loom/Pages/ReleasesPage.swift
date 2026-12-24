@@ -8,7 +8,7 @@ struct ReleasesStatus: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static func reading(days: Int) -> PageRead { PageRead("releases.get") }
+    static func reading(days: Int) -> PageRead { PageRead(.releasesGet) }
 
     init(model: TodayModel, days: Int) {
         self.model = model
@@ -103,7 +103,7 @@ struct ReleasesTrain: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static let reading = PageRead("train.get")
+    static let reading = PageRead(.trainGet)
 
     init(model: TodayModel) {
         self.model = model

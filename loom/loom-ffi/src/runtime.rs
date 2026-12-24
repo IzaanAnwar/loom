@@ -237,9 +237,10 @@ impl Runtime {
                     let moved_by = detail.work.stage_cause.as_ref().and_then(|cause| timeline::moved_by(&cause.kind, detail.prs.first().map(|pr| pr.number)));
                     let handoff = loom::domain::ops::handoff::get(r, &detail.work.id)?;
                     let short = loom::domain::ops::epic_rows::short_name(&detail.work.title);
+                    let mirror_to = loom::domain::ops::comment::mirror_target(r, &detail.work)?;
                     Ok(json!({
                         "detail": detail, "short": short, "shared_id": shared_id, "history": history, "timeline": entries,
-                        "moved_by": moved_by, "handoff": handoff,
+                        "moved_by": moved_by, "handoff": handoff, "mirror_to": mirror_to,
                     }))
                 })
             }
@@ -424,7 +425,7 @@ pub(crate) fn require_owner(ctx: &Ctx) -> Result<()> {
 }
 
 pub(crate) fn ask_native(r: &dyn Reader) -> Result<bool> {
-    Ok(r.meta(loom::owner::META_KEY)?.as_deref() != Some("off"))
+    loom::owner::proof_on(r)
 }
 
 fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model::Decision> {
@@ -583,9 +584,12 @@ mod tests {
     }
 
     static DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    /// The words the last system check showed.
+    static SHOWN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
-    fn counted(_: &str) -> bool {
+    fn counted(words: &str) -> bool {
         DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *SHOWN.lock().unwrap() = words.to_string();
         true
     }
 
@@ -649,6 +653,8 @@ mod tests {
         let dropped = gate(&mut app, GateFor::Release);
         crate::pages::dispatch(&mut app, Operation::DecisionDrop, json!({"id": dropped})).unwrap().unwrap();
         assert_eq!(dialogs(), 2, "dropping a release gate lets it through");
+        let shown = SHOWN.lock().unwrap().clone();
+        assert!(shown.contains(&format!("Let gate {dropped} through without approval: The release gate")), "{shown}");
         set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
         assert_eq!(dialogs(), 3, "how the owner is proven");
         let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: String::new() });

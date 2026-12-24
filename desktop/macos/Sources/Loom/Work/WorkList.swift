@@ -1,12 +1,20 @@
 import AppKit
 import SwiftUI
 
+extension WorkList where Footer == EmptyView {
+    init(model: TodayModel, groups: [WorkGroup]) {
+        self.init(model: model, groups: groups) { EmptyView() }
+    }
+}
+
 /// The list: one line per item in groups whose heads stay at the top while their group scrolls, and fold with a
 /// click. A click opens the item beside the list; a double-click opens it in its own window instead. Up and down move
 /// the open item, Return opens it in its own window, Esc closes the panel.
-struct WorkList: View {
+struct WorkList<Footer: View>: View {
     let model: TodayModel
     let groups: [WorkGroup]
+    /// What follows the groups in the same scroll: the Plan's untriaged GitHub issues.
+    @ViewBuilder var footer: () -> Footer
     @FocusState private var focused: Bool
 
     private var shown: [WorkGroup] { groups.filter { !$0.items.isEmpty || $0.lane != nil } }
@@ -42,6 +50,7 @@ struct WorkList: View {
                         }
                         Color.clear.frame(height: 10)
                     }
+                    footer()
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 12)

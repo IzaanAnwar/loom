@@ -28,8 +28,11 @@ struct WorkView: View {
             if groups.allSatisfy(\.items.isEmpty) {
                 WorkEmpty(model: model)
             } else if shell.layout == .board && shell.grouping != .changes {
-                WorkBoard(model: model, groups: groups.filter { $0.isOnBoard(shell.grouping) })
-                    .transition(.pageEnter)
+                VStack(spacing: 0) {
+                    if shell.grouping == .plan { PlanChanges(model: model, onBoard: true) }
+                    WorkBoard(model: model, groups: groups.filter { $0.isOnBoard(shell.grouping) })
+                }
+                .transition(.pageEnter)
             } else {
                 VStack(spacing: 0) {
                     // Never a zero that means "unknown": the page says the read failed and offers it again.
@@ -45,7 +48,12 @@ struct WorkView: View {
                         .padding(.vertical, 8)
                         .help(why)
                     }
-                    WorkList(model: model, groups: groups)
+                    if shell.grouping == .plan {
+                        PlanChanges(model: model, onBoard: false)
+                        WorkList(model: model, groups: groups) { PlanIssues(model: model) }
+                    } else {
+                        WorkList(model: model, groups: groups)
+                    }
                 }
                 .transition(.pageEnter)
             }
@@ -179,7 +187,7 @@ struct SinceYouLooked {
 extension TodayModel {
     /// The Since You Looked report the page shows (`SinceYouLooked.current`).
     var sinceReport: WorkSince? {
-        SinceYouLooked.current(workSince, failure: workSinceFailure, lookedAt: shell.lookedAt)
+        SinceYouLooked.current(sinceLooked, failure: workSinceFailure, lookedAt: shell.lookedAt)
     }
 
     /// Whether nothing moved since the owner's look, by the report the page shows: one rule for the subtitle and Mark

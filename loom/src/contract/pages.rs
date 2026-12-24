@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::model::{ClaimKind, DecisionState, DetectedBy, Horizon};
+use crate::domain::model::{ClaimKind, Decision, DecisionState, DetectedBy, Horizon};
 
 /// `decision.list`: the decisions in one state, open by default.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -11,6 +11,18 @@ use crate::domain::model::{ClaimKind, DecisionState, DetectedBy, Horizon};
 pub struct DecisionListArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<DecisionState>,
+    /// Only the latest this many, by when each was last answered or closed, latest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// A decision as `decision.list` and the item page send it: the record, and who answered it in the owner's words
+/// (`decide::answered_words`), which the apps show as they are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecisionRow {
+    #[serde(flatten)]
+    pub decision: Decision,
+    pub answered_words: String,
 }
 
 /// `decision.explain`: "Explain more", with the owner's note for the asker.

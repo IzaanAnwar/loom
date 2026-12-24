@@ -8,7 +8,7 @@ struct ReviewFindings: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static func reading(days: Int) -> PageRead { PageRead("progress.get", ["weeks": 13]) }
+    static func reading(days: Int) -> PageRead { PageRead(.progressGet, ["weeks": 13]) }
 
     init(model: TodayModel, days: Int) {
         self.model = model
@@ -93,7 +93,7 @@ struct ReviewProfiles: View {
     @State private var data: PageData
 
     /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static let reading = PageRead("review.list")
+    static let reading = PageRead(.reviewList)
 
     init(model: TodayModel) {
         self.model = model
@@ -161,7 +161,7 @@ struct ReviewProfiles: View {
                         Button("Cancel") { editing = nil }.buttonStyle(.secondary)
                         ActionButton("Save") {
                             let args = JSON.args(["repo": profile["repo"], "body_md": .string(draft), "why": Optional(why).json])
-                            if await data.act(model, "review.set", args, done: "Review profile saved") { editing = nil }
+                            if await data.act(model, .reviewSet, args, done: "Review profile saved") { editing = nil }
                         }
                         .buttonStyle(.primary)
                         .off(draft.trimmed.isEmpty ? "Write the review profile first" : nil)

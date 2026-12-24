@@ -47,7 +47,7 @@ struct ItemDetail: View {
                                 }
                                 ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
                             case .activity: ItemActivity(entries: activity)
-                            case .thread: ItemThread(model: model, item: item, card: shared)
+                            case .thread: ItemThread(model: model, item: item, card: shared, detail: detail)
                             }
                         }
                         .padding(.horizontal, isPanel ? 20 : 28)
@@ -134,6 +134,9 @@ struct ItemDetail: View {
             }
             Menu {
                 Button("Rename") { model.shell.renaming = selection }
+                if model.hasWaitingParts(item) {
+                    Button("Put on Now With Its Parts") { Task { await model.perform(.putOnNow(item.id, short: item.short)) } }
+                }
                 Button("Copy for an Agent") { Pasteboard.copy(model.agentBrief(for: item)) }
                 Button("Copy Link") { Pasteboard.copy(item.link) }
                 Button("Copy ID") { Pasteboard.copy(item.id) }
@@ -166,11 +169,11 @@ struct ItemDetail: View {
         do {
             switch selection {
             case .agent(let id):
-                detail = try await client.call("agent.get", args: ["id": id])
+                detail = try await client.call(.agentGet, args: ["id": id])
             case .shared(let id):
                 detail = nil
                 do {
-                    links = try await client.call("shared.links", args: ["id": id])
+                    links = try await client.call(.sharedLinks, args: ["id": id])
                     linksFailure = nil
                 } catch {
                     links = []

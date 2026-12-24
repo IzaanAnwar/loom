@@ -6,7 +6,7 @@ import SwiftUI
 /// source and never runs.
 struct DocsPage: View {
     let model: TodayModel
-    @State private var recent = PageData("docs.recent")
+    @State private var recent = PageData(.docsRecent)
     @State private var docs: [OpenedDoc] = []
     /// The document the reader shows, and the one the list marks: the mark moves on the click, the reader once the
     /// document is read (at most half a second), so the old one stays until the new one can draw.
@@ -49,7 +49,7 @@ struct DocsPage: View {
         guard next != picked else { return }
         picked = next
         Task { @MainActor in
-            if let doc = await PageData.readAhead(model, "doc.view", args: ["path": .string(next)]) { await DocsBody.prepare(doc) }
+            if let doc = await PageData.readAhead(model, .docView, args: ["path": .string(next)]) { await DocsBody.prepare(doc) }
             guard picked == next else { return }
             withMotion(Motion.page) { path = next }
         }
@@ -168,7 +168,7 @@ private struct DocsReader: View {
     init(model: TodayModel, path: String) {
         self.model = model
         self.path = path
-        _data = State(initialValue: PageData("doc.view", args: ["path": .string(path)], answered: model))
+        _data = State(initialValue: PageData(.docView, args: ["path": .string(path)], answered: model))
     }
 
     var body: some View {

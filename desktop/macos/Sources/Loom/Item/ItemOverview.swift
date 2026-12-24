@@ -11,6 +11,8 @@ struct ItemOverview: View {
     @Environment(\.openURL) private var openURL
     @State private var editing = false
     @State private var draft = ""
+    @State private var editingHandoff = false
+    @State private var handoffDraft = ""
 
     /// The description, without a first paragraph that only repeats the title shown above it.
     private var descriptionText: String {
@@ -33,6 +35,9 @@ struct ItemOverview: View {
             if card != nil || !descriptionText.trimmed.isEmpty { description }
             carriedOut
             linksGroup
+            if let detail, !detail.detail.children.isEmpty {
+                ItemPlan(model: model, item: item.id)
+            }
         }
     }
 
@@ -132,9 +137,11 @@ struct ItemOverview: View {
         let evidence = detail?.detail.evidence ?? links.flatMap(\.evidence)
         let handoff = detail?.handoff ?? links.compactMap(\.handoff).first
         let children = detail?.detail.children ?? []
-        if !prs.isEmpty || !evidence.isEmpty || handoff != nil || !children.isEmpty {
+        let proposed = detail?.detail.proposedPRs ?? []
+        // A local item can always take a handoff note, so its section shows even before one is written.
+        if !prs.isEmpty || !evidence.isEmpty || handoff != nil || !children.isEmpty || detail != nil {
             VStack(alignment: .leading, spacing: 0) {
-                if !prs.isEmpty || !evidence.isEmpty { SectionLabel("Links and evidence", top: 14).id(SearchOpening.Spot.links) }
+                if !prs.isEmpty || !evidence.isEmpty || !proposed.isEmpty { SectionLabel("Links and evidence", top: 14).id(SearchOpening.Spot.links) }
                 ForEach(prs) { pr in
                     Link(destination: pr.url) {
                         HStack(spacing: 10) {
@@ -151,6 +158,9 @@ struct ItemOverview: View {
                     }
                     .buttonStyle(.plain)
                     .help("Open \(pr.url.absoluteString)")
+                }
+                ForEach(proposed) { pr in
+                    SuggestedPR(model: model, item: item.id, pr: pr)
                 }
                 ForEach(EvidenceInfo.byKind(evidence), id: \.latest.id) { line in
                     let mark = fact(line.latest.ok ? "checkmark" : "xmark", isFailure: !line.latest.ok, isPass: line.latest.ok, line.words)
@@ -171,20 +181,63 @@ struct ItemOverview: View {
                         }
                     }
                 }
-                if let handoff {
-                    SectionLabel("Handoff note", top: 14)
-                        .id(SearchOpening.Spot.handoff)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(handoff.byline).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
-                        ClampedText(handoff.body, lines: 6).font(TextStyle.callout).foregroundStyle(Ink.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
+                if handoff != nil || detail != nil {
+                    handoffNote(handoff).id(SearchOpening.Spot.handoff)
                 }
             }
             .padding(.horizontal, -10)
             .padding(.bottom, 4)
             .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1).padding(.horizontal, 10) }
+        }
+    }
+
+    /// The note the next session reads first. A local item's is the owner's to write or edit in place.
+    @ViewBuilder
+    private func handoffNote(_ handoff: HandoffNote?) -> some View {
+        HStack {
+            SectionLabel("Handoff note", top: 14)
+            if let detail, !editingHandoff {
+                IconButton("pencil", help: handoff == nil ? "Write a handoff note" : "Edit the handoff note") {
+                    handoffDraft = handoff?.body ?? ""
+                    editingHandoff = true
+                }
+                .padding(.top, 10)
+                .padding(.trailing, 6)
+                .accessibilityLabel(handoff == nil ? "Write a handoff note for \(detail.short)" : "Edit the handoff note")
+            }
+        }
+        if editingHandoff {
+            VStack(alignment: .trailing, spacing: 8) {
+                TextEditor(text: $handoffDraft)
+                    .font(TextStyle.body)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 120)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
+                HStack(spacing: 8) {
+                    Button("Cancel") { editingHandoff = false }.buttonStyle(.quietLink)
+                    ActionButton("Save Note", help: "Saves a new version; the next session on it reads it first") {
+                        if await model.perform(.handoff(item.id, handoffDraft.trimmed)) { editingHandoff = false }
+                    }
+                    .buttonStyle(.primary)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .off(handoffDraft.trimmed.isEmpty ? "Write the note first" : nil)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        } else if let handoff {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(handoff.byline).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                ClampedText(handoff.body, lines: 6).font(TextStyle.callout).foregroundStyle(Ink.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        } else {
+            Text("No handoff note yet. The next session on it reads one first.")
+                .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                .padding(.horizontal, 10).padding(.bottom, 10)
         }
     }
 
@@ -206,5 +259,42 @@ extension HandoffNote {
         let who = PlainWords.actor(updatedBy)
         let when = updatedAt.loomDate.map { Clock.dayAndTime($0) }
         return [who.prefix(1).uppercased() + who.dropFirst(), when].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// A PR that names the item, from someone not on it: the owner links it or dismisses it, in its line.
+private struct SuggestedPR: View {
+    let model: TodayModel
+    let item: String
+    let pr: AgentDetail.Detail.ProposedPR
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("#\(String(pr.number))").font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(pr.title ?? "Suggested pull request").foregroundStyle(Ink.label).lineLimit(1)
+                Text(["Suggested", pr.author.map { "by \($0)" }, pr.repo].compactMap { $0 }.joined(separator: " · "))
+                    .font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(pr.title ?? pr.url)
+            if let url = URL(string: pr.url) {
+                IconButton("arrow.up.right.square", help: "Open \(pr.url)") { openURL(url) }
+            }
+            ActionButton("Dismiss", help: "Not this item’s PR: it stops being suggested") {
+                await model.perform(.dismissPR(pr.url, from: item))
+            }
+            .buttonStyle(.aside)
+            ActionButton("Link", help: "This PR delivers the item: its CI and review count for it") {
+                await model.perform(.linkPR(pr.url, to: item))
+            }
+            .buttonStyle(.secondary)
+        }
+        .font(TextStyle.body)
+        .padding(.horizontal, 10)
+        .frame(minHeight: 40)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Suggested pull request #\(pr.number)")
     }
 }
