@@ -2190,3 +2190,274 @@ fn wait_ci_waits_for_a_required_check_only_rest_names() {
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("fired (success): CI passed on 6e0167e"), "{out}{err}");
 }
+
+/// A blocking timer keeps its own time: it ends on time while another connection holds the write lock throughout.
+#[test]
+fn a_timer_ends_on_time_while_the_database_is_locked() {
+    let cli = Cli::new("cli-timer-locked");
+    cli.work("Time a load change", "high");
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = cli.cmd(T0, &["--json", "wait", "timer", "2s"]).output().unwrap();
+    let took = start.elapsed();
+    drop(lock);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_millis(3500), "took {took:?}: {stderr}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["state"], "fired", "{v}");
+    assert_eq!(v["recorded"], false, "the busy database kept no record: {v}");
+}
+
+/// A blocking timer refuses a `--for` of 0 or over 7 days with exit 2, as every wait does, busy database or not.
+#[test]
+fn a_timer_with_a_bad_deadline_is_a_usage_error() {
+    let cli = Cli::new("cli-timer-bad-deadline");
+    cli.work("Time a load change", "high");
+    let timer = |deadline: &str| cli.cmd(T0, &["wait", "timer", "1s", "--for", deadline]).output().unwrap();
+    for deadline in ["8d", "0s"] {
+        let out = timer(deadline);
+        assert_eq!(out.status.code(), Some(2), "--for {deadline}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = timer("8d");
+    drop(lock);
+    assert_eq!(out.status.code(), Some(2), "while locked: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(start.elapsed() < Duration::from_millis(900), "refused before waiting on the lock");
+}
+
+/// A timer due after its deadline times out at the deadline while the database is locked, and keeps its `--then`.
+#[test]
+fn a_timer_past_its_deadline_times_out_while_the_database_is_locked() {
+    let cli = Cli::new("cli-timer-late-locked");
+    cli.work("Time a load change", "high");
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = cli.cmd(T0, &["--json", "wait", "timer", "3s", "--for", "1s"]).output().unwrap();
+    let took = start.elapsed();
+    let text = cli.cmd(T0, &["wait", "timer", "3s", "--for", "1s", "--then", "rebase"]).output().unwrap();
+    drop(lock);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(took >= Duration::from_secs(1) && took < Duration::from_millis(2500), "took {took:?}: {stderr}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["state"].as_str(), v["recorded"].as_bool()), (Some("timed_out"), Some(false)), "{v}");
+    let shown = String::from_utf8_lossy(&text.stdout);
+    assert!(shown.contains("(timed_out)") && shown.contains("Next, as you said: rebase"), "{shown}");
+}
+
+/// A ci wait whose GitHub refresh meets a locked database still ends by its deadline, not one busy budget later.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn a_ci_wait_busy_at_its_github_refresh_ends_by_its_deadline() {
+    let cli = Cli::new("cli-wait-ci-refresh-busy");
+    let gh = fake_gh(&cli);
+    elsewhere_pr(&gh.answer, "QUEUED", json!([passed_check("dependabot.yml", "dependabot")]));
+    let url = "https://github.com/someone/elsewhere/pull/37";
+    let mut wait = cli
+        .cmd(T0, &["wait", "ci", url, "--for", "5s"])
+        .env_remove("LOOM_NOW")
+        .env("PATH", &gh.path)
+        .env("LOOM_BUSY_BUDGET_MS", "20000")
+        .env("LOOM_GITHUB_EVERY_MS", "1000")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let armed = || Db::open(&cli.db()).unwrap().read(|r| ops::wait::unsettled(r, None)).unwrap().len() == 1;
+    wait_until("the wait to arm", Duration::from_secs(10), armed);
+    let armed_at = Instant::now();
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let code = exited(&mut wait, Duration::from_secs(40));
+    let took = armed_at.elapsed();
+    drop(lock);
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut wait.stdout.take().unwrap(), &mut out).unwrap();
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut wait.stderr.take().unwrap(), &mut err).unwrap();
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("timed out"), "{out}{err}");
+    assert!(err.contains("loom wait: GitHub:"), "the refresh met the lock: {err}");
+    assert!(took < Duration::from_secs(7), "a busy refresh ran the wait past its deadline: {took:?}");
+}
+
+/// A write that can't get the lock within its budget exits 75 (EX_TEMPFAIL) and says to retry.
+#[test]
+fn a_write_on_a_database_busy_past_its_budget_exits_75() {
+    let cli = Cli::new("cli-busy-exit");
+    cli.work("Busy database", "high");
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = cli
+        .cmd(T0, &["work", "new", "Another", "--repo", "acme-app", "--type", "bug", "--priority", "low"])
+        .env("LOOM_BUSY_BUDGET_MS", "400")
+        .output()
+        .unwrap();
+    let took = start.elapsed();
+    drop(lock);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(75), "{stderr}");
+    assert!(stderr.contains("loom's database stayed busy for 400ms") && stderr.contains(": retry"), "{stderr}");
+    assert!(took < Duration::from_secs(4), "it gave up at its budget: {took:?}");
+}
+
+/// A heavy run waiting in the queue keeps its place through polls that find the database busy, and starts once the
+/// slot frees.
+#[cfg(unix)]
+#[test]
+fn a_queued_heavy_run_survives_a_busy_database_and_starts() {
+    let cli = Cli::new("cli-lock-busy");
+    let go = cli.dir.join("go");
+    let ran = cli.dir.join("waiter.ran");
+    let first = format!("while [ ! -e {} ]; do sleep 0.05; done", go.display());
+    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &first]).spawn().unwrap();
+    wait_until("the first lock", Duration::from_secs(10), || heavy_held(&cli) == Some(holder.id() as i64));
+    let mut waiter = cli
+        .cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &format!("touch {}", ran.display())])
+        .env("LOOM_BUSY_BUDGET_MS", "200")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let queued = || Db::open(&cli.db()).unwrap().read(|r| r.lock_waits("heavy")).unwrap().len() == 1;
+    wait_until("the waiter to queue", Duration::from_secs(10), queued);
+
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(waiter.try_wait().unwrap().is_none(), "a busy poll ended the wait");
+    std::fs::write(&go, "").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(lock);
+
+    assert_eq!(exited(&mut holder, Duration::from_secs(15)), 0);
+    assert_eq!(exited(&mut waiter, Duration::from_secs(15)), 0);
+    assert!(ran.exists(), "the queued run started");
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut waiter.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(stderr.contains("stayed busy") && stderr.contains("keeps its place in the queue"), "{stderr}");
+}
+
+/// `lock run` passes the command's exit code through even when its final lease release finds the database busy.
+#[cfg(unix)]
+#[test]
+fn lock_run_keeps_the_commands_exit_code_when_the_release_is_busy() {
+    let cli = Cli::new("cli-lock-busy-release");
+    let (started, go) = (cli.dir.join("started"), cli.dir.join("go"));
+    let script = format!("touch {}; while [ ! -e {} ]; do sleep 0.05; done; exit 7", started.display(), go.display());
+    let mut run = cli
+        .cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script])
+        .env("LOOM_BUSY_BUDGET_MS", "300")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the command to start", Duration::from_secs(10), || started.exists());
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::fs::write(&go, "").unwrap();
+    let code = exited(&mut run, Duration::from_secs(10));
+    drop(lock);
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut run.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert_eq!(code, 7, "the command's own exit code: {stderr}");
+    assert!(stderr.contains("could not release the heavy lease"), "{stderr}");
+}
+
+/// Every blocking wait rides out a busy database: its beats and settles are tried again at the next look, so it
+/// ends as it would have (a fire, or its timeout) and never with exit 75.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn blocking_waits_ride_out_a_busy_database() {
+    let cli = Cli::new("cli-waits-busy");
+    let gh = fake_gh(&cli);
+    let url = "https://github.com/someone/elsewhere/pull/37";
+    elsewhere_pr(&gh.answer, "QUEUED", json!([passed_check("dependabot.yml", "dependabot")]));
+    let decision = cli.ok(T0, &["decide", "ask", "Later?", "Yes or no", "nothing"])["id"].as_str().unwrap().to_string();
+    let message = cli.ok(T0, &["room", "say", "--to", "all", "tables, please"])["id"].as_str().unwrap().to_string();
+    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let pid = child.id().to_string();
+    let kinds: [(&str, &[&str]); 5] = [
+        ("pid", &["wait", "pid", &pid]),
+        ("ci", &["wait", "ci", url]),
+        ("ask", &["wait", "ask", &decision]),
+        ("reply", &["wait", "reply", &message]),
+        ("port", &["wait", "port", &port]),
+    ];
+    let mut waits: Vec<(&str, Child)> = kinds
+        .iter()
+        .map(|(kind, args)| {
+            let mut all = args.to_vec();
+            all.extend(["--for", "8s"]);
+            let c = cli
+                .cmd(T0, &all)
+                .env_remove("LOOM_NOW")
+                .env("PATH", &gh.path)
+                .env("LOOM_BUSY_BUDGET_MS", "200")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            (*kind, c)
+        })
+        .collect();
+    let armed = || Db::open(&cli.db()).unwrap().read(|r| ops::wait::unsettled(r, None)).unwrap().len() == 5;
+    wait_until("every wait to arm", Duration::from_secs(10), armed);
+
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::thread::sleep(Duration::from_millis(3500));
+    for (kind, c) in waits.iter_mut() {
+        assert!(c.try_wait().unwrap().is_none(), "{kind}: a busy look ended the wait");
+    }
+    drop(lock);
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    for (kind, mut c) in waits {
+        let code = exited(&mut c, Duration::from_secs(20));
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut c.stdout.take().unwrap(), &mut out).unwrap();
+        let mut err = String::new();
+        std::io::Read::read_to_string(&mut c.stderr.take().unwrap(), &mut err).unwrap();
+        assert_eq!(code, 0, "{kind}: {out}{err}");
+        let ended = if kind == "pid" { "fired (exited)" } else { "timed out" };
+        assert!(out.contains(ended), "{kind}: {out}{err}");
+        assert!(err.contains("the wait goes on"), "{kind} met the busy database: {err}");
+    }
+}
+
+/// A blocking wait whose settle stays busy across its deadline ends as its probes showed it: a process that exited
+/// before the deadline fired, unrecorded, though a later look saw it only after the deadline; and no busy
+/// write runs the wait past its deadline.
+#[test]
+fn a_wait_busy_at_its_deadline_reports_what_its_probes_saw() {
+    let cli = Cli::new("cli-wait-busy-deadline");
+    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = child.id().to_string();
+    let mut wait = cli
+        .cmd(T0, &["--json", "wait", "pid", &pid, "--for", "8s"])
+        .env_remove("LOOM_NOW")
+        .env("LOOM_BUSY_BUDGET_MS", "3000")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let armed = || Db::open(&cli.db()).unwrap().read(|r| ops::wait::unsettled(r, None)).unwrap().len() == 1;
+    wait_until("the wait to arm", Duration::from_secs(10), armed);
+    let armed_at = Instant::now();
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let code = exited(&mut wait, Duration::from_secs(15));
+    let took = armed_at.elapsed();
+    drop(lock);
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut wait.stdout.take().unwrap(), &mut out).unwrap();
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut wait.stderr.take().unwrap(), &mut err).unwrap();
+    assert_eq!(code, 0, "{out}{err}");
+    let ended: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((ended["state"].as_str(), ended["recorded"].as_bool()), (Some("fired"), Some(false)), "{ended}");
+    assert_eq!(ended["found"]["outcome"], "exited", "{ended}");
+    // Unbounded, the last settle would wait one more 3 s budget past the deadline.
+    assert!(took < Duration::from_millis(9500), "a busy write ran the wait past its deadline: {took:?}");
+}

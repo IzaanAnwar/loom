@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::check::{fresh_pr, happened};
+use super::check::{fresh_pr, happened, on_machine};
 use super::{PinnedBy, Trigger, Wait, WaitState, end, get, same, seen_key, unsettled};
 use crate::clock::Ts;
 use crate::domain::event::ty;
@@ -95,6 +95,17 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, id: &str, probes: &Probes) -> Result<W
     };
     end(tx, ctx, &wait, kind, data)?;
     get(&*tx, &wait.id)
+}
+
+/// The wait as `probes` show it ended, for a settle the database couldn't record: fired when they show its process
+/// or port trigger happened by the deadline. Other triggers need loom's record, so they come back as they are.
+pub fn fired_unrecorded(wait: &Wait, probes: &Probes) -> Option<Wait> {
+    let h = on_machine(&wait.trigger, probes).filter(|h| h.at <= wait.deadline)?;
+    let mut w = wait.clone();
+    w.state = WaitState::Fired;
+    w.found = Some(h.found);
+    w.ended_at = Some(h.at);
+    Some(w)
 }
 
 /// Records, once per wait, that the PR's fresh row shows the wait's pinned commit as its head (`wait.seen`): rows are

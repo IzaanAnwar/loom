@@ -37,6 +37,15 @@ pub(super) fn happened(r: &dyn Reader, cfg: &Config, w: &Wait, probes: &Probes, 
         }),
         Trigger::Reply { message } => answer(r, cfg, w, message)?
             .and_then(|m| Happened::new("replied", format!("{} answers {message}: `loom room show {0}`", m.id), m.at)),
+        Trigger::Process { .. } | Trigger::Port { .. } => on_machine(&w.trigger, probes),
+        Trigger::Timer { at } => (now >= *at).then(|| Happened::new("due", format!("{at} came"), *at)).flatten(),
+        Trigger::Unknown => None,
+    })
+}
+
+/// What a process or port trigger shows in `probes`, which hold the whole truth for it.
+pub(super) fn on_machine(trigger: &Trigger, probes: &Probes) -> Option<Happened> {
+    match trigger {
         Trigger::Process { pid } => probes
             .running(*pid)
             .filter(|running| !running)
@@ -45,9 +54,8 @@ pub(super) fn happened(r: &dyn Reader, cfg: &Config, w: &Wait, probes: &Probes, 
             .listening(*port)
             .filter(|listening| *listening)
             .and_then(|_| Happened::new("listening", format!("port {port} listens"), probes.at)),
-        Trigger::Timer { at } => (now >= *at).then(|| Happened::new("due", format!("{at} came"), *at)).flatten(),
-        Trigger::Unknown => None,
-    })
+        _ => None,
+    }
 }
 
 /// The PR's row, when loom synced it at or after the wait's `fresh_from`.
