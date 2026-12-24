@@ -261,10 +261,24 @@ public static class HiddenCard
 }
 
 /// <summary>The one ask card, as the Mac app's AskCard: kind, item, who asked and when, the full ask, why it matters,
-/// the facts, the options with what each does, and the answer. A gate's Approve shows Windows Hello with loom's own
-/// words before loom records it.</summary>
+/// the facts, the options with what each does, and the answer. Where loom's card says an act needs the owner's proof
+/// (`needs_proof`), Windows Hello shows loom's own words before loom records it.</summary>
 public static class AskCard
 {
+    /// <summary>Dropping a gate lets what it holds through unapproved, so its menu item says that, never "drop".</summary>
+    private static string DropTitle(string? gate, string id, bool needsProof)
+    {
+        var title = gate switch
+        {
+            null => $"Drop this ask (loom decide drop {id})",
+            "merge" => "Let the merge through without approval",
+            "release" => "Let the release through without approval",
+            "prod" => "Let the prod deploy through without approval",
+            _ => "Let it through without approval",
+        };
+        return needsProof ? $"{title} (asks for Windows Hello)" : title;
+    }
+
     public static FrameworkElement Build(MainWindow shell, JsonElement card)
     {
         var model = shell.Model;
@@ -275,6 +289,9 @@ public static class AskCard
         var options = card.List("options").Select(o => o.GetString() ?? "").Where(o => o.Length > 0).ToList();
         var descriptions = card.List("descriptions").Select(o => o.GetString() ?? "").ToList();
         var asker = card.Str("session_name") ?? card.Str("asker");
+        var proof = card.Field("needs_proof");
+        var approveNeedsProof = proof?.Bool("approve") ?? false;
+        var dropNeedsProof = proof?.Bool("drop") ?? false;
 
         var kind = gate is not null ? $"{gate.Capitalized()} gate" : card.Str("kind") switch
         {
@@ -305,7 +322,7 @@ public static class AskCard
             var items = count == 1 ? "1 item" : $"{count} items";
             actions.Children.Add(Ui.Button($"Approve and create {items}",
                 () => _ = model.ActAsync("plan.approve", new { id = parent, decision = id }, $"{items} created under {parent}"), accent: true)
-                .Id($"approve-{id}").Tip($"Asks for Windows Hello, then creates the items under {parent}"));
+                .Id($"approve-{id}").Tip(approveNeedsProof ? $"Asks for Windows Hello, then creates the items under {parent}" : $"Creates the items under {parent}"));
         }
         else if (gate is null && options.Count > 1)
         {
@@ -333,7 +350,7 @@ public static class AskCard
             };
             var answer = gate is null ? approve : "Approve";
             actions.Children.Add(Ui.Button(approve, () => _ = model.AnswerAsync(id, answer), accent: true).Id($"approve-{id}")
-                .Tip(gate is null ? $"Same as: loom decide answer {id} {answer}" : $"Asks for Windows Hello. Same as: loom decide answer {id} Approve"));
+                .Tip(approveNeedsProof ? $"Asks for Windows Hello. Same as: loom decide answer {id} {answer}" : $"Same as: loom decide answer {id} {answer}"));
             actions.Children.Add(Ui.Button("Reject…", () => _ = Reject(shell, id)).Id($"reject-{id}").Tip($"Same as: loom decide answer {id} Reject"));
         }
         foreach (var button in actions.Children.OfType<Button>()) button.IsEnabled = !model.IsActingOn(id);
@@ -353,7 +370,7 @@ public static class AskCard
             .Id($"more-{id}", $"More actions for {id}");
         more.Flyout = Ui.Menu(
             Ui.Item($"Done, nothing to answer (loom decide done {id})", () => _ = model.ActAsync("decision.done", new { id }, $"{id} done"), null, $"done-{id}"),
-            Ui.Item($"Drop this ask (loom decide drop {id})", () => _ = model.ActAsync("decision.drop", new { id }, $"{id} dropped"), null, $"drop-{id}"),
+            Ui.Item(DropTitle(gate, id, dropNeedsProof), () => _ = model.ActAsync("decision.drop", new { id }, gate is null ? $"{id} dropped" : $"{id} let through without approval"), null, $"drop-{id}"),
             Ui.Item("Copy ID", () => BoardPage.Copy(id), ""));
         quiet.Children.Add(more);
         column.Children.Add(Ui.Columns("auto, *, auto", actions, new Grid(), quiet));

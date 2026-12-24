@@ -9,6 +9,7 @@ struct AgentPage: View {
     @State private var draft = ""
     /// The last messages between the owner and this agent, made once per answer from loom.
     @State private var messages: [RoomPost] = []
+    @State private var renaming = false
 
     init(model: TodayModel, id: String) {
         self.model = model
@@ -83,7 +84,30 @@ struct AgentPage: View {
         let asks = model.snapshot.map(Need.all)?.filter { $0.isFrom(who.name) } ?? []
         let items = model.agentItems.filter { $0.health?.session == who.name || $0.id == who.workID }
         VStack(alignment: .leading, spacing: 0) {
-            AgentByline(who: who)
+            HStack(alignment: .top, spacing: 8) {
+                if renaming {
+                    TitleField(title: who.name, font: TextStyle.callout) { name in
+                        renaming = false
+                        guard let name = name?.trimmed, !name.isEmpty, name != who.name else { return }
+                        Task { await model.perform(.rename(session: id, to: name)) }
+                    }
+                    .padding(.bottom, 8)
+                } else {
+                    AgentByline(who: who)
+                }
+                Spacer(minLength: 8)
+                Menu {
+                    Button("Rename…") { renaming = true }
+                    Button("Copy Session ID") { Pasteboard.copy(id) }
+                } label: {
+                    Label("More actions for \(who.name)", systemImage: "ellipsis")
+                }
+                .menuStyle(.button)
+                .buttonStyle(.icon)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Rename and copy")
+            }
             let title = who.workShort ?? items.first?.short ?? asks.first?.short
             PageHeadline(title: title ?? "Not on an item", lead: [items.isEmpty ? nil : plural(items.count, "item"),
                                                                  asks.isEmpty ? nil : "\(plural(asks.count, "ask")) for you"]
@@ -96,6 +120,9 @@ struct AgentPage: View {
             if !items.isEmpty {
                 ItemSection(model: model, title: who.stoppedAt == nil ? "Working on" : "Was working on", items: items, none: "",
                             showsAgent: false)
+            }
+            if let held = data.value, !SessionHolds(held).isEmpty {
+                HoldsSection(model: model, holds: SessionHolds(held))
             }
             if who.isRecord, let last = lastWords(of: who) {
                 SectionLabel("Its last message")
@@ -175,5 +202,73 @@ private struct AgentByline: View {
         .accessibilityLabel("\(who.name), \(words)")
         .accessibilityAddTraits(.isHeader)
         .padding(.bottom, 8)
+    }
+}
+
+/// What a session holds that others wait on: its claims on PRs, items and branches, and its areas in repos.
+struct SessionHolds {
+    let claims: [JSON]
+    let areas: [JSON]
+
+    /// From `session.get`, or `coord.get` for every session at once.
+    init(_ answer: JSON) {
+        claims = answer["claims"].array
+        areas = answer["areas"].array
+    }
+
+    var isEmpty: Bool { claims.isEmpty && areas.isEmpty }
+
+    /// A claim as the owner reads it: the PR's number, the item's id, the branch's name.
+    static func claimTitle(_ claim: JSON) -> String {
+        let target = claim["target"].text
+        switch claim["kind"].string {
+        case "pr": return URL(string: target).map { "Pull request #\($0.lastPathComponent)" } ?? target
+        case "work": return "Item \(target)"
+        default: return "Branch \(target)"
+        }
+    }
+
+    /// An area: its repo, and the files it covers when not the whole repo.
+    static func areaTitle(_ area: JSON) -> String {
+        [area["repo"].text, area["glob"].string].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func releaseClaim(_ claim: JSON) -> OwnerAct { .release(claim: claim["kind"].text, claim["target"].text) }
+    static func releaseArea(_ area: JSON) -> OwnerAct { .release(area: area["repo"].text, glob: area["glob"].string) }
+}
+
+/// A session's holds, each with Release: freeing one lets another session take it up.
+struct HoldsSection: View {
+    let model: TodayModel
+    let holds: SessionHolds
+    /// Coordination names who holds each; a session's own page does not need to.
+    var namesHolder = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionLabel("Holds", count: holds.claims.count + holds.areas.count)
+            ForEach(Array(holds.claims.enumerated()), id: \.offset) { _, claim in
+                ReportRow(title: SessionHolds.claimTitle(claim), detail: detail(claim, since: claim["claimed_at"])) {
+                    release { await model.perform(SessionHolds.releaseClaim(claim)) }
+                }
+            }
+            ForEach(Array(holds.areas.enumerated()), id: \.offset) { _, area in
+                let lapses = area["live"].bool ? nil : "lapses soon"
+                ReportRow(title: SessionHolds.areaTitle(area), detail: [detail(area, since: area["claimed_at"]), lapses]
+                    .compactMap { $0 }.joined(separator: " · ")) {
+                    release { await model.perform(SessionHolds.releaseArea(area)) }
+                }
+            }
+        }
+    }
+
+    private func detail(_ hold: JSON, since: JSON) -> String? {
+        let when = since.date.map { "held for \(age($0))" }
+        let who = namesHolder ? hold["session_name"].string.map { PlainWords.session($0) } : nil
+        return [who, when].compactMap { $0 }.joined(separator: " · ").nilIfEmpty
+    }
+
+    private func release(_ action: @escaping () async -> Void) -> some View {
+        ActionButton("Release", help: "Frees it, so another session can take it", action: action).buttonStyle(.aside)
     }
 }

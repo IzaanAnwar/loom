@@ -75,7 +75,23 @@ struct Ask: Identifiable {
     var isChore: Bool { gate == nil && options.count <= 1 && ["command", "task"].contains(card["kind"].string) }
 
     /// Approving it asks for the owner's Touch ID, as loom decides it and sends it on the card (`needs_proof`).
-    var needsProof: Bool { card["needs_proof"].bool }
+    var needsProof: Bool { card["needs_proof"]["approve"].bool }
+    /// Dropping it asks for Touch ID: a release or prod gate, which a drop lets through.
+    var dropNeedsProof: Bool { card["needs_proof"]["drop"].bool }
+    var dropSymbol: String? { dropNeedsProof ? "touchid" : nil }
+
+    /// Dropping a gate lets what it holds through unapproved, so its menu item says that, never "drop".
+    var dropTitle: String {
+        switch gate {
+        case nil: "Drop This Ask"
+        case "merge": "Let the Merge Through Without Approval"
+        case "release": "Let the Release Through Without Approval"
+        case "prod": "Let the Prod Deploy Through Without Approval"
+        default: "Let It Through Without Approval"
+        }
+    }
+
+    var dropDone: String { gate == nil ? "Ask dropped" : "Let through without approval" }
     /// The approve button's mark, only where loom asks for Touch ID.
     var approveSymbol: String? { needsProof ? "touchid" : nil }
 

@@ -15,6 +15,8 @@ struct TodayView: View {
 
     var body: some View {
         PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) {
+            PresenceControl(model: model)
+        } content: {
             VStack(alignment: .leading, spacing: 0) {
                 ThrottleNote(model: model)
                 page
@@ -70,6 +72,7 @@ struct TodayView: View {
             PageHeadline(title: headline(board), lead: lead(board, needs), stakes: board.owner ? held(needs) : nil)
             if board.owner {
                 NeedList(model: model, needs: needs) { withMotion(Motion.close) { asksLeaving = false } }
+                AnswerHistory(model: model)
             } else if let hidden = board.hidden {
                 HiddenCard(hidden: hidden)
             }
@@ -85,9 +88,13 @@ struct TodayView: View {
                 ItemSection(model: model, title: "Finished today", items: model.finishedToday,
                             none: "", finished: true, narrow: narrow)
             }
+            if board.owner { TodayDigest(model: model, shownAsks: Set(needs(board))) }
             if let decided = board.decidedForYou, !decided.isEmpty { DecidedSection(lines: decided) }
         }
     }
+
+    /// The asks Today already lists, so the digest never lists one twice.
+    private func needs(_ board: TodaySnapshot) -> [String] { Need.all(board).map(\.id) }
 
     private func headline(_ board: TodaySnapshot) -> String {
         guard board.owner else { return "Today" }
@@ -123,7 +130,7 @@ private struct ThrottleNote: View {
             Label(line, systemImage: "bolt.fill")
                 .font(TextStyle.caption)
                 .foregroundStyle(Ink.secondary)
-                .help("`loom throttle off` gives you your waits back.")
+                .help("To turn it off, run “loom throttle off” in Terminal.")
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
         }

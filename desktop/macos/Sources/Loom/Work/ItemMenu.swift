@@ -19,6 +19,11 @@ struct ItemMenu: View {
                     .disabled(lane == item.lane)
                     .help(lane == item.lane ? "It is planned for \(lane.title) already" : "")
             }
+            if model.hasWaitingParts(item) {
+                Divider()
+                Button("Now, With Its Parts") { Task { await model.perform(.putOnNow(item.id, short: item.short)) } }
+                    .help("It and its parts still waiting go on Now")
+            }
         }
         if item.kind == .shared {
             let labels = model.allLabels
@@ -95,3 +100,10 @@ struct TitleField: View {
     }
 }
 
+
+extension TodayModel {
+    /// A local item whose parts are not all on Now: Put on Now moves them with it.
+    func hasWaitingParts(_ item: BoardItem) -> Bool {
+        item.kind == .agent && agentItems.contains { $0.module == item.id && $0.lane != .now && !$0.isDone }
+    }
+}

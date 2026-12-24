@@ -301,11 +301,36 @@ nonisolated struct AgentDetail: Decodable, Sendable {
                 case createdAt = "created_at"
             }
         }
+        /// A PR that names the item but awaits the owner's link, from someone not on it.
+        nonisolated struct ProposedPR: Decodable, Identifiable, Hashable, Sendable {
+            let url: String
+            let repo: String
+            let number: Int
+            let author: String?
+            var id: String { url }
+        }
         let work: Item
         let prs: [PullRequestInfo]
         let evidence: [EvidenceInfo]
         let comments: [Comment]
         let children: [WorkRef]
+        let proposedPRs: [ProposedPR]
+
+        enum CodingKeys: String, CodingKey {
+            case work, prs, evidence, comments, children
+            case proposedPRs = "proposed_prs"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            work = try c.decode(Item.self, forKey: .work)
+            prs = try c.decode([PullRequestInfo].self, forKey: .prs)
+            evidence = try c.decode([EvidenceInfo].self, forKey: .evidence)
+            comments = try c.decode([Comment].self, forKey: .comments)
+            children = try c.decode([WorkRef].self, forKey: .children)
+            // loom leaves the list out when it is empty.
+            proposedPRs = try c.decodeIfPresent([ProposedPR].self, forKey: .proposedPRs) ?? []
+        }
     }
 
     let detail: Detail
@@ -317,10 +342,13 @@ nonisolated struct AgentDetail: Decodable, Sendable {
     /// The fact that moved it to its stage, in words: "when PR #418 opened".
     let movedBy: String?
     let handoff: HandoffNote?
+    /// The linked issue or PR a comment can also post to; nil when it has none.
+    let mirrorTo: String?
     enum CodingKeys: String, CodingKey {
         case detail, handoff, timeline, short
         case sharedID = "shared_id"
         case movedBy = "moved_by"
+        case mirrorTo = "mirror_to"
     }
 }
 

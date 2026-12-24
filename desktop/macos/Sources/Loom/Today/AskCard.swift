@@ -1,6 +1,7 @@
 // The one ask card. Everything the owner needs to answer is on it: what it is, who asked and when, the full ask, why
-// it matters, the facts the asker gathered, the options with what each does, and the answer itself. Approving a
-// release or prod gate asks for Touch ID in loom's core, with loom's own words; the card says when (`needs_proof`).
+// it matters, the facts the asker gathered, the options with what each does, and the answer itself. Approving or
+// dropping a release or prod gate asks for Touch ID in loom's core, with loom's own words; the card says which
+// (`needs_proof`).
 import SwiftUI
 
 struct AskCard: View {
@@ -146,9 +147,12 @@ struct AskCard: View {
                 } else if ask.gate == nil && !ask.isChore {
                     Button("Already Done") { Task { await finish() } }
                 }
-                Button("Drop This Ask", role: .destructive) {
-                    Task { await model.act("decision.drop", ["id": .string(ask.id)], done: "Ask dropped") }
+                Button(role: .destructive) {
+                    Task { await model.act("decision.drop", ["id": .string(ask.id)], done: ask.dropDone) }
+                } label: {
+                    if let symbol = ask.dropSymbol { Label(ask.dropTitle, systemImage: symbol) } else { Text(ask.dropTitle) }
                 }
+                .help(ask.dropNeedsProof ? "Asks for Touch ID, then lets it through" : "")
                 Divider()
                 Button("Copy ID") { Pasteboard.copy(ask.id) }
                 let commands = ask.card["for_agents"].array.compactMap(\.string)
@@ -161,7 +165,7 @@ struct AskCard: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("More")
-            .accessibilityHint(ask.gate != nil ? "Reject, open the pull request, explain, drop and copy" : "Explain, drop and copy")
+            .accessibilityHint(ask.gate != nil ? "Reject, open the pull request, explain, let it through and copy" : "Explain, drop and copy")
             .popover(isPresented: $rejecting, arrowEdge: .bottom) {
                 RejectForm(cancel: { rejecting = false }) { reason in
                     rejecting = false

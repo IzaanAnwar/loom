@@ -11,6 +11,9 @@ use crate::domain::model::{ClaimKind, DecisionState, DetectedBy, Horizon};
 pub struct DecisionListArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<DecisionState>,
+    /// Only the latest this many, by when each was last answered or closed, latest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
 }
 
 /// `decision.explain`: "Explain more", with the owner's note for the asker.

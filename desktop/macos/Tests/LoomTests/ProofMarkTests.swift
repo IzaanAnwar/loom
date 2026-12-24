@@ -9,11 +9,11 @@ import Testing
     }
 
     @Test(arguments: [
-        (#"{"id": "D-1", "kind": "approval", "gate_for": "prod", "needs_proof": true}"#, "touchid" as String?, "Asks for Touch ID, then approves"),
-        (#"{"id": "D-2", "kind": "approval", "gate_for": "merge", "needs_proof": false}"#, nil, "Sends your approval"),
+        (#"{"id": "D-1", "kind": "approval", "gate_for": "prod", "needs_proof": {"approve": true, "drop": true}}"#, "touchid" as String?, "Asks for Touch ID, then approves"),
+        (#"{"id": "D-2", "kind": "approval", "gate_for": "merge", "needs_proof": {"approve": false, "drop": false}}"#, nil, "Sends your approval"),
         (#"{"id": "D-3", "kind": "approval", "gate_for": "release"}"#, nil, "Sends your approval"),
-        (#"{"id": "D-4", "kind": "approval", "plan": {"parent": "ITEM-1", "items": []}, "needs_proof": false}"#, nil, "Creates the items"),
-        (#"{"id": "D-5", "kind": "approval", "plan": {"parent": "ITEM-1", "items": []}, "needs_proof": true}"#, "touchid", "Asks for Touch ID, then creates the items"),
+        (#"{"id": "D-4", "kind": "approval", "plan": {"parent": "ITEM-1", "items": []}, "needs_proof": {"approve": false, "drop": false}}"#, nil, "Creates the items"),
+        (#"{"id": "D-5", "kind": "approval", "plan": {"parent": "ITEM-1", "items": []}, "needs_proof": {"approve": true, "drop": true}}"#, "touchid", "Asks for Touch ID, then creates the items"),
     ])
     func theApproveMarkFollowsTheCard(_ card: String, _ symbol: String?, _ help: String) throws {
         let ask = Ask(card: try json(card))
