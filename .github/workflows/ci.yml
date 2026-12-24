@@ -56,8 +56,6 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    # Windows runs and reports, but doesn't block a merge yet; being made green separately.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     timeout-minutes: 60
     env:
       # Fifty test binaries with full debug info outgrow a runner's disk and memory at link time.
@@ -74,9 +72,13 @@ jobs:
         id: build
         run: cargo check --locked --features test-fault --all-targets
       - name: Unit tests
+        # Windows tests run and report, but don't fail the check yet; being made green separately.
+        continue-on-error: ${{ matrix.os == 'windows-latest' }}
         run: cargo test --locked --features test-fault --lib
       # Runs after failed unit tests too, so one run shows every failure.
       - name: Integration suites
+        # Windows tests run and report, but don't fail the check yet; being made green separately.
+        continue-on-error: ${{ matrix.os == 'windows-latest' }}
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --locked --features test-fault --tests --no-fail-fast
       # LOOM-789: the desktop bridge's own tests (its page operations on a scratch database).
