@@ -19,7 +19,18 @@ struct NeedList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(shown) { need in
-                NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id, showsAsker: !need.isFrom(asker))
+                VStack(alignment: .leading, spacing: 0) {
+                    if let heading = heading(before: need) {
+                        Text(heading)
+                            .font(TextStyle.caption)
+                            .foregroundStyle(Ink.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.top, need.id == shown.first?.id ? 4 : 14)
+                            .padding(.bottom, 4)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id, showsAsker: !need.isFrom(asker))
+                }
                     .opacity(fading.contains(need.id) ? 0 : 1)
                     .frame(height: closing.contains(need.id) ? 0 : nil, alignment: .top)
                     .clipped()
@@ -29,6 +40,14 @@ struct NeedList: View {
             }
         }
         .onChange(of: needs.map(\.id), initial: true) { _, ids in update(ids) }
+    }
+
+    /// The heading of the section `need` starts, with how many it holds: none inside a section.
+    private func heading(before need: Need) -> String? {
+        guard let board = model.snapshot, let index = shown.firstIndex(where: { $0.id == need.id }) else { return nil }
+        let section = need.section(in: board)
+        if index > 0, shown[index - 1].section(in: board) == section { return nil }
+        return section.heading(needs.filter { $0.section(in: board) == section }.count)
     }
 
     private func update(_ ids: [String]) {
@@ -174,9 +193,11 @@ private struct NeedRow: View {
     private var content: some View {
         switch need.kind {
         case .ask(let ask):
-            // An ask Needs you holds back (on hold, or its PR not ready) shows why, and only what it allows.
-            if let row = model.snapshot?.needsYouRow(ask.id), ["on_hold", "not_ready"].contains(row["state"].string) {
-                NeedsYouCard(row: row, model: model)
+            // An ask Needs you holds back (on hold, or its PR not ready) shows why, and only what it allows; a chore
+            // shows what to do and its Done, Remind me and Can't (or its Run or Apply).
+            if let row = model.snapshot?.needsYouRow(ask.id),
+               ["on_hold", "not_ready"].contains(row["state"].string) || row["section"].string == "do" {
+                NeedsYouCard(row: row, model: model, detail: ask.lead, card: ask.card)
             } else {
                 AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
             }

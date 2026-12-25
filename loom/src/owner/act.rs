@@ -35,6 +35,8 @@ pub enum Act {
     Merge,
     Delete,
     OwnerIdentity,
+    /// Running a script an agent asked the owner to run.
+    Script,
     Ordinary,
 }
 
@@ -79,6 +81,7 @@ impl Act {
             Act::Merge => "merge",
             Act::Delete => "delete",
             Act::OwnerIdentity => "owner_identity",
+            Act::Script => "script",
             Act::Ordinary => "ordinary",
         }
     }

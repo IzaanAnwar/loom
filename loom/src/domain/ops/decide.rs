@@ -153,6 +153,11 @@ pub struct AskContext {
     /// The PR it asks to merge or look at (`--pr`): Needs you shows that PR's readiness on it, folds it into the PR's
     /// Merge row, and closes it once the PR merges or closes.
     pub pr: Option<String>,
+    /// A script the owner runs with one button (`--run`): its path, checked to exist; the row runs it under his
+    /// Touch ID, only while its contents are what was asked.
+    pub run: Option<String>,
+    /// A loom setting the owner applies with one button (`--apply key=value`).
+    pub apply: Option<String>,
     /// What else the asker weighed, and why not (`principles.first_principles`).
     pub alternatives: Option<String>,
     /// What stops an agent doing it itself (`principles.no_self_limits`).
@@ -411,6 +416,26 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
     Ok(out)
 }
 
+/// An agent's ask that has the owner type is refused: a command ask, a command or pasted script in its words, and a
+/// time of day without `--until` (it would go stale on the page).
+fn typed_refusals(input: &DecisionAsk, extra: &AskContext) -> Result<()> {
+    use super::needs_you::{clock_time, owner_types, typed_refusal, until_refusal};
+    if input.kind == DecisionKind::Command {
+        return Err(Error::usage(typed_refusal("a command ask is the owner running a command")));
+    }
+    let body = extra.body.as_deref().unwrap_or_default();
+    let said = format!("{}\n{}\n{}\n{body}", input.what, input.ask, input.unblocks);
+    if let Some(why) = owner_types(&said) {
+        return Err(Error::usage(typed_refusal(&why)));
+    }
+    if extra.until.is_none()
+        && let Some(time) = clock_time(&format!("{}\n{}", input.what, input.ask))
+    {
+        return Err(Error::usage(until_refusal(&time)));
+    }
+    Ok(())
+}
+
 /// With a principle switch on, an agent's ask names what else it weighed (a question), and why an agent can't do
 /// it (a task, or an ask that claims a limit); refused with what is missing otherwise.
 fn principle_gaps(r: &dyn Reader, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<()> {
@@ -480,6 +505,9 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
         if !super::needs_you::has_effect(&input.unblocks) {
             return Err(Error::usage(super::needs_you::no_effect_refusal(&input.unblocks)));
         }
+    }
+    if agent {
+        typed_refusals(input, extra)?;
     }
     if agent {
         principle_gaps(&*tx, ctx, input, extra)?;
@@ -564,6 +592,16 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     }
     if let Some(pr) = extra.pr.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         data["pr"] = ctx.cfg.gh.pr_url(pr)?.into();
+    }
+    if let Some(path) = extra.run.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        data["run"] = super::needs_you::script(path)?;
+    }
+    if let Some(apply) = extra.apply.as_deref() {
+        let (key, value) = apply.split_once('=').filter(|(k, _)| !k.trim().is_empty()).ok_or_else(|| {
+            Error::usage(format!("--apply takes <key>=<value>, as `loom settings set` does: \"{apply}\""))
+        })?;
+        super::settings::spec(key.trim())?;
+        data["apply"] = json!({"key": key.trim(), "value": value.trim()});
     }
     // An agent's routine question is decided now instead of waiting for the owner.
     let decides = sorts && critical_why(input, extra).is_none();

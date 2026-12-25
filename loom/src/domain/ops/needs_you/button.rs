@@ -55,8 +55,20 @@ impl NeedsYou {
                     row.actions.retain(|a| a.op != super::MERGE_OP);
                 }
             }
-            row.under.iter_mut().for_each(|child| mark(child, runs));
+            row.under.iter_mut().chain(row.same.iter_mut()).for_each(|child| mark(child, runs));
         }
         self.rows.iter_mut().for_each(|row| mark(row, runs));
+    }
+
+    /// Shows each script started from Needs you and still running on its ask's row, with no Run button meanwhile.
+    pub fn show_scripts(&mut self, running: &[String]) {
+        fn mark(row: &mut super::Row, running: &[String]) {
+            if running.contains(&row.id) {
+                row.progress = Some("running…".into());
+                row.actions.retain(|a| a.op != super::RUN_OP);
+            }
+            row.under.iter_mut().chain(row.same.iter_mut()).for_each(|child| mark(child, running));
+        }
+        self.rows.iter_mut().for_each(|row| mark(row, running));
     }
 }

@@ -63,20 +63,38 @@ fn the_digest_names_what_shipped_aging_decisions_and_stale_owned_items_and_a_pla
         )
     });
     env.advance(60 * 24 * 8);
-    let c = child.clone();
-    env.emit(&human(), Source::Sync, move |ctx| {
-        NewEvent::new(ty::WORK_STAGE_CHANGED, &ctx.actor.id, Source::Sync)
-            .work(Some(&c))
-            .data(serde_json::json!({"from": "building", "to": "in_prod"}))
-    });
+    // An item outside the epic reaches prod by its stage alone, with no release recorded.
+    let bare = env.work("Renewal faq");
+    for id in [child.clone(), bare.clone()] {
+        env.emit(&human(), Source::Sync, move |ctx| {
+            NewEvent::new(ty::WORK_STAGE_CHANGED, &ctx.actor.id, Source::Sync)
+                .work(Some(&id))
+                .data(serde_json::json!({"from": "building", "to": "in_prod"}))
+        });
+    }
+    release(&mut env, &child, "app.v1.0.1");
     let digest = ctx_read(&mut env, ops::digest::digest);
     assert!(digest.reached_prod.iter().any(|l| l.id == child), "{digest:?}");
+    assert!(digest.reached_prod.iter().all(|l| l.id != bare), "no release recorded, so it isn't news: {digest:?}");
     assert!(digest.aging_decisions.iter().any(|l| l.id == d.id && l.note == "open 8 days"), "{digest:?}");
     assert!(digest.stale_owned.iter().any(|l| l.id == stale && l.note.contains("keep, re-plan or drop")), "{digest:?}");
     let burn = ctx_read(&mut env, |r, ctx| ops::digest::burn_up(r, ctx, &parent));
     assert_eq!(burn.scope.last(), Some(&2));
     assert_eq!(burn.done.last(), Some(&1));
     assert_eq!(burn.done.first(), Some(&0), "nothing had shipped on the first day");
+
+    // An epic is blocked through its children: only the child's own line shows.
+    let late = env.work_with(WorkCreate {
+        title: "Renewal sms".into(),
+        parent_id: Some(parent.clone()),
+        ..Default::default()
+    });
+    for id in [parent.clone(), late.clone()] {
+        env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &id, "waits on the sms vendor"));
+    }
+    let digest = ctx_read(&mut env, ops::digest::digest);
+    let blocked: Vec<&str> = digest.blocked.iter().map(|l| l.id.as_str()).collect();
+    assert!(blocked.contains(&late.as_str()) && !blocked.contains(&parent.as_str()), "{blocked:?}");
 }
 
 /// Each digest line carries an owner note with no loom command, and a gate whose item is done with is no aging ask.
@@ -146,6 +164,21 @@ fn the_owner_reads_plain_notes_and_no_moot_gate() {
     }
 }
 
+/// A prod release of `work` at `tag`, as `loom release record` writes it.
+fn release(env: &mut Env, work: &str, tag: &str) {
+    let shipped = loom::gh::release::Shipped {
+        key: "app".into(),
+        repo: "acme-app".into(),
+        tag: tag.into(),
+        prev: "app.v1.0.0".into(),
+        commits: 1,
+        prs: vec![],
+        work_ids: vec![work.into()],
+    };
+    let range = loom::gh::release::Range { commits: 1, ..Default::default() };
+    env.as_(&human(), |tx, ctx| loom::gh::release::record(tx, ctx, vec![shipped], &[range]));
+}
+
 /// The Mac app's pictures read the rail's words from this file, which loom writes; it fails when they drift.
 const RAIL_WORDS: &str = "fixtures/contract/digest-words.json";
 
@@ -176,6 +209,7 @@ fn the_rails_words_come_from_loom() {
             .work(Some(&id))
             .data(serde_json::json!({"from": "building", "to": "in_prod"}))
     });
+    release(&mut env, &shipped, "app.v1.0.2");
     let sso = env.work("SSO for teams");
     let gate = DecisionAsk {
         kind: DecisionKind::Approval,

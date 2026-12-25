@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
 
-use super::{ANSWER_OP, Action, MERGE_OP, Row, RowKind, RowState, Stakes, Waiting};
+use super::section::{self, Section};
+use super::{ANSWER_OP, Action, MERGE_OP, Row, RowKind, RowState, Stakes, Waiting, run, still, subject};
 use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
@@ -24,11 +25,13 @@ pub(super) struct Facts {
     pub works: BTreeMap<String, Work>,
     /// Sessions waiting on each decision (`loom wait --on ask`).
     asks_waited: BTreeMap<String, Vec<String>>,
+    /// The item keys, to read the item ids a row names.
+    pub keys: ItemKeys,
     now: Ts,
 }
 
 impl Facts {
-    pub fn read(r: &dyn Reader, now: Ts) -> Result<Facts> {
+    pub fn read(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Facts> {
         let open = [WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview];
         let q = WorkQuery { states: open.to_vec(), ..Default::default() };
         let works = r.works(&q)?.into_iter().map(|w| (w.id.clone(), w)).collect();
@@ -38,7 +41,7 @@ impl Facts {
                 asks_waited.entry(decision.clone()).or_default().push(s);
             }
         }
-        Ok(Facts { works, asks_waited, now })
+        Ok(Facts { works, asks_waited, keys: ItemKeys::load(cfg, r)?, now })
     }
 
     /// The open items that wait on `item`: blocked by it, or ordered after it.
@@ -102,6 +105,10 @@ pub(super) struct Extras {
     pub until: Option<Ts>,
     /// The PR it asks to merge or look at (`--pr`).
     pub pr: Option<String>,
+    /// The asking session's name.
+    pub handle: Option<String>,
+    /// The kind of change a law could answer.
+    pub law_kind: Option<String>,
 }
 
 pub(super) fn extras(r: &dyn Reader, id: &str) -> Result<Extras> {
@@ -118,6 +125,8 @@ pub(super) fn extras(r: &dyn Reader, id: &str) -> Result<Extras> {
         if_waits: text("if_waits").map(str::to_string),
         until: text("until").and_then(|t| t.parse().ok()),
         pr: text("pr").map(str::to_string),
+        handle: text("handle").map(str::to_string),
+        law_kind: text("law_kind").map(str::to_string),
     })
 }
 
@@ -193,20 +202,26 @@ fn answer_actions(d: &Decision, chat: Option<&str>) -> Vec<Action> {
 }
 
 /// One row per open decision the owner answers. loom's own "Ready to merge" lines give way to the merge rows, and an
-/// ask recorded (`--pr`) about a PR that has a merge row is folded into that row: one row per PR.
+/// ask recorded (`--pr`) about a PR that has a merge row is folded into that row: one row per PR. A chore the owner
+/// put off is left out until its time (the last count says how many).
 pub(super) fn decision_rows(
     r: &dyn Reader,
     cfg: &Config,
     facts: &Facts,
     merges: Vec<Row>,
-) -> Result<(Vec<Row>, Vec<String>)> {
+) -> Result<(Vec<Row>, Vec<String>, usize)> {
     let mut merges = merges;
     let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
-    let (mut out, mut hidden) = (Vec::new(), Vec::new());
+    let (mut out, mut hidden, mut later) = (Vec::new(), Vec::new(), 0);
     for d in r.decisions(&q)?.into_iter().filter(|d| d.kind != DecisionKind::Note) {
         let mark = merge::line_mark(r, &d)?;
         if mark.as_ref().is_some_and(|m| m.line == merge::Line::Ready) {
             hidden.push(d.id.clone());
+            continue;
+        }
+        if section::reminded_until(r, &d.id, facts.now)?.is_some() {
+            hidden.push(d.id.clone());
+            later += 1;
             continue;
         }
         let extras = extras(r, &d.id)?;
@@ -224,7 +239,7 @@ pub(super) fn decision_rows(
         out.push(decision_row(r, cfg, facts, &d, extras, asked, mark.is_some())?);
     }
     out.extend(merges);
-    Ok((out, hidden))
+    Ok((out, hidden, later))
 }
 
 /// The hold on any of `subjects`, first found: what is held and why.
@@ -271,6 +286,16 @@ fn decision_row(
         (None, Some(_)) => RowState::Confirm,
         _ => RowState::Ready,
     };
+    let kind = kind_of(d, look);
+    let section = match (kind, d.kind) {
+        (RowKind::Decision, DecisionKind::Approval) => Section::Approve,
+        _ => section::of(kind),
+    };
+    let (run, apply) = run::asked(r, &d.id)?;
+    let mut subjects = subject::refs(cfg, &facts.keys, &format!("{}\n{}\n{}", d.what, d.ask, d.unblocks));
+    if let Some(url) = pr_url.as_ref().filter(|u| !subjects.contains(u)) {
+        subjects.insert(0, url.clone());
+    }
     let mut waiting = Waiting { sessions: waiting_sessions(r, facts, d)?, ..Default::default() };
     let mut items: Vec<String> = d.work_id.iter().cloned().collect();
     items.extend(
@@ -290,7 +315,8 @@ fn decision_row(
     }
     Ok(Row {
         id: d.id.clone(),
-        kind: kind_of(d, look),
+        kind,
+        section,
         what: one_line(&question::named(r, &d.what)?, LINE_CHARS),
         unblocks: one_line(&unblocks, LINE_CHARS),
         if_waits: extras.if_waits.map(|w| one_line(&w, LINE_CHARS)).unwrap_or_default(),
@@ -298,6 +324,7 @@ fn decision_row(
         actions: match (&hold, state) {
             (Some((subject, _)), _) => vec![off_hold(subject)],
             (None, RowState::NotReady) => Vec::new(),
+            _ if section == Section::Do => chore_actions(d, run.as_ref(), apply.as_ref()),
             _ => answer_actions(d, chat.as_deref()),
         },
         state,
@@ -314,7 +341,39 @@ fn decision_row(
         pr_url,
         opened_at: Some(d.opened_at),
         asked_by_session: d.asked_by_session.clone(),
+        law_kind: extras.law_kind,
+        asker: match extras.handle {
+            Some(h) => Some(h),
+            None => crate::domain::ops::reask::handle_of(r, d.asked_by_session.as_deref())?,
+        },
+        same: Vec::new(),
+        subjects,
+        stale: still::is_stale(r, d, facts.now)?,
     })
+}
+
+/// A chore's buttons: its Run or Apply under Touch ID when it asks one, else Done; then Remind me and Can't.
+fn chore_actions(d: &Decision, run: Option<&serde_json::Value>, apply: Option<&serde_json::Value>) -> Vec<Action> {
+    let mut out = section::chore_actions(&d.id);
+    let first = match (run, apply) {
+        (Some(run), _) => Some(Action {
+            label: "Run".into(),
+            op: super::RUN_OP.into(),
+            args: json!({"id": d.id, "sha256": run["sha256"]}),
+            touch_id: true,
+        }),
+        (None, Some(apply)) => Some(Action {
+            label: format!("Apply {}", apply["key"].as_str().unwrap_or("the setting")),
+            op: super::APPLY_OP.into(),
+            args: json!({"id": d.id}),
+            touch_id: crate::owner::Act::of_key(apply["key"].as_str().unwrap_or_default()).critical(),
+        }),
+        (None, None) => None,
+    };
+    if let Some(first) = first {
+        out[0] = first;
+    }
+    out
 }
 
 /// What open PR `url` still lacks for its merge, each led by who clears it; empty when it is ready or has ended.
@@ -402,7 +461,7 @@ fn long_lived(r: &dyn Reader, pr: &Pr, base: &str) -> Result<bool> {
 /// handed it) and whose merge checks all pass on its head. No agent asks for it. A PR that must go after another
 /// still open shows what it waits for and no Merge button.
 pub(super) fn merge_rows(r: &dyn Reader, cfg: &Config, facts: &Facts) -> Result<Vec<Row>> {
-    let keys = ItemKeys::load(cfg, r)?;
+    let keys = &facts.keys;
     let q = PrQuery { states: vec![PrState::Open], author_id: Some(cfg.me.id.clone()), ..Default::default() };
     let mut out = Vec::new();
     for pr in r.prs(&q)? {
@@ -413,7 +472,7 @@ pub(super) fn merge_rows(r: &dyn Reader, cfg: &Config, facts: &Facts) -> Result<
         if !merge::readiness(r, cfg, &pr, merge::Merger::Owner, false, throttled)?.ready {
             continue;
         }
-        let first = prerequisites(r, cfg, &keys, facts, &pr)?;
+        let first = prerequisites(r, cfg, keys, facts, &pr)?;
         out.push(merge_row(r, cfg, facts, &pr, first)?);
     }
     Ok(out)
@@ -455,6 +514,7 @@ fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr, missing: Vec<
     Ok(Row {
         id: label.clone(),
         kind: RowKind::Merge,
+        section: Section::Approve,
         what: one_line(&format!("Merge {label}: {title}"), LINE_CHARS),
         unblocks: one_line(&unblocks, LINE_CHARS),
         if_waits: String::new(),
@@ -474,5 +534,10 @@ fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr, missing: Vec<
         pr_url: Some(pr.url.clone()),
         opened_at: pr.opened_at,
         asked_by_session: None,
+        asker: None,
+        law_kind: None,
+        same: Vec::new(),
+        subjects: vec![pr.url.clone()],
+        stale: false,
     })
 }

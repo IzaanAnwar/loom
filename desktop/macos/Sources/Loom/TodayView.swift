@@ -4,14 +4,26 @@ import SwiftUI
 /// finished today. The eye lands on the open ask; everything under it stays quiet.
 struct TodayView: View {
     let model: TodayModel
-    @State private var wide = false
+    /// The page's width, to set the asks beside the work when both fit.
+    @State private var width: CGFloat = 0
     /// Whether the last ask is still leaving the list: the asks column stays until it has, so the work column never
     /// jumps under an ask still fading out. Arriving needs no wait: the data says it in the same frame.
     @State private var asksLeaving = false
+    /// An answer sent from the keyboard, waiting 10 seconds for Undo.
+    @State private var later = SendLater()
+    /// The row H is holding, while its reason is asked.
+    @State private var holding: Need?
+    @State private var holdReason = ""
 
-    /// The asks and the work side by side, and the page width from which they fit with the column's margins.
-    private static let sideBySideWidth = Metrics.column + Metrics.sideGap + Metrics.sideColumn
-    private static let wideFrom = sideBySideWidth + Metrics.pageColumnMargins
+    /// Side by side from about 1000 pt, so the default window (1280 less the sidebar) shows the work beside the
+    /// asks: the asks column gives up width down to what is left beside a narrower work column.
+    private static let sideColumn: CGFloat = 300
+    private static let wideFrom: CGFloat = 1000
+
+    /// The asks column's width beside the work at this page width.
+    private var asksWidth: CGFloat {
+        min(Metrics.column, width - Metrics.pageColumnMargins - Metrics.sideGap - Self.sideColumn)
+    }
 
     var body: some View {
         PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) {
@@ -32,18 +44,26 @@ struct TodayView: View {
                     // Wide, what agents are on and what finished stand beside the asks, all in view at once; narrower,
                     // or with nothing to answer, they follow the headline in one column. One tree either way, so a
                     // width change keeps a half-typed reply and a picked answer.
-                    let sideBySide = wide && (board.needsYouCount > 0 || asksLeaving)
+                    let sideBySide = width >= Self.wideFrom && (board.needsYouCount > 0 || asksLeaving)
                     let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: Metrics.sideGap))
                                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                     layout {
-                        asks(board).frame(width: sideBySide ? Metrics.column : nil)
-                        work(board, narrow: sideBySide).frame(width: sideBySide ? Metrics.sideColumn : nil)
+                        asks(board).frame(width: sideBySide ? asksWidth : nil)
+                        work(board, narrow: sideBySide).frame(width: sideBySide ? Self.sideColumn : nil)
                             .padding(.top, sideBySide ? Metrics.sideColumnTop : 0)
                     }
-                    .pageColumn(sideBySide ? Self.sideBySideWidth : Metrics.column)
+                    .pageColumn(sideBySide ? asksWidth + Metrics.sideGap + Self.sideColumn : Metrics.column)
                 }
                 .pageScroll()
-                .onGeometryChange(for: Bool.self) { [wideFrom = Self.wideFrom] in $0.size.width >= wideFrom } action: { wide = $0 }
+                .modifier(NeedKeys(model: model, needs: board.owner ? Need.all(board) : [], later: later, holding: $holding))
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                .alert("Hold \(holding?.id ?? "it")", isPresented: Binding(get: { holding != nil }, set: { if !$0 { holding = nil } })) {
+                    TextField("Why it must wait", text: $holdReason)
+                    Button("Hold") { hold() }
+                    Button("Cancel", role: .cancel) { holding = nil }
+                } message: {
+                    Text("Needs you shows it on hold with your reason, and no button, until you take it off.")
+                }
                 .onChange(of: board.needsYouCount > 0) { had, has in asksLeaving = had && !has }
                 // With no list of asks in this window, none is left to say it has gone.
                 .onChange(of: board.owner) { _, owner in if !owner { asksLeaving = false } }
@@ -71,7 +91,10 @@ struct TodayView: View {
         return VStack(alignment: .leading, spacing: 0) {
             PageHeadline(title: headline(board), lead: lead(board, needs), stakes: board.owner ? held(needs) : nil)
             if board.owner {
+                SendLaterBar(later: later)
+                BulkBar(model: model, bulk: board.bulk)
                 NeedList(model: model, needs: needs) { withMotion(Motion.close) { asksLeaving = false } }
+                StaleFold(rows: board.staleRows)
                 AnswerHistory(model: model)
             } else if let hidden = board.hidden {
                 HiddenCard(hidden: hidden)
@@ -105,12 +128,30 @@ struct TodayView: View {
         }
     }
 
-    /// What is at stake, not how to use the page: how long the oldest has waited; `held` says how many hold work back.
+    /// What is at stake, not how to use the page: how much there is of each kind, and how long the oldest has
+    /// waited; `held` says how many hold work back.
     private func lead(_ board: TodaySnapshot, _ needs: [Need]) -> String? {
         if !board.owner { return "Your asks show only in the window you open yourself." }
         guard !needs.isEmpty else { return "Agents ask here when they are stuck." }
-        if let oldest = needs.compactMap(\.at).min() { return "Oldest \(age(oldest))" }
-        return held(needs) == nil ? "The oldest comes first." : nil
+        let counts = Dictionary(grouping: needs) { $0.section(in: board) }
+        var parts = Need.Section.allCases.compactMap { section in
+            counts[section].map { section.heading($0.count) }
+        }
+        if let oldest = needs.compactMap(\.at).min() { parts.append("oldest \(age(oldest))") }
+        if board.later > 0 { parts.append("\(board.later) put off") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Puts the row H picked on hold with the reason typed.
+    private func hold() {
+        guard let need = holding, let board = model.snapshot else { return }
+        let reason = holdReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        holding = nil
+        holdReason = ""
+        guard !reason.isEmpty else { model.notice = "A hold needs its reason"; return }
+        let subject = need.row(in: board)?["kind"].string == "merge" ? need.row(in: board)?["pr_url"].string ?? need.id : need.id
+        let args: JSON = ["subject": .string(subject), "on": .bool(true), "reason": .string(reason)]
+        Task { await model.act(.needsYouHold, args, done: "\(need.id) is on hold") }
     }
 
     /// How many asks are gates that hold work back, in the waits orange after the lead.
@@ -133,6 +174,29 @@ private struct ThrottleNote: View {
                 .help("To turn it off, run “loom throttle off” in Terminal.")
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
+        }
+    }
+}
+
+/// Asks their askers didn't confirm are still needed: folded and quiet, out of the count, there if wanted.
+private struct StaleFold: View {
+    let rows: [JSON]
+
+    var body: some View {
+        if !rows.isEmpty {
+            DisclosureGroup("Stale · \(rows.count)") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(rows.map { "\($0["id"].text): \($0["what"].text)" }, id: \.self) { line in
+                        Text(line).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .font(TextStyle.callout)
+            .foregroundStyle(Ink.secondary)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .help("Their askers didn't say they are still needed; they count nowhere")
         }
     }
 }

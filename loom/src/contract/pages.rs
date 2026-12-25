@@ -64,6 +64,32 @@ pub struct NeedsYouHoldArgs {
     pub reason: Option<String>,
 }
 
+/// `needs_you.batch`: a bulk button ("Merge 8 ready PRs", "Approve Kai's 4 gates"): exactly the rows it listed, each
+/// at the head it showed. One system check covers them all; if any changed, nothing is done.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedsYouBatchArgs {
+    pub kind: crate::domain::ops::needs_you::BulkKind,
+    pub items: Vec<crate::domain::ops::needs_you::BulkItem>,
+}
+
+/// `needs_you.remind`: a chore's "Remind me": it leaves Needs you for `hours` (a day by default).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedsYouRemindArgs {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours: Option<u64>,
+}
+
+/// `needs_you.run`: a Run ask's button: the script runs only while it holds what the row showed (`sha256`).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedsYouRunArgs {
+    pub id: String,
+    pub sha256: String,
+}
+
 /// `plan.approve`: "Approve and create" on a proposed plan: its parent item and the plan's approval decision.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -478,7 +478,7 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
     })?
 }
 
-fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
+pub(crate) fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
     let edit = settings::Edit::To(Some(&args.value));
     let repo_ids =
         |app: &mut App| app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, edit))?.complete(loom::gh::repo_id);

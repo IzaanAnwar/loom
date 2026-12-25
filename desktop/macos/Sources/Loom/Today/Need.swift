@@ -83,12 +83,52 @@ struct Need: Identifiable {
         let at: Date
     }
 
-    /// Everything waiting on the owner in Needs you's order (most blocking first), then the rest oldest first.
+    /// The three sections of Needs you, in the order they show.
+    enum Section: String, CaseIterable {
+        /// Real questions and gates: options on the row.
+        case decide
+        /// Chores only the owner does: Done, Remind me, Can't.
+        case chores = "do"
+        /// Merges and approvals, many at once.
+        case approve
+
+        /// The section's heading with how many it holds: "3 to decide".
+        func heading(_ count: Int) -> String {
+            switch self {
+            case .decide: "\(count) to decide"
+            case .chores: "\(count) to do"
+            case .approve: "\(count) to approve"
+            }
+        }
+    }
+
+    /// Its section: as loom's row says, else from what it is.
+    func section(in board: TodaySnapshot) -> Section {
+        if let section = board.needsYouRow(id)?["section"].string.flatMap(Section.init(rawValue:)) { return section }
+        switch kind {
+        case .ask(let ask): return ask.isChore ? .chores : .decide
+        case .question: return .decide
+        case .review, .row: return .approve
+        }
+    }
+
+    /// The Needs-you row behind it, when loom has one.
+    func row(in board: TodaySnapshot) -> JSON? {
+        if case .row(let row) = kind { return row }
+        return board.needsYouRow(id)
+    }
+
+    /// Everything waiting on the owner by section (Decide, Do, Approve), each in Needs you's order (most blocking
+    /// first), then the rest oldest first.
     static func all(_ board: TodaySnapshot) -> [Need] {
         let needs = board.shownCards.map { Need(kind: .ask(Ask(card: $0))) } + board.asks.map { Need(kind: .question($0)) }
             + board.reviews.map { Need(kind: .review($0)) } + board.mergeRows.map { Need(kind: .row($0)) }
         let rank = Dictionary(board.needsYouRows.enumerated().map { ($1["id"].text, $0) }) { first, _ in first }
+        let order = Dictionary(uniqueKeysWithValues: Section.allCases.enumerated().map { ($1, $0) })
+        let section = Dictionary(needs.map { ($0.id, order[$0.section(in: board)] ?? 0) }) { first, _ in first }
         return needs.sorted {
+            let (sa, sb) = (section[$0.id] ?? 0, section[$1.id] ?? 0)
+            if sa != sb { return sa < sb }
             let (a, b) = (rank[$0.id] ?? .max, rank[$1.id] ?? .max)
             return a != b ? a < b : ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture)
         }

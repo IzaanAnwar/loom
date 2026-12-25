@@ -641,3 +641,207 @@ fn the_merge_button_pins_the_head_it_showed() {
     let m = row(&now, "app#560");
     assert!(m.actions.is_empty() && m.progress.as_deref() == Some("merging…"), "{m:?}");
 }
+
+/// The live asks' shapes (names made neutral), asked by session s1, named Kai: fixture id to decision id.
+fn live_asks(env: &mut Env) -> std::collections::BTreeMap<String, String> {
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Kai"));
+    let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/needs_you/live-asks.json"));
+    let shapes: Vec<serde_json::Value> = serde_json::from_str(&raw.unwrap()).unwrap();
+    let mut ids = std::collections::BTreeMap::new();
+    for s in shapes {
+        let text = |k: &str| s[k].as_str().unwrap_or_default().to_string();
+        let input = DecisionAsk {
+            kind: serde_json::from_value(s["kind"].clone()).unwrap(),
+            what: text("what"),
+            ask: text("ask"),
+            unblocks: text("unblocks"),
+            options: serde_json::from_value(s["options"].clone()).unwrap(),
+            gate_for: serde_json::from_value(s["gate_for"].clone()).unwrap(),
+            work_id: None,
+        };
+        env.advance(1);
+        let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_with(tx, ctx, &input, json!({})));
+        ids.insert(text("id"), d.id);
+    }
+    ids
+}
+
+/// Asks about the same PR or the same release tag arrive as one row, the others inside it; asks whose words only
+/// read alike stay apart.
+#[test]
+fn asks_fold_by_the_tag_pr_or_item_they_name_never_by_words() {
+    let mut env = Env::new("needs-subject");
+    env.start_session("s1");
+    let ids = live_asks(&mut env);
+    let now = list(&mut env);
+    let top = |id: &str| now.rows.iter().find(|r| r.id == ids[id]).cloned();
+    let pr = top("pr-gate-1").expect("the first ask about app#335 is a top row");
+    assert_eq!(pr.same.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![ids["pr-gate-2"].clone()]);
+    let tag = top("tag-gate-1").expect("the first ask about mon.v0.1.9 is a top row");
+    assert_eq!(tag.same.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![ids["tag-gate-2"].clone()]);
+    assert!(tag.subjects.contains(&"tag:mon.v0.1.9".to_string()), "{:?}", tag.subjects);
+    assert!(top("alike").is_some_and(|r| r.same.is_empty()), "alike words are no subject");
+    assert_eq!(now.count, 6, "a folded row still counts: {now:?}");
+}
+
+/// Real questions are Decide, chores are Do (Done, Remind me, Can't), merges and gates are Approve; the counts say
+/// so.
+#[test]
+fn rows_come_in_decide_do_and_approve() {
+    let mut env = Env::new("needs-sections");
+    env.start_session("s1");
+    let ids = live_asks(&mut env);
+    let w = env.work("Invoice export");
+    ready(&mut env, &Pull::new(560, &w));
+    let now = list(&mut env);
+    let chore = row(&now, &ids["chore"]);
+    assert_eq!(chore.section, needs_you::Section::Do);
+    let labels: Vec<&str> = chore.actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, vec!["Done", "Remind me", "Can't"]);
+    assert_eq!(row(&now, &ids["alike"]).section, needs_you::Section::Decide);
+    assert_eq!(row(&now, &ids["pr-gate-1"]).section, needs_you::Section::Approve);
+    assert_eq!(row(&now, "app#560").section, needs_you::Section::Approve);
+    assert_eq!((now.sections.decide, now.sections.chores, now.sections.approve), (1, 1, 5), "{:?}", now.sections);
+}
+
+/// Remind me takes a chore off Needs you until its time, then it is back.
+#[test]
+fn remind_me_hides_a_chore_until_then() {
+    let mut env = Env::new("needs-remind");
+    env.start_session("s1");
+    let ids = live_asks(&mut env);
+    let chore = ids["chore"].clone();
+    env.as_(&human(), |tx, ctx| needs_you::remind(tx, ctx, &chore, 3));
+    let now = list(&mut env);
+    assert!(now.flat().all(|r| r.id != chore) && now.hidden.contains(&chore), "{now:?}");
+    assert_eq!((now.later, now.count), (1, 5));
+    env.advance(181);
+    assert!(list(&mut env).flat().any(|r| r.id == chore), "back once its time came");
+}
+
+/// One button merges every ready PR, or approves one asker's gates, covering exactly the rows listed at the heads
+/// shown: a moved head or a held gate stops the whole batch.
+#[test]
+fn a_bulk_button_covers_exactly_its_rows() {
+    let mut env = Env::new("needs-bulk");
+    env.start_session("s1");
+    let ids = live_asks(&mut env);
+    let (a, b) = (env.work("Export one"), env.work("Export two"));
+    ready(&mut env, &Pull::new(560, &a));
+    ready(&mut env, &Pull::new(561, &b));
+    let now = list(&mut env);
+    let merge = now.bulk.iter().find(|b| b.kind == needs_you::BulkKind::Merge).expect("a bulk merge");
+    assert_eq!(merge.label, "Merge 2 ready PRs");
+    assert!(merge.items.iter().all(|i| i.head.as_deref() == Some(HEAD)), "{merge:?}");
+    let approve = now.bulk.iter().find(|b| b.kind == needs_you::BulkKind::Approve).expect("a bulk approval");
+    assert_eq!(approve.label, "Approve Kai's 4 gates");
+
+    let (cfg, at) = (env.cfg.clone(), env.now());
+    let check = |env: &mut Env, kind: needs_you::BulkKind, items: &[needs_you::BulkItem]| {
+        env.db_read(|r| Ok(needs_you::batch_words(r, &cfg, at, kind, items)))
+    };
+    let batch = check(&mut env, needs_you::BulkKind::Approve, &approve.items).unwrap();
+    assert_eq!(batch.gates.len(), 4);
+    assert_eq!(batch.act, loom::owner::Act::Prod, "a prod gate's approval is critical");
+    assert!(approve.items.iter().all(|i| batch.words.contains(&i.what) || batch.words.contains("approve")));
+    let moved: Vec<needs_you::BulkItem> = merge
+        .items
+        .iter()
+        .cloned()
+        .map(|mut i| {
+            i.head = Some("0ther".into());
+            i
+        })
+        .collect();
+    assert!(check(&mut env, needs_you::BulkKind::Merge, &moved).is_err(), "a moved head stops it all");
+    let twice = vec![merge.items[0].clone(), merge.items[0].clone()];
+    assert!(check(&mut env, needs_you::BulkKind::Merge, &twice).is_err(), "each row once");
+    let held = ids["tag-gate-2"].clone();
+    env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &held, true, Some("waits on the vendor")));
+    assert!(check(&mut env, needs_you::BulkKind::Approve, &approve.items).is_err(), "a held gate stops it all");
+}
+
+/// The owner never types: a command ask, a pasted `!` script or a backticked command is refused, a script becomes a
+/// Run button with Touch ID pinned to its contents, and a time of day needs `--until`.
+#[test]
+fn asks_the_owner_would_type_are_refused_and_scripts_become_run_buttons() {
+    let mut env = Env::new("needs-typed");
+    env.start_session("s1");
+    let w = env.work("Docs site move");
+    let ask_with = |env: &mut Env, kind: DecisionKind, ask: &str, extra: ops::decide::AskContext| {
+        let input = DecisionAsk {
+            kind,
+            what: format!("From s1, {w}: move the docs site"),
+            ask: ask.into(),
+            unblocks: "the docs site can leave the old host".into(),
+            options: if kind == DecisionKind::Task { vec![] } else { vec!["Yes".into(), "Not yet".into()] },
+            gate_for: None,
+            work_id: Some(w.clone()),
+        };
+        let extra = ops::decide::AskContext {
+            situation: Some("the new host is ready".into()),
+            does: if kind == DecisionKind::Task { vec![] } else { vec!["moves it".into(), "keeps it".into()] },
+            critical: Some("it changes a public site".into()),
+            why_not_agent: Some("the switch needs the owner's account at the host, which agents never hold".into()),
+            alternatives: Some("keeping the old host, which costs more each month and is slower".into()),
+            ..extra
+        };
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra))
+    };
+    let refused = |r: loom::error::Result<ops::decide::Asked>, says: &str| match r {
+        Err(e) => assert!(e.message.contains(says), "{}", e.message),
+        Ok(_) => panic!("asked: {says}"),
+    };
+    let paste = "Please paste this in the chat: ! /tmp/docs-switch.sh switch";
+    refused(ask_with(&mut env, DecisionKind::Decision, paste, Default::default()), "never types");
+    let cmd = "Merge it: `loom pr merge app#301`";
+    refused(ask_with(&mut env, DecisionKind::Decision, cmd, Default::default()), "never types");
+    refused(ask_with(&mut env, DecisionKind::Command, "Rotate the key", Default::default()), "never types");
+    let at = "May I switch it after the check at 10:00?";
+    refused(ask_with(&mut env, DecisionKind::Decision, at, Default::default()), "--until");
+    let soon = env.now().plus(std::time::Duration::from_secs(3600));
+    let until = ops::decide::AskContext { until: Some(soon), ..Default::default() };
+    assert!(ask_with(&mut env, DecisionKind::Decision, at, until).is_ok(), "with --until it is asked");
+
+    let script = env.dir.join("docs-switch.sh");
+    std::fs::write(&script, "#!/bin/sh\necho switched\n").unwrap();
+    let run = ops::decide::AskContext { run: Some(script.display().to_string()), ..Default::default() };
+    let asked = ask_with(&mut env, DecisionKind::Task, "Run the docs switch", run).unwrap();
+    let id = match asked {
+        ops::decide::Asked::New(d) => d.id,
+        _ => panic!("not asked anew"),
+    };
+    let r = row(&list(&mut env), &id);
+    let button = &r.actions[0];
+    assert_eq!((button.label.as_str(), button.op.as_str(), button.touch_id), ("Run", needs_you::RUN_OP, true));
+    let sha = button.args["sha256"].as_str().unwrap().to_string();
+    assert!(env.db_read(|r| needs_you::run_words(r, &id, &sha)).0.contains("docs-switch.sh"));
+    std::fs::write(&script, "#!/bin/sh\nrm -rf ~\n").unwrap();
+    let changed = env.db_read(|r| Ok(needs_you::run_words(r, &id, &sha)));
+    assert!(changed.is_err_and(|e| e.message.contains("changed")), "a changed script never runs");
+}
+
+/// After two quiet days loom asks the asker once whether its ask is still needed; unconfirmed, the row moves to the
+/// quiet Stale fold, out of the count; confirmed, it stays.
+#[test]
+fn an_unconfirmed_old_ask_moves_to_the_stale_fold() {
+    let mut env = Env::new("needs-still");
+    env.start_session("s1");
+    let ids = live_asks(&mut env);
+    let (kept, quiet) = (ids["alike"].clone(), ids["chore"].clone());
+    env.advance(48 * 60);
+    let sweep = |env: &mut Env| env.as_(&human(), |tx, ctx| needs_you::sweep(tx, ctx));
+    sweep(&mut env);
+    sweep(&mut env);
+    let q = loom::store::EventQuery { kinds: vec![needs_you::STILL_ASKED.into()], ..Default::default() };
+    let asked = env.db_read(|r| r.events(&q));
+    assert_eq!(asked.len(), 6, "each ask asked about once: {asked:?}");
+    env.as_(&session("s1"), |tx, ctx| needs_you::still(tx, ctx, &kept));
+    env.advance(13 * 60);
+    let now = list(&mut env);
+    assert!(now.stale.iter().any(|r| r.id == quiet) && now.flat().all(|r| r.id != quiet), "{now:?}");
+    assert!(now.flat().any(|r| r.id == kept), "the asker kept it");
+    assert_eq!(now.count, 1, "stale rows count nowhere: {now:?}");
+    let (cfg, at) = (env.cfg.clone(), env.now());
+    assert_eq!(env.db_read(|r| needs_you::count(r, &cfg, at)), now.count, "the one count is the list's");
+}

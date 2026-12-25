@@ -6,14 +6,23 @@ import SwiftUI
 struct NeedsYouCard: View {
     let row: JSON
     let model: TodayModel
+    /// What the ask says to do, for a chore.
+    var detail: String?
+    /// The ask's card, for its fields to copy.
+    var card: JSON?
 
     private var state: String { row["state"].string ?? "ready" }
 
-    /// What a row's button may run: merge a ready PR, take a row off hold, answer an ask. Nothing else is sent.
-    private static let buttonOps: [LoomOp] = [.needsYouMerge, .needsYouHold, .decisionAnswer]
+    /// What a row's button may run: merge a ready PR, take a row off hold, answer an ask, put a chore off, run its
+    /// script or apply its setting. Nothing else is sent.
+    static let buttonOps: [LoomOp] = [.needsYouMerge, .needsYouHold, .decisionAnswer, .needsYouRemind, .needsYouRun, .needsYouApply]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let detail, !detail.isEmpty {
+                Text(detail).font(TextStyle.body).foregroundStyle(Ink.label).textSelection(.enabled)
+            }
+            if let card { AskFacts(card: card) }
             if let unblocks = row["unblocks"].string, !unblocks.isEmpty {
                 Text("Unblocks \(unblocks)").font(TextStyle.body).foregroundStyle(Ink.label)
             }
@@ -27,6 +36,10 @@ struct NeedsYouCard: View {
             }
             ForEach(row["folded"].array.compactMap(\.string), id: \.self) { folded in
                 Text("Also answers \(folded)").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+            }
+            // Asks about the same tag, PR or item, folded in here; each still has its own answer in the list.
+            ForEach(row["same"].array.map { "\($0["id"].text): \($0["what"].text)" }, id: \.self) { same in
+                Text("Same subject: \(same)").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
             }
             HStack(spacing: 10) {
                 if let progress = row["progress"].string {

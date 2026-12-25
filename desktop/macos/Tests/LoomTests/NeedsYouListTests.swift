@@ -16,7 +16,7 @@ import Testing
     @Test func anAskARowStandsForIsListedOnce() throws {
         var board = try board()
         board.needsYou = ["rows": [["id": "app#41", "kind": "merge", "what": "Merge app#41"]], "hidden": ["D-1"]]
-        #expect(Need.all(board).map(\.id) == ["app#41", "D-2"])
+        #expect(Need.all(board).map(\.id) == ["D-2", "app#41"], "Decide comes before Approve")
         #expect(board.needsYouCount == 2)
     }
 
@@ -24,5 +24,55 @@ import Testing
         let board = try board()
         #expect(Set(Need.all(board).map(\.id)) == ["D-1", "D-2"])
         #expect(board.needsYouCount == 2)
+    }
+
+    @Test func theCountIsLoomsOwn() throws {
+        var board = try board()
+        board.needsYou = ["rows": [], "count": 5, "hidden": []]
+        #expect(board.needsYouCount == 5, "the number loom now says, not the cards counted again")
+    }
+
+    @Test func needsComeInDecideDoAndApprove() throws {
+        var board = try board()
+        board.needsYou = [
+            "rows": [
+                ["id": "app#41", "kind": "merge", "section": "approve", "what": "Merge app#41"],
+                ["id": "D-1", "kind": "task", "section": "do", "what": "Sign the contract"],
+                ["id": "D-2", "kind": "decision", "section": "decide", "what": "Pick the export name"],
+            ],
+            "count": 3,
+            "hidden": [],
+        ]
+        let needs = Need.all(board)
+        #expect(needs.map(\.id) == ["D-2", "D-1", "app#41"])
+        #expect(needs.map { $0.section(in: board) } == [.decide, .chores, .approve])
+        #expect(Need.Section.chores.heading(4) == "4 to do")
+    }
+
+    @Test func keysPickTheRowsButtonsInOrder() throws {
+        var board = try board()
+        let actions: JSON = [
+            ["label": "Done", "op": "decision.answer", "args": ["id": "D-1", "answer": "Done"]],
+            ["label": "Remind me", "op": "needs_you.remind", "args": ["id": "D-1", "hours": 24]],
+            ["label": "Wipe", "op": "work.delete", "args": ["id": "D-1"]],
+        ]
+        board.needsYou = ["rows": [["id": "D-1", "section": "do", "actions": actions]], "hidden": []]
+        let chore = try #require(Need.all(board).first { $0.id == "D-1" })
+        #expect(NeedChoice.of(chore, in: board).map(\.label) == ["Done", "Remind me"], "only the row's allowed buttons")
+        let question = try #require(Need.all(board).first { $0.id == "D-2" })
+        #expect(NeedChoice.of(question, in: board).isEmpty, "an ask with no options has nothing to pick")
+    }
+
+    @Test func anAnswerWaitsForUndo() async {
+        let later = SendLater()
+        var sent: [String] = []
+        later.send(id: "D-1", words: "Approve") { sent.append("D-1") }
+        #expect(later.waiting?.id == "D-1")
+        #expect(later.undo())
+        #expect(later.waiting == nil && !later.undo())
+        later.send(id: "D-2", words: "Done") { sent.append("D-2") }
+        later.flush()
+        for _ in 0..<50 where sent.isEmpty { await Task.yield() }
+        #expect(sent == ["D-2"], "undone never goes; flushed goes at once")
     }
 }

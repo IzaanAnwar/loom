@@ -58,7 +58,11 @@ pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
     let releases = r.releases()?;
     let mut reached_prod = Vec::new();
     for w in works.iter().filter(|w| prod_today.contains_key(&w.id)) {
+        // Only a release record says it reached prod; a stage alone is no news to report.
         let rel = w.released_in.as_deref().and_then(|id| releases.iter().find(|x| x.id == id));
+        if rel.is_none() {
+            continue;
+        }
         let (note, owner_note) = prod_notes(rel);
         let at = prod_today.get(&w.id).copied();
         reached_prod.push(Line { id: w.id.clone(), title: w.title.clone(), at, note, owner_note });
@@ -75,7 +79,12 @@ pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
         })
         .collect();
     let mut blocked = Vec::new();
-    for w in works.iter().filter(|w| w.blocked && !matches!(w.stage, Stage::InProd | Stage::Cancelled)) {
+    // An epic is blocked through its children; each child says why on its own line.
+    let parents: std::collections::BTreeSet<&str> = works.iter().filter_map(|w| w.parent_id.as_deref()).collect();
+    let shown = |w: &&Work| {
+        w.blocked && !matches!(w.stage, Stage::InProd | Stage::Cancelled) && !parents.contains(w.id.as_str())
+    };
+    for w in works.iter().filter(shown) {
         let why = blocked_words(r, ctx.cfg, now, w, Audience::Agents)?.unwrap_or_else(|| "blocked".into());
         let owner_note = blocked_words(r, ctx.cfg, now, w, Audience::Owner)?.unwrap_or_else(|| "blocked".into());
         blocked.push(Line { id: w.id.clone(), title: w.title.clone(), at: w.state_since, note: why, owner_note });

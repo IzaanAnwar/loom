@@ -222,8 +222,27 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
         let name: String
     }
 
-    /// Asks, room questions, reviews and ready PRs: the one count every surface shows.
-    var needsYouCount: Int { shownCards.count + asks.count + reviews.count + mergeRows.count }
+    /// The one count every surface shows: loom's own (`needs_you::count`, the number `loom now` says), plus the room
+    /// questions and reviews that are no decision. Without a Needs-you read, the asks Today lists.
+    var needsYouCount: Int {
+        let core = needsYou?["count"].int ?? (shownCards.count + mergeRows.count)
+        return core + asks.count + reviews.count
+    }
+
+    /// How many rows each section holds, as loom counts them.
+    var sections: (decide: Int, chores: Int, approve: Int) {
+        let counts = needsYou?["sections"] ?? .null
+        return (counts["decide"].int ?? 0, counts["do"].int ?? 0, counts["approve"].int ?? 0)
+    }
+
+    /// The bulk buttons: "Merge 8 ready PRs", "Approve Kai's 4 gates".
+    var bulk: [JSON] { needsYou?["bulk"].array ?? [] }
+
+    /// Asks their asker didn't confirm are still needed: a quiet fold, out of the count.
+    var staleRows: [JSON] { needsYou?["stale"].array ?? [] }
+
+    /// Chores the owner put off with Remind me.
+    var later: Int { needsYou?["later"].int ?? 0 }
 
     /// The ask cards Today lists: all of them, less those a Needs-you row stands for (a ready PR's own line, an ask
     /// folded into its Merge row). Without a Needs-you read, none is left out.
@@ -232,9 +251,9 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
         return cards.filter { !hidden.contains($0["id"].text) }
     }
 
-    /// Every Needs-you row in order, a row's waiting rows right after it.
+    /// Every Needs-you row in order, a row's waiting rows and the rows about the same subject right after it.
     var needsYouRows: [JSON] {
-        func flat(_ rows: [JSON]) -> [JSON] { rows.flatMap { [$0] + flat($0["under"].array) } }
+        func flat(_ rows: [JSON]) -> [JSON] { rows.flatMap { [$0] + flat($0["under"].array) + flat($0["same"].array) } }
         return flat(needsYou?["rows"].array ?? [])
     }
 
@@ -476,6 +495,7 @@ final class TodayModel {
             }
             if snapshot != today {
                 snapshot = today
+                DockBadge.show(today.owner ? today.needsYouCount : 0)
                 let needs = Need.all(today)
                 oldestAsks = Need.oldest(needs) { $0.from.map(Need.asker) }
                 askCounts = needs.compactMap { $0.from.map(Need.asker) }.reduce(into: [:]) { $0[$1, default: 0] += 1 }

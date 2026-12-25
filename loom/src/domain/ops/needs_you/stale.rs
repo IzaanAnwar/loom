@@ -55,6 +55,8 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<(String, String)>> {
             stale.push((d, why));
         }
     }
+    // Asks quiet for two days are checked with their askers: one they can't confirm moves to the Stale fold.
+    super::still::check(tx, ctx)?;
     if stale.is_empty() {
         return Ok(Vec::new());
     }

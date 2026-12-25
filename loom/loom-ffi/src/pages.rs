@@ -74,6 +74,13 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         NeedsYouGet => empty(args).and_then(|()| needs_you(app)),
         NeedsYouMerge => arguments::<NeedsYouMergeArgs>(args).and_then(|a| needs_you_merge(app, &a)),
         NeedsYouHold => arguments::<NeedsYouHoldArgs>(args).and_then(|a| needs_you_hold(app, &a)),
+        NeedsYouBatch => arguments::<NeedsYouBatchArgs>(args).and_then(|a| needs_you_batch(app, &a)),
+        NeedsYouRemind => arguments::<NeedsYouRemindArgs>(args).and_then(|a| {
+            let hours = a.hours.unwrap_or(ops::needs_you::REMIND_HOURS);
+            owner_write(app, |tx, ctx| Ok(json!({"id": a.id, "until": ops::needs_you::remind(tx, ctx, &a.id, hours)?})))
+        }),
+        NeedsYouRun => arguments::<NeedsYouRunArgs>(args).and_then(|a| needs_you_run(app, &a)),
+        NeedsYouApply => arguments::<ItemArgs>(args).and_then(|a| needs_you_apply(app, &a.id)),
 
         // Room.
         RoomWho => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room::who(r, ctx, true)?))),
@@ -375,12 +382,31 @@ fn line(text: &str) -> String {
 /// started from it.
 fn needs_you(app: &mut App) -> Result<Value> {
     let runs = merge_runs();
+    let ran = scripts_ended();
     owner_write(app, |tx, ctx| {
         ops::needs_you::sweep(tx, ctx)?;
         let mut list = ops::needs_you::list(&*tx, ctx.cfg, ctx.now)?;
         list.show_merges(&runs);
+        list.show_scripts(&scripts_running());
         value(list)
     })
+}
+
+/// Scripts started from Needs you, by ask id: None while running, then the answer their exit gives.
+static SCRIPTS: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
+
+fn scripts_running() -> Vec<String> {
+    let scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+    scripts.iter().filter(|(_, done)| done.is_none()).map(|(id, _)| id.clone()).collect()
+}
+
+/// The scripts that ended since the last look, each with its answer; they leave the registry.
+fn scripts_ended() -> Vec<(String, String)> {
+    let mut scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+    let ended: Vec<(String, String)> =
+        scripts.iter().filter_map(|(id, done)| done.clone().map(|a| (id.clone(), a))).collect();
+    scripts.retain(|_, done| done.is_none());
+    ended
 }
 
 /// The owner puts a row on hold with why, or takes it off.
@@ -438,6 +464,112 @@ fn needs_you_merge(app: &mut App, args: &NeedsYouMergeArgs) -> Result<Value> {
         set_merge(&pr, false, if ok { "merged".into() } else { format!("the merge stopped: {said}") });
     });
     Ok(json!({"merging": args.pr}))
+}
+
+/// A bulk button: one system check with loom's words listing every row covers exactly those rows at the heads shown.
+/// Gates are approved together in one write, rechecked there, so either all pass or none does. Merges run one after
+/// another on their own thread, each pinned to its head; each row shows how its merge went.
+fn needs_you_batch(app: &mut App, args: &NeedsYouBatchArgs) -> Result<Value> {
+    use ops::needs_you::{BulkKind, batch_words};
+    let running = merge_runs();
+    if args.items.iter().any(|i| running.get(&i.id).is_some_and(|run| run.running)) {
+        return Err(Error::refused("one of these PRs is already merging"));
+    }
+    let batch = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        batch_words(r, ctx.cfg, ctx.now, args.kind, &args.items)
+    })?;
+    confirm(app, batch.act, &batch.words)?;
+    if args.kind == BulkKind::Approve {
+        return owner_write(app, |tx, ctx| {
+            if batch_words(&*tx, ctx.cfg, ctx.now, args.kind, &args.items)?.words != batch.words {
+                return Err(Error::refused("these gates changed while confirming: look at Needs you again"));
+            }
+            let mut ids = Vec::new();
+            for gate in &batch.gates {
+                let proof = proven::Proven::by(gate.prompt.clone(), gate.head.clone(), &|_| Ok(()))?;
+                proven::answer(tx, ctx, &gate.id, &gate.answer, &proof)??;
+                ids.push(gate.id.clone());
+            }
+            Ok(json!({"approved": ids}))
+        });
+    }
+    let mut merges = Vec::new();
+    for item in &args.items {
+        let (owner, name, number) = loom::gh::parse_pr_url(&item.id)?;
+        let mut command = loom::cli::pr::merge_command(&format!("{owner}/{name}"), number, &[]);
+        command.env("PATH", merge_path()).env("MWG_EXPECT_HEAD", item.head.as_deref().unwrap_or_default());
+        set_merge(&item.id, true, "waiting to merge…".into());
+        merges.push((item.id.clone(), command));
+    }
+    let urls: Vec<String> = merges.iter().map(|(url, _)| url.clone()).collect();
+    std::thread::spawn(move || {
+        for (pr, mut command) in merges {
+            set_merge(&pr, true, "merging…".into());
+            let (ok, said) = run_merge(&mut command);
+            set_merge(&pr, false, if ok { "merged".into() } else { format!("the merge stopped: {said}") });
+        }
+    });
+    Ok(json!({"merging": urls}))
+}
+
+/// Runs one merge command: whether it merged, and its last words.
+fn run_merge(command: &mut std::process::Command) -> (bool, String) {
+    match command.output() {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stderr);
+            let last: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).rev().take(2).collect();
+            (out.status.success(), last.into_iter().rev().collect::<Vec<_>>().join(" "))
+        }
+        Err(e) => (false, format!("cannot run the merge: {e}")),
+    }
+}
+
+/// A Run ask's button: the script the agent named runs once the owner confirms loom's words with his system check,
+/// only while it holds what the row showed. It runs on its own thread; its exit answers the ask ("Ran" or "Failed").
+fn needs_you_run(app: &mut App, args: &NeedsYouRunArgs) -> Result<Value> {
+    let (words, path) = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        ops::needs_you::run_words(r, &args.id, &args.sha256)
+    })?;
+    let started = || SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&args.id);
+    if started() {
+        return Err(Error::refused(format!("{} is already running", args.id)));
+    }
+    confirm(app, loom::owner::Act::Script, &words)?;
+    {
+        let mut scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        if scripts.contains_key(&args.id) {
+            return Err(Error::refused(format!("{} is already running", args.id)));
+        }
+        scripts.insert(args.id.clone(), None);
+    }
+    let id = args.id.clone();
+    std::thread::spawn(move || {
+        let output = std::process::Command::new(&path).env("PATH", merge_path()).output();
+        let answer = match &output {
+            Ok(out) if out.status.success() => "Ran".to_string(),
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out.stderr);
+                let last = text.lines().filter(|l| !l.trim().is_empty()).next_back().unwrap_or("no output");
+                format!("Failed ({}): {}", out.status, line(last))
+            }
+            Err(e) => format!("Failed: {e}"),
+        };
+        SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Some(answer));
+    });
+    Ok(json!({"running": args.id}))
+}
+
+/// An Apply ask's button: the setting is set through the settings path (its own system check when the key is
+/// critical), then the ask is answered "Applied".
+fn needs_you_apply(app: &mut App, id: &str) -> Result<Value> {
+    let (key, value_text) = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        ops::needs_you::apply_of(r, id)
+    })?;
+    crate::runtime::set_setting(app, SettingArgs { key, value: value_text })?;
+    owner_write(app, |tx, ctx| value(decide::answer_with(tx, ctx, id, "Applied", &decide::How::default())??))
 }
 
 /// The PATH the merge runs with: the app starts with a short one, so loom's and gh's usual homes come first.

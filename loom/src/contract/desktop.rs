@@ -79,6 +79,10 @@ operations! {
     NeedsYouGet => "needs_you.get",
     NeedsYouMerge => "needs_you.merge",
     NeedsYouHold => "needs_you.hold",
+    NeedsYouBatch => "needs_you.batch",
+    NeedsYouRemind => "needs_you.remind",
+    NeedsYouRun => "needs_you.run",
+    NeedsYouApply => "needs_you.apply",
     // Room.
     RoomWho => "room.who",
     RoomNow => "room.now",
