@@ -15,6 +15,29 @@ const TRANSCRIPT_TAIL: u64 = 256 * 1024;
 const SUMMARY_TAIL: u64 = 4 * 1024 * 1024;
 const MAX_ANCESTORS: usize = 8;
 
+/// `claimed` when loom's own read of the process table puts it at or under the agent runtime this process runs under
+/// ([`agent_process`]). A pid a hook's input or a flag names is recorded only then, so a later stop can't be pointed
+/// at another program.
+pub fn vouched(claimed: Option<u32>) -> Option<u32> {
+    let pid = claimed?;
+    let root = u32::try_from(agent_process()?.0).ok()?;
+    descends(&crate::sys::process_table(false)?, pid, root).then_some(pid)
+}
+
+/// Whether `pid` is `root` or a process under it in `table` (pid to parent and program).
+pub fn descends(table: &std::collections::HashMap<u32, (u32, String)>, mut pid: u32, root: u32) -> bool {
+    for _ in 0..64 {
+        if pid == root {
+            return true;
+        }
+        match table.get(&pid) {
+            Some((ppid, _)) if *ppid > 1 && *ppid != pid => pid = *ppid,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// The agent runtime process this hook runs under and its command name: the nearest ancestor that is one
 /// (`runtime::ALL`), else `CLAUDE_PID` when Claude Code exports it. The walk comes first: a runtime started from
 /// another's shell inherits that one's `CLAUDE_PID`.
@@ -399,6 +422,21 @@ pub fn origin_url(dir: &Path, deadline: std::time::Duration) -> std::io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pid counts only at or under the runtime's process; one elsewhere, or not in the table, doesn't.
+    #[test]
+    fn only_a_process_under_the_runtime_is_vouched_for() {
+        let table = std::collections::HashMap::from([
+            (40, (30, "codex".to_string())),
+            (30, (20, "zsh".to_string())),
+            (20, (1, "claude".to_string())),
+            (50, (1, "Google Chrome".to_string())),
+        ]);
+        assert!(descends(&table, 40, 20) && descends(&table, 20, 20));
+        assert!(!descends(&table, 50, 20), "another program");
+        assert!(!descends(&table, 1, 20), "init");
+        assert!(!descends(&table, 99, 20), "not running");
+    }
 
     #[test]
     fn subagent_transcripts_sit_under_the_session() {

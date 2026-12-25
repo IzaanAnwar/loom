@@ -263,7 +263,7 @@ impl ResumeFacts {
         let (home, procs) = (home_dir(), Processes::snapshot());
         let live = crate::domain::ops::resume::live_registry(&home, &|pid, comm| procs.runs(pid, comm));
         let runs = Box::new(move |pid: i64, comm: &str| procs.runs(pid, comm));
-        let starts = crate::domain::ops::resume::registry_starts(&home);
+        let starts = crate::domain::ops::resume::registry_starts(&home, &live);
         ResumeFacts { home, booted_at: booted_at(), runs, live, starts }
     }
 
