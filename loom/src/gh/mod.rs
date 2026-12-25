@@ -13,6 +13,7 @@ pub mod lineage;
 pub mod link;
 pub mod mirror;
 pub mod node;
+pub mod orgs;
 pub mod pipeline;
 pub mod prod_tag;
 pub mod prs;

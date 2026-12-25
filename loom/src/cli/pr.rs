@@ -164,7 +164,7 @@ fn hold(app: &mut App, pr: &str, reason: Option<&str>, off: bool) -> Result<Out>
 /// when it is ready or only its checks still run.
 fn stuck(r: &dyn Reader, ctx: &crate::domain::ops::Ctx, url: &str) -> Result<Option<String>> {
     let Some(pr) = r.pr(url)? else { return Ok(None) };
-    let throttled = crate::domain::ops::throttle::covers(r, &pr, ctx.now)?;
+    let throttled = crate::domain::ops::throttle::covers(r, ctx.cfg, &pr, ctx.now)?;
     let ready = merge::readiness(r, ctx.cfg, &pr, merge::Merger::Owner, false, throttled)?;
     Ok((!ready.stuck.is_empty()).then(|| {
         let lines: Vec<String> = ready.stuck.iter().map(|m| format!("  {m}")).collect();

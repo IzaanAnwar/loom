@@ -108,14 +108,17 @@ struct AutonomyPane: View {
         let keyed = { (keys: [String]) in rows.filter { keys.contains($0.key) } }
         let whoDecides = rows.filter { $0.key.hasPrefix("decide.") || $0.key.hasPrefix("merge.") || $0.key.hasPrefix("gates.") }
         let principles = rows.filter { $0.key.hasPrefix("principles.") }
-        let shown = Set((keyed(["self.github_logins"]) + whoDecides + principles).map(\.key))
+        let throttle = ["self.github_logins", "self.github_skip_orgs"]
+        let shown = Set((keyed(throttle) + whoDecides + principles).map(\.key))
+        let reach = ThrottleState(data.model.snapshot?.throttle).reach
         SettingsPane(title: SettingsSection.autonomy.title, lead: SettingsSection.autonomy.lead) {
-            SettingsGroup(title: "Full throttle", note: "Each choice asks for your Touch ID. It covers only repos under your GitHub logins.") {
+            SettingsGroup(title: "Full throttle", note: "Each choice asks for your Touch ID. It covers repos under your GitHub logins and the organisations they belong to.") {
                 FullThrottleSwitch(model: data.model)
                 ForEach(keyed(["self.github_logins"])) { row in
-                    SettingRow(row: row, data: data.settings, model: data.model,
-                               inForce: ThrottleState(data.model.snapshot?.throttle).reach.inForce)
+                    SettingRow(row: row, data: data.settings, model: data.model, inForce: reach.inForce)
                 }
+                ThrottleOrgs(data: data, memberships: reach.memberships,
+                             skipped: SettingList.entries(keyed(["self.github_skip_orgs"]).first?.value ?? ""))
             }
             SettingRows(title: "Who decides and merges", rows: whoDecides, data: data.settings, model: data.model)
             SettingRows(title: "Principles", note: "Checks loom holds plans, reviews and agents’ reports to.", rows: principles,

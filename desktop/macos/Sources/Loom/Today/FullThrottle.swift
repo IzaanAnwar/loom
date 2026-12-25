@@ -17,24 +17,66 @@ nonisolated enum ThrottleSpan: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// What full throttle covers (`throttle.reach`): while off, the repos under the logins turning it on would use;
-/// while on, those under the logins it was turned on for, which are what it merges by.
+/// One organisation a login belongs to, and whether full throttle covers it.
+nonisolated struct ThrottleOrg: Equatable, Sendable, Identifiable {
+    let name: String
+    let on: Bool
+    var id: String { name }
+}
+
+/// A login with the organisations GitHub last said it belongs to.
+nonisolated struct ThrottleLogin: Equatable, Sendable, Identifiable {
+    let login: String
+    let orgs: [ThrottleOrg]
+    /// GitHub was never asked yet.
+    let unchecked: Bool
+    /// Why the last read failed; the organisations are the ones read before.
+    let error: String?
+    var id: String { login }
+
+    init(_ json: JSON) {
+        login = json["login"].string ?? ""
+        orgs = json["orgs"].array.map { ThrottleOrg(name: $0["name"].string ?? "", on: $0["on"].bool) }
+        unchecked = json["checked_at"].isNull
+        error = json["error"].string
+    }
+}
+
+/// What full throttle covers (`throttle.reach`): while off, the repos under the logins turning it on would use and
+/// their organisations; while on, those under the logins and organisations it was turned on for, which are what it
+/// merges by.
 nonisolated struct ThrottleReach: Equatable, Sendable {
     /// The logins `covers` and `misses` are counted against.
     let logins: [String]
     /// The logins in force come from `[self]` in loom.toml because the setting is empty.
     let fromSelf: Bool
+    /// The organisations counted with `logins`.
+    let orgs: [String]
     let covers: [String]
     let misses: [String]
     /// While on: the logins in force now, when they differ from the ones it was turned on for.
     let pendingLogins: [String]?
+    /// While on: the organisations turning it on again would cover, when they differ from `orgs`.
+    let pendingOrgs: [String]?
+    /// Each login in force with its organisations, for Settings' switches.
+    let memberships: [ThrottleLogin]
 
     init(_ json: JSON) {
         logins = json["logins"].array.compactMap(\.string)
         fromSelf = json["from"].string == "self"
+        orgs = json["orgs"].array.compactMap(\.string)
         covers = json["covers"].array.compactMap(\.string)
         misses = json["misses"].array.compactMap(\.string)
         pendingLogins = json["pending_logins"].isNull ? nil : json["pending_logins"].array.compactMap(\.string)
+        pendingOrgs = json["pending_orgs"].isNull ? nil : json["pending_orgs"].array.compactMap(\.string)
+        memberships = json["memberships"].array.map(ThrottleLogin.init)
+    }
+
+    /// "3 repos in sam, sam-work and acme". Nil when loom sent no reach or it covers nothing.
+    var reposCovered: String? {
+        guard isKnown, !covers.isEmpty else { return nil }
+        let repos = covers.count == 1 ? "1 repo" : "\(covers.count) repos"
+        return "\(repos) in \(Self.listed(logins + orgs))"
     }
 
     /// Whether loom knows the reach; an older core sends none, and then the app warns about nothing.
@@ -57,11 +99,10 @@ nonisolated struct ThrottleReach: Equatable, Sendable {
         return "Full throttle has no effect until you add your GitHub logins: none of your repos are under \(under)."
     }
 
-    /// What to add. Full throttle covers repos under a person's own account, never an organisation's, so it names no
-    /// repo owner: some of them are organisations.
+    /// What to add: the logins, whose organisations then count too.
     var hint: String? {
         guard coversNothing, !followsNothing else { return nil }
-        return "Add your personal GitHub login; an organisation’s repos stay with you."
+        return "Add your GitHub logins; the organisations they belong to count too."
     }
 
     /// What the logins row says it uses while the setting is empty.
@@ -134,12 +175,20 @@ nonisolated struct ThrottleState: Equatable {
             let yours = now.isEmpty ? "Your logins are now empty." : "Your logins are now \(ThrottleReach.listed(now))."
             return "Full throttle is on for \(turnedOnFor)\(nothing). \(yours)"
         }
+        if let now = reach.pendingOrgs {
+            let theirs = now.isEmpty ? "none" : ThrottleReach.listed(now)
+            return "Full throttle is on for \(ThrottleReach.listed(reach.logins + reach.orgs)). Your logins’ organisations are now \(theirs)."
+        }
         guard reach.coversNothing, !reach.followsNothing else { return nil }
         return "Full throttle is on for \(turnedOnFor), which covers none of your repos. Add your logins, then use them."
     }
 
-    /// Turning it on again with the logins in force, for the same end, is what the notice asks for.
-    var offersNewLogins: Bool { isOn && !(reach.pendingLogins ?? []).isEmpty }
+    /// Turning it on again with the logins and organisations in force, for the same end, is what the notice asks for.
+    var offersNewLogins: Bool {
+        guard isOn else { return false }
+        if let logins = reach.pendingLogins { return !logins.isEmpty }
+        return reach.pendingOrgs != nil
+    }
 
     /// What VoiceOver says after "Full throttle": its state in words, never only a colour.
     func spoken(now: Date = .now, calendar: Calendar = .current) -> String {
@@ -226,9 +275,13 @@ struct FullThrottleSwitch: View {
     }
 
     private func detail(_ state: ThrottleState, now: Date) -> String {
-        guard state.isOn else { return ThrottleState.offLine }
+        guard state.isOn else {
+            return [ThrottleState.offLine, state.reach.reposCovered.map { "It would cover \($0)." }]
+                .compactMap { $0 }.joined(separator: " ")
+        }
         let left = state.left(now: now).map { "\($0). " } ?? ""
-        return compact ? "\(left)\(ThrottleState.promise)" : "\(left)\(state.line ?? ThrottleState.promise)"
+        let covers = state.reach.reposCovered.map { "Covers \($0). " } ?? ""
+        return compact ? "\(left)\(covers)\(ThrottleState.promise)" : "\(left)\(covers)\(state.line ?? ThrottleState.promise)"
     }
 
     @ViewBuilder
@@ -303,7 +356,7 @@ private struct ThrottleWarning: View {
             .font(TextStyle.callout)
             .foregroundStyle(Ink.ask)
             if state.offersNewLogins, let until = state.untilText {
-                ActionButton("Use My New Logins", help: "Turns it on again with your new logins, ending as now; asks for your Touch ID") {
+                ActionButton("Use My New Logins", help: "Turns it on again with your new logins and their organisations, ending as now; asks for your Touch ID") {
                     await model.perform(.fullThrottleAgain(until: until))
                 }
                 .buttonStyle(.primary)
