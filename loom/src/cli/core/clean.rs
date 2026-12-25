@@ -34,11 +34,21 @@ pub struct CleanArgs {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Item {
-    /// worktree, build, cache.
+    /// worktree, build, cache, units.
     pub kind: &'static str,
     pub what: String,
+    /// Its size before removal.
     pub bytes: u64,
+    /// Only part of `bytes` may go: a store's unused packages, a build cache's older entries.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub at_most: bool,
     pub why: String,
+    /// The folder a cache lives in, measured before and after its prune.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// What its removal freed, measured; only after `--apply`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freed_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Why it is left alone this time (a cache while the machine is busy); never removed.
@@ -46,11 +56,35 @@ pub struct Item {
     pub skipped: Option<String>,
 }
 
+impl Item {
+    fn new(kind: &'static str, what: impl Into<String>, bytes: u64, why: impl Into<String>) -> Item {
+        Item {
+            kind,
+            what: what.into(),
+            bytes,
+            at_most: false,
+            why: why.into(),
+            path: None,
+            freed_bytes: None,
+            error: None,
+            skipped: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Report {
     pub applied: bool,
     pub items: Vec<Item>,
+    /// Applied: the sum of what each removal measurably freed. Listed: what the exactly sized items hold.
     pub freed_bytes: u64,
+    /// Listed: what the items that free only part of their size could add at most.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub up_to_bytes: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// `scheduler.target_root` as a folder; an empty path when it is off or can't be resolved.
@@ -153,14 +187,8 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
                 continue;
             }
             {
-                items.push(Item {
-                    kind: "worktree",
-                    what: dir.display().to_string(),
-                    bytes: size(&dir),
-                    why: format!("{branch} merged, no changes, nobody holds it"),
-                    error: None,
-                    skipped: None,
-                });
+                let why = format!("{branch} merged, no changes, nobody holds it");
+                items.push(Item::new("worktree", dir.display().to_string(), size(&dir), why));
                 names.remove(&name);
             }
         }
@@ -193,14 +221,7 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
                 continue;
             }
             let why = if removed { "its worktree goes too" } else { "its worktree is gone" };
-            items.push(Item {
-                kind: "build",
-                what: dir.display().to_string(),
-                bytes: size(&dir),
-                why: format!("{why} ({name})"),
-                error: None,
-                skipped: None,
-            });
+            items.push(Item::new("build", dir.display().to_string(), size(&dir), format!("{why} ({name})")));
         }
     }
     // Shared caches are the user's, not loom's: only an explicit `loom clean` touches them, and only while the machine
@@ -213,8 +234,12 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
     Ok(items)
 }
 
+const GO: &str = "go build cache";
+const PNPM: &str = "pnpm store";
+const DOCKER: &str = "docker build cache";
+
 fn cache(what: &str, why: impl Into<String>) -> Item {
-    Item { kind: "cache", what: what.into(), bytes: 0, why: why.into(), error: None, skipped: None }
+    Item::new("cache", what, 0, why)
 }
 
 fn skip(mut item: Item, why: String) -> Item {
@@ -222,25 +247,34 @@ fn skip(mut item: Item, why: String) -> Item {
     item
 }
 
+/// A cache with the folder it lives in and that folder's size now.
+fn sized(mut item: Item, dir: &str, at_most: bool) -> Item {
+    item.bytes = size(Path::new(dir));
+    item.path = Some(dir.to_string());
+    item.at_most = at_most;
+    item
+}
+
 /// The machine-wide caches, pruned only while the machine is quiet (`busy` is None); one left alone (the machine
 /// is busy, or its tool hangs on the probe) is noted as skipped.
 fn caches(busy: Option<String>) -> Vec<Item> {
-    let go = cache("go test cache", "rebuilt on demand");
-    let pnpm = cache("pnpm store", "packages no project uses");
+    let go = cache(GO, "rebuilt on demand by the next build");
+    let pnpm = cache(PNPM, "packages no project uses");
     let mut items = Vec::new();
     if let Some(why) = &busy {
         let installed = [("go", go), ("pnpm", pnpm)].into_iter().filter(|(tool, _)| command::on_path(tool).is_some());
         items.extend(installed.map(|(_, item)| skip(item, why.clone())));
     } else {
         match run(None, "go", &["env", "GOCACHE"]) {
-            Ran::Done(dir) if !dir.is_empty() => {
-                items.push(cache("go test cache", format!("{dir}, rebuilt on demand")))
-            }
+            Ran::Done(dir) if !dir.is_empty() => items.push(sized(go, &dir, false)),
             Ran::Cut(after) => items.push(skip(go, format!("`go env` {}", cut_words(after)))),
             _ => {}
         }
         match run(None, "pnpm", &["--version"]) {
-            Ran::Done(_) => items.push(pnpm),
+            Ran::Done(_) => items.push(match run(None, "pnpm", &["store", "path"]) {
+                Ran::Done(dir) if !dir.is_empty() => sized(pnpm, &dir, true),
+                _ => pnpm,
+            }),
             Ran::Cut(after) => items.push(skip(pnpm, format!("`pnpm --version` {}", cut_words(after)))),
             Ran::Failed => {}
         }
@@ -253,15 +287,50 @@ fn caches(busy: Option<String>) -> Vec<Item> {
 /// going and `docker info` answers within `DOCKER_ANSWER`; otherwise it is noted as skipped.
 fn docker_cache(busy: Option<String>) -> Option<Item> {
     command::on_path("docker")?;
-    let item = cache("docker build cache", "older than 3 days");
+    let mut item = cache(DOCKER, "older than 3 days");
     if let Some(why) = busy.or_else(busy::container_build_going) {
         return Some(skip(item, why));
     }
     match command::run_for(None, "docker", &["info", "--format", "{{.ServerVersion}}"], DOCKER_ANSWER) {
-        Ran::Done(_) => Some(item),
+        Ran::Done(_) => {
+            let format = "{{.Type}}\t{{.Reclaimable}}";
+            let df = command::run_for(None, "docker", &["system", "df", "--format", format], DOCKER_ANSWER);
+            item.bytes = df.ok().as_deref().and_then(build_cache_reclaimable).unwrap_or(0);
+            item.at_most = true;
+            Some(item)
+        }
         Ran::Cut(after) => Some(skip(item, format!("`docker info` {}", cut_words(after)))),
         Ran::Failed => None,
     }
+}
+
+/// The build cache's reclaimable size from `docker system df` rows (`Build Cache\t1.2GB (40%)`).
+fn build_cache_reclaimable(rows: &str) -> Option<u64> {
+    let row = rows.lines().find_map(|l| l.strip_prefix("Build Cache"))?;
+    docker_size(row.split_whitespace().next()?)
+}
+
+/// What `docker builder prune` says it reclaimed (`Total:\t1.2GB`, or `Total reclaimed space: 1.2GB`).
+fn docker_reclaimed(out: &str) -> u64 {
+    out.lines()
+        .filter(|l| l.trim_start().starts_with("Total"))
+        .find_map(|l| docker_size(l.trim_end().rsplit(|c: char| c.is_whitespace() || c == ':').next()?))
+        .unwrap_or(0)
+}
+
+/// A size as Docker prints it: `0B`, `512kB`, `1.2GB` (powers of 1000).
+fn docker_size(text: &str) -> Option<u64> {
+    let split = text.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
+    let (number, unit) = text.split_at(split);
+    let scale = match unit.to_ascii_lowercase().as_str() {
+        "b" => 1.0,
+        "kb" => 1e3,
+        "mb" => 1e6,
+        "gb" => 1e9,
+        "tb" => 1e12,
+        _ => return None,
+    };
+    Some((number.parse::<f64>().ok()? * scale) as u64)
 }
 
 fn remove(item: &mut Item, cfg: &crate::config::Config) {
@@ -275,7 +344,7 @@ fn remove(item: &mut Item, cfg: &crate::config::Config) {
     }
     // The machine may have got busy since the plan.
     if item.kind == "cache" {
-        let busy = if item.what == "docker build cache" { busy::container_busy(cfg) } else { busy::heavy_run(cfg) };
+        let busy = if item.what == DOCKER { busy::container_busy(cfg) } else { busy::heavy_run(cfg) };
         if let Some(why) = busy {
             item.skipped = Some(why);
             return;
@@ -290,18 +359,37 @@ fn remove(item: &mut Item, cfg: &crate::config::Config) {
                 Ran::Failed
             }
         }
-        (_, "go test cache") => command::prune("go", &["clean", "-testcache"]),
-        (_, "pnpm store") => command::prune("pnpm", &["store", "prune"]),
-        (_, "docker build cache") => command::prune("docker", &["builder", "prune", "-f", "--filter", "until=72h"]),
+        (_, GO) => command::prune("go", &["clean", "-cache"]),
+        (_, PNPM) => command::prune("pnpm", &["store", "prune"]),
+        (_, DOCKER) => command::prune("docker", &["builder", "prune", "-f", "--filter", "until=72h"]),
         _ => Ran::Failed,
     };
     let error = match ran {
-        Ran::Done(_) => return,
+        Ran::Done(out) => {
+            item.freed_bytes = Some(freed(item, &out));
+            return;
+        }
         Ran::Failed => "not removed".to_string(),
         Ran::Cut(after) => format!("not removed: it {}", cut_words(after)),
     };
     item.error = Some(error);
     item.bytes = 0;
+}
+
+/// What a removal freed, measured on disk: its folder's size before less what is left of it. Docker's cache lives
+/// in its own VM, so there it is what the prune says it reclaimed.
+fn freed(item: &Item, out: &str) -> u64 {
+    let left = match (item.kind, &item.path) {
+        ("worktree" | "build", _) => size_if_there(Path::new(&item.what)),
+        (_, Some(dir)) => size_if_there(Path::new(dir)),
+        _ if item.what == DOCKER => return docker_reclaimed(out),
+        _ => return 0,
+    };
+    item.bytes.saturating_sub(left)
+}
+
+fn size_if_there(p: &Path) -> u64 {
+    if p.exists() { size(p) } else { 0 }
 }
 
 /// Removed or about to be: neither failed nor skipped.
@@ -310,37 +398,44 @@ fn counts(i: &Item) -> bool {
 }
 
 pub fn clean(app: &mut App, apply: bool) -> Result<Report> {
-    clean_with(app, apply, true)
+    clean_with(app, apply, true, None)
 }
 
-fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report> {
+/// `clean --apply` limited to the items listed by `what` (as a preview showed them); the rest stay.
+pub fn clean_only(app: &mut App, only: &[String]) -> Result<Report> {
+    clean_with(app, true, true, Some(only))
+}
+
+fn clean_with(app: &mut App, apply: bool, worktrees_too: bool, only: Option<&[String]>) -> Result<Report> {
     let mut items = app.read(|r, ctx| plan_with(r, ctx, worktrees_too))?;
     let scans = cargo::scan_all(app)?;
     cargo::record(app, &scans)?;
     items.extend(unit_items(&scans));
     let cap = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.shared_keep_gb"))?;
     items.extend(trim_items(&scans, cap));
-    if apply {
-        let before = crate::host::facts(&crate::server::machine::work_dir(&app.cfg)).disk_free_bytes;
-        for item in items.iter_mut().filter(|i| i.kind != UNITS) {
-            remove(item, &app.cfg);
-        }
-        if let Some(why) = command::refused() {
-            for item in items.iter_mut().filter(|i| i.kind == UNITS) {
-                item.error = Some(format!("not removed: {why}"));
-                item.bytes = 0;
-            }
-        } else if items.iter().any(|i| i.kind == UNITS) {
-            let freed = cargo::reclaim(app, u64::MAX)?;
-            crate::errln!("loom clean: freed {} build units ({})", freed.units.len(), gb(freed.bytes));
-        }
-        let after = crate::host::facts(&crate::server::machine::work_dir(&app.cfg)).disk_free_bytes;
-        let freed =
-            after.zip(before).map(|(a, b)| a.saturating_sub(b)).unwrap_or_else(|| items.iter().map(|i| i.bytes).sum());
-        return Ok(Report { applied: true, freed_bytes: freed, items });
+    if let Some(only) = only {
+        items.retain(|i| only.contains(&i.what));
     }
-    let freed_bytes = items.iter().map(|i| i.bytes).sum();
-    Ok(Report { applied: false, items, freed_bytes })
+    if !apply {
+        let sum = |at_most: bool| items.iter().filter(|i| i.at_most == at_most && counts(i)).map(|i| i.bytes).sum();
+        return Ok(Report { applied: false, freed_bytes: sum(false), up_to_bytes: sum(true), items });
+    }
+    for item in items.iter_mut().filter(|i| i.kind != UNITS) {
+        remove(item, &app.cfg);
+    }
+    let mut units_freed = 0;
+    if let Some(why) = command::refused() {
+        for item in items.iter_mut().filter(|i| i.kind == UNITS) {
+            item.error = Some(format!("not removed: {why}"));
+            item.bytes = 0;
+        }
+    } else if items.iter().any(|i| i.kind == UNITS) {
+        let freed = cargo::reclaim(app, u64::MAX)?;
+        crate::errln!("loom clean: freed {} build units ({})", freed.units.len(), size_words(freed.bytes));
+        units_freed = freed.bytes;
+    }
+    let freed_bytes = items.iter().filter_map(|i| i.freed_bytes).sum::<u64>() + units_freed;
+    Ok(Report { applied: true, freed_bytes, up_to_bytes: 0, items })
 }
 
 const UNITS: &str = "units";
@@ -352,14 +447,8 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
         .iter()
         .filter_map(|t| {
             let why = t.stale.clone()?;
-            Some(Item {
-                kind: UNITS,
-                what: format!("shared {}", t.target.display()),
-                bytes: crate::host::usage::dir_bytes(&t.target),
-                why: format!("the whole folder: {why}"),
-                error: None,
-                skipped: None,
-            })
+            let bytes = crate::host::usage::dir_bytes(&t.target);
+            Some(Item::new(UNITS, format!("shared {}", t.target.display()), bytes, format!("the whole folder: {why}")))
         })
         .collect();
     let kept: Vec<PathBuf> = scans.iter().filter(|t| t.shared && t.stale.is_none()).map(|t| t.target.clone()).collect();
@@ -369,15 +458,11 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
         e.0 += o.bytes;
         e.1 += 1;
     }
-    items.extend(per.into_iter().map(|(target, (bytes, n))| Item {
-        kind: UNITS,
-        what: format!("shared {}", target.display()),
-        bytes,
-        why: format!(
+    items.extend(per.into_iter().map(|(target, (bytes, n))| {
+        let why = format!(
             "{n} of the workspace's own build outputs past the {cap_gb} GB all shared folders keep, least recently used"
-        ),
-        error: None,
-        skipped: None,
+        );
+        Item::new(UNITS, format!("shared {}", target.display()), bytes, why)
     }));
     items
 }
@@ -402,14 +487,14 @@ fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
         .into_iter()
         .map(|((what, why, cache), (bytes, n))| {
             let n = if cache { format!("{n} folder(s)") } else { format!("{n} build unit(s)") };
-            Item { kind: UNITS, what, bytes, why: format!("{n}: {why}"), error: None, skipped: None }
+            Item::new(UNITS, what, bytes, format!("{n}: {why}"))
         })
         .collect();
     let unknown: u64 = scans.iter().map(|t| t.scan.owner_unknown).sum();
     if unknown > 0 {
         crate::errln!(
             "loom clean: keeps {} of build units no ledger traces to a worktree (owner unknown)",
-            gb(unknown)
+            size_words(unknown)
         );
     }
     items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
@@ -463,8 +548,9 @@ fn in_use(dir: &Path) -> Option<String> {
     }
 }
 
-pub fn gb(b: u64) -> String {
-    format!("{:.1} GB", b as f64 / 1e9)
+/// "1.4 GB", or "35 MB" under a tenth of one.
+pub fn size_words(b: u64) -> String {
+    if b >= 100_000_000 { format!("{:.1} GB", b as f64 / 1e9) } else { format!("{} MB", b / 1_000_000) }
 }
 
 pub fn text(r: &Report) -> String {
@@ -477,7 +563,12 @@ pub fn text(r: &Report) -> String {
         .items
         .iter()
         .map(|i| {
-            let size = if i.bytes > 0 { format!(" ({})", gb(i.bytes)) } else { String::new() };
+            let size = match (i.freed_bytes, i.bytes, i.at_most) {
+                (Some(freed), _, _) => format!(" (freed {})", size_words(freed)),
+                (None, 0, _) => String::new(),
+                (None, b, true) => format!(" (up to {})", size_words(b)),
+                (None, b, false) => format!(" ({})", size_words(b)),
+            };
             let err = i.error.as_deref().map(|e| format!(" — {e}")).unwrap_or_default();
             let skipped = i.skipped.as_deref().map(|s| format!(" — skipped: {s}")).unwrap_or_default();
             format!("{:<8} {}{size}: {}{err}{skipped}", i.kind, i.what, i.why)
@@ -486,9 +577,11 @@ pub fn text(r: &Report) -> String {
     lines.push(if r.items.iter().all(|i| i.skipped.is_some()) {
         "Nothing to clean now.".into()
     } else if r.applied {
-        format!("Freed {}.", gb(r.freed_bytes))
+        format!("Freed {}.", size_words(r.freed_bytes))
     } else {
-        format!("Would free at least {}. next: `loom clean --apply`", gb(r.freed_bytes))
+        let more =
+            if r.up_to_bytes > 0 { format!(", and up to {} more", size_words(r.up_to_bytes)) } else { String::new() };
+        format!("Would free at least {}{more}. next: `loom clean --apply`", size_words(r.freed_bytes))
     });
     lines.join("\n")
 }
@@ -517,7 +610,7 @@ pub fn tell_room(app: &mut App, r: &Report) {
         .filter(|i| counts(i))
         .map(|i| i.what.rsplit('/').next().unwrap_or(&i.what).to_string())
         .collect();
-    let text = format!("loom clean freed {} ({})", gb(r.freed_bytes), what.join(", "));
+    let text = format!("loom clean freed {} ({})", size_words(r.freed_bytes), what.join(", "));
     let p = ops::msg::Post { kind: ops::msg::Kind::Fyi, to: Some("all".into()), text, ..Default::default() };
     if let Err(e) = app.write(Source::Cli, |tx, ctx| {
         ops::msg::post(tx, &ops::Ctx { session_id: None, run_id: None, ..ctx.clone() }, &p)
@@ -560,20 +653,13 @@ pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
             freed += f.bytes;
             if f.bytes > 0 {
                 let what = format!("{} build units", f.units.len());
-                items.push(Item {
-                    kind: UNITS,
-                    what,
-                    bytes: f.bytes,
-                    why: "unused or past the shared cap".into(),
-                    error: None,
-                    skipped: None,
-                });
+                items.push(Item::new(UNITS, what, f.bytes, "unused or past the shared cap"));
             }
         }
         Err(e) => crate::errln!("loom: could not reclaim build units: {e}"),
     }
     if !items.is_empty() {
-        let r = Report { applied: true, items, freed_bytes: freed };
+        let r = Report { applied: true, items, freed_bytes: freed, up_to_bytes: 0 };
         crate::errln!("loom: the build did not fit; {}", text(&r).lines().last().unwrap_or_default());
         tell_room(app, &r);
     }
@@ -593,6 +679,41 @@ mod tests {
             .output()
             .unwrap();
         assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+    }
+
+    /// Docker's sizes are read from what it prints, in powers of 1000.
+    #[test]
+    fn docker_sizes_are_read_from_its_output() {
+        assert_eq!(docker_size("1.5GB"), Some(1_500_000_000));
+        assert_eq!(docker_size("512kB"), Some(512_000));
+        assert_eq!(docker_size("0B"), Some(0));
+        assert_eq!(docker_size("lots"), None);
+        let rows = "Images\t2GB (50%)\nBuild Cache\t1.2GB (100%)\n";
+        assert_eq!(build_cache_reclaimable(rows), Some(1_200_000_000));
+        assert_eq!(docker_reclaimed("ID\tRECLAIMABLE\nabc\ttrue\nTotal:\t740.3MB\n"), 740_300_000);
+        assert_eq!(docker_reclaimed("Total reclaimed space: 2GB"), 2_000_000_000);
+        assert_eq!(docker_reclaimed(""), 0);
+    }
+
+    /// The preview gives each item's size, "up to" where only part may go; an applied clean gives what each freed.
+    #[test]
+    fn the_text_gives_sizes_before_and_what_was_freed_after() {
+        let mut store = Item::new("cache", PNPM, 3_000_000_000, "packages no project uses");
+        store.at_most = true;
+        let go = Item::new("cache", GO, 1_200_000_000, "rebuilt on demand by the next build");
+        let preview = Report {
+            applied: false,
+            items: vec![go.clone(), store],
+            freed_bytes: 1_200_000_000,
+            up_to_bytes: 3_000_000_000,
+        };
+        let text = text(&preview);
+        assert!(text.contains("go build cache (1.2 GB)") && text.contains("pnpm store (up to 3.0 GB)"), "{text}");
+        assert!(text.contains("Would free at least 1.2 GB, and up to 3.0 GB more"), "{text}");
+        let done = Item { freed_bytes: Some(1_100_000_000), ..go };
+        let applied = Report { applied: true, items: vec![done], freed_bytes: 1_100_000_000, up_to_bytes: 0 };
+        let text = super::text(&applied);
+        assert!(text.contains("(freed 1.1 GB)") && text.ends_with("Freed 1.1 GB."), "{text}");
     }
 
     /// Ignored files such as `.env.local`, untracked files and commits nobody has keep a merged

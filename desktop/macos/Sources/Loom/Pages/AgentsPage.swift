@@ -21,6 +21,7 @@ struct AgentTree: View {
             let sessions = Dictionary(grouping: runs) { $0["session_id"].string ?? "" }
             let order = sessions.keys.sorted { name(sessions[$0] ?? []) < name(sessions[$1] ?? []) }
             InsightsColumn {
+                HealthStrip(model: model).padding(.bottom, 18)
                 PageHeadline(title: working.isEmpty ? "No helper is at work" : "\(plural(working.count, "helper")) at work",
                              lead: runs.isEmpty ? "Helpers show here while sessions start them."
                                  : "Open one to see what it is on and what it used.")
@@ -182,6 +183,7 @@ struct AgentsCoord: View {
             let builders = coord["builders"].double ?? 0, limit = coord["builders_limit"].double
             let queue = coord["queue"].array
             InsightsColumn {
+                HealthStrip(model: model).padding(.bottom, 18)
                 // No limit: no ceiling is set and no build was measured yet.
                 PageHeadline(title: limit.map { "\(Int(builders)) of \(Int($0)) builders at work" } ?? "\(Int(builders)) builders at work, no ceiling",
                              lead: (queue.isEmpty ? "Nothing waits in the queue." : "\(plural(queue.count, "builder")) waiting in the queue.")
@@ -263,10 +265,14 @@ struct AgentsCapacity: View {
     init(model: TodayModel) {
         self.model = model
         _data = State(initialValue: PageData(Self.reading, answered: model))
+        _team = State(initialValue: PageData(.teamGet, answered: model))
+        _info = State(initialValue: PageData(.settingsGet, answered: model))
     }
 
     /// loom's people list, so a pool or account goes by its person's name as on every other page.
-    @State private var team = PageData(.teamGet)
+    @State private var team: PageData
+    /// The owner's limits and the guards, edited beside what they hold back.
+    @State private var info: PageData
 
     private var people: [String: String] {
         (team.value?["people"].array ?? []).reduce(into: [:]) { names, person in
@@ -285,6 +291,7 @@ struct AgentsCapacity: View {
             let limits = capacity["limits"].array
             let full = limits.filter { $0["status"].string == "full" }
             InsightsColumn {
+                HealthStrip(model: model).padding(.bottom, 18)
                 PageHeadline(title: full.isEmpty ? "There is room for more work"
                                  : "No room left: \(full.map { inLine($0["name"].text) }.joined(separator: " and "))",
                              lead: "New builders wait while a limit is full; heavy runs go one at a time.")
@@ -307,6 +314,8 @@ struct AgentsCapacity: View {
                     .padding(.vertical, 8)
                     .accessibilityElement(children: .combine)
                 }
+                CapacityEditor(model: model, info: info).padding(.top, 18)
+                GuardRows(info: info).padding(.top, 18)
                 let accounts = capacity["accounts"].array
                 if !accounts.isEmpty {
                     SectionLabel("Model accounts this week")
@@ -349,5 +358,6 @@ struct AgentsCapacity: View {
         }
         .keepsFresh(data, model, every: 6)
         .keepsFresh(team, model, every: 300)
+        .keepsFresh(info, model, every: 30)
     }
 }

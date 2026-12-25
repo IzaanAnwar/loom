@@ -7,14 +7,11 @@ struct RuntimeSettingsPage: View {
     let model: TodayModel
     @State private var info = PageData(.settingsGet)
     @State private var settings = PageData(.settingsList)
-    @State private var builders = 0
-    @State private var heavy = 0
-    @State private var why = ""
 
     var body: some View {
         PageBody(data: settings, title: "loom’s settings") { list in
             SettingsPane(title: "loom", lead: SettingProof.lead(list.array)) {
-                if let value = info.value { capacity(value["capacity"]) }
+                if info.value != nil { CapacityEditor(model: model, info: info) }
                 ForEach(PlainWords.Setting.groups, id: \.title) { group in
                     let rows = list.array.filter { PlainWords.Setting.group(of: $0["key"].text) == group.title }
                     if !rows.isEmpty {
@@ -44,53 +41,6 @@ struct RuntimeSettingsPage: View {
             CopyButton(help: "Copy the path") { path }
             IconButton("folder", help: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
         }
-    }
-
-    /// Builders at 0 means no ceiling: they follow the machine's measured room.
-    private func capacity(_ now: JSON) -> some View {
-        let current = now["builders"].int
-        let changed = builders != (current ?? 0) || heavy != now["heavy"].int
-        return SettingsGroup(title: "Capacity", note: "Builders past the limit wait in the queue; heavy runs take the machine lock one at a time.") {
-            SettingsLine(title: "Follow the machine", detail: "No builder ceiling: the machine's measured room decides") {
-                Toggle("Follow the machine", isOn: Binding(get: { builders == 0 }, set: { builders = $0 ? 0 : (current ?? 2) }))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-            }
-            if builders > 0 {
-                SettingsLine(title: "Builders at once", detail: builderDefault(now)) {
-                    Stepper(value: $builders, in: 1...16) { Text("\(builders)").monospacedDigit().frame(minWidth: 20, alignment: .trailing) }
-                }
-            }
-            SettingsLine(title: "Heavy runs at once", detail: "\(now["heavy_default"].text) unless you change it") {
-                Stepper(value: $heavy, in: 1...8) { Text("\(heavy)").monospacedDigit().frame(minWidth: 20, alignment: .trailing) }
-            }
-            if changed {
-                SettingsLine(title: "Why") {
-                    TextField("Why", text: $why, prompt: Text("Say why, for the record")).textFieldStyle(.roundedBorder).labelsHidden().frame(width: 220)
-                    ActionButton("Apply") {
-                        let args = JSON.args([
-                            "builders": builders == 0 || builders == current ? nil : .number(Double(builders)),
-                            "clear_builders": builders == 0 && current != nil ? .bool(true) : nil,
-                            "heavy": heavy == now["heavy"].int ? nil : .number(Double(heavy)),
-                            "why": Optional(why).json,
-                        ])
-                        if await info.act(model, .capacitySet, args, done: "Capacity set") { why = "" }
-                    }
-                    .buttonStyle(.primary)
-                }
-                .transition(.opacity)
-            }
-        }
-        .motion(Motion.fold, value: changed)
-        .onChange(of: [now["builders"], now["heavy"]], initial: true) {
-            builders = now["builders"].int ?? 0
-            heavy = now["heavy"].int ?? heavy
-        }
-    }
-
-    private func builderDefault(_ now: JSON) -> String {
-        now["builders_default"].isNull ? "loom.toml sets no ceiling" : "\(now["builders_default"].text) unless you change it"
     }
 }
 

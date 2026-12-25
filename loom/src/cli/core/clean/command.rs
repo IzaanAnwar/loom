@@ -42,6 +42,9 @@ pub(in crate::cli::core) fn cut_words(after: Duration) -> String {
 pub(in crate::cli::core) fn run_for(dir: Option<&Path>, prog: &str, args: &[&str], deadline: Duration) -> Ran {
     let mut c = Command::new(prog);
     c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(path) = search_path() {
+        c.env("PATH", path);
+    }
     if let Some(d) = dir {
         c.current_dir(d);
     }
@@ -155,12 +158,41 @@ fn record(log: &Path, prog: &str, args: &[&str]) -> Ran {
     if wrote.is_ok() { Ran::Done(String::new()) } else { Ran::Failed }
 }
 
-/// Where `PATH` finds `prog`, if anywhere.
+/// Folders the cleanup tools are installed in that an app opened from the Finder has no `PATH` for.
+#[cfg(not(any(test, feature = "test-fault")))]
+const TOOL_DIRS: &[&str] = &[
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/local/go/bin",
+    "~/Library/pnpm",
+    "~/.local/bin",
+    "~/.orbstack/bin",
+    "/Applications/Docker.app/Contents/Resources/bin",
+];
+
+/// `PATH` and then the usual tool folders, for finding a tool and for what it runs (pnpm runs node). A test build
+/// keeps its `PATH` as it is, so only the stand-in's fakes are ever found.
+pub(in crate::cli::core) fn search_path() -> Option<std::ffi::OsString> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    #[cfg(not(any(test, feature = "test-fault")))]
+    let path = {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
+        for dir in TOOL_DIRS {
+            let dir = dir.strip_prefix("~/").map_or_else(|| std::path::PathBuf::from(dir), |rest| home.join(rest));
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        std::env::join_paths(dirs).ok()?
+    };
+    (!path.is_empty()).then_some(path)
+}
+
+/// Where `search_path` finds `prog`, if anywhere.
 pub(in crate::cli::core) fn on_path(prog: &str) -> Option<std::path::PathBuf> {
     let name = crate::sys::exe_name(prog);
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(&name))
-        .find(|p| p.is_file() && crate::sys::executable(p))
+    std::env::split_paths(&search_path()?).map(|dir| dir.join(&name)).find(|p| p.is_file() && crate::sys::executable(p))
 }
 
 #[cfg(all(test, unix))]

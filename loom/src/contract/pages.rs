@@ -440,3 +440,17 @@ pub struct CapacityArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }
+
+/// `clean.apply`: removes the items a preview listed, by their `what`, and nothing else.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanApplyArgs {
+    pub only: Vec<String>,
+}
+
+/// `idle.stop`: stops these of loom's leftover processes, each with what runs under it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdleStopArgs {
+    pub pids: Vec<u32>,
+}
