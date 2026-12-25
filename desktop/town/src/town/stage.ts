@@ -1146,7 +1146,11 @@ export class TownStage {
 
   /** One tick of the loop at `now` ms: draws only when something changed or moves. Returns whether it drew. */
   tick(now: number): boolean {
-    const dt = Math.min(0.05, (now - (this.last || now)) / 1000);
+    const real = (now - (this.last || now)) / 1000;
+    const dt = Math.min(0.05, real);
+    // held keys and walks follow the clock, so on slow frames a key held half a second still moves half a second's
+    // worth and a walk arrives when it said it would; only a long stall is cut short
+    const clockDt = Math.min(0.25, real);
     this.last = now;
     let moving = false;
     if (this.fly) {
@@ -1154,11 +1158,11 @@ export class TownStage {
       moving = true;
     }
     if (this.held.size) {
-      this.stepKeys(dt);
+      this.stepKeys(clockDt);
       moving = true;
     }
     if (this.walking) {
-      this.walking = this.people.step!(dt, this.opts.reduced, this.t);
+      this.walking = this.people.step!(clockDt, this.opts.reduced, this.t);
       for (const w of this.people.walkers?.() ?? []) this.words.follow(w.id, w.x, w.z);
       this.dirty = true;
     }
@@ -1245,14 +1249,19 @@ export class TownStage {
     const there = this.opts.reduced ? 0 : walkSecs(Math.hypot(at.x - a.x, at.z - a.z));
     this.visits.set(from, { ...at, yaw: Math.atan2(b.x - at.x, b.z - at.z) });
     clearTimeout(this.visitTimers.get(from));
-    this.visitTimers.set(
-      from,
-      window.setTimeout(() => {
-        this.visits.delete(from);
-        this.visitTimers.delete(from);
-        if (this.refresh()) this.invalidate();
-      }, there * 1000 + VISIT_MS),
-    );
+    // the visit lasts VISIT_MS past the arrival: a walk still going when the clock says it should be over waits
+    const end = () => {
+      if (this.isWalking(from)) return this.visitTimers.set(from, window.setTimeout(end, 250));
+      this.visitTimers.set(
+        from,
+        window.setTimeout(() => {
+          this.visits.delete(from);
+          this.visitTimers.delete(from);
+          if (this.refresh()) this.invalidate();
+        }, VISIT_MS),
+      );
+    };
+    this.visitTimers.set(from, window.setTimeout(end, there * 1000));
     if (this.refresh()) this.invalidate();
     return there;
   }
