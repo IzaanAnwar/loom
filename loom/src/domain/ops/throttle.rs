@@ -69,21 +69,38 @@ fn logins_in_force(r: &dyn Reader, cfg: &Config) -> Result<(Vec<String>, &'stati
     Ok(if set.is_empty() { (cfg.me.logins(), "self") } else { (set, "setting") })
 }
 
-/// What full throttle would cover if turned on now, for the apps to say before the owner turns it on.
+/// What full throttle covers: while on, the repos under the logins it was turned on for (what `covers` matches);
+/// while off, those under the logins in force, which turning it on would capture.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Reach {
-    /// The logins in force.
+    /// The logins `covers` and `misses` are counted against.
     pub logins: Vec<String>,
-    /// `setting` (`self.github_logins`) or `self` (`[self]` in loom.toml, used while the setting is empty).
+    /// Where the logins in force come from: `setting` (`self.github_logins`) or `self` (`[self]` in loom.toml).
     pub from: &'static str,
     /// The configured repos (`owner/name`) under those logins.
     pub covers: Vec<String>,
     /// The configured repos under none of them.
     pub misses: Vec<String>,
+    /// While on: the logins in force now, when they differ from the ones it was turned on for. They take effect only
+    /// when it is turned on again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_logins: Option<Vec<String>>,
 }
 
-pub fn reach(r: &dyn Reader, cfg: &Config) -> Result<Reach> {
-    let (logins, from) = logins_in_force(r, cfg)?;
+pub fn reach(r: &dyn Reader, cfg: &Config, on: Option<&Throttle>) -> Result<Reach> {
+    let (current, from) = logins_in_force(r, cfg)?;
+    let Some(t) = on else { return Ok(reach_of(cfg, current, from, None)) };
+    let lower = |l: &[String]| {
+        let mut l: Vec<String> = l.iter().map(|x| x.to_ascii_lowercase()).collect();
+        l.sort();
+        l.dedup();
+        l
+    };
+    let pending = (lower(&current) != lower(&t.owners)).then_some(current);
+    Ok(reach_of(cfg, t.owners.clone(), from, pending))
+}
+
+fn reach_of(cfg: &Config, logins: Vec<String>, from: &'static str, pending_logins: Option<Vec<String>>) -> Reach {
     let (mut covers, mut misses) = (Vec::new(), Vec::new());
     for entry in cfg.gh.repos.values() {
         let Ok(repo) = cfg.gh.repo_full(entry) else { continue };
@@ -95,7 +112,7 @@ pub fn reach(r: &dyn Reader, cfg: &Config) -> Result<Reach> {
     }
     covers.sort();
     misses.sort();
-    Ok(Reach { logins, from, covers, misses })
+    Reach { logins, from, covers, misses, pending_logins }
 }
 
 /// What turning it on would confirm: its end, 24h from now by default and 7 days at most, and the logins it covers.

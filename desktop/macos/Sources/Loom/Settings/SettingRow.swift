@@ -82,6 +82,9 @@ struct SettingRow: View {
                     .textFieldStyle(.roundedBorder)
                     .labelsHidden()
                     .multilineTextAlignment(row.kind == .text ? .leading : .trailing)
+                    // A long path keeps its start and its end; the whole value is in the tooltip.
+                    .truncationMode(.middle)
+                    .help(row.shownValue.isEmpty ? "loom setting \(row.key)" : row.shownValue)
                     .onSubmit { save(row.stored(draft)) }
                     .onExitCommand { draft = row.shownValue }
                     .accessibilityLabel(row.title)

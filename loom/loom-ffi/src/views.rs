@@ -67,7 +67,7 @@ pub(crate) fn today(app: &mut App, args: TodayArgs, link_refused: bool) -> Resul
         // Full throttle: whether it is on, what it would cover, its line and end while on; and the owner's asks loom
         // answered for him in the last day.
         let throttle = ops::throttle::active(r, ctx.now)?;
-        let mut state = json!({"on": throttle.is_some(), "reach": ops::throttle::reach(r, ctx.cfg)?});
+        let mut state = json!({"on": throttle.is_some(), "reach": ops::throttle::reach(r, ctx.cfg, throttle.as_ref())?});
         if let Some(t) = &throttle {
             state["line"] = json!(ops::throttle::owner_line(t));
             state["until"] = json!(t.until);

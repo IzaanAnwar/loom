@@ -17,56 +17,57 @@ nonisolated enum ThrottleSpan: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// What full throttle would cover if turned on now (`throttle.reach`): the logins in force and the repos under them.
+/// What full throttle covers (`throttle.reach`): while off, the repos under the logins turning it on would use;
+/// while on, those under the logins it was turned on for, which are what it merges by.
 nonisolated struct ThrottleReach: Equatable, Sendable {
+    /// The logins `covers` and `misses` are counted against.
     let logins: [String]
-    /// The logins come from `[self]` in loom.toml because the setting is empty.
+    /// The logins in force come from `[self]` in loom.toml because the setting is empty.
     let fromSelf: Bool
     let covers: [String]
     let misses: [String]
+    /// While on: the logins in force now, when they differ from the ones it was turned on for.
+    let pendingLogins: [String]?
 
     init(_ json: JSON) {
         logins = json["logins"].array.compactMap(\.string)
         fromSelf = json["from"].string == "self"
         covers = json["covers"].array.compactMap(\.string)
         misses = json["misses"].array.compactMap(\.string)
+        pendingLogins = json["pending_logins"].isNull ? nil : json["pending_logins"].array.compactMap(\.string)
     }
 
     /// Whether loom knows the reach; an older core sends none, and then the app warns about nothing.
     var isKnown: Bool { !(logins.isEmpty && covers.isEmpty && misses.isEmpty && !fromSelf) }
 
-    /// Turning it on would change nothing: no repo loom follows is under the logins in force.
+    /// It covers no repo loom follows.
     var coversNothing: Bool { isKnown && covers.isEmpty }
 
-    /// The owners of the repos loom follows that it would miss: "sam and acme".
-    var missedOwners: [String] {
-        var owners: [String] = []
-        for repo in misses {
-            let owner = String(repo.split(separator: "/").first ?? "")
-            if !owner.isEmpty, !owners.contains(owner) { owners.append(owner) }
-        }
-        return owners
-    }
+    /// loom follows no repo at all.
+    var followsNothing: Bool { isKnown && covers.isEmpty && misses.isEmpty }
 
-    /// Why it would do nothing, in the owner's words; nil when it covers a repo.
+    /// The logins in force now.
+    var current: [String] { pendingLogins ?? logins }
+
+    /// Why turning it on would do nothing, in the owner's words; nil when it would cover a repo.
     var warning: String? {
         guard coversNothing else { return nil }
-        if misses.isEmpty { return "Full throttle has no effect until loom follows a repo. Add one in GitHub and Repos." }
+        if followsNothing { return "Full throttle has no effect until loom follows a repo. Add one in GitHub and Repos." }
         let under = logins.isEmpty ? "no login loom knows" : Self.listed(logins)
         return "Full throttle has no effect until you add your GitHub logins: none of your repos are under \(under)."
     }
 
-    /// Where the repos it would miss live, to help pick the logins.
+    /// What to add. Full throttle covers repos under a person's own account, never an organisation's, so it names no
+    /// repo owner: some of them are organisations.
     var hint: String? {
-        let owners = missedOwners
-        guard coversNothing, !owners.isEmpty else { return nil }
-        return "Your repos are under \(Self.listed(owners))."
+        guard coversNothing, !followsNothing else { return nil }
+        return "Add your personal GitHub login; an organisation’s repos stay with you."
     }
 
     /// What the logins row says it uses while the setting is empty.
     var inForce: String? {
-        guard fromSelf, !logins.isEmpty else { return nil }
-        return "Empty, so loom uses \(Self.listed(logins)) from [self] in loom.toml"
+        guard fromSelf, !current.isEmpty else { return nil }
+        return "Empty, so loom uses \(Self.listed(current)) from [self] in loom.toml"
     }
 
     static func listed(_ items: [String]) -> String {
@@ -82,6 +83,8 @@ nonisolated struct ThrottleReach: Equatable, Sendable {
 nonisolated struct ThrottleState: Equatable {
     let isOn: Bool
     let until: Date?
+    /// The end as loom wrote it, sent back to keep it when turning it on again with new logins.
+    let untilText: String?
     /// loom's line for the owner: what agents do without him and what still waits.
     let line: String?
     let reach: ThrottleReach
@@ -93,6 +96,7 @@ nonisolated struct ThrottleState: Equatable {
         let on: Bool = if case .bool(let flag) = json["on"] { flag } else { line != nil }
         isOn = on
         until = on ? json["until"].date : nil
+        untilText = on ? json["until"].string : nil
         self.line = on ? line : nil
         reach = ThrottleReach(json["reach"])
     }
@@ -120,6 +124,23 @@ nonisolated struct ThrottleState: Equatable {
         return minutes > 0 ? "\(minutes) min left" : "Ending now"
     }
 
+    /// What the owner must know before relying on it: on for logins other than his current ones, on while covering
+    /// nothing, or that turning it on would do nothing.
+    var notice: String? {
+        guard isOn else { return reach.warning }
+        let turnedOnFor = reach.logins.isEmpty ? "no login" : ThrottleReach.listed(reach.logins)
+        let nothing = reach.isKnown && reach.coversNothing ? ", which covers none of your repos" : ""
+        if let now = reach.pendingLogins {
+            let yours = now.isEmpty ? "Your logins are now empty." : "Your logins are now \(ThrottleReach.listed(now))."
+            return "Full throttle is on for \(turnedOnFor)\(nothing). \(yours)"
+        }
+        guard reach.coversNothing, !reach.followsNothing else { return nil }
+        return "Full throttle is on for \(turnedOnFor), which covers none of your repos. Add your logins, then use them."
+    }
+
+    /// Turning it on again with the logins in force, for the same end, is what the notice asks for.
+    var offersNewLogins: Bool { isOn && !(reach.pendingLogins ?? []).isEmpty }
+
     /// What VoiceOver says after "Full throttle": its state in words, never only a colour.
     func spoken(now: Date = .now, calendar: Calendar = .current) -> String {
         let state: String
@@ -129,7 +150,7 @@ nonisolated struct ThrottleState: Equatable {
         } else {
             state = "Off. Agents ask you before merging."
         }
-        return [state, reach.warning].compactMap { $0 }.joined(separator: " ")
+        return [state, notice].compactMap { $0 }.joined(separator: " ")
     }
 }
 
@@ -137,6 +158,11 @@ nonisolated struct ThrottleState: Equatable {
     /// Full throttle on for `span`: loom asks for Touch ID with its own words first.
     static func fullThrottle(_ span: ThrottleSpan) -> OwnerAct {
         OwnerAct(operation: .throttleOn, args: ["for": .string(span.rawValue)], done: "Full throttle is on")
+    }
+
+    /// Full throttle on again with the logins in force, ending when it ends now: one Touch ID naming both.
+    static func fullThrottleAgain(until: String) -> OwnerAct {
+        OwnerAct(operation: .throttleOn, args: ["until": .string(until)], done: "Full throttle now uses your new logins")
     }
 
     static let fullThrottleOff = OwnerAct(operation: .throttleOff, args: [:], done: "Full throttle is off: agents ask you again")
@@ -172,8 +198,8 @@ struct FullThrottleSwitch: View {
                             .accessibilityLabel("Full throttle options")
                     }
                 }
-                if let warning = state.reach.warning {
-                    ThrottleWarning(model: model, reach: state.reach, warning: warning, showsField: compact)
+                if let notice = state.notice {
+                    ThrottleWarning(model: model, state: state, warning: notice, showsField: compact)
                         .padding(.leading, 34)
                 }
             }
@@ -222,15 +248,20 @@ struct FullThrottleSwitch: View {
                 Label("Turn On", systemImage: "bolt").labelStyle(.titleAndIcon)
             }
             .menuStyle(.button)
-            .buttonStyle(.primary)
             .menuIndicator(.hidden)
             .fixedSize()
+            .modifier(TurnOnLook(unavailable: state.reach.coversNothing))
             .disabled(busy || state.reach.coversNothing)
-            .help(state.reach.coversNothing ? "Add your GitHub logins first: it would cover none of your repos"
-                                            : "Choose how long; loom asks for your Touch ID first")
+            .help(Self.turnOnHelp(state.reach))
             .accessibilityLabel("Turn on full throttle")
             .accessibilityHint("Opens a menu of how long it lasts")
         }
+    }
+
+    static func turnOnHelp(_ reach: ThrottleReach) -> String {
+        if reach.followsNothing { return "loom follows no repo yet: add one in GitHub and Repos first" }
+        if reach.coversNothing { return "Add your GitHub logins first: it would cover none of your repos" }
+        return "Choose how long; loom asks for your Touch ID first"
     }
 
     private func turnOn(_ span: ThrottleSpan) {
@@ -242,10 +273,21 @@ struct FullThrottleSwitch: View {
     }
 }
 
-/// Why full throttle would do nothing, with where the owner's repos live and, on Today, the logins field itself.
+/// Turn On's look: the accent while it can be used, the quiet style while it can't, so it reads as unavailable in
+/// dark mode too.
+private struct TurnOnLook: ViewModifier {
+    let unavailable: Bool
+
+    func body(content: Content) -> some View {
+        if unavailable { content.buttonStyle(.secondary).opacity(0.6) } else { content.buttonStyle(.primary) }
+    }
+}
+
+/// What the owner must know about full throttle, with what fixes it: the logins field, or turning it on again with
+/// his new logins for the same end.
 private struct ThrottleWarning: View {
     let model: TodayModel
-    let reach: ThrottleReach
+    let state: ThrottleState
     let warning: String
     let showsField: Bool
     @State private var logins = ""
@@ -253,14 +295,20 @@ private struct ThrottleWarning: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label {
-                Text([warning, reach.hint].compactMap { $0 }.joined(separator: " "))
+                Text([warning, state.isOn ? nil : state.reach.hint].compactMap { $0 }.joined(separator: " "))
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
             }
             .font(TextStyle.callout)
             .foregroundStyle(Ink.ask)
-            if showsField && !reach.misses.isEmpty {
+            if state.offersNewLogins, let until = state.untilText {
+                ActionButton("Use My New Logins", help: "Turns it on again with your new logins, ending as now; asks for your Touch ID") {
+                    await model.perform(.fullThrottleAgain(until: until))
+                }
+                .buttonStyle(.primary)
+                .accessibilityLabel("Use my new logins for full throttle")
+            } else if showsField && !state.reach.followsNothing {
                 HStack(spacing: 8) {
                     TextField("Your GitHub logins", text: $logins, prompt: Text("Your GitHub logins, comma-separated"))
                         .textFieldStyle(.roundedBorder)
