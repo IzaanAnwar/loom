@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use loom::domain::model::*;
 use loom::domain::ops;
+use loom::store::Store;
 use serde_json::json;
 
 const PR: &str = "https://github.com/acme/acme-app/pull/7";
