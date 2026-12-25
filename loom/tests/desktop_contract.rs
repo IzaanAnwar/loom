@@ -133,7 +133,7 @@ fn page_operation_args_round_trip() {
             | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
             | NeedsYouGet
             | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList
-            | SearchRecent => {
+            | SearchRecent | ThrottleOff => {
                 empty(name, value)
             }
             SessionsRestore => args::<SessionsRestoreArgs>(name, value),
@@ -189,6 +189,7 @@ fn page_operation_args_round_trip() {
             SearchLog => args::<SearchLogArgs>(name, value),
             FeedGet => args::<FeedArgs>(name, value),
             CapacitySet => args::<CapacityArgs>(name, value),
+            ThrottleOn => args::<ThrottleOnArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
         }
     }
@@ -280,9 +281,7 @@ const REPLACED: &[(&str, &str)] = &[
     ("town.say", TOWN_APP),
     ("town.receipts", TOWN_APP),
     ("town.plaque", TOWN_APP),
-    ("town.laws", TOWN_APP),
     ("town.law.make", TOWN_APP),
-    ("town.law.revoke", TOWN_APP),
     ("town.yard", TOWN_APP),
 ];
 

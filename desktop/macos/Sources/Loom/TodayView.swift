@@ -18,7 +18,7 @@ struct TodayView: View {
             PresenceControl(model: model)
         } content: {
             VStack(alignment: .leading, spacing: 0) {
-                ThrottleNote(model: model)
+                ThrottleBar(model: model)
                 page
             }
         }
@@ -117,22 +117,5 @@ struct TodayView: View {
     private func held(_ needs: [Need]) -> String? {
         let gates = needs.filter { if case .ask(let ask) = $0.kind { ask.gate != nil } else { false } }.count
         return gates > 0 ? "\(gates) hold\(gates == 1 ? "s" : "") work back" : nil
-    }
-}
-
-/// Full throttle's line while it is on, from Today's own read: agents settle what they can and the owner reads
-/// their choices under Decided for you.
-private struct ThrottleNote: View {
-    let model: TodayModel
-
-    var body: some View {
-        if let line = model.snapshot?.throttleLine {
-            Label(line, systemImage: "bolt.fill")
-                .font(TextStyle.caption)
-                .foregroundStyle(Ink.secondary)
-                .help("To turn it off, run “loom throttle off” in Terminal.")
-                .padding(.horizontal, 20)
-                .padding(.bottom, 8)
-        }
     }
 }
