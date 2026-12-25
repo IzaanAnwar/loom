@@ -77,8 +77,6 @@ async fn requested(db: &DbHandle) -> bool {
 }
 
 async fn sync_once(db: &DbHandle) -> Result<(), String> {
-    // Only a help: a sync without a clone still reads GitHub.
-    let _ = db.call(|app| app.find_clones()).await;
     let planned = db.read(|r, ctx| Ok((pipeline::plan(r, ctx.cfg, ctx.now)?, ctx.now))).await;
     let (plan, at) = match planned {
         Ok(p) => p,
@@ -104,6 +102,10 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
         })
         .await
         .map_err(|e| e.message)?;
+    // What the writes asked of GitHub's commits and couldn't fetch under the lock, off the database thread.
+    if let Ok(cfg) = db.read(|_, ctx| Ok(ctx.cfg.clone())).await {
+        let _ = tokio::task::spawn_blocking(move || crate::gh::heads::answer_pending(&cfg)).await;
+    }
     if let Some(e) = all.health.error.filter(|_| all.prs.is_none()) {
         return Err(e);
     }

@@ -781,7 +781,7 @@ fn run(
     b: &Budget,
 ) -> Result<std::process::Output, NoAnswer> {
     let deadline = b.left().ok_or(NoAnswer::OutOfTime)?;
-    let io = GitIo { env: env.to_vec(), stdin, deadline, max_out: b.bytes_left(), isolated: true };
+    let io = GitIo { env: env.to_vec(), stdin, deadline, max_out: b.bytes_left(), isolated: true, clean: false };
     match git_with(dir, args, &io) {
         Ok(o) => {
             b.spend(o.stdout.len() as u64);

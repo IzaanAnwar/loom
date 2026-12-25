@@ -301,7 +301,7 @@ pub struct Plan {
     pub prod_tags: Vec<prod_tag::Watch>,
     /// The deadline of each `gh` call.
     pub gh_timeout: Duration,
-    /// Where the clones are, and whose open PRs open gates, for `sync::prefetch` before the transaction.
+    /// Where the clones are, for the lineage reads before the transaction.
     pub clones: super::GhConfig,
     pub self_logins: Vec<String>,
     /// The base branches' required checks read over REST so far, so `fetch` asks only for missing or stale ones.
@@ -661,7 +661,7 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         _ => Ok(got),
     };
     let renames = match &prs {
-        Ok(got) => sync::prefetch(&plan.clones, &plan.self_logins, &got.resp, at),
+        Ok(got) => sync::prefetch(&plan.self_logins, &got.resp, at),
         Err(_) => Default::default(),
     };
     let required = match &prs {

@@ -290,8 +290,18 @@ fn review_at(
     let Some(head) = head else { return Ok((false, "no synced head".into(), None)) };
     let seen = seen_heads(r, pr)?;
     let builders = builders(r, pr)?;
-    let clone = std::cell::OnceCell::new();
-    let clone = || clone.get_or_init(|| crate::gh::heads::PrClone::open(&cfg.gh, pr)).as_ref();
+    let commits = crate::gh::heads::PrCommits::of(cfg, pr);
+    let clone = || commits.as_ref();
+    // A question about a commit takes its full id: a short one is widened only from the heads loom saw.
+    let full = |h: &str| -> Option<String> {
+        if crate::gh::heads::is_full(h) {
+            return Some(h.to_ascii_lowercase());
+        }
+        let mut known =
+            seen.iter().map(String::as_str).chain([head]).filter(|s| crate::gh::heads::is_full(s) && same_sha(s, h));
+        let one = known.next()?.to_ascii_lowercase();
+        known.all(|s| s.eq_ignore_ascii_case(&one)).then_some(one)
+    };
     let mut about: Vec<(&Evidence, Vec<String>)> = Vec::new();
     for e in evidence.iter().filter(|e| e.kind == EvidenceKind::Review) {
         let named = named_prs(cfg, e);
@@ -301,7 +311,9 @@ fn review_at(
         let mut heads = reviewed_heads(cfg, e, pr);
         if named.is_empty() {
             heads.retain(|h| {
-                same_sha(h, head) || seen.iter().any(|s| same_sha(s, h)) || clone().is_some_and(|c| c.owns(h))
+                same_sha(h, head)
+                    || seen.iter().any(|s| same_sha(s, h))
+                    || full(h).is_some_and(|h| clone().is_some_and(|c| c.owns(&h)))
             });
         }
         if !heads.is_empty() {
@@ -314,11 +326,14 @@ fn review_at(
         Some(f) => Some(f),
         None if carry == Carry::Never => None,
         None => about.iter().rev().find_map(|(e, heads)| {
-            heads.iter().find(|h| clone().is_some_and(|c| c.carries(h))).map(|h| (*e, Some(h.as_str())))
+            heads
+                .iter()
+                .find(|h| full(h).is_some_and(|h| clone().is_some_and(|c| c.carries(&h))))
+                .map(|h| (*e, Some(h.as_str())))
         }),
     };
     let at = |carried: Option<&str>| match carried {
-        Some(old) if clone().is_some_and(|c| c.same_tree(old)) => {
+        Some(old) if full(old).is_some_and(|old| clone().is_some_and(|c| c.same_tree(&old))) => {
             format!("{} (head {} has the same tree)", short(old), short(head))
         }
         Some(old) => {
@@ -420,21 +435,19 @@ fn migration_unique(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) -> R
 }
 
 /// The PR's new migration files must number above every migration its target branch already has (goose and Flyway
-/// don't run older numbers out of order): the base branch in the local clone, and the PRs merged into it. A file
-/// the base already has (edited in place) isn't judged, but still counts toward the highest. The refusal, or none.
+/// don't run older numbers out of order): the base branch at the tip GitHub showed (`base_sha`, read from GitHub, never
+/// a clone's `origin/<base>`), and the PRs merged into it. A file the base already has (edited in place) isn't judged,
+/// but still counts toward the highest. The refusal, or none; the base's files not read yet are a refusal too.
 fn migration_above_base(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) -> Result<Option<String>> {
     let mine = migrations(cfg, c, pr);
     let Some(base) = pr.base.as_deref().filter(|_| !mine.is_empty()) else { return Ok(None) };
     let mut theirs: Vec<(u64, String, String)> = Vec::new();
-    let name = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-    if let Ok(dir) = cfg.gh.clone_dir(name)
-        && let Ok(list) = crate::gh::release::git(&dir, &["ls-tree", "-r", "--name-only", &format!("origin/{base}")])
-    {
-        let files = Pr {
-            detail: PrDetail { files: list.lines().map(str::to_string).collect(), ..Default::default() },
-            ..pr.clone()
+    if let Some(tip) = pr.detail.base_sha.as_deref().filter(|t| crate::gh::heads::is_full(t)) {
+        let Some(list) = crate::gh::heads::numbered_files(cfg, &pr.repo, tip) else {
+            return Ok(Some(format!("loom hasn't read {base}'s migrations at {} from GitHub yet", short(tip))));
         };
-        theirs.extend(migrations(cfg, c, &files).into_iter().map(|(n, p)| (n, p, format!("origin/{base}"))));
+        let files = Pr { detail: PrDetail { files: list, ..Default::default() }, ..pr.clone() };
+        theirs.extend(migrations(cfg, c, &files).into_iter().map(|(n, p)| (n, p, format!("{base} at {}", short(tip)))));
     }
     let q = PrQuery { states: vec![PrState::Merged], ..Default::default() };
     for other in r.prs(&q)?.iter().filter(|o| o.repo == pr.repo && o.url != pr.url && o.base.as_deref() == Some(base)) {
@@ -480,7 +493,7 @@ pub fn flagged(
     let latest = match c.on_head {
         false => about.last().copied(),
         true => about.iter().rev().find(on_head).copied().or_else(|| {
-            let clone = crate::gh::heads::PrClone::open(&cfg.gh, pr)?;
+            let clone = crate::gh::heads::PrCommits::of(cfg, pr)?;
             let mut tried = std::collections::BTreeSet::new();
             about.iter().rev().find_map(|e| {
                 let rev = e.revision.as_deref()?;

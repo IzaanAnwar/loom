@@ -26,10 +26,10 @@ pub const PR_REVIEWED: &str = "pr.reviewed";
 pub const PR_READY: &str = "pr.ready";
 pub const PR_CHECK_FAILED: &str = "pr.check_failed";
 
-/// What the sync's write transaction reads from the clones, fetched before it: every open PR's head (the
-/// council's checks and review carrying read it). Inside the transaction the clones are only read
-/// (`heads::local_only`), so a slow or hanging `git fetch` never holds the database write lock that hooks wait on.
-pub fn prefetch(gh: &super::GhConfig, self_logins: &[String], resp: &Response, at: Ts) -> Renames {
+/// What the sync's write transaction reads from GitHub besides GraphQL, read before it: the old paths of the owner's
+/// renamed files. Nothing reaches the network inside the transaction (`heads::local_only`), so a slow read never holds
+/// the database write lock that hooks wait on.
+pub fn prefetch(self_logins: &[String], resp: &Response, at: Ts) -> Renames {
     let mut renames = Renames::default();
     let Some(data) = resp.data.as_ref() else { return renames };
     for (repo, node) in data.prs() {
@@ -39,7 +39,6 @@ pub fn prefetch(gh: &super::GhConfig, self_logins: &[String], resp: &Response, a
         if !matches!(snap.pr.state, PrState::Open | PrState::Draft) {
             continue;
         }
-        crate::gh::heads::PrClone::open(gh, &snap.pr);
         let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
         if let (true, (Some(head), Some(base))) = (snap.own && super::renames::has_rename(node), revisions) {
             renames.fetch(repo, &snap.pr, head, base);
@@ -121,7 +120,7 @@ impl PrFetch {
 pub fn fetch_pr(cfg: &crate::config::Config, url: &str, have: &Required, timeout: Duration, at: Ts) -> Result<PrFetch> {
     let (owner, name, number) = cfg.gh.own_pr(url)?;
     let resp = super::client::run(&super::client::pr_query(&owner, &name, number), timeout)?;
-    let renames = prefetch(&cfg.gh, &cfg.me.logins(), &resp, at);
+    let renames = prefetch(&cfg.me.logins(), &resp, at);
     let required = required::read(&required::wanted(&resp, have, at), at, timeout);
     Ok(PrFetch { url: url.to_string(), resp, renames, required, at })
 }

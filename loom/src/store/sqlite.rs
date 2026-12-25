@@ -597,6 +597,8 @@ impl Drop for RollbackOnDrop<'_> {
 impl Store for SqliteStore {
     #[track_caller]
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T> {
+        // Nothing a write does reaches the network while it holds the lock (a question about a PR's commits waits).
+        let _local = crate::gh::heads::local_only();
         let op = busy::op(std::panic::Location::caller());
         self.begin_immediate()?;
         let held = Instant::now();

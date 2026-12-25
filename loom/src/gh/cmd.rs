@@ -284,13 +284,19 @@ pub struct GitIo<'a> {
     /// git's repository variables from loom's own environment (a git hook's `GIT_DIR`, `GIT_INDEX_FILE`) are left
     /// out, so git finds the repo from `dir` alone, and pathspecs are literal; `env` still sets any of them.
     pub isolated: bool,
+    /// None of loom's own environment reaches git but what finds programs and temporary files (`KEPT_ENV`): no
+    /// config, askpass, SSH command or trace variable of whoever runs loom. `env` sets the rest.
+    pub clean: bool,
 }
 
 impl Default for GitIo<'_> {
     fn default() -> Self {
-        GitIo { env: Vec::new(), stdin: None, deadline: GIT_DEADLINE, max_out: u64::MAX, isolated: false }
+        GitIo { env: Vec::new(), stdin: None, deadline: GIT_DEADLINE, max_out: u64::MAX, isolated: false, clean: false }
     }
 }
+
+/// What a `clean` git keeps of loom's environment.
+const KEPT_ENV: &[&str] = &["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "LANG"];
 
 /// The variables that point git at a repository, an index or object store, or change how it reads config (`git
 /// rev-parse --local-env-vars`, and the ones that bound or rename the repo it finds).
@@ -416,6 +422,14 @@ impl Drop for GitMemo {
 
 fn run_git(dir: &std::path::Path, args: &[&str], io: &GitIo) -> std::io::Result<std::process::Output> {
     let mut cmd = Command::new("git");
+    if io.clean {
+        cmd.env_clear();
+        for k in KEPT_ENV {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+    }
     cmd.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
     // Under the sync's write lock a partial clone must not fetch missing objects on demand either (an older
     // git ignores GIT_NO_LAZY_FETCH; an empty protocol allow list stops every transport).

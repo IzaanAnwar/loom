@@ -939,7 +939,7 @@ fn a_release_recorded_meanwhile_stops_a_whole_history_range() {
 }
 
 /// A reviewed head carries over each later head that only merges the base in, also when the same process
-/// (a long-lived `loom serve`) already fetched the PR once: every new head is fetched, so evidence is not re-asked.
+/// (a long-lived `loom serve`) already read the PR once: each new head is read from GitHub, so evidence is not re-asked.
 #[test]
 fn each_base_only_merge_head_carries_the_review_in_one_process() {
     let env = Env::new("lineage-carry-heads");
@@ -967,7 +967,7 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
     git(&env.dir, &["clone", "-q", origin.to_str().unwrap(), clone.to_str().unwrap()]);
 
     let mut cfg = env.cfg.clone();
-    cfg.gh.clones = Some(root.to_string_lossy().into_owned());
+    cfg.gh.git_remote = Some(origin.to_string_lossy().into_owned());
     // The base tip is GitHub's, as a sync reads it.
     let pr = |head: &str, base: &str| {
         let mut pr = Pr {
@@ -982,8 +982,8 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
         pr
     };
     let base = git(&work, &["rev-parse", "release"]);
-    // The first look fetches the PR's head once.
-    assert!(loom::gh::heads::PrClone::open(&cfg.gh, &pr(&reviewed, &base)).is_some_and(|c| c.carries(&reviewed)));
+    let carries = |head: &str, base: &str| loom::gh::heads::PrCommits::of(&cfg, &pr(head, base)).is_some_and(|c| c.carries(&reviewed));
+    assert!(carries(&reviewed, &base));
     // Twice more the base moves and the PR merges it in ("update branch"): each new head is fetched and carries.
     for n in 0..2 {
         git(&work, &["checkout", "-q", "release"]);
@@ -996,8 +996,7 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
         git(&work, &["merge", "-q", "--no-edit", "release"]);
         let head = git(&work, &["rev-parse", "HEAD"]);
         git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/9/head"]);
-        let c = loom::gh::heads::PrClone::open(&cfg.gh, &pr(&head, &base));
-        assert!(c.is_some_and(|c| c.carries(&reviewed)), "merge head {n} carries the review on {reviewed}");
+        assert!(carries(&head, &base), "merge head {n} carries the review on {reviewed}");
     }
 }
 

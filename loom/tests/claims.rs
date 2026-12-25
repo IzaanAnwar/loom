@@ -162,6 +162,8 @@ fn r3_s2_a_weakening_clears_only_on_a_review_of_a_descendant() {
     };
     let (a, weak, c) = (commit("a"), commit("weak"), commit("c"));
     env.cfg.gh.clones = Some(root.to_string_lossy().into_owned());
+    // Ancestry is read from "GitHub", here the same repository, never from the clone.
+    env.cfg.gh.git_remote = Some(clone.to_string_lossy().into_owned());
     for sha in [&a, &weak, &c] {
         commit_on(&mut env, &w, sha);
     }

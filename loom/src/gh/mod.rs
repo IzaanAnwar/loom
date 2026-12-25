@@ -4,7 +4,6 @@
 pub mod api;
 pub mod ci;
 pub mod client;
-pub mod clones;
 pub mod cmd;
 pub mod glob;
 pub mod heads;
@@ -58,9 +57,10 @@ pub struct GhConfig {
     /// The client id of the OAuth app `loom github connect` signs in with (device flow; no secret).
     #[serde(default)]
     pub client_id: String,
-    /// Clones loom found by itself (`clones::find`), by repo name: used when neither `clone_dirs` nor `clones` has one.
+    /// Where the merge gate fetches a PR's commits instead of GitHub (`heads`): only in a `test-fault` build, for
+    /// tests; never read from loom.toml.
     #[serde(skip)]
-    pub found_clones: BTreeMap<String, PathBuf>,
+    pub git_remote: Option<String>,
 }
 
 impl GhConfig {
@@ -300,21 +300,14 @@ impl GhConfig {
         prefixes.into_iter().find(|(p, _)| wt == p || wt.starts_with(&format!("{p}-"))).map(|(_, n)| n.to_string())
     }
 
-    /// The clone of repo `repo` (its name): the one `clone_dirs` names, else `<clones>/<repo>` when that is a
-    /// checkout, else the one loom found, else `<clones>/<repo>`.
+    /// The clone of repo `repo` (its name): the one `clone_dirs` names (an absolute path stands alone, else under
+    /// `clones`), else `<clones>/<repo>`.
     pub fn clone_dir(&self, repo: &str) -> Result<PathBuf> {
         let configured = self.clone_dirs.get(repo);
-        let base = self.clones_base();
-        if configured.is_none()
-            && let Some(found) = self.found_clones.get(repo)
-            && !base.as_ref().is_ok_and(|b| b.join(repo).join(".git").exists())
-        {
-            return Ok(found.clone());
-        }
         if let Some(dir) = configured.filter(|d| Path::new(d).is_absolute()) {
             return Ok(PathBuf::from(dir));
         }
-        Ok(base?.join(configured.map(String::as_str).unwrap_or(repo)))
+        Ok(self.clones_base()?.join(configured.map(String::as_str).unwrap_or(repo)))
     }
 
     fn clones_base(&self) -> Result<PathBuf> {

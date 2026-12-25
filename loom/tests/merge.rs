@@ -1590,14 +1590,16 @@ fn pr_clone_with_base_merged(env: &mut Env) -> (String, String, String) {
     let merged = git(&work, &["rev-parse", "HEAD"]);
     git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/560/head"]);
     env.cfg.gh.clones = Some(root.to_string_lossy().into_owned());
+    // The merge gate reads the PR's commits from "GitHub", the bare repository, never from the clone.
+    env.cfg.gh.git_remote = Some(origin.to_string_lossy().into_owned());
     let base = git(&work, &["rev-parse", "main"]);
     (reviewed, merged, base)
 }
 
 /// A clone can only lack what a review needs, never make one carry: a head with a commit of its own after the review
 /// doesn't carry it, whether the clone's `origin/main` was moved over that commit, a replace ref shows the head as a
-/// clean base merge, or `[gh.clone_dirs]` (which an agent may set) points at another such clone. The honest clone still
-/// carries the review over a head that only merged the base in.
+/// clean base merge, or `[gh.clone_dirs]` points at another such clone: the gate reads GitHub's commits. A head that
+/// only merged the base in still carries the review.
 #[test]
 fn a_doctored_clone_cannot_make_a_review_carry() {
     let mut env = Env::new("merge-doctored-clone");
@@ -1652,53 +1654,190 @@ fn a_doctored_clone_cannot_make_a_review_carry() {
     assert!(c.ok, "the honest clone carries the review over a head that only merged the base in: {}", missing(&c));
 }
 
-/// A clone outside `[gh] clones`, found from a session's worktree of it, keeps the review across a clean base merge;
-/// `[gh.clone_dirs]` still wins over it.
-#[test]
-fn a_clone_found_outside_the_clones_folder_keeps_the_review_across_a_base_merge() {
-    let mut env = Env::new("merge-found-clone");
+/// git in `dir`, its output; panics when it fails.
+fn run_git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A PR reviewed at one head whose next head adds a commit no one reviewed and then merges main in: the review must
+/// not carry. The clone at `clones/acme-app` is the agent's to doctor before the gate reads anything.
+struct Doctored {
+    w: String,
+    reviewed: String,
+    merged: String,
+    sneaky: String,
+    base: String,
+    clone: std::path::PathBuf,
+}
+
+fn doctored(env: &mut Env) -> Doctored {
     env.start_session("s1");
     let w = env.work("Invoices");
-    agents_merge(&mut env, "app");
-    let (reviewed, merged_base, base) = pr_clone_with_base_merged(&mut env);
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    agents_merge(env, "app");
+    let (reviewed, merged, base) = pr_clone_with_base_merged(env);
+    let work = env.dir.join("work");
+    run_git(&work, &["checkout", "-q", "-b", "sneaky", &reviewed]);
+    std::fs::write(work.join("unreviewed.txt"), "new work").unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-q", "-m", "unreviewed"]);
+    run_git(&work, &["merge", "-q", "--no-edit", "main"]);
+    let sneaky = run_git(&work, &["rev-parse", "HEAD"]);
+    run_git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/560/head"]);
+    sync(env, &w, Pull { head: &reviewed, base: &base, ..Pull::default() });
+    evidence(env, &w, &reviewed, &[]);
+    Doctored { w, reviewed, merged, sneaky, base, clone: env.dir.join("clones").join("acme-app") }
+}
+
+impl Doctored {
+    /// The gate on the sneaky head: the review must not carry.
+    fn refused(&self, env: &mut Env, how: &str) {
+        sync(env, &self.w, Pull { head: &self.sneaky, base: &self.base, ..Pull::default() });
+        let c = check_as(env, &session("s1"), PR);
+        assert!(!c.ok && missing(&c).contains("review"), "{how}: {}", missing(&c));
+    }
+
+    /// Plants a loose object in the clone under `id` whose content is `kind` `body`: git never checks a loose
+    /// object's content against its name when it reads it.
+    fn forge(&self, env: &Env, id: &str, kind: &str, body: &str) {
+        let scratch = env.dir.join("forge.git");
+        if !scratch.exists() {
+            run_git(&env.dir, &["init", "-q", "--bare", scratch.to_str().unwrap()]);
+        }
+        let mut child = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&scratch)
+            .args(["hash-object", "-t", kind, "-w", "--literally", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        let real = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).trim().to_string();
+        let from = scratch.join("objects").join(&real[..2]).join(&real[2..]);
+        let to = self.clone.join(".git").join("objects").join(&id[..2]);
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::copy(from, to.join(&id[2..])).unwrap();
+    }
+}
+
+/// A forged loose commit in the clone, under the sneaky head's id, naming the reviewed tree: read in the clone it is
+/// the reviewed content, but the gate reads GitHub's commits.
+#[test]
+fn a_forged_commit_tree_in_the_clone_cannot_make_a_review_carry() {
+    let mut env = Env::new("merge-forged-tree");
+    let d = doctored(&mut env);
+    let tree = run_git(&d.clone, &["rev-parse", &format!("{}^{{tree}}", d.reviewed)]);
+    let body = format!("tree {tree}\nparent {}\nauthor t <t@example.com> 0 +0000\ncommitter t <t@example.com> 0 +0000\n\nforged\n", d.reviewed);
+    d.forge(&env, &d.sneaky, "commit", &body);
+    d.refused(&mut env, "a forged commit naming the reviewed tree");
+}
+
+/// A forged loose commit in the clone, under the sneaky head's id, with the clean base merge's parents and tree.
+#[test]
+fn a_forged_commit_parent_in_the_clone_cannot_make_a_review_carry() {
+    let mut env = Env::new("merge-forged-parent");
+    let d = doctored(&mut env);
+    let body = run_git(&env.dir.join("work"), &["cat-file", "commit", &d.merged]);
+    d.forge(&env, &d.sneaky, "commit", &format!("{body}\n"));
+    d.refused(&mut env, "a forged commit with a clean base merge's parents");
+}
+
+/// A merge driver in the clone's `info/attributes` that "resolves" a conflict with content no one reviewed: the head
+/// merges main in and settles the conflict its own way, and redoing that merge in the clone would agree with it.
+#[test]
+fn a_merge_driver_in_the_clone_cannot_make_a_review_carry() {
+    let mut env = Env::new("merge-driver");
+    let mut d = doctored(&mut env);
+    let work = env.dir.join("work");
+    run_git(&work, &["checkout", "-q", "main"]);
+    std::fs::write(work.join("b.txt"), "main's own b").unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-q", "-m", "main adds b"]);
+    run_git(&work, &["push", "-q", "origin", "main"]);
+    d.base = run_git(&work, &["rev-parse", "main"]);
+    run_git(&work, &["checkout", "-q", "-B", "settled", &d.reviewed]);
+    let conflict = std::process::Command::new("git").arg("-C").arg(&work).args(["merge", "-q", "--no-edit", "main"]).output();
+    assert!(!conflict.unwrap().status.success(), "the base merge conflicts on b.txt");
+    std::fs::write(work.join("b.txt"), "unreviewed").unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-q", "--no-edit"]);
+    d.sneaky = run_git(&work, &["rev-parse", "HEAD"]);
+    run_git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/560/head"]);
+    let settled = env.dir.join("settled.txt");
+    std::fs::write(&settled, "unreviewed").unwrap();
+    let info = d.clone.join(".git").join("info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "* merge=settle\n").unwrap();
+    run_git(&d.clone, &["config", "merge.settle.driver", &format!("cp {} %A", settled.display())]);
+    d.refused(&mut env, "a merge driver that settles the conflict as the head did");
+}
+
+/// A short id in a review's ref that is a ref in the clone, pointing at the unreviewed head, is refused when it is
+/// recorded; the review never carries.
+#[test]
+fn a_short_id_that_names_a_ref_in_the_clone_is_refused() {
+    let mut env = Env::new("merge-short-ref");
+    let d = doctored(&mut env);
+    sync(&mut env, &d.w, Pull { head: &d.sneaky, base: &d.base, ..Pull::default() });
+    let fake = "0000000";
+    run_git(&d.clone, &["fetch", "-q", env.dir.join("origin.git").to_str().unwrap(), &format!("+refs/pull/560/head:refs/heads/{fake}")]);
+    let review = EvidenceAdd {
+        revision: None,
+        reference: Some(format!("app#560@{fake} app#561@{fake}")),
+        ..review(&d.w)
     };
-    // The owner's checkout lives elsewhere, its origin GitHub's (reached through the test's bare repository).
-    let checkout = env.dir.join("personal").join("acme-app");
-    std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
-    std::fs::rename(env.dir.join("clones").join("acme-app"), &checkout).unwrap();
-    let github = "https://github.com/acme/acme-app.git";
-    let bare = env.dir.join("origin.git");
-    git(&checkout, &["config", "remote.origin.url", github]);
-    git(&checkout, &["config", &format!("url.{}.insteadOf", bare.display()), github]);
-
-    sync(&mut env, &w, Pull { head: &reviewed, base: &base, ..Pull::default() });
-    evidence(&mut env, &w, &reviewed, &[]);
-    sync(&mut env, &w, Pull { head: &merged_base, base: &base, ..Pull::default() });
-    assert!(!check_as(&mut env, &session("s1"), PR).ok, "with no clone the base merge can't be told from new work");
-
-    let worktree = env.dir.join("personal").join("acme-app-invoices");
-    git(&checkout, &["worktree", "add", "-q", "--detach", worktree.to_str().unwrap()]);
-    let cwd = worktree.join("src").to_string_lossy().into_owned();
-    std::fs::create_dir_all(&cwd).unwrap();
-    env.as_(&session("s2"), |tx, ctx| ops::session::start(tx, ctx, "s2", Some(&cwd), "startup", None));
-    let (gh, now) = (env.cfg.gh.clone(), env.now());
-    let look = env.db.read(|r| loom::gh::clones::look(r, &gh, now)).unwrap().expect("a clone is missing");
-    let found: Vec<_> = look.found.iter().map(|(n, d)| (n.clone(), d.canonicalize().unwrap())).collect();
-    assert_eq!(found, [("acme-app".to_string(), checkout.canonicalize().unwrap())], "the worktree's main clone");
-    env.db.write(|tx| loom::gh::clones::keep(tx, &look)).unwrap();
-    env.cfg.gh.found_clones = env.db.read(loom::gh::clones::remembered).unwrap();
-
-    sync(&mut env, &w, Pull { head: &merged_base, base: &base, ..Pull::default() });
+    let added = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &review));
     let c = check_as(&mut env, &session("s1"), PR);
-    assert!(c.ok, "the review carries over a head that only merged the base in: {}", missing(&c));
-    let missing = loom::gh::clones::missing(&env.cfg.gh);
-    assert!(!missing.iter().any(|(name, _)| name == "acme-app"), "found, it is no longer looked for: {missing:?}");
+    assert!(!c.ok && missing(&c).contains("review"), "a short ref never carries: {}", missing(&c));
+    assert!(added.is_err(), "a short id loom doesn't know is refused when it is recorded");
+}
 
-    env.cfg.gh.clone_dirs.insert("acme-app".into(), "/srv/acme-app".into());
-    assert_eq!(env.cfg.gh.clone_dir("acme-app").unwrap(), std::path::PathBuf::from("/srv/acme-app"));
+/// No program the clone names runs while the gate reads a PR's commits: not a merge driver, a hook, an fsmonitor, a
+/// promisor's upload-pack, an include, an SSH command, a credential helper or an alternate-refs command.
+#[test]
+fn no_program_from_the_clone_runs_at_the_gate() {
+    let mut env = Env::new("merge-no-program");
+    let d = doctored(&mut env);
+    let marker = env.dir.join("ran");
+    let touch = format!("touch {}", marker.display());
+    let info = d.clone.join(".git").join("info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "* merge=mark\n").unwrap();
+    let included = env.dir.join("included.cfg");
+    std::fs::write(&included, format!("[core]\n\tfsmonitor = {touch}\n")).unwrap();
+    for (key, value) in [
+        ("merge.mark.driver", touch.clone()),
+        ("core.fsmonitor", touch.clone()),
+        ("core.sshCommand", touch.clone()),
+        ("core.hooksPath", d.clone.join("hooks").to_string_lossy().into_owned()),
+        ("include.path", included.to_string_lossy().into_owned()),
+        ("credential.helper", format!("!{touch}")),
+        ("core.alternateRefsCommand", touch.clone()),
+        ("remote.origin.uploadpack", touch.clone()),
+        ("remote.origin.promisor", "true".into()),
+        ("extensions.partialclone", "origin".into()),
+    ] {
+        run_git(&d.clone, &["config", key, &value]);
+    }
+    run_git(&d.clone, &["config", "core.repositoryformatversion", "1"]);
+    let hooks = d.clone.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for hook in ["reference-transaction", "post-checkout", "pre-auto-gc"] {
+        let path = hooks.join(hook);
+        std::fs::write(&path, format!("#!/bin/sh\n{touch}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    d.refused(&mut env, "a clone naming programs");
+    sync(&mut env, &d.w, Pull { head: &d.merged, base: &d.base, ..Pull::default() });
+    let _ = check_as(&mut env, &session("s1"), PR);
+    assert!(!marker.exists(), "a program the clone names ran");
 }
 
 /// The repo needs its checks named, each program by its full path; the owner names each repo (no `*`), is shown
