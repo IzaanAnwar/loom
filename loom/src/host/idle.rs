@@ -359,7 +359,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_leftover_is_stopped_and_a_reused_pid_is_not_killed() {
-        let (pid, rows, ended) = leftover("sleep 30");
+        let (pid, rows, ended) = leftover("exec sleep 30");
         let same = rows.clone();
         let done = stop_in(Some(rows), &[pid], &move || Some(same.clone()), Duration::from_secs(2));
         assert_eq!(done.stopped, [pid]);
