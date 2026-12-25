@@ -44,9 +44,7 @@ extension TodayModel {
         // A second sheet would queue behind the one up and show later, so actions that open one wait.
         let sheetUp = create || healthSheet != nil || previewedHit != nil
         var list: [AppAction] = [
-            AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n", isEnabled: canShare && !sheetUp) { [self] in
-                if !Self.sheetIsOpen { create = true }
-            },
+            AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n", isEnabled: canShare) { [self] in create = true },
             AppAction(id: "refresh", menu: .file, title: "Refresh", symbol: "arrow.clockwise", key: "r") { [self] in
                 Task { await refresh(); await loadSpaces() }
             },

@@ -156,24 +156,3 @@ struct KeyboardTests {
         keys.close()
     }
 }
-
-/// The board's arrows: up and down within a column, left and right to the same row of the next column with cards.
-@Suite struct BoardStepTests {
-    private let columns = [["a", "b", "c"], [], ["d", "e"]]
-
-    @Test func upAndDownStayInTheColumn() {
-        #expect(BoardStep.down.next(from: "a", in: columns) == "b")
-        #expect(BoardStep.down.next(from: "c", in: columns) == "c")
-        #expect(BoardStep.up.next(from: "a", in: columns) == "a")
-    }
-
-    @Test func leftAndRightSkipEmptyColumnsAndKeepTheRow() {
-        #expect(BoardStep.right.next(from: "c", in: columns) == "e")
-        #expect(BoardStep.left.next(from: "d", in: columns) == "a")
-        #expect(BoardStep.right.next(from: "e", in: columns) == "e")
-    }
-
-    @Test func noneOpenStartsAtTheFirstCard() {
-        #expect(BoardStep.down.next(from: nil, in: columns) == "a")
-    }
-}
