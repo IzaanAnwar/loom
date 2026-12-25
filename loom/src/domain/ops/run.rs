@@ -446,10 +446,16 @@ fn is_pid(pid: &u32) -> bool {
     (1..=i32::MAX as u32).contains(pid)
 }
 
-/// Track the agent process, or the runtime process that hosts the subagent.
+/// Track the agent process, or the runtime process that hosts the subagent. A pid another live run already holds is
+/// never recorded (its session's own process aside, which its helpers share): a stop of this run must not reach that
+/// one's process. The run then goes by its heartbeats.
 pub fn track_agent_process(tx: &mut dyn Tx, run: &Run, pid: u32) -> Result<()> {
     if run.agent_id.is_none() || !is_pid(&pid) {
         return Err(Error::usage("a tracked subagent needs a valid process id"));
+    }
+    if held_by_another(tx, run, pid)? {
+        tx.delete_meta(&agent_start_key(run))?;
+        return tx.delete_meta(&agent_pid_key(run));
     }
     tx.set_meta(&agent_pid_key(run), &pid.to_string())?;
     // Its start too: a stop signals the pid only while the process started then still holds it.
@@ -481,6 +487,27 @@ fn retrack(tx: &mut dyn Tx, run: &Run, named: Option<u32>, host: impl FnOnce() -
 /// The process recorded for a helper run: its own, or the runtime hosting it.
 pub fn agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
     Ok(r.meta(&agent_pid_key(run))?.and_then(|value| value.parse().ok()))
+}
+
+/// Whether another live run records `pid` as its process, when it isn't one of `run`'s session's own processes.
+fn held_by_another(r: &dyn Reader, run: &Run, pid: u32) -> Result<bool> {
+    if let Some(session) = run.session_id.as_deref() {
+        let q = EventQuery {
+            session_id: Some(session.to_string()),
+            kinds: vec![ty::SESSION_PROCESS.into()],
+            ..Default::default()
+        };
+        if r.events(&q)?.iter().any(|e| e.data["pid"].as_i64() == Some(i64::from(pid))) {
+            return Ok(false);
+        }
+    }
+    let live = r.runs(&RunQuery { states: live_states(), ..Default::default() })?;
+    for other in live.iter().filter(|o| o.id != run.id) {
+        if agent_process(r, other)? == Some(pid) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// When the helper's recorded process started, read when loom recorded it.

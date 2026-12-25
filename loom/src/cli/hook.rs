@@ -1515,6 +1515,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     let (started_job, ended_job) = (job(ty::JOB_STARTED), job(ty::JOB_ENDED));
     let mut due = None;
     let mut sync_due = false;
+    let named = named_pid(app, input)?;
     let repeated = app.write(Source::Hook, |tx, ctx| {
         due = rules::tick(tx, ctx.cfg, input)?;
         if let Some(id) = input.tool_use_id.as_deref().filter(|_| started_job.is_none()) {
@@ -1556,8 +1557,6 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
                 f.data["poll_guard"] = true.into();
             }
         }
-        // A pid the input names counts only under the runtime's own process.
-        let named = system::vouched(input.agent_pid);
         ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref(), named, host_pid)?;
         ops::supervise::tool_called(tx, &run, ctx.now)?;
         let work = tx.run(&run)?.and_then(|r| r.work_id);
@@ -1724,15 +1723,36 @@ fn host_pid() -> Option<u32> {
     system::agent_process().and_then(|(pid, _)| u32::try_from(pid).ok())
 }
 
+/// The pid the input names for its agent, when it counts: at or under the runtime's own process
+/// ([`system::vouched`]). Read before the write so `ps` never runs inside it, and only for a pid other than the one
+/// already recorded for the agent's run.
+fn named_pid(app: &mut App, input: &Input) -> Result<Option<u32>> {
+    let Some(pid) = input.agent_pid else { return Ok(None) };
+    let recorded = match input.agent_id.as_deref() {
+        Some(agent) => app.read(|r, _| match r.run_by_agent(agent)? {
+            Some(run) => ops::run::agent_process(r, &run),
+            None => Ok(None),
+        })?,
+        None => None,
+    };
+    Ok(check_named(recorded, pid, |pid| system::vouched(Some(pid))))
+}
+
+/// `claimed` as it counts: the recorded pid as it stands, any other only when `vouch` vouches for it.
+fn check_named(recorded: Option<u32>, claimed: u32, vouch: impl FnOnce(u32) -> Option<u32>) -> Option<u32> {
+    if recorded == Some(claimed) { Some(claimed) } else { vouch(claimed) }
+}
+
 fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     let Some(agent) = input.agent_id.clone() else { return Ok(silent()) };
     app.caller.agent_id = None;
     app.caller.actor_id = Some(format!("agent:{}", input.agent_type.as_deref().unwrap_or("subagent")));
     let transcript = input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, &agent));
     let keys = app.item_keys()?;
+    let named = named_pid(app, input)?;
     app.write(Source::Hook, |tx, ctx| {
         if let Some(known) = tx.run_by_agent(&agent)? {
-            return ops::run::resumed(tx, ctx, &known, system::vouched(input.agent_pid), host_pid);
+            return ops::run::resumed(tx, ctx, &known, named, host_pid);
         }
         let spawn = match input.session_id.as_deref() {
             Some(s) => ops::queue::take(tx, ctx.now, s, input.agent_type.as_deref())?,
@@ -1762,7 +1782,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
             Ok(run) => run,
             Err(e) => return Err(e),
         };
-        if let Some(pid) = system::vouched(input.agent_pid).or_else(host_pid) {
+        if let Some(pid) = named.or_else(host_pid) {
             ops::run::track_agent_process(tx, &run, pid)?;
         }
         // A name is never worth losing the run: on any failure nothing of it is kept and the helper keeps its handle.
@@ -2279,6 +2299,14 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A named pid that is already the recorded one stands without a `ps` read; any other is vouched for first.
+    #[test]
+    fn only_a_new_named_pid_is_vouched_for() {
+        assert_eq!(check_named(Some(42), 42, |_| panic!("no ps read for the recorded pid")), Some(42));
+        assert_eq!(check_named(Some(42), 43, |_| None), None, "another pid, not under the runtime");
+        assert_eq!(check_named(None, 43, Some), Some(43), "a first pid, under it");
+    }
 
     /// With worktrees sharing a Cargo folder, the advice builds loom from the caller's own sources and never names a
     /// binary in the shared folder, which another worktree may have built last.

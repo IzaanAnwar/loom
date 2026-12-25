@@ -72,7 +72,9 @@ jobs:
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         working-directory: loom
         shell: bash
-        run: cargo test --locked --release -p loom-ffi -p owner-proof
+        # A debug build: loom-ffi's tests turn on loom's test-fault feature, which a release build refuses, and the
+        # release folder keeps only the DLL built above.
+        run: cargo test --locked -p loom-ffi -p owner-proof
 
       - uses: actions/setup-dotnet@v4
         with:

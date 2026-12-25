@@ -199,37 +199,33 @@ pub fn stop_session(app: &mut App, source: Source, spec: &str, m: &Machine) -> R
 /// subagent usually runs inside its session's process). Otherwise its session is told to stop it; with no session either, nothing is done.
 pub fn stop_run(app: &mut App, source: Source, id: &str, m: &Machine) -> Result<Stopped> {
     person_only(app)?;
-    let run = app.read(|r, _| Ok(need_run(r, id)?.clone()))?;
     let stoppable = |run: &crate::domain::model::Run| run.exec_state.is_live() || run.exec_state == ExecState::Queued;
+    let (run, before) = helper_process(app, id, m)?;
     if !stoppable(&run) {
         return Err(Error::refused(format!("run {id} is {} already: nothing to stop", run.exec_state)));
     }
     let on = run.work_id.as_deref().map(|w| format!(" on {w}")).unwrap_or_default();
-    prove_stop(app, source, &format!("Stop helper run {id}{on}: its unsaved work is lost"))?;
-    let (run, own, born) = app.read(|r, _| {
-        let run = need_run(r, id)?;
-        Ok((run.clone(), ops::run::agent_process(r, &run)?, ops::run::agent_process_start(r, &run)?))
-    })?;
+    let what = match &before {
+        Ok(seen) => {
+            format!("it ends {} (process {}), and its unsaved work is lost", procs::program(&seen.row), seen.pid())
+        }
+        Err(_) => "loom tells its session to stop it, and its unsaved work is lost".to_string(),
+    };
+    prove_stop(app, source, &format!("Stop helper run {id}{on}: {what}"))?;
+    let (run, after) = helper_process(app, id, m)?;
     if !stoppable(&run) {
         return Err(Error::refused(format!("run {id} ended while you confirmed: nothing to stop")));
     }
-    let fresh = (m.facts)();
-    let session_pids = match run.session_id.as_deref() {
-        Some(s) => app.read(|r, _| resume::session_pids(r, s, &fresh.probe())).map_err(|e| e.message),
-        None => Ok(Vec::new()),
-    };
-    let programs: Vec<&str> = runtime::ALL.iter().map(|rt| rt.process).collect();
-    let now = app.read(|_, ctx| Ok(ctx.now))?;
-    let signalled = match (own, session_pids) {
-        (None, _) => Err("it has no process of its own on record".to_string()),
-        (Some(_), Err(why)) => Err(format!("its session's processes couldn't be read ({why})")),
-        (Some(pid), Ok(not)) => {
-            let rows = (m.table)();
-            let born = born.map(Born::exactly);
-            let expect = Expect { programs: &programs, started_after: Some(run.started_at), not: &not, born };
-            procs::prove(rows.as_deref(), i64::from(pid), &expect, now)
-                .and_then(|seen| procs::signal_if_same(&seen, m.table, m.signal).map(|()| seen.pid()))
+    // The stop does what the owner confirmed, or nothing.
+    let changed =
+        |why: &str| Error::refused(format!("run {id} changed while you confirmed ({why}): nothing was stopped"));
+    let signalled = match (&before, after) {
+        (Ok(was), Ok(seen)) if was.pid() == seen.pid() && procs::same(was, Some(std::slice::from_ref(&seen.row))) => {
+            procs::signal_if_same(&seen, m.table, m.signal).map(|()| seen.pid())
         }
+        (Ok(_), _) => return Err(changed("its process changed")),
+        (Err(_), Ok(_)) => return Err(changed("it has a process of its own now")),
+        (Err(_), Err(why)) => Err(why),
     };
     let (process, unsignalled) = match signalled {
         Ok(pid) => (Some(pid), None),
@@ -255,6 +251,36 @@ pub fn stop_run(app: &mut App, source: Source, id: &str, m: &Machine) -> Result<
     })?;
     let name = run.agent_id.clone().unwrap_or_else(|| format!("run {id}"));
     Ok(Stopped { id: id.to_string(), name, process, runs: vec![id.to_string()], told_session: told, unsignalled })
+}
+
+/// Helper run `id` as it stands, and its own process when proven: running an agent's program, started when loom
+/// recorded it and since the run, and none of its session's processes; else why not.
+fn helper_process(
+    app: &mut App,
+    id: &str,
+    m: &Machine,
+) -> Result<(crate::domain::model::Run, std::result::Result<Seen, String>)> {
+    let (run, own, born) = app.read(|r, _| {
+        let run = need_run(r, id)?;
+        Ok((run.clone(), ops::run::agent_process(r, &run)?, ops::run::agent_process_start(r, &run)?))
+    })?;
+    let fresh = (m.facts)();
+    let session_pids = match run.session_id.as_deref() {
+        Some(s) => app.read(|r, _| resume::session_pids(r, s, &fresh.probe())).map_err(|e| e.message),
+        None => Ok(Vec::new()),
+    };
+    let programs: Vec<&str> = runtime::ALL.iter().map(|rt| rt.process).collect();
+    let now = app.read(|_, ctx| Ok(ctx.now))?;
+    let seen = match (own, session_pids) {
+        (None, _) => Err("it has no process of its own on record".to_string()),
+        (Some(_), Err(why)) => Err(format!("its session's processes couldn't be read ({why})")),
+        (Some(pid), Ok(not)) => {
+            let born = born.map(Born::exactly);
+            let expect = Expect { programs: &programs, started_after: Some(run.started_at), not: &not, born };
+            procs::prove((m.table)().as_deref(), i64::from(pid), &expect, now)
+        }
+    };
+    Ok((run, seen))
 }
 
 /// Asks the session that ran helper `id` to resume it: the helper lived in that session, so only it can start one
