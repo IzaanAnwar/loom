@@ -1747,3 +1747,45 @@ fn short_questions_warn_and_follow_ups_are_recorded() {
     let brief = env.db.read(|r| ops::question::brief(r, &second)).unwrap();
     assert_eq!(brief.follows, vec![first]);
 }
+
+/// The card says which of its acts ask for the owner's system check, by loom's act rule: approving or dropping a
+/// release or prod gate does (a drop lets it through); a done gate, a plan and an ordinary ask don't (merges ask
+/// nobody). A setting says the same for its key. A database born without owner proof asks for none.
+#[test]
+fn a_card_and_a_setting_say_whether_they_need_the_owners_proof() {
+    use cockpit::NeedsProof;
+    let mut env = Env::new("cockpit-needs-proof");
+    env.db.write(|tx| tx.delete_meta(loom::owner::META_KEY)).unwrap();
+    env.start_session("s1");
+    let gates = [(GateFor::Release, true), (GateFor::Prod, true), (GateFor::Done, false)];
+    let mut release = None;
+    for (gate, needs) in gates {
+        let id = ask_with(&mut env, "s1", DecisionKind::Approval, Some(gate), &format!("Ship the {gate:?} step"));
+        release.get_or_insert(id.clone());
+        let card = read(&mut env, move |r, ctx| cockpit::card_for(r, ctx, &id));
+        assert_eq!(card.needs_proof, NeedsProof { approve: needs, drop: needs }, "{gate:?} gate");
+    }
+    let plain = ask_with(&mut env, "s1", DecisionKind::Approval, None, "Approve the copy");
+    let card = read(&mut env, move |r, ctx| cockpit::card_for(r, ctx, &plain));
+    assert_eq!(card.needs_proof, NeedsProof::default(), "an ordinary ask");
+    let w = env.work("Expiry alerts");
+    let proposed = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &w, &plan()));
+    let card = read(&mut env, move |r, ctx| cockpit::card_for(r, ctx, &proposed.id));
+    assert!(card.plan.is_some() && card.needs_proof == NeedsProof::default(), "a plan's approval");
+
+    let list = read(&mut env, |r, ctx| settings::list(r, ctx.cfg));
+    let needs = |key: &str| list.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key}")).needs_proof;
+    for key in ["merge.agent_repos", "merge.local_proof_repos", "owner.unlock_for", "self.github_logins"] {
+        assert!(needs(key), "{key} is critical");
+    }
+    for key in ["capacity.laptop_builders", "room.window", "session.terminal"] {
+        assert!(!needs(key), "{key} is ordinary");
+    }
+
+    env.db.write(|tx| tx.set_meta(loom::owner::META_KEY, "off")).unwrap();
+    let release = release.unwrap();
+    let card = read(&mut env, move |r, ctx| cockpit::card_for(r, ctx, &release));
+    assert_eq!(card.needs_proof, NeedsProof::default(), "no dialog comes, so no act is marked");
+    let list = read(&mut env, |r, ctx| settings::list(r, ctx.cfg));
+    assert!(list.iter().all(|s| !s.needs_proof), "nor any setting");
+}

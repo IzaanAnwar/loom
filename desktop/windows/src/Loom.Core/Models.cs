@@ -17,7 +17,11 @@ public sealed record AgentCard
 {
     public string Id { get; init; } = "";
     public string Title { get; init; } = "";
+    /// <summary>The item as people call it.</summary>
+    public string Short { get; init; } = "";
     public string Stage { get; init; } = "";
+    /// <summary>Where it sits: worked_on, in_review, ready_to_ship or not_moving; null when planned or finished. An ask is beside it, in Ask.</summary>
+    public string? Place { get; init; }
     public RowPr? Pr { get; init; }
     public string? On { get; init; }
     public string? State { get; init; }
@@ -27,6 +31,63 @@ public sealed record AgentCard
     public string? ParentId { get; init; }
     public List<string>? Areas { get; init; }
     public string? AccountableId { get; init; }
+    /// <summary>When it reached its stage.</summary>
+    public string? StageSince { get; init; }
+    public StageCause? StageCause { get; init; }
+    /// <summary>The open ask waiting on it (merge_gate, gate, review, approval, decision): the owner's window only.</summary>
+    public string? Ask { get; init; }
+    /// <summary>What the open ask asks, in a few words.</summary>
+    public string? AskName { get; init; }
+    public SessionHealth? Health { get; init; }
+    /// <summary>The shared item it carries out.</summary>
+    public string? SharedId { get; init; }
+}
+
+public sealed record StageCause
+{
+    public string Kind { get; init; } = "";
+    public string Actor { get; init; } = "";
+}
+
+/// <summary>The live session on an item: working, quiet for <see cref="Minutes"/>, or waiting on the owner.</summary>
+public sealed record SessionHealth
+{
+    public string Session { get; init; } = "";
+    public string State { get; init; } = "";
+    public int Minutes { get; init; }
+
+    public string Words => State switch
+    {
+        "quiet" => $"{Session} quiet {Minutes} min",
+        "waits" => $"{Session} waits on you",
+        _ => $"{Session} working",
+    };
+}
+
+/// <summary>agent.list: the agent board's items, the live sessions and the builder slots in use.</summary>
+public sealed record AgentBoard
+{
+    public List<AgentCard> Items { get; init; } = [];
+    public List<LiveSession> Sessions { get; init; } = [];
+    public Builders? Builders { get; init; }
+}
+
+public sealed record LiveSession
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string State { get; init; } = "";
+    public int Minutes { get; init; }
+    /// <summary>What it waits for or is on, in one line.</summary>
+    public string Line { get; init; } = "";
+    public WorkRef? Work { get; init; }
+}
+
+public sealed record Builders
+{
+    public int Load { get; init; }
+    public int? Limit { get; init; }
+    public bool Full { get; init; }
 }
 
 public sealed record RowPr
@@ -49,15 +110,58 @@ public sealed record TodaySnapshot
     public List<AgentCard> InProgress { get; init; } = [];
     public List<AgentCard> DoneToday { get; init; } = [];
     public List<string> Warnings { get; init; } = [];
-    public List<TodayAnswer> Answers { get; init; } = [];
+    /// <summary>The owner's open asks as full cards (the core's ask card), answerable where they are shown.</summary>
+    public List<JsonElement> Cards { get; init; } = [];
+    /// <summary>Why this window shows no decisions: agent_session (with the session's name), no_owner or not_owner.</summary>
+    public HiddenReason? Hidden { get; init; }
+    public InFlight InFlight { get; init; } = new();
+    public Flight Flight { get; init; } = new();
+    public List<Moved> MovedToday { get; init; } = [];
 
-    public int NeedsYouCount => Decisions.Count + Asks.Count + Reviews.Count + Blocked.Count;
+    /// <summary>Asks, room questions and reviews: the one count every surface shows.</summary>
+    public int NeedsYouCount => Cards.Count + Asks.Count + Reviews.Count;
 }
 
-public sealed record TodayAnswer
+/// <summary>In-flight work by what it waits on: a run, a review, or a release.</summary>
+public sealed record InFlight
 {
-    public string Question { get; init; } = "";
-    public string Text { get; init; } = "";
+    public List<AgentCard> Building { get; init; } = [];
+    public List<AgentCard> InReview { get; init; } = [];
+    public List<AgentCard> Merged { get; init; } = [];
+    public int Count => Building.Count + InReview.Count + Merged.Count;
+}
+
+/// <summary>The per-person limit (Building plus In review) and the nudge for merged work waiting to ship.</summary>
+public sealed record Flight
+{
+    public int Limit { get; init; } = 4;
+    public int ShipDays { get; init; } = 2;
+    public List<FlightWarning> Warnings { get; init; } = [];
+}
+
+public sealed record FlightWarning
+{
+    public string Kind { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Detail { get; init; } = "";
+}
+
+/// <summary>One of the day's moves: a stage reached, a merge, a failed CI.</summary>
+public sealed record Moved
+{
+    public string At { get; init; } = "";
+    public string Work { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Tone { get; init; } = "";
+    public string What { get; init; } = "";
+    public string? Detail { get; init; }
+}
+
+public sealed record HiddenReason
+{
+    public string Reason { get; init; } = "";
+    public string? Session { get; init; }
+    public string? Me { get; init; }
 }
 
 /// <summary>A decision waiting on the owner, with everything loom wrote for it.</summary>
@@ -111,12 +215,16 @@ public sealed record RoomAsk
     public string Text { get; init; } = "";
     public string? FromName { get; init; }
     public string At { get; init; } = "";
+    public string? Work { get; init; }
 }
 
 public sealed record ReviewLink
 {
     public string? Title { get; init; }
     public string Url { get; init; } = "";
+    public long? Number { get; init; }
+    public string? Ci { get; init; }
+    public string? OpenedAt { get; init; }
 }
 
 public sealed record Teammate
@@ -130,6 +238,8 @@ public sealed record SharedCard
 {
     public string Id { get; init; } = "";
     public string Title { get; init; } = "";
+    /// <summary>The item as people call it.</summary>
+    public string Short { get; init; } = "";
     public string Body { get; init; } = "";
     public string? Assignee { get; init; }
     public string? Parent { get; init; }
@@ -138,6 +248,10 @@ public sealed record SharedCard
     public long Rank { get; init; }
     public List<string> Labels { get; init; } = [];
     public string Link { get; init; } = "";
+    /// <summary>The ask waiting on this laptop's items that carry it out (owner only).</summary>
+    public string? Ask { get; init; }
+    /// <summary>The live session on this laptop's item that carries it out.</summary>
+    public SessionHealth? Health { get; init; }
     public List<SharedPart> Parts { get; init; } = [];
     public List<FieldChange> History { get; init; } = [];
     public List<SharedComment> Comments { get; init; } = [];
@@ -187,6 +301,20 @@ public sealed record AgentDetail
     public AgentDetailBody Detail { get; init; } = new();
     public string? SharedId { get; init; }
     public List<FieldChange> History { get; init; } = [];
+    /// <summary>Facts, edits and stage changes with their causes, newest first.</summary>
+    public List<TimelineEntry> Timeline { get; init; } = [];
+}
+
+/// <summary>One line of an item's Activity: a fact, an edit, a stage change with its cause, or a message.</summary>
+public sealed record TimelineEntry
+{
+    public string At { get; init; } = "";
+    /// <summary>fact, edit, stage or message.</summary>
+    public string Kind { get; init; } = "";
+    /// <summary>ok, bad, merged, ask, stage or plain.</summary>
+    public string Tone { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string? Detail { get; init; }
 }
 
 public sealed record AgentDetailBody
@@ -201,6 +329,44 @@ public sealed record AgentWork
     public string Title { get; init; } = "";
     public string Stage { get; init; } = "";
     public string? BodyMd { get; init; }
+    public string? Repo { get; init; }
+    public string? Horizon { get; init; }
+    public List<string>? Areas { get; init; }
+    public string? StageSince { get; init; }
+    public StageCause? StageCause { get; init; }
+}
+
+/// <summary>What a stage waits on to move, and the fact that moved it, in words.</summary>
+public static class StageWords
+{
+    public static string WaitsFor(string stage) => stage switch
+    {
+        "planned" => "Next: a run starts on it.",
+        "building" => "Next: a PR opens.",
+        "in_pr" => "Next: CI and review pass, then a merge.",
+        "merged" => "Next: a QA deploy or a release takes it.",
+        "on_qa" => "Next: QA evidence is recorded.",
+        "qa_verified" => "Next: a prod release takes it.",
+        "in_prod" => "Shipped.",
+        _ => "Its stage moves as facts arrive.",
+    };
+
+    /// <summary>"when PR #418 opened", from the fact that last moved the stage.</summary>
+    public static string? Cause(StageCause? cause, long? pr)
+    {
+        var name = pr is { } n ? $"PR #{n}" : "a PR";
+        return cause?.Kind switch
+        {
+            "pr.opened" or "pr.linked" => $"when {name} opened",
+            "pr.merged" => $"when {name} merged",
+            "pr.ci" => $"when CI reported on {name}",
+            "run.started" => "when a run started",
+            "deploy.finished" => "when a deploy finished",
+            "evidence.added" => "when evidence was recorded",
+            { } kind when kind.StartsWith("release.", StringComparison.Ordinal) => "when a release took it",
+            _ => null,
+        };
+    }
 }
 
 public sealed record GithubStatus
@@ -266,6 +432,14 @@ public sealed record PickAdded
 public static class Stages
 {
     public static readonly string[] Order = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod", "cancelled"];
+    private static readonly string[] Names = ["Planned", "Building", "In PR", "Merged", "On QA", "Verified", "In prod", "Cancelled"];
+
+    /// <summary>A stage as the stage track names it: "in_pr" is "In PR".</summary>
+    public static string Name(string stage)
+    {
+        var index = Array.IndexOf(Order, stage);
+        return index >= 0 ? Names[index] : stage.Replace('_', ' ');
+    }
 
     /// <summary>Known stages in order, then any stage loom adds later, alphabetically.</summary>
     public static IEnumerable<string> Present(IEnumerable<string> stages)

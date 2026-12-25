@@ -42,16 +42,25 @@ pub(super) fn git_dir(words: &[String], cd: Option<&str>) -> Option<String> {
     args.get(at + 1).map(|d| join(cd, d))
 }
 
-/// Walks the simple commands with the directory each runs in (`cd` moves it), relative to the hook's cwd.
+/// Walks the simple commands with the directory each runs in (`cd`, `pushd` and `popd` move it), relative to the
+/// hook's cwd. A folder the shell would expand past `~`, `$HOME` and `$PWD` stays as written, so it reads as no repo.
 pub(super) fn walk<'a>(simples: &'a [Simple], cwd: &str) -> Vec<(&'a Simple, String)> {
     let mut dir = cwd.to_string();
+    let mut stack = Vec::new();
     let mut out = Vec::new();
     for s in simples {
-        if let Some(("cd", [to, ..])) = shell::split_program(&s.words) {
-            dir = join(Some(&dir), to);
-            continue;
+        let (prog, args) = shell::split_program(&s.words).unwrap_or(("", &[]));
+        match prog {
+            "popd" => dir = stack.pop().unwrap_or(dir),
+            "cd" | "pushd" => {
+                if prog == "pushd" {
+                    stack.push(dir.clone());
+                }
+                let to = args.first().map_or("~", String::as_str);
+                dir = join(Some(&dir), &shell::expand_dir(to, &dir).unwrap_or_else(|| to.to_string()));
+            }
+            _ => out.push((s, dir.clone())),
         }
-        out.push((s, dir.clone()));
     }
     out
 }

@@ -805,6 +805,34 @@ CREATE TABLE IF NOT EXISTS inbox_count (
   n          INTEGER NOT NULL,
   PRIMARY KEY (session_id, to_agent, from_self)
 ) WITHOUT ROWID;
+-- v28: each session's desk on the room map: a lot's centre in metres, keyed by handle so a resumed session keeps it.
+-- Operational state like claims; the `room.desk_*` events record each change. `seen_at`: its session last in the room.
+CREATE TABLE IF NOT EXISTS room_desks (
+  handle    TEXT PRIMARY KEY COLLATE NOCASE,
+  x         REAL NOT NULL,
+  z         REAL NOT NULL,
+  pinned    INTEGER NOT NULL DEFAULT 0,
+  pinned_by TEXT,
+  pinned_at TEXT,
+  placed_at TEXT NOT NULL,
+  seen_at   TEXT NOT NULL
+);
+-- v29: the town's residents, a projection of `resident.named` (`loom rebuild` recreates it).
+CREATE TABLE IF NOT EXISTS resident (
+  id         TEXT PRIMARY KEY,                     -- projection: a_<agent id> or s_<session id>
+  kind       TEXT NOT NULL CHECK (kind IN ('session', 'helper')),
+  name       TEXT NOT NULL COLLATE NOCASE,         -- the given name, unique among the living
+  full_name  TEXT NOT NULL UNIQUE COLLATE NOCASE,  -- never used twice
+  session_id TEXT NOT NULL,
+  agent_id   TEXT UNIQUE,
+  role       TEXT,
+  handle     TEXT NOT NULL COLLATE NOCASE,         -- the handle it had when named: an alias forever
+  born_at    TEXT NOT NULL,
+  seq        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS resident_name ON resident (name);
+CREATE INDEX IF NOT EXISTS resident_session ON resident (session_id);
+CREATE INDEX IF NOT EXISTS resident_handle ON resident (handle);
 -- Words of room messages and item history (titles, bodies, comments, decisions, evidence, handoffs), by event seq.
 CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts5 (
   text, content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2');

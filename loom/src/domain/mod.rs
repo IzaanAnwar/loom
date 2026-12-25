@@ -18,3 +18,4 @@ pub mod rollup;
 pub mod runtime;
 pub mod stage;
 pub mod team;
+pub mod town;

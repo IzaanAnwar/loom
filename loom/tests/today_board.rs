@@ -2,8 +2,10 @@ mod common;
 
 use common::*;
 use loom::contract::{AgentItemLink, AgentPart, SharedId};
-use loom::domain::input::WorkCreate;
-use loom::domain::model::{CiState, Horizon, Pr, PrAwaiting, PrDetail, PrReview, PrState, Source, Stage, WorkState};
+use loom::domain::input::{DecisionAsk, WorkCreate};
+use loom::domain::model::{CiState, DecisionKind, Horizon, Pr, PrAwaiting, PrDetail, PrReview, PrState, Source, Stage, WorkState};
+use loom::domain::ops::doing::{Doing, Place, State};
+use loom::domain::ops::today_board::AgentFilter;
 use loom::domain::ops::{self, today_board};
 use loom::store::Store;
 
@@ -80,36 +82,15 @@ fn rows_carry_the_pr_its_ci_and_who_is_on_it() {
     env.start_session("s1");
     let running = env.work("Build the export");
     env.builder("s1", &running).unwrap();
-    let pr = Pr {
-        also_work: vec![],
-        url: "https://github.com/acme/app/pull/7".into(),
-        repo: "acme/app".into(),
-        number: 7,
-        author_id: None,
-        branch: Some("eng-1-export".into()),
-        base: Some("main".into()),
-        work_id: Some(running.clone()),
-        title: Some("Export".into()),
-        state: PrState::Open,
-        review: PrReview::None,
-        awaiting: PrAwaiting::None,
-        review_rounds: 0,
-        ci: CiState::Failure,
-        checks: serde_json::json!([]),
-        head_sha: None,
-        merge_sha: None,
-        opened_at: None,
-        merged_at: None,
-        synced_at: env.now(),
-        detail: PrDetail::default(),
-    };
+    let pr = open_pr(&env, 7, &running);
     env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
     let finished = env.work("Old fix");
     env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &finished, WorkState::Done));
     let now = env.now();
     let (board, active, done) = env.db.read(|r| {
         let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
-        Ok((today_board::read(r, &ctx)?, today_board::agent_board(r, false)?, today_board::agent_board(r, true)?))
+        let doing = Doing::read(r, &ctx, true)?;
+        Ok((today_board::read(r, &ctx)?, today_board::agent_board(r, &ctx, &doing, AgentFilter::Open)?, today_board::agent_board(r, &ctx, &doing, AgentFilter::Done)?))
     }).unwrap();
     assert!(board.owner);
     let row = board.in_progress.iter().find(|row| row.work.id == running).expect("the running item is in progress");
@@ -120,6 +101,118 @@ fn rows_carry_the_pr_its_ci_and_who_is_on_it() {
     let ids = |rows: &[today_board::Row]| rows.iter().map(|row| row.work.id.clone()).collect::<Vec<_>>();
     assert!(ids(&active).contains(&running) && !ids(&active).contains(&finished), "{:?}", ids(&active));
     assert_eq!(ids(&done), [finished]);
+}
+
+fn open_pr(env: &Env, number: i64, work: &str) -> Pr {
+    Pr {
+        also_work: vec![],
+        url: format!("https://github.com/acme/app/pull/{number}"),
+        repo: "acme/app".into(),
+        number,
+        author_id: None,
+        branch: Some(format!("{}-x", work.to_lowercase())),
+        base: Some("main".into()),
+        work_id: Some(work.into()),
+        title: Some("Change".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::Failure,
+        checks: serde_json::json!([]),
+        head_sha: None,
+        merge_sha: None,
+        opened_at: Some(env.now()),
+        merged_at: None,
+        synced_at: env.now(),
+        detail: PrDetail::default(),
+    }
+}
+
+/// Where each item sits follows what happens to it: a live session works on it, then nobody does; its PR is in
+/// review until nobody touches it for three days; an open ask puts it with the owner; a session says what it waits
+/// for, and the owner's asks stay out of any other reader's rows.
+#[test]
+fn an_item_is_worked_on_only_while_a_session_is_on_it() {
+    let mut env = Env::new("today-places");
+    env.start_session("s1");
+    let export = env.work("Export to CSV; every column the table shows");
+    let planned = env.work("Dark mode");
+    let idle = env.work("Import from CSV");
+    env.start_session("s2");
+    env.builder("s2", &idle).unwrap();
+    env.advance(70);
+    env.builder("s1", &export).unwrap();
+    let place = |env: &mut Env, owner: bool, id: &str| {
+        let now = env.now();
+        env.db.read(|r| {
+            let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
+            let doing = Doing::read(r, &ctx, owner)?;
+            let row = today_board::agent_board(r, &ctx, &doing, AgentFilter::Open)?.into_iter().find(|row| row.work.id == id).unwrap();
+            Ok((row.place, row.ask.map(|ask| ask.ask_name), doing.sessions().to_vec()))
+        }).unwrap()
+    };
+    assert_eq!(place(&mut env, true, &export).0, Some(Place::WorkedOn));
+    assert_eq!(place(&mut env, true, &planned).0, None);
+    assert_eq!(place(&mut env, true, &idle).0, Some(Place::NotMoving), "its session has been silent for over an hour");
+    let lines = |live: Vec<ops::doing::Live>| live.into_iter().map(|s| (s.name, s.state, s.line)).collect::<Vec<_>>();
+    assert_eq!(
+        lines(place(&mut env, true, &export).2),
+        [("s1".to_owned(), State::Working, "Export to CSV".to_owned()), ("s2".to_owned(), State::Quiet, "Import from CSV".to_owned())]
+    );
+
+    let question = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: format!("From s1, {export} (export): keep hidden columns out? They are off by default."),
+        ask: "Keep hidden columns out of the file?".into(),
+        unblocks: "The export".into(),
+        options: vec!["Yes".into(), "No".into()],
+        gate_for: None,
+        work_id: Some(export.clone()),
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &question));
+    let (here, ask, sessions) = place(&mut env, true, &export);
+    assert_eq!((here, ask.as_deref()), (Some(Place::WorkedOn), Some("Keep hidden columns out?")), "the ask sits beside its place");
+    assert_eq!(lines(sessions)[0], ("s1".to_owned(), State::Waits, "Keep hidden columns out?".to_owned()));
+    let (here, ask, sessions) = place(&mut env, false, &export);
+    assert_eq!((here, ask, sessions[0].state), (Some(Place::WorkedOn), None, State::Working), "an agent never sees the owner's asks");
+
+    let pr = Pr { work_id: None, ..open_pr(&env, 9, &idle) };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::link_pr(tx, ctx, &idle, &pr.url));
+    assert_eq!(place(&mut env, true, &idle).0, Some(Place::InReview));
+    env.advance(3 * 24 * 60 + 1);
+    let (here, _, sessions) = place(&mut env, true, &idle);
+    assert_eq!(here, Some(Place::NotMoving), "nobody touched its PR for three days");
+    assert_eq!(sessions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["s1"], "a session silent for a day is gone, one that waits is not");
+    assert_eq!(sessions[0].ended_at, None);
+
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "other", None));
+    let (_, _, sessions) = place(&mut env, true, &export);
+    let s1 = sessions.iter().find(|s| s.name == "s1").expect("an ask keeps its asker listed after it stops");
+    assert_eq!((s1.state, s1.ended_at.is_some()), (State::Waits, true));
+}
+
+/// A run is at work only while it is heard from: silent past `runs.lost_after`, the agents list calls it quiet, as the
+/// sidebar and the room do.
+#[test]
+fn a_run_silent_past_the_lost_after_is_quiet() {
+    let mut env = Env::new("agents-quiet");
+    env.start_session("s1");
+    let w = env.work("Export to CSV");
+    let run = env.builder("s1", &w).unwrap();
+    let quiet = |env: &mut Env| {
+        let (cfg, now) = (env.cfg.clone(), env.now());
+        env.db
+            .read(|r| ops::home::agents(r, &human().resolve(r, &cfg, now, Source::Ui)?))
+            .unwrap()
+            .into_iter()
+            .find(|a| a.run.id == run.id)
+            .map(|a| a.quiet)
+    };
+    assert_eq!(quiet(&mut env), Some(false));
+    env.advance(env.cfg.lost_after().unwrap().as_secs() / 60);
+    assert_eq!(quiet(&mut env), Some(true));
 }
 
 /// A linked item under a private repo (here through its parent) never publishes its part.

@@ -22,8 +22,9 @@ pub fn status(app: &mut App, args: StatusArgs) -> Result<Out> {
         let text = crate::domain::ops::cards::table(&cards);
         return Out::new(&cards, text);
     }
+    let seen = super::run::transcripts(app)?;
     let s = app.write(Source::Cli, |tx, ctx| {
-        run::sweep(tx, ctx)?;
+        run::sweep_seen(tx, ctx, &seen)?;
         st::status(&*tx, ctx)
     })?;
     let text = match (&s.sync_stalled, args.line) {

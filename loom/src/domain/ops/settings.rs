@@ -328,6 +328,24 @@ pub const SPECS: &[Spec] = &[
         fallback: "on",
         about: "Teammates see when their messages to you were delivered and read, and you see the same for yours; off: your laptop reports none and shows none",
     },
+    Spec {
+        key: super::principles::FIRST_PRINCIPLES,
+        kind: Kind::Flag,
+        fallback: "off",
+        about: "First principles: plans, reviews and agents' owner asks must say what they inherited and why it is right, or loom refuses them; off: no check and no reminder",
+    },
+    Spec {
+        key: super::principles::NO_SELF_LIMITS,
+        kind: Kind::Flag,
+        fallback: "off",
+        about: "No self-limits: a subagent's report that claims it can't, or hands work off, with nothing tried in its turn is pushed back once (main stops are not checked) until it does the work or proves the limit (a failed call on it, or `loom limit prove` with that call's output), and an agent's owner ask says why an agent can't do it; off: no check and no reminder (the hand-back hook still starts, reads this switch and exits)",
+    },
+    Spec {
+        key: super::principles::SKIP_REPOS,
+        kind: Kind::List,
+        fallback: "",
+        about: "Repos where both principle checks stay off even when switched on (`loom setting add` and `rm`): a [gh.repos] key, a repo name or owner/name, each meaning the same repo at every check",
+    },
 ];
 
 pub fn spec(key: &str) -> Result<&'static Spec> {
@@ -353,6 +371,9 @@ pub struct Setting {
     pub set_at: Option<Ts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// A change asks for the owner's system check (Touch ID): who the owner is or how he is proven, money, who
+    /// merges, a private link (`owner::Act`); never on a database born without owner proof.
+    pub needs_proof: bool,
 }
 
 fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
@@ -360,9 +381,9 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 }
 
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
-    // Who merges is the owner's own call: a config file (loom.toml, `LOOM_CONFIG`) never sets it, since an agent can
-    // write one.
-    if needs_confirmation(s.key) || crate::owner::Act::of_key(s.key).critical() {
+    // Who merges and what the principles demand are the owner's own call: a config file (loom.toml, `LOOM_CONFIG`)
+    // never sets them, since an agent can write one.
+    if needs_confirmation(s.key) || crate::owner::Act::of_key(s.key).critical() || s.key.starts_with("principles.") {
         return s.fallback.to_string();
     }
     cfg.settings.get(s.key).cloned().unwrap_or_else(|| s.fallback.to_string())
@@ -685,6 +706,13 @@ fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, edit: Edit) -> Result<Ctx<'a>> {
         }
         return Ok(ctx.clone());
     }
+    // The principle switches decide what a review and a stop must show: the owner's own, but no system check.
+    if key.starts_with("principles.") && !ctx.is_human() {
+        return Err(Error::refused(format!(
+            "{key} is the owner's own: he changes it in a terminal or on the board's Settings, never an agent, \
+             whatever access"
+        )));
+    }
     let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
     if needs_confirmation(key) && !ctx.is_human() {
         return Err(Error::refused(format!(
@@ -727,6 +755,7 @@ fn write(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<String>, why: Opti
 pub fn list(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<Setting>> {
     let all = stored(r)?;
     let changes = r.events(&EventQuery { kinds: vec![ty::SETTING_SET.into()], ..Default::default() })?;
+    let proof_on = crate::owner::proof_on(r)?;
     Ok(SPECS
         .iter()
         .map(|s| {
@@ -744,6 +773,7 @@ pub fn list(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<Setting>>
                     .filter(|_| value.is_some())
                     .and_then(|e| e.data.get("why").and_then(|w| w.as_str()).map(str::to_string)),
                 value: value.unwrap_or_else(|| default_of(cfg, s)),
+                needs_proof: proof_on && crate::owner::Act::of_key(s.key).critical(),
             }
         })
         .collect())

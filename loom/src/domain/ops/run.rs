@@ -476,8 +476,14 @@ fn dead_agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
 
 /// Marks live runs as lost whose recorded process exited, or with no heartbeat for `runs.lost_after`. Session runs are
 /// exempt: an idle session sends no heartbeat. A run with a Bash call in flight (`runs.call_alive`) is exempt
-/// from the second.
+/// from the second. With no transcripts read, a run whose stall or lost notice needs one waits for a sweep that read
+/// them (`sweep_seen`).
 pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
+    sweep_seen(tx, ctx, &super::supervise::Transcripts::Unread)
+}
+
+/// `sweep`, with the transcripts `supervise::read_transcripts` read before the write began.
+pub fn sweep_seen(tx: &mut dyn Tx, ctx: &Ctx, transcripts: &super::supervise::Transcripts) -> Result<Vec<Run>> {
     let after = ctx.cfg.lost_after()?;
     let live = tx.runs(&RunQuery { states: live_states(), ..Default::default() })?;
     let alive_for = ctx.cfg.call_alive()?;
@@ -505,8 +511,8 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     super::queue::expire(tx, ctx)?;
     super::hold::sweep(tx, ctx)?;
     super::guest::sweep(tx, ctx)?;
-    // Alive but stuck, or looping on one failing command: said once to the run's session.
-    super::supervise::sweep(tx, ctx)?;
+    // Alive but stuck, looping on one failing command, or lost with no tool call: said once to the run's session.
+    super::supervise::sweep(tx, ctx, transcripts)?;
     Ok(lost)
 }
 

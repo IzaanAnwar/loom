@@ -248,15 +248,38 @@ fn flatten(at: &mut Vec<String>, t: &toml::Table, out: &mut Vec<(Vec<String>, St
     }
 }
 
+/// Every key in force under the user's table `user`, with its value.
+fn leaves(user: toml::Table) -> std::collections::BTreeMap<Vec<String>, String> {
+    let mut t = built_in();
+    merge(&mut t, user);
+    let mut rows = Vec::new();
+    flatten(&mut Vec::new(), &t, &mut rows);
+    rows.into_iter().collect()
+}
+
+/// The keys of an owner change as a law reads them: whether each is new, and a repo line's GitHub owner.
+fn law_touches(file: &Path, touched: &[(String, String)], cfg: &Config) -> Result<Vec<crate::domain::ops::law::Touch>> {
+    let now: std::collections::BTreeSet<String> = leaves(read_user(file)?).keys().map(|p| dotted(p)).collect();
+    Ok(touched
+        .iter()
+        .map(|(key, value)| {
+            let repo_owner = key
+                .to_ascii_lowercase()
+                .starts_with("gh.repos.")
+                .then(|| value.trim_matches('"').split_once('/').map(|(o, _)| o.to_string()))
+                .flatten();
+            // The disk floor as a number: the one in force now, and the one asked for.
+            let number = key
+                .eq_ignore_ascii_case(crate::domain::ops::law::DISK_FLOOR)
+                .then(|| value.trim().parse::<f64>().ok().map(|to| (cfg.guard.min_disk_gb, to)))
+                .flatten();
+            crate::domain::ops::law::Touch { key: key.clone(), added: !now.contains(key), repo_owner, number }
+        })
+        .collect())
+}
+
 /// The keys `next` changes from what is in force now that aren't an agent's to change, with their new values.
 fn owner_changes(next: &toml::Table, file: &Path) -> Result<Vec<(String, String)>> {
-    let leaves = |user: toml::Table| {
-        let mut t = built_in();
-        merge(&mut t, user);
-        let mut rows = Vec::new();
-        flatten(&mut Vec::new(), &t, &mut rows);
-        rows.into_iter().collect::<std::collections::BTreeMap<Vec<String>, String>>()
-    };
     let (now, after) = (leaves(read_user(file)?), leaves(next.clone()));
     let agents =
         |p: &[String]| AGENT_KEYS.iter().any(|k| p.len() >= k.len() && p.iter().zip(k.iter()).all(|(a, b)| a == b));
@@ -355,6 +378,7 @@ fn write_checked_by(
     let touched = owner_changes(&next, file)?;
     let act = crate::owner::Act::of_keys(touched.iter().map(|(k, _)| k.as_str()));
     let mut applied: Option<(App, String, bool)> = None;
+    let mut receipt: Option<(App, crate::domain::ops::law::Law, String)> = None;
     if let Writer::Desktop { confirm, .. } = &writer {
         if !touched.is_empty() {
             let words = proven::config_prompt(&touched).ok_or_else(|| {
@@ -406,19 +430,29 @@ fn write_checked_by(
                  agent's, so it would only ask you again. Run this in a separate terminal: `{command}`"
             )));
         }
+        // A standing law over this kind of change lets it through with a receipt: no listed kind has a critical key.
+        let touches = law_touches(file, &touched, cfg)?;
+        let kind = crate::domain::ops::law::Kind::of_change(&touches);
+        let law = app.read(|r, ctx| crate::domain::ops::law::covering(r, ctx.cfg, &touches))?;
         // The owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
-        let proof = match proven::config_prompt(&touched) {
-            Some(prompt) => {
+        let proof = match (&law, proven::config_prompt(&touched)) {
+            (Some(_), _) => Ok(crate::owner::Pass::Window),
+            (None, Some(prompt)) => {
                 let keys: Vec<&str> = touched.iter().map(|(k, _)| k.as_str()).collect();
                 crate::owner::prove_relayed_keys(&keys, &prompt).map_err(|e| e.message)
             }
-            None => Err("the change is too large to show whole in one owner dialog".to_string()),
+            (None, None) => Err("the change is too large to show whole in one owner dialog".to_string()),
         };
-        if let Ok(pass) = proof {
+        if let Some(law) = law {
+            receipt = Some((app, law, shown.join("; ")));
+        } else if let Ok(pass) = proof {
             applied = Some((app, command, pass == crate::owner::Pass::Window));
         } else {
             let why = proof.err().unwrap_or_default();
-            let extra = json!({"command": command});
+            let mut extra = json!({"command": command});
+            if let Some(k) = kind {
+                extra["law_kind"] = json!(k.as_string());
+            }
             let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask_with(tx, ctx, &ask, extra))?;
             return Err(Error::refused(format!(
                 "{} {} the owner's to change, and the owner didn't confirm it ({why}); asked the owner as {} (they \
@@ -448,6 +482,10 @@ fn write_checked_by(
     }
     if let Some((mut app, command, on_window)) = applied {
         app.write(Source::Cli, |tx, ctx| proven::config_applied(tx, ctx, &command, on_window))?;
+    }
+    // The receipt follows the change it records.
+    if let Some((mut app, law, what)) = receipt {
+        app.write(Source::Cli, |tx, ctx| crate::domain::ops::law::used(tx, ctx, &law, &what))?;
     }
     Ok(())
 }

@@ -332,7 +332,7 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
     };
     let pool = pool_of(r, ctx.cfg, ctx.session_id.as_deref())?;
     // The laptop's own limit holds across pools and accounts (3 builders ran against a limit of 2).
-    if let Some((live, max)) = laptop(r, ctx.cfg)?.filter(|(live, max)| live >= max) {
+    if let Some((live, max)) = laptop(r, ctx.cfg)?.filter(|&(live, max)| at_limit(live, max)) {
         let msg = format!("builders on this laptop {live}/{max}, every pool together: finish a run first, or pass --queue");
         return Ok(full("laptop", live as f64, max as f64, msg));
     }
@@ -344,7 +344,7 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
         // An account with no builder live always starts one when only the machine's room limits it: a builder codes
         // and reviews before it builds, and its heavy runs still wait for disk.
         let machine_bound = by_accounts.is_none() && pool.owner_limit(r, ctx)?.is_none_or(|o| o > max);
-        if live >= max && !(on_account == 0 && machine_bound) {
+        if at_limit(live, max) && !(on_account == 0 && machine_bound) {
             let measured = machine_limit(r, ctx.now)?;
             let machine = match (&measured, builders_limit(r, ctx.cfg)?) {
                 _ if by_accounts.is_some() => None,
@@ -391,11 +391,16 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
     Ok(None)
 }
 
+/// A limit is reached when the load meets it: a limit of 2 takes two builders and refuses the third.
+pub(super) fn at_limit(load: u32, max: u32) -> bool {
+    load >= max
+}
+
 fn limit(name: &str, load: u32, max: Option<u32>, mode: LimitMode, detail: Option<String>) -> Limit {
     let status = match (max, mode) {
         (None, _) | (_, LimitMode::Show) => LimitStatus::Ok,
-        (Some(m), LimitMode::Warn) if load >= m => LimitStatus::Warn,
-        (Some(m), _) if load >= m => LimitStatus::Full,
+        (Some(m), LimitMode::Warn) if at_limit(load, m) => LimitStatus::Warn,
+        (Some(m), _) if at_limit(load, m) => LimitStatus::Full,
         _ => LimitStatus::Ok,
     };
     Limit { name: name.to_string(), load, limit: max, mode, status, detail }

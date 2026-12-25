@@ -220,7 +220,7 @@
   .live {
     color: var(--green);
   }
-  .live.idle {
+  .live.quiet {
     color: var(--text-3);
   }
   @media (max-width: 1000px) {

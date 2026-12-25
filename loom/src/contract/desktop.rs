@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::domain::model::Event;
-
 macro_rules! operations {
     ($($variant:ident => $name:literal),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +23,7 @@ macro_rules! operations {
 
 operations! {
     Today => "today.get",
+    WorkSince => "work.since",
     AgentList => "agent.list",
     TeamList => "team.list",
     AgentGet => "agent.get",
@@ -38,6 +37,7 @@ operations! {
     SharedLinks => "shared.links",
     AgentOrder => "agent.order",
     AgentEdit => "agent.edit",
+    AgentLink => "agent.link",
     SpacesList => "spaces.list",
     DecisionAnswer => "decision.answer",
     SettingsSet => "settings.set",
@@ -49,6 +49,19 @@ operations! {
     GithubRepos => "github.repos",
     GithubReposPick => "github.repos.pick",
     // The web board's pages, native: Now and Decisions.
+    TownSnapshot => "town.snapshot",
+    TownNext => "town.next",
+    TownPin => "town.pin",
+    TownUnpin => "town.unpin",
+    TownHold => "town.hold",
+    TownRoute => "town.route",
+    TownSay => "town.say",
+    TownReceipts => "town.receipts",
+    TownPlaque => "town.plaque",
+    TownLaws => "town.laws",
+    TownLawMake => "town.law.make",
+    TownLawRevoke => "town.law.revoke",
+    TownYard => "town.yard",
     NowGet => "now.get",
     HomeGet => "home.get",
     CardsList => "cards.list",
@@ -75,6 +88,11 @@ operations! {
     RoomDigest => "room.digest",
     RoomSearch => "room.search",
     RoomOwner => "room.owner",
+    RoomSnapshot => "room.snapshot",
+    RoomEvents => "room.events",
+    RoomDeskPin => "room.desk.pin",
+    RoomDeskUnpin => "room.desk.unpin",
+    RoomDeskHold => "room.desk.hold",
     SecretSend => "secret.send",
     SecretWaiting => "secret.waiting",
     SecretOpen => "secret.open",
@@ -130,6 +148,10 @@ operations! {
     DocView => "doc.view",
     DocsRecent => "docs.recent",
     SearchQuery => "search.query",
+    SearchPreview => "search.preview",
+    SearchChat => "search.chat",
+    SearchRecent => "search.recent",
+    SearchLog => "search.log",
     FeedGet => "feed.get",
     DigestGet => "digest.get",
     SettingsGet => "settings.get",
@@ -148,6 +170,13 @@ operations! {
 pub struct AgentListArgs {
     #[serde(default)]
     pub done: bool,
+}
+
+/// `work.since`: what moved after `since` (when the owner last looked at Work), and what is stuck.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkSinceArgs {
+    pub since: crate::clock::Ts,
 }
 
 /// A person on the hub, as the new shared item dialog offers them for assignee.
@@ -199,6 +228,14 @@ pub struct AgentEdit {
     pub title: String,
 }
 
+/// `agent.link`: this laptop's item `id` carries out the shared item `shared` on the hub it is linked to. Owner only.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLinkArgs {
+    pub id: String,
+    pub shared: super::board::SharedId,
+}
+
 /// A space in the desktop app: one configured repo (`[gh.repos] key = "owner/name"`). An item belongs to it when
 /// its repo is the key, the bare name or the `owner/name` slug.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,12 +267,15 @@ pub struct ChangesArgs {
     pub limit: usize,
 }
 
+/// One `changes.poll`: where the cursor is now and whether anything changed since it.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ChangesPage {
-    pub events: Vec<Event>,
     pub next_seq: i64,
     pub changed: bool,
     pub has_more: bool,
+    /// Something a page shows happened (`event::refreshes_pages`): an app reads its pages again for these, and only
+    /// for these.
+    pub has_facts: bool,
 }
 
 /// How loom reaches GitHub. `via` is `api` (Connect GitHub's token), `gh` (the gh CLI, until then) or `none`.

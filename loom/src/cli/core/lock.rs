@@ -78,6 +78,12 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
         }
         LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, command } => {
             let domain = lock::canonical(&app.cfg, &domain)?;
+            if domain.starts_with(lock::RELEASE) {
+                yard_release(&domain)?;
+            }
+            if domain == HEAVY && yard_branch().is_some() {
+                app.read(|r, ctx| crate::domain::ops::yard::within_budget(r, ctx.now))?;
+            }
             let docker = domain == HEAVY && !no_docker_check && needs_docker(&app.cfg.guard.docker_commands, &command);
             if let Some(why) = docker.then(docker_down).flatten() {
                 return Err(Error::refused(format!(
@@ -353,6 +359,9 @@ pub(crate) fn hold(
                 }
                 Err((l, place)) => {
                     let line = (place.position, place.of);
+                    if said.is_none() {
+                        note_held(app, domain, &format!("waiting for {domain}: pid {} holds a slot", l.pid), text);
+                    }
                     if said != Some(line) {
                         let eta = place.eta_secs.map(|s| format!(", about {} min", s.div_ceil(60))).unwrap_or_default();
                         let first = if place.priority > 0 { " (release-blocking: ahead of the rest)" } else { "" };
@@ -367,7 +376,9 @@ pub(crate) fn hold(
                     }
                     if wait.is_some_and(|w| started.elapsed() >= w) {
                         let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
-                        return Err(Error::new(ErrorCode::Timeout, format!("{domain} is still held by pid {}", l.pid)));
+                        let why = format!("{domain} is still held by pid {}", l.pid);
+                        note_held(app, domain, &format!("refused: {why}"), text);
+                        return Err(Error::new(ErrorCode::Timeout, why));
                     }
                     std::thread::sleep(POLL);
                 }
@@ -662,6 +673,7 @@ fn wait_for_machine(
         }
     };
     let mut said_busy = false;
+    let mut noted = false;
     loop {
         let measured = app
             .read(|r, ctx| price.cost(r, ctx.now))
@@ -753,6 +765,11 @@ fn wait_for_machine(
                 crate::errln!("loom: could not record this run as waiting for the machine: {e}");
             }
         }
+        if !noted {
+            noted = true;
+            let guard = if target_busy { "target" } else { "machine" };
+            note_held(app, guard, &format!("waiting: {}", v.why), command);
+        }
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
             leave(app);
@@ -767,6 +784,7 @@ fn wait_for_machine(
                 },
                 (false, false) => "Free memory first, or wait".to_string(),
             };
+            note_held(app, what, &format!("refused: {}", v.why), command);
             return Err(Error::new(
                 ErrorCode::Timeout,
                 format!("the {what} is still not free for this run: {}. {advice}", v.why),
@@ -790,6 +808,35 @@ fn pause_while_queued() {
     let started = Instant::now();
     while !file.exists() && started.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Records that a guard held back `command` (`guard.held`), so a limit the agent then claims has loom's record
+/// behind it. Only while `principles.no_self_limits` is on for this folder's repo, the one reader of the record;
+/// off, the switch is read and nothing is written. Best effort: a run is never stopped for it.
+fn note_held(app: &mut App, guard: &str, why: &str, command: &str) {
+    use crate::domain::ops::principles as p;
+    let cwd = std::env::current_dir().ok().map(|d| d.display().to_string());
+    let on = app.read(|r, ctx| {
+        let repo = cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
+        p::on(r, ctx.cfg, p::NO_SELF_LIMITS, repo.as_deref())
+    });
+    match on {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            crate::errln!("loom: could not read the no-self-limits switch: {}", e.message);
+            return;
+        }
+    }
+    let command = crate::domain::mask::mask_command(command);
+    let done = app.write(Source::Cli, |tx, ctx| {
+        let data = serde_json::json!({"why": why, "command": command});
+        let ev = ctx.event(crate::domain::event::ty::GUARD_HELD).subject(guard).data(data);
+        crate::domain::ops::emit(tx, ctx, ev).map(|_| ())
+    });
+    if let Err(e) = done {
+        crate::errln!("loom: could not record the guard: {}", e.message);
     }
 }
 
@@ -1124,6 +1171,21 @@ mod docker_tests {
         assert!(!needs_docker(&patterns, &cmd("./gradlew test --exclude-task=test")));
         assert!(!needs_docker(&patterns, &cmd("./gradlew test -xtest")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test -xlint")));
+    }
+}
+
+/// The yard branch this command runs on, if it runs on one.
+fn yard_branch() -> Option<String> {
+    let here = std::env::current_dir().ok()?;
+    let branch = crate::domain::ops::file_claim::reflog::Files::of(&here)?.head().branch;
+    branch.filter(|b| crate::domain::ops::yard::is_yard(b))
+}
+
+/// A release is never cut from a yard branch: yard work stays on this machine.
+fn yard_release(domain: &str) -> Result<()> {
+    match yard_branch() {
+        Some(b) => Err(Error::refused(crate::domain::ops::yard::local_only(&b, &format!("be released ({domain})")))),
+        None => Ok(()),
     }
 }
 

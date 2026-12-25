@@ -45,6 +45,12 @@ impl Heartbeat {
     }
 }
 
+/// The transcripts the run sweep's verdicts need, read outside any write transaction.
+pub fn transcripts(app: &mut App) -> Result<ops::supervise::Transcripts> {
+    let candidates = app.read(|r, ctx| ops::supervise::transcript_candidates(r, ctx.cfg, ctx.now))?;
+    Ok(ops::supervise::read_transcripts(&candidates, &ops::supervise::transcript_roots()))
+}
+
 #[derive(Debug, Subcommand)]
 pub enum RunCmd {
     /// Start a run on a work item; checks capacity, dependencies and the retry ceiling.

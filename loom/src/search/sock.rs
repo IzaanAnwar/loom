@@ -1,5 +1,5 @@
-//! The CLI's side of `search.sock`: a query's vector from `loom serve`, or why there is none (then search stays
-//! lexical and says so).
+//! The reader's side of `search.sock`: a query's vector from the keeper (the app or `loom serve`), whose model is
+//! already loaded; with no keeper, search is words only and says so.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -17,10 +17,29 @@ pub fn path(db: &Path) -> std::path::PathBuf {
     db.parent().map(|d| d.join(NAME)).unwrap_or_else(|| std::path::PathBuf::from(NAME))
 }
 
-/// The CLI's meaning leg: query vectors from the serve on `db`'s socket.
+/// The meaning leg for a search on `db`: this process's model when it is the keeper, else the keeper's over the
+/// socket. A process that is not the keeper never loads a model of its own.
 pub fn embed_for(db: &Path) -> super::engine::Embed {
     let sock = path(db);
-    super::engine::Embed(std::sync::Arc::new(move |q: &str| query_vector(&sock, q)))
+    let db = db.to_path_buf();
+    super::engine::Embed(std::sync::Arc::new(move |q: &str| {
+        if super::fresh::keeps(&db) {
+            return (super::fresh::local_embed(super::fresh::embedder(&db)).0)(q);
+        }
+        query_vector(&sock, q)
+    }))
+}
+
+/// What the meaning leg can do for a search on `db`: no model installed says so (opening the app would not help),
+/// else this process's model when it keeps the index, else on when a keeper answers the socket, else off.
+pub fn status_for(db: &Path) -> Semantic {
+    if let Err(missing) = super::embed::installed(&super::embed::models_dir(db)) {
+        return missing;
+    }
+    if super::fresh::keeps(db) {
+        return super::fresh::embedder(db).status();
+    }
+    if connect(&path(db)).is_ok() { Semantic::On } else { Semantic::NoServe }
 }
 
 pub fn encode_err(state: Semantic, why: &str) -> String {
@@ -77,7 +96,7 @@ pub fn parse_endpoint(text: &str) -> Option<(u16, String)> {
     (secret.len() >= 32).then_some((port, secret))
 }
 
-/// The query's vector from the serve listening on `sock`.
+/// The query's vector from the keeper listening on `sock`.
 pub fn query_vector(sock: &Path, q: &str) -> Result<Vec<f32>, Semantic> {
     let mut s = connect(sock).map_err(|_| Semantic::NoServe)?;
     let _ = s.set_read_timeout(Some(READ_TIMEOUT));

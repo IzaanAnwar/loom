@@ -1,4 +1,3 @@
-// The C ABI bridge, adapted from OpenBoard's Native.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Runtime.InteropServices;
 
 namespace Loom.Core;

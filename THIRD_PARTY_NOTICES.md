@@ -1,6 +1,4 @@
-# Third-party notices
-
-## OpenBoard
+# Third-party notice
 
 MIT License
 

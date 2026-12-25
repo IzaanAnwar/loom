@@ -1,4 +1,3 @@
-// The search palette, adapted from OpenBoard's SearchPalette.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using Loom.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -61,6 +60,14 @@ public sealed class SearchPalette
         foreach (var info in Destinations.All)
         {
             yield return new Entry(info.Title, info.Glyph, $"go-{info.Slug}", () => shell.Navigate(info.Page));
+            foreach (var alias in info.Aliases ?? [])
+            {
+                yield return new Entry($"{alias} (in {info.Title})", info.Glyph, $"go-{info.Slug}-{alias.ToLowerInvariant().Replace(' ', '-')}", () =>
+                {
+                    shell.Navigate(info.Page);
+                    if (info.Page == Destination.Insights) shell.PageOf<InsightsHub>(Destination.Insights).Show(alias);
+                });
+            }
         }
         yield return new Entry("New shared item", Ui.GlyphAdd, "new-item", () => _ = NewItemDialog.ShowAsync(shell));
         foreach (var item in shell.Model.Shared)

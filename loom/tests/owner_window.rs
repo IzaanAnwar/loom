@@ -1,5 +1,7 @@
 //! The owner's unlock window: one proof lets ordinary owner acts through in every process until it ends, a critical
 //! act asks every time, and loom logs each dialog it shows. One test in its own binary: the proof state is per process.
+//! Not on plain Linux: polkit can't show an act's words, so loom refuses every act there before any window counts.
+#![cfg(not(target_os = "linux"))]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

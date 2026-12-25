@@ -1,5 +1,3 @@
-// The window shell (Mica, tall title bar, sidebar, page card, item panel), adapted from OpenBoard's MainWindow.cs
-// (MIT). See THIRD_PARTY_NOTICES.md.
 using Loom.Core;
 using Microsoft.UI;
 using Microsoft.UI.Input;
@@ -32,6 +30,7 @@ public sealed class MainWindow : Window
         VerticalContentAlignment = VerticalAlignment.Stretch,
     };
     private readonly ColumnDefinition panelColumn = new() { Width = new GridLength(0) };
+    private readonly Border openedBy = new() { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
     private readonly InfoBar errorBar = new() { Severity = InfoBarSeverity.Error, IsClosable = true };
     private readonly Dictionary<Destination, Page> pages = [];
     private readonly Dictionary<Destination, NavigationViewItem> items = [];
@@ -52,6 +51,8 @@ public sealed class MainWindow : Window
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 820));
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "loom.ico"));
 
+        model.FlightLimit = Settings.Current.FlightLimit;
+        model.ShipDays = Settings.Current.ShipDays;
         panel = new ItemPanel(this);
         palette = new SearchPalette(this);
         foreach (var info in Destinations.All) pages[info.Page] = Create(info.Page);
@@ -82,21 +83,11 @@ public sealed class MainWindow : Window
     {
         Destination.Today => new TodayPage(this),
         Destination.Shared => new BoardPage(this, BoardItem.Kinds.Shared),
-        Destination.Agent => new BoardPage(this, BoardItem.Kinds.Agent),
-        Destination.Overview => new OverviewPage(this),
-        Destination.Modules => new GroupPage(this, modules: true),
-        Destination.Labels => new GroupPage(this, modules: false),
-        Destination.Archive => new ArchivePage(this),
-        Destination.Decisions => new DecisionsPage(this),
+        Destination.Agent => new AgentsPage(this),
         Destination.Room => new RoomPage(this),
         Destination.Runs => new RunsPage(this),
-        Destination.Roadmap => new RoadmapPage(this),
-        Destination.Insights => new InsightsPage(this),
-        Destination.Releases => new ReleasesPage(this),
-        Destination.Reviews => new ReviewsPage(this),
-        Destination.Learning => new LearningPage(this),
+        Destination.Insights => new InsightsHub(this),
         Destination.Docs => new DocsPage(this),
-        Destination.Feed => new FeedPage(this),
         Destination.Search => new SearchPage(this),
         _ => new SettingsPage(this),
     };
@@ -135,6 +126,7 @@ public sealed class MainWindow : Window
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+
         var mark = new Image
         {
             Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "loom-mark.png"))),
@@ -144,35 +136,37 @@ public sealed class MainWindow : Window
         titleBar.Children.Add(Ui.Row(10, mark, Ui.Caption("Loom")).Margin(16, 0, 0, 0));
         Grid.SetColumn(search, 1);
         titleBar.Children.Add(search);
-        Grid.SetColumn(newItem, 2);
-        titleBar.Children.Add(newItem);
+        var trailing = Ui.Row(0, openedBy, newItem);
+        Grid.SetColumn(trailing, 2);
+        titleBar.Children.Add(trailing);
         root.Children.Add(titleBar);
         SetTitleBar(titleBar);
         titleBar.SizeChanged += (_, _) => UpdateTitleBarRegions(search, newItem);
 
         navigation.PaneDisplayMode = NavigationViewPaneDisplayMode.Left;
         navigation.IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed;
-        navigation.IsSettingsVisible = false;
         navigation.IsPaneToggleButtonVisible = true;
-        navigation.OpenPaneLength = 220;
+        navigation.OpenPaneLength = 232;
         navigation.Id("sidebar");
-        foreach (var section in Enum.GetValues<Section>())
+        navigation.IsSettingsVisible = true;
+        foreach (var info in Destinations.Places)
         {
-            navigation.MenuItems.Add(new NavigationViewItemHeader { Content = Destinations.Title(section) });
-            foreach (var info in Destinations.All.Where(info => info.Section == section))
+            var item = new NavigationViewItem
             {
-                var item = new NavigationViewItem
-                {
-                    Content = info.Title,
-                    Icon = new FontIcon { Glyph = info.Glyph, FontFamily = Ui.Icons },
-                    Tag = info.Page,
-                }.Id($"nav-{info.Slug}", info.Title);
-                items[info.Page] = item;
-                navigation.MenuItems.Add(item);
-            }
+                Content = info.Title,
+                Icon = new FontIcon { Glyph = info.Glyph, FontFamily = Ui.Icons },
+                Tag = info.Page,
+            }.Id($"nav-{info.Slug}", info.Title).Tip($"{info.Title} (Ctrl+{Destinations.Places.ToList().IndexOf(info) + 1})");
+            items[info.Page] = item;
+            navigation.MenuItems.Add(item);
         }
         navigation.SelectionChanged += (_, e) =>
         {
+            if (e.IsSettingsSelected)
+            {
+                if (Showing != Destination.Settings) Navigate(Destination.Settings);
+                return;
+            }
             if (e.SelectedItem is NavigationViewItem { Tag: Destination page } && page != Showing) Navigate(page);
         };
 
@@ -244,6 +238,8 @@ public sealed class MainWindow : Window
 
     public void Navigate(Destination page)
     {
+        // An item has no context on another page: moving on closes the panel.
+        if (page != Showing) Model.Select(null);
         showingWork = false;
         Showing = page;
         if (items.TryGetValue(page, out var item) && !ReferenceEquals(navigation.SelectedItem, item)) navigation.SelectedItem = item;
@@ -251,8 +247,41 @@ public sealed class MainWindow : Window
         pages[page].Shown();
     }
 
+    /// <summary>Opens an item on its own page (Ctrl+O, a double-click, Open in window).</summary>
+    public void OpenWindow(BoardItem item)
+    {
+        Model.Select(item.Selection);
+        ShowItemPage(item.Id);
+    }
+
     /// <summary>Opens an item in the panel, from any page.</summary>
     public void Open(AppModel.Selection selection) => Model.Select(selection);
+
+    /// <summary>The Today item's badge (the needs-you count, or a lock in a window an agent opened) and the title bar's
+    /// "Opened by" pill.</summary>
+    private void RenderNeedsYou()
+    {
+        var today = Model.Today;
+        if (items.TryGetValue(Destination.Today, out var item))
+        {
+            item.InfoBadge = today switch
+            {
+                { Hidden: not null } => new InfoBadge { IconSource = new FontIconSource { Glyph = Ui.GlyphLock, FontFamily = Ui.Icons }, Background = Ui.TextTertiary },
+                { NeedsYouCount: > 0 } => new InfoBadge { Value = today.NeedsYouCount, Background = Ui.Badge, Foreground = Ui.OnBadge },
+                _ => null,
+            };
+        }
+        if (today?.Hidden is { Reason: "agent_session" } hidden)
+        {
+            var name = hidden.Session ?? "an agent";
+            openedBy.Child = Ui.ToneChip($"Opened by {name}", Ui.Tone.Ask).Tip($"{name} started this copy of Loom from a terminal. Your decisions are hidden here.");
+            openedBy.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            openedBy.Visibility = Visibility.Collapsed;
+        }
+    }
 
     public void ShowError(string message)
     {
@@ -276,7 +305,7 @@ public sealed class MainWindow : Window
     public void ApplySpaceTheme()
     {
         var key = Model.Filter.SpaceKey;
-        var style = key is null ? null : Settings.Style(key);
+        var style = key is null || !Settings.Current.SpaceThemes ? null : Settings.Style(key);
         backdrop.Render(style);
         root.RequestedTheme = SpaceBackdrop.Theme(style);
         themedSpace = key;
@@ -308,7 +337,8 @@ public sealed class MainWindow : Window
         if (showingWork) workPage?.Render();
         else pages[Showing].Render();
         panel.Render();
-        panelColumn.Width = new GridLength(Model.Selected is null ? 0 : 340);
+        RenderNeedsYou();
+        panelColumn.Width = new GridLength(Model.Selected is null ? 0 : 400);
         errorBar.Message = Model.Error ?? "";
         errorBar.IsOpen = Model.Error is not null && Model.Today is not null;
     }

@@ -129,7 +129,7 @@
         </p>
         <div class="gauges" data-gauges>
           {#if data.builders_limit !== null}
-            <Meter label="Builders" used={data.builders} limit={data.builders_limit} />
+            <Meter label="Builders" used={data.builders} limit={data.builders_limit} full={data.builders_full} />
           {:else}
             <p class="muted" data-builders="unlimited">{data.builders} builders · no ceiling set and no build measured yet, so the machine's room decides once one is.</p>
           {/if}

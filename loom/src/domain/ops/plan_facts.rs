@@ -106,6 +106,8 @@ pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: T
         });
     }
     let days_to_deadline = plan.plan.deadline.as_deref().and_then(|d| working_days_until(now, d));
+    let repo = r.work(parent)?.and_then(|w| w.repo);
+    let first_principles = super::principles::on(r, cfg, super::principles::FIRST_PRINCIPLES, repo.as_deref())?;
     let (pace, cycle_days) = measured_pace(&cycles);
     Ok(Facts {
         people,
@@ -118,6 +120,7 @@ pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: T
         review: None,
         builders: super::capacity::builders_at_once(r, cfg, now)?,
         days_to_deadline,
+        first_principles,
         ..Default::default()
     })
 }

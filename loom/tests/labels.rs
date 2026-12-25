@@ -430,10 +430,14 @@ fn the_board_shows_labels_and_reads_them_only_where_an_item_belongs() {
     assert_eq!(status, 200, "{body}");
     let cursors = fx.column("SELECT key FROM meta WHERE key LIKE 'room.read.%' ORDER BY key");
     assert_eq!(cursors, ["room.read.ITEM-1"], "the read cursor is the item's, whichever label read it");
-    let clones = fx.dir.join("clones").canonicalize().unwrap();
-    for folder in ["OPS-1", "ITEM-1"] {
-        let path = format!("/api/docs/file{}", Path::new(&clones).join(folder).join("notes.md").display());
-        let (status, body) = get(&s, &path);
-        assert_eq!((status, body.trim()), (200, format!("# in {folder}").as_str()), "{path}");
+    // The raw-file route spells a Unix absolute path.
+    #[cfg(unix)]
+    {
+        let clones = fx.dir.join("clones").canonicalize().unwrap();
+        for folder in ["OPS-1", "ITEM-1"] {
+            let path = format!("/api/docs/file{}", Path::new(&clones).join(folder).join("notes.md").display());
+            let (status, body) = get(&s, &path);
+            assert_eq!((status, body.trim()), (200, format!("# in {folder}").as_str()), "{path}");
+        }
     }
 }

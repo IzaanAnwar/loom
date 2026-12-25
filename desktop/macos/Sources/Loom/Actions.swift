@@ -1,11 +1,10 @@
-// Menu commands adapted from OpenBoard's AppCommands.swift and PaletteCommands.swift (MIT). See THIRD_PARTY_NOTICES.md.
 import AppKit
 import SwiftUI
 
-/// One thing the app can do, with its menu, its shortcut and its line in ⌘K. The menus and the search palette read
+/// One thing the app can do, with its menu, its shortcut and its line in search (⌘K). The menus and the results read
 /// the same list, so every action has both.
 struct AppAction: Identifiable {
-    enum Menu: String, CaseIterable { case file = "File", view = "View", navigate = "Navigate", space = "Space", item = "Item" }
+    enum Menu: String, CaseIterable { case file = "File", view = "View", navigate = "Navigate", space = "Repo", item = "Item" }
 
     let id: String
     let menu: Menu
@@ -16,7 +15,7 @@ struct AppAction: Identifiable {
     var isEnabled = true
     let run: () -> Void
 
-    /// The shortcut as the palette shows it (⇧⌘R).
+    /// The shortcut as the results show it (⇧⌘R).
     var shortcutText: String {
         guard !modifiers.isEmpty else { return "" }
         var text = ""
@@ -40,9 +39,10 @@ extension TodayModel {
     var actions: [AppAction] {
         let item = selectedItem
         let shared = item?.kind == .shared
-        let defaults = UserDefaults.standard
+        // Only Work shows one repo at a time.
+        let picksRepo = page == .work && !shell.spaces.isEmpty
         var list: [AppAction] = [
-            AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n") { [self] in create = true },
+            AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n", isEnabled: canShare) { [self] in create = true },
             AppAction(id: "refresh", menu: .file, title: "Refresh", symbol: "arrow.clockwise", key: "r") { [self] in
                 Task { await refresh(); await loadSpaces() }
             },
@@ -50,60 +50,39 @@ extension TodayModel {
             AppAction(id: "search", menu: .view, title: "Search or Run a Command…", symbol: "magnifyingglass", key: "k") { [self] in
                 search = true
             },
-            AppAction(id: "sidebar", menu: .view, title: shell.isSidebarVisible ? "Hide Sidebar" : "Show Sidebar",
-                      symbol: "sidebar.left", key: "s") { [self] in toggleSidebar() },
-            AppAction(id: "layout", menu: .view, title: "Switch Board and List", symbol: "rectangle.split.3x1", key: "l",
-                      modifiers: [.command, .shift]) {
-                let current = defaults.choice(SettingKey.workLayout, default: WorkLayout.kanban)
-                defaults.set((current == .kanban ? WorkLayout.list : .kanban).rawValue, forKey: SettingKey.workLayout)
+            AppAction(id: "sidebar", menu: .view, title: shell.sidebarShown ? "Hide Sidebar" : "Show Sidebar",
+                      symbol: "sidebar.left", key: "s", modifiers: [.command, .control]) { [self] in toggleSidebar() },
+            AppAction(id: "panel", menu: .view, title: selection == nil ? "Show Item Panel" : "Hide Item Panel",
+                      symbol: "sidebar.right", key: "i", modifiers: [.command, .option],
+                      isEnabled: selection != nil || lastSelection != nil) { [self] in togglePanel() },
+            AppAction(id: "layout", menu: .view, title: shell.layout == .list ? "Show as Board" : "Show as List",
+                      symbol: "rectangle.split.3x1", key: "l", modifiers: [.command, .shift],
+                      // Since You Looked is a list only, and its List/Board control is hidden there.
+                      isEnabled: page == .work && shell.grouping != .changes) { [self] in
+                shell.layout = shell.layout == .list ? .board : .list
             },
             AppAction(id: "filters", menu: .view, title: "Clear Filters", symbol: "line.3.horizontal.decrease.circle", key: "f",
                       modifiers: [.command, .shift], isEnabled: shell.hasFilters) { [self] in shell.clearFilters() },
-            AppAction(id: "frame", menu: .view, title: "Page Frame On or Off", symbol: "rectangle.inset.filled", key: "f",
-                      modifiers: [.command, .option]) {
-                defaults.set(!defaults.bool(forKey: SettingKey.pageFrame), forKey: SettingKey.pageFrame)
-            },
-            AppAction(id: "cards", menu: .view, title: "Solid or Glass Cards", symbol: "square.on.square", key: "g",
-                      modifiers: [.command, .shift]) {
-                let current = defaults.choice(SettingKey.cardStyle, default: CardStyle.glass)
-                defaults.set((current == .glass ? CardStyle.solid : .glass).rawValue, forKey: SettingKey.cardStyle)
-            },
-            AppAction(id: "density", menu: .view, title: "Compact or Comfortable Cards", symbol: "rectangle.compress.vertical",
-                      key: "d", modifiers: [.command, .shift]) {
-                let current = defaults.choice(SettingKey.density, default: CardDensity.comfortable)
-                defaults.set((current == .compact ? CardDensity.comfortable : .compact).rawValue, forKey: SettingKey.density)
-            },
         ]
 
-        // Pages without their own ⌘ key take ⌥⌘1 to ⌥⌘9 in sidebar order.
-        var spare = 0
-        for page in Destination.allCases {
-            var key = page.shortcut
-            var modifiers: EventModifiers = .command
-            if key == nil, spare < 9 {
-                spare += 1
-                key = KeyEquivalent(Character("\(spare)"))
-                modifiers = [.command, .option]
-            }
-            list.append(AppAction(
-                id: "page.\(page.rawValue)", menu: .navigate, title: page.title, symbol: page.symbol,
-                key: key ?? " ", modifiers: key == nil ? [] : modifiers
-            ) { [self] in self.page = page })
+        for page in Destination.places {
+            list.append(AppAction(id: "page.\(page.rawValue)", menu: .navigate, title: page.title, symbol: page.symbol,
+                                  key: page.shortcut) { [self] in self.page = page })
         }
 
         list += [
-            AppAction(id: "space.all", menu: .space, title: "Every Space", symbol: "square.grid.2x2", key: "0") { [self] in
+            AppAction(id: "space.all", menu: .space, title: "All Repos", symbol: "square.grid.2x2", key: "0",
+                      isEnabled: picksRepo) { [self] in
                 shell.spaceKey = nil
             },
-            AppAction(id: "space.next", menu: .space, title: "Next Space", symbol: "chevron.right", key: .rightArrow,
-                      modifiers: [.command, .option]) { [self] in showAdjacentSpace(1) },
-            AppAction(id: "space.previous", menu: .space, title: "Previous Space", symbol: "chevron.left", key: .leftArrow,
-                      modifiers: [.command, .option]) { [self] in showAdjacentSpace(-1) },
-            AppAction(id: "space.theme", menu: .space, title: "Edit Space Theme…", symbol: "paintpalette", key: "t",
-                      modifiers: [.command, .shift], isEnabled: shell.spaceKey != nil) { [self] in
-                shell.isSidebarVisible = true
-                shell.editingThemeKey = shell.spaceKey
+            AppAction(id: "space.asks", menu: .space, title: shell.asksOnly ? "Show Every Item" : "Show Only Items That Ask You",
+                      symbol: "questionmark.bubble", key: "a", modifiers: [.command, .shift], isEnabled: page == .work) { [self] in
+                shell.asksOnly.toggle()
             },
+            AppAction(id: "space.next", menu: .space, title: "Next Repo", symbol: "chevron.right", key: .rightArrow,
+                      modifiers: [.command, .option], isEnabled: picksRepo) { [self] in showAdjacentSpace(1) },
+            AppAction(id: "space.previous", menu: .space, title: "Previous Repo", symbol: "chevron.left", key: .leftArrow,
+                      modifiers: [.command, .option], isEnabled: picksRepo) { [self] in showAdjacentSpace(-1) },
 
             AppAction(id: "item.rename", menu: .item, title: "Rename", symbol: "pencil", key: "r", modifiers: [.command, .shift],
                       isEnabled: item != nil) { [self] in shell.renaming = selection },
@@ -127,19 +106,21 @@ extension TodayModel {
                 guard let item else { return }
                 shell.clearFilters()
                 shell.moduleFilter = item.id
-                page = .shared
+                shell.grouping = .shared
+                page = .work
             },
-            AppAction(id: "item.copy", menu: .item, title: shared ? "Copy Link" : "Copy ID", symbol: "link", key: "c",
+            AppAction(id: "item.copy", menu: .item, title: "Copy Link", symbol: "link", key: "c",
                       modifiers: [.command, .shift], isEnabled: item != nil) {
                 guard let item else { return }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(shared ? "loom://item/\(item.id)" : item.id, forType: .string)
+                Pasteboard.copy(item.link)
             },
             AppAction(id: "item.archive", menu: .item, title: item?.isArchived == true ? "Restore" : "Archive",
                       symbol: "archivebox", key: "a", modifiers: [.command, .control], isEnabled: shared) { [self] in
                 guard let item else { return }
                 Task { await setArchived(item.id, !item.isArchived) }
             },
+            AppAction(id: "item.window", menu: .item, title: "Open in Window", symbol: "macwindow", key: "o",
+                      isEnabled: selection != nil) { [self] in if let selection { openWindow(selection) } },
             AppAction(id: "item.close", menu: .item, title: "Close Item", symbol: "xmark", key: ".",
                       isEnabled: item != nil) { [self] in select(nil) },
         ]
@@ -147,15 +128,18 @@ extension TodayModel {
     }
 }
 
-/// The menu bar: File, View, Navigate, Space and Item, from the same actions ⌘K runs.
+/// The menu bar: File, View, Navigate, Repo and Item, from the same actions ⌘K runs.
 struct LoomCommands: Commands {
     let model: TodayModel
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) { items(.file) }
         CommandGroup(replacing: .sidebar) { items(.view) }
-        CommandMenu("Navigate") { items(.navigate) }
-        CommandMenu("Space") { items(.space) }
+        CommandMenu("Navigate") {
+            items(.navigate)
+            RoomStepCommands()
+        }
+        CommandMenu("Repo") { items(.space) }
         CommandMenu("Item") { items(.item) }
     }
 

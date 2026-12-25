@@ -1,7 +1,7 @@
-//! LOOM-158 chunk 2: meaning search's embeddings. bge-small-en-v1.5 (BAAI, MIT, 384 dims) as int8 ONNX, run by the
+//! Meaning search's embeddings. bge-small-en-v1.5 (BAAI, MIT, 384 dims) as int8 ONNX, run by the
 //! official ONNX Runtime loaded from the models directory (`loom search setup` puts both there, pinned and checked by
-//! SHA-256; nothing is downloaded at build or run time). Only `loom serve` holds the model; the CLI asks it for query
-//! vectors over `search.sock`.
+//! SHA-256; nothing is downloaded at build or run time). Only the keeper (the app or `loom serve`) loads the model;
+//! every other process asks it over `search.sock`, and with no keeper search is words only.
 
 pub mod setup;
 pub mod wordpiece;
@@ -97,7 +97,7 @@ pub enum Semantic {
     NoModel,
     /// No ONNX Runtime is pinned for this platform.
     Unsupported,
-    /// The CLI could not reach `loom serve`.
+    /// No keeper answered: the loom app (or `loom serve`) holds the model, and without one search is words only.
     NoServe,
     Failed,
 }
@@ -109,8 +109,8 @@ impl Semantic {
             Semantic::Loading => "semantic: loading (meaning search starts in a moment)",
             Semantic::NoModel => "semantic: off (no model: run `loom search setup`)",
             Semantic::Unsupported => "semantic: off (no pinned ONNX Runtime for this platform)",
-            Semantic::NoServe => "semantic: off (loom serve not running)",
-            Semantic::Failed => "semantic: off (the model failed to load; see serve.log)",
+            Semantic::NoServe => "semantic: off (meaning search is on while the loom app is open)",
+            Semantic::Failed => "semantic: off (the model failed to load)",
         }
     }
 }
@@ -217,7 +217,7 @@ const ST_LOADING: u8 = 1;
 const ST_READY: u8 = 2;
 const ST_FAILED: u8 = 3;
 
-/// The model in `loom serve`, shared by the search thread, the socket and the indexer's backfill. Loaded on first
+/// The model in this process, shared by its searches, the socket and the keeper's backfill. Loaded on first
 /// use, dropped after `IDLE_UNLOAD`. Queries say they are waiting, and the backfill steps aside for them.
 pub struct Embedder {
     dir: PathBuf,
@@ -270,7 +270,7 @@ impl Embedder {
                     self.state.store(ST_READY, Ordering::Relaxed);
                 }
                 Err(e) => {
-                    crate::errln!("loom serve: meaning search: {}", e.message);
+                    crate::errln!("loom: meaning search: {}", e.message);
                     if let Ok(mut f) = self.failure.lock() {
                         *f = Some(e.message.clone());
                     }
@@ -345,6 +345,27 @@ pub fn background_thread() {
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, 10);
     }
+}
+
+/// Sleeps `d` at the default QoS class, then takes the thread's own class again: on a busy Mac a utility thread wakes
+/// late (a first build's write gaps took 1.4 s at utility, 0.56 s this way), and a sleeping thread costs no CPU.
+pub fn sleep_on_time(d: std::time::Duration) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use libc::qos_class_t::{QOS_CLASS_BACKGROUND, QOS_CLASS_DEFAULT, QOS_CLASS_UNSPECIFIED, QOS_CLASS_UTILITY};
+        let (mut class, mut relative) = (QOS_CLASS_UNSPECIFIED, 0);
+        libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative);
+        let low = matches!(class, QOS_CLASS_UTILITY | QOS_CLASS_BACKGROUND);
+        if low {
+            libc::pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0);
+        }
+        std::thread::sleep(d);
+        if low {
+            libc::pthread_set_qos_class_self_np(class, relative);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    std::thread::sleep(d);
 }
 
 #[cfg(test)]

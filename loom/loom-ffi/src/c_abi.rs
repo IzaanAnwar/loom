@@ -1,5 +1,3 @@
-// Adapted from OpenBoard's C bridge (MIT). See THIRD_PARTY_NOTICES.md.
-
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 

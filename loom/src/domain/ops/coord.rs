@@ -31,11 +31,12 @@ pub struct Coord {
     pub files: Vec<super::file_claim::held::FileHold>,
     pub processes: Vec<ProcessView>,
     pub queue: Vec<Waiting>,
-    /// Builders live against the limit.
     /// Builders live in the shared pool against its limit; `pools` are the other accounts'.
     pub builders: u32,
     /// None: no owner ceiling and no fresh measurement of the machine, so nothing limits them.
     pub builders_limit: Option<u32>,
+    /// The pool holds no more: a new builder waits in the queue. loom decides; the apps show it.
+    pub builders_full: bool,
     /// Heavy runs waiting for the machine (they hold no lock slot), each with the measurement that holds it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub machine_waits: Vec<super::heavy::MachineWait>,
@@ -125,6 +126,7 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, processes: Vec<ProcessView>) -> Result<Co
         let n = live_in(r, ctx.cfg, &Pool::Named(name.clone()))?.len() as u32;
         pools.push(PoolLoad { name: name.clone(), builders: n, limit: p.builders });
     }
+    let builders_limit = Pool::Shared.limit(r, ctx)?;
     Ok(Coord {
         pools,
         at: ctx.now,
@@ -135,10 +137,29 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, processes: Vec<ProcessView>) -> Result<Co
         processes,
         queue: super::queue::view(r, ctx)?,
         builders: live.len() as u32,
-        builders_limit: super::capacity::Pool::Shared.limit(r, ctx)?,
+        builders_limit,
+        builders_full: builders_limit.is_some_and(|max| super::capacity::at_limit(live.len() as u32, max)),
         machine_waits: super::heavy::machine_waiters(r, ctx.now)?,
         typical_builder_secs: super::queue::typical(r, ctx.now)?,
         qa: super::lock::qa_slot(r, ctx.cfg, ctx.now)?,
         external: external(r, ctx)?,
     })
+}
+
+/// A claim on a PR, an item or a branch, with the name of the session that holds it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HeldClaim {
+    #[serde(flatten)]
+    pub claim: Claim,
+    pub session_name: String,
+}
+
+/// Every session's claims, each with who holds it, so the owner can free one a stopped session left.
+pub fn held_claims(r: &dyn Reader) -> Result<Vec<HeldClaim>> {
+    let mut out = Vec::new();
+    for claim in r.claims(None)? {
+        let session_name = super::msg::handle(r, &super::msg::Member::main(&claim.session_id))?;
+        out.push(HeldClaim { claim, session_name });
+    }
+    Ok(out)
 }
