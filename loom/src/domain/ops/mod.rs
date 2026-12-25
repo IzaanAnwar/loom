@@ -54,6 +54,7 @@ pub mod lineage;
 pub mod load;
 pub mod local_proof;
 pub mod lock;
+pub mod machine_health;
 pub mod merge;
 pub mod mistake;
 pub mod moved_since;

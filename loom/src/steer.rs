@@ -3,6 +3,7 @@
 //! `owner::Act` says the act is critical.
 
 use crate::cli::app::App;
+use crate::clock::Ts;
 use crate::contract::{Started, Stopped};
 use crate::domain::model::{ExecState, RunOutcome, Source};
 use crate::domain::ops::resume::{self, Resume};
@@ -10,7 +11,8 @@ use crate::domain::ops::{self, need_run, need_work};
 use crate::domain::runtime;
 use crate::error::{Error, Result};
 use crate::host::ResumeFacts;
-use crate::host::procs::{self, Expect, Proc};
+use crate::host::idle::Row;
+use crate::host::procs::{self, Expect, Seen};
 use crate::owner::Act;
 use crate::store::RunQuery;
 use crate::terminal::{self, Terminal};
@@ -24,7 +26,7 @@ pub struct Machine<'a> {
     /// The sessions' processes: loom's records and Claude Code's registry.
     pub facts: &'a dyn Fn() -> ResumeFacts,
     /// The process table.
-    pub table: &'a dyn Fn() -> Option<Vec<Proc>>,
+    pub table: &'a dyn Fn() -> Option<Vec<Row>>,
     pub signal: Signal<'a>,
 }
 
@@ -104,7 +106,12 @@ pub fn stop_target(app: &mut App, spec: &str, facts: &ResumeFacts) -> Result<Res
 
 /// The process running session `x`, proven from `facts` and the process table: it runs the session's program, and
 /// Claude Code's registry neither gives it to another session nor gives the session another process.
-fn session_process(x: &Resume, facts: &ResumeFacts, rows: Option<&[Proc]>) -> std::result::Result<Proc, String> {
+fn session_process(
+    x: &Resume,
+    facts: &ResumeFacts,
+    rows: Option<&[Row]>,
+    now: Ts,
+) -> std::result::Result<Seen, String> {
     let pid = x.running.ok_or_else(|| "it shows no process".to_string())?;
     if let Some((other, _)) = facts.live().iter().find(|(id, p)| **p == pid && **id != x.session_id) {
         return Err(format!("process {pid} runs session {other} now"));
@@ -112,7 +119,7 @@ fn session_process(x: &Resume, facts: &ResumeFacts, rows: Option<&[Proc]>) -> st
     if let Some(other) = facts.live().get(&x.session_id).filter(|p| **p != pid) {
         return Err(format!("it runs in process {other} now, not {pid}"));
     }
-    procs::prove(rows, pid, &Expect { programs: &[x.runtime.as_str()], started_after: None, not: &[] })
+    procs::prove(rows, pid, &Expect { programs: &[x.runtime.as_str()], started_after: None, not: &[] }, now)
 }
 
 /// Stops session `spec` after the owner's check: signals its process, then records it stopped by the owner, which
@@ -122,15 +129,16 @@ pub fn stop_session(app: &mut App, source: Source, spec: &str, m: &Machine) -> R
     let facts = (m.facts)();
     let x = stop_target(app, spec, &facts)?;
     let name = named(&x);
+    let now = app.read(|_, ctx| Ok(ctx.now))?;
     let seen = match x.running {
         Some(_) => Some(
-            session_process(&x, &facts, (m.table)().as_deref())
+            session_process(&x, &facts, (m.table)().as_deref(), now)
                 .map_err(|why| Error::refused(format!("loom can't stop {name}: {why}")))?,
         ),
         None => None,
     };
     let words = match &seen {
-        Some(p) => format!("Stop session {name} (process {}): it ends now and its unsaved work is lost", p.pid),
+        Some(p) => format!("Stop session {name} (process {}): it ends now and its unsaved work is lost", p.pid()),
         None => format!("Mark session {name} stopped: it shows no process, and loom stops listing it"),
     };
     prove_stop(app, source, &words)?;
@@ -146,12 +154,13 @@ pub fn stop_session(app: &mut App, source: Source, spec: &str, m: &Machine) -> R
     }
     if let Some(seen) = &seen {
         let rows = (m.table)();
-        session_process(&now, &fresh, rows.as_deref()).map_err(changed)?;
+        let at = app.read(|_, ctx| Ok(ctx.now))?;
+        session_process(&now, &fresh, rows.as_deref(), at).map_err(changed)?;
         if !procs::same(seen, rows.as_deref()) {
-            return Err(changed(format!("process {} is another process now", seen.pid)));
+            return Err(changed(format!("process {} is another process now", seen.pid())));
         }
         procs::signal_if_same(seen, m.table, m.signal)
-            .map_err(|why| Error::refused(format!("loom couldn't stop {name} (process {}): {why}", seen.pid)))?;
+            .map_err(|why| Error::refused(format!("loom couldn't stop {name} (process {}): {why}", seen.pid())))?;
     }
     let id = x.session_id.clone();
     let runs = app.write(source, |tx, ctx| {
@@ -188,14 +197,15 @@ pub fn stop_run(app: &mut App, source: Source, id: &str, m: &Machine) -> Result<
         None => Ok(Vec::new()),
     };
     let programs: Vec<&str> = runtime::ALL.iter().map(|rt| rt.process).collect();
+    let now = app.read(|_, ctx| Ok(ctx.now))?;
     let signalled = match (own, session_pids) {
         (None, _) => Err("it has no process of its own on record".to_string()),
         (Some(_), Err(why)) => Err(format!("its session's processes couldn't be read ({why})")),
         (Some(pid), Ok(not)) => {
             let rows = (m.table)();
             let expect = Expect { programs: &programs, started_after: Some(run.started_at), not: &not };
-            procs::prove(rows.as_deref(), i64::from(pid), &expect)
-                .and_then(|proc| procs::signal_if_same(&proc, m.table, m.signal).map(|()| proc.pid))
+            procs::prove(rows.as_deref(), i64::from(pid), &expect, now)
+                .and_then(|seen| procs::signal_if_same(&seen, m.table, m.signal).map(|()| seen.pid()))
         }
     };
     let (process, unsignalled) = match signalled {

@@ -273,7 +273,7 @@ pub(crate) mod tests {
     use loom::domain::input::RunStart;
     use loom::domain::model::{Run, RunKind};
     use loom::host::ResumeFacts;
-    use loom::host::procs::Proc;
+    use loom::host::idle::Row;
 
     use super::*;
 
@@ -379,15 +379,20 @@ pub(crate) mod tests {
         ]
     }
 
-    fn claude(pid: i64, started_at: Ts) -> Proc {
-        Proc { pid, ppid: 1, started_at, comm: "claude".into() }
+    /// Process `pid` running `claude`, started at `started_at` (a start still ahead reads as just now).
+    fn claude(pid: i64, started_at: Ts) -> Row {
+        let now =
+            Ts::from_unix_ms(loom::clock::file_now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+        let running =
+            std::time::Duration::from_millis(now.unix_ms().saturating_sub(started_at.unix_ms()).max(0) as u64);
+        Row { pid: pid as u32, ppid: 1, running, rss_bytes: 0, args: "claude".into() }
     }
 
     /// What the machine shows: Claude Code's registry (session id to pid) and the process table.
     #[derive(Clone)]
     struct Shows {
         live: BTreeMap<String, i64>,
-        rows: Option<Vec<Proc>>,
+        rows: Option<Vec<Row>>,
     }
 
     /// A machine that shows `before` on its first read of each kind and `after` from then on (the owner's check sits
@@ -563,7 +568,7 @@ pub(crate) mod tests {
             ("its pid was reused", Shows { rows: Some(vec![claude(4242, later)]), ..kai.clone() }),
             (
                 "another program",
-                Shows { rows: Some(vec![Proc { comm: "zsh".into(), ..claude(4242, kai_start()) }]), ..kai.clone() },
+                Shows { rows: Some(vec![Row { args: "zsh".into(), ..claude(4242, kai_start()) }]), ..kai.clone() },
             ),
             ("the table is unreadable", Shows { rows: None, ..kai.clone() }),
         ];
@@ -630,8 +635,8 @@ pub(crate) mod tests {
             (
                 "another program",
                 5001,
-                Shows { rows: Some(vec![Proc { comm: "node".into(), ..claude(5001, after) }]), ..own.clone() },
-                "runs node",
+                Shows { rows: Some(vec![Row { args: "node server.js".into(), ..claude(5001, after) }]), ..own.clone() },
+                "runs server.js",
             ),
             ("an unreadable table", 5001, Shows { rows: None, ..own.clone() }, "process table"),
             ("reused after the check", 5001, own.clone(), "changed or ended"),
@@ -641,10 +646,7 @@ pub(crate) mod tests {
             let fake = match what {
                 "reused after the check" => Fake::changing(
                     shows,
-                    Shows {
-                        rows: Some(vec![claude(5001, after.plus(std::time::Duration::from_secs(30)))]),
-                        ..own.clone()
-                    },
+                    Shows { rows: Some(vec![Row { args: "codex".into(), ..claude(5001, after) }]), ..own.clone() },
                 ),
                 _ => Fake::steady(shows),
             };

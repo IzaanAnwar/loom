@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::health::Facts;
 
+pub mod idle;
 pub mod procs;
 pub mod usage;
 

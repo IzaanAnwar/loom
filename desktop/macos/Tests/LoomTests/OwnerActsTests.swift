@@ -37,10 +37,13 @@ import Testing
         .newItem(LocalDraft(title: "Faster sign-in", body: "Why", repo: "app", kind: "bug", lane: .now, priority: "high")),
         .qaCheck("ITEM-7", QACheck(passed: true, revision: "3f2a1c9e", environment: "qa", checks: "signed in", result: "works",
                                    links: "https://example.com", notes: "Safari"))!,
+        .freeSpace(["go build cache", "pnpm store"]),
+        .stopIdle([8570]),
+        .capacity(builders: 3, was: 2, heavy: 1, wasHeavy: 2, why: "short on memory"),
     ]
 
     private static let reads: [PageRead] = [
-        .digest, .roadmap, .planned, .livePlan("ITEM-7"), .planReport("ITEM-7"), .decisions("answered"),
+        .digest, .roadmap, .planned, .health, .freeable, .idle, .livePlan("ITEM-7"), .planReport("ITEM-7"), .decisions("answered"),
         .doneCheck("ITEM-7"), .why("ITEM-7"),
     ]
 
@@ -85,6 +88,11 @@ import Testing
         #expect(OwnerAct.plan(issue: "acme/app#12", for: .next).args == ["issue": "acme/app#12", "horizon": "next"])
         #expect(OwnerAct.park([]).args == ["refs": []], "none named parks every stale one")
         #expect(PageRead.decisions("dropped").args == ["state": "dropped", "limit": 30])
+        #expect(OwnerAct.freeSpace(["pnpm store"]).args == ["only": ["pnpm store"]], "only what the preview listed")
+        #expect(OwnerAct.stopIdle([8570]).args == ["pids": [8570]])
+        #expect(OwnerAct.capacity(builders: 0, was: 3, heavy: 2, wasHeavy: 2, why: "").args == ["clear_builders": true],
+                "following the machine drops the ceiling and sends nothing unchanged")
+        #expect(OwnerAct.capacity(builders: 4, was: nil, heavy: 1, wasHeavy: 2, why: "busy").args == ["builders": 4, "heavy": 1, "why": "busy"])
     }
 
     @Test func presenceSaysUntilWhenByThisMacsClock() throws {

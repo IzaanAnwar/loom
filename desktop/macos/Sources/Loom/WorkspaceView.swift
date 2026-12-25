@@ -45,6 +45,12 @@ struct WorkspaceView: View {
         .sheet(item: Binding(get: { model.shell.itemSheet }, set: { model.shell.itemSheet = $0 })) { sheet in
             ItemSheetView(model: model, sheet: sheet)
         }
+        .sheet(item: $model.healthSheet) { which in
+            switch which {
+            case .clean: CleanSheet(model: model) { model.healthSheet = nil }
+            case .idle: IdleSheet(model: model) { model.healthSheet = nil }
+            }
+        }
         .onOpenURL { url in Task { await model.open(url) } }
         // Done today ends at local midnight even while the window stays open.
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in

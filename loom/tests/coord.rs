@@ -1514,7 +1514,7 @@ fn a_tests_cleanup_never_reaches_the_real_machine() {
     let root = stand_in::root(&b.dir);
     let pruned = stand_in::cleanup_log(&b.dir);
     for (tool, args) in
-        [("go", "clean -testcache"), ("pnpm", "store prune"), ("docker", "builder prune -f --filter until=72h")]
+        [("go", "clean -cache"), ("pnpm", "store prune"), ("docker", "builder prune -f --filter until=72h")]
     {
         let line = format!("{} {args}", root.join("bin").join(tool).display());
         assert!(pruned.lines().any(|l| l == line), "{tool} is the stand-in's: {pruned}\n{err}");
@@ -1523,7 +1523,50 @@ fn a_tests_cleanup_never_reaches_the_real_machine() {
     let calls = stand_in::tools_log(&b.dir);
     let home = format!("HOME={}", root.join("home").display());
     assert!(!calls.is_empty() && calls.lines().all(|l| l.ends_with(&home)), "{calls}");
-    assert!(!calls.contains("prune") && !calls.contains("-testcache"), "probes only, prunes are recorded: {calls}");
+    assert!(!calls.contains("prune") && !calls.contains("clean -cache"), "probes only, prunes are recorded: {calls}");
+}
+
+/// Writes a file of `mb` megabytes at `path`.
+#[cfg(all(unix, feature = "test-fault"))]
+fn write_mb(path: &std::path::Path, mb: usize) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, vec![7u8; mb * 1_000_000]).unwrap();
+}
+
+/// `clean` lists each cache with its size, and `clean --apply` frees what it listed: the go build cache and the pnpm
+/// store's unused packages are gone, and the total is what each prune measurably freed.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn clean_frees_what_it_lists_and_says_how_much() {
+    let b = Bin::new("coord-clean-frees", 3);
+    let root = stand_in::root(&b.dir);
+    let (go_cache, store) = (root.join("home/go-build"), root.join("home/pnpm-store"));
+    write_mb(&go_cache.join("a/b"), 3);
+    write_mb(&store.join("used"), 1);
+    write_mb(&store.join("unused"), 2);
+    let prune = |args: &str, dir: &std::path::Path| format!("[ \"$1 $2\" = '{args}' ] && rm -rf '{}'", dir.display());
+    stand_in::fake(&root, "go", &prune("clean -cache", &go_cache));
+    stand_in::fake(&root, "pnpm", &prune("store prune", &store.join("unused")));
+    let item =
+        |v: &Value, what: &str| v["items"].as_array().unwrap().iter().find(|i| i["what"] == what).cloned().unwrap();
+
+    let (code, plan, err) = b.json(&["clean"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let go = item(&plan, "go build cache");
+    assert!(go["bytes"].as_u64().unwrap() >= 3_000_000, "listed with its size: {go}");
+    assert_eq!(go["path"], go_cache.display().to_string(), "{go}");
+    let pnpm = item(&plan, "pnpm store");
+    assert!(pnpm["bytes"].as_u64().unwrap() >= 3_000_000 && pnpm["at_most"] == true, "the store, up to: {pnpm}");
+    assert!(plan["freed_bytes"].as_u64().unwrap() >= 3_000_000, "{plan}");
+
+    let (code, v, err) = b.json(&["clean", "--apply"], &[("LOOM_TEST_CLEANUP_LOG", "run")]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!go_cache.exists(), "the go build cache went: {v}");
+    assert!(!store.join("unused").exists() && store.join("used").exists(), "only unused packages went: {v}");
+    let freed = |what: &str| item(&v, what)["freed_bytes"].as_u64().unwrap_or_default();
+    assert!(freed("go build cache") >= 3_000_000, "{v}");
+    assert!((2_000_000..3_000_000).contains(&freed("pnpm store")), "the store's unused part: {v}");
+    assert!(v["freed_bytes"].as_u64().unwrap() >= 5_000_000, "the sum of what each freed: {v}");
 }
 
 /// A heavy run going on the machine keeps the caches even when this loom's own database holds no heavy lease.
@@ -1542,13 +1585,13 @@ fn caches_wait_for_a_heavy_run_from_another_database() {
     assert_eq!(code, 0, "{err}");
     let listed = caches(&v);
     let names: Vec<&str> = listed.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["go test cache", "pnpm store", "docker build cache"], "each listed as skipped: {v}");
+    assert_eq!(names, ["go build cache", "pnpm store", "docker build cache"], "each listed as skipped: {v}");
     assert!(listed.iter().all(|(_, s)| s.as_str().is_some_and(|s| s.contains("heavy run pid 4000"))), "{v}");
 
     stand_in::set_processes(&b.dir, "");
     let (_, v, _) = b.json(&["clean"], &[]);
     let going: Vec<String> = caches(&v).into_iter().filter(|(_, s)| s.is_null()).map(|(n, _)| n).collect();
-    assert_eq!(going, ["go test cache", "pnpm store", "docker build cache"], "a quiet machine: {v}");
+    assert_eq!(going, ["go build cache", "pnpm store", "docker build cache"], "a quiet machine: {v}");
 }
 
 /// Docker's build cache is left while an image build is going; the other caches still go.
@@ -1563,7 +1606,7 @@ fn docker_build_cache_waits_for_an_image_build() {
     let (code, v, err) = b.json(&["clean", "--apply"], &[]);
     assert_eq!(code, 0, "{err}");
     let listed = caches(&v);
-    assert!(listed.iter().any(|(n, s)| n == "go test cache" && s.is_null()), "{v}");
+    assert!(listed.iter().any(|(n, s)| n == "go build cache" && s.is_null()), "{v}");
     let docker = listed.iter().find(|(n, _)| n == "docker build cache").unwrap();
     assert!(docker.1.as_str().unwrap().contains("container build pid 5000"), "{v}");
     let pruned = stand_in::cleanup_log(&b.dir);
@@ -1578,7 +1621,10 @@ fn docker_build_cache_waits_for_an_image_build() {
 fn docker_prune_checks_again_right_before_it_runs() {
     let b = Bin::new("coord-clean-late-build", 3);
     let root = stand_in::root(&b.dir);
-    let build = format!("[ \"$1\" = store ] && echo '5000 1 docker build .' > '{}'", root.join("processes").display());
+    let build = format!(
+        "[ \"$1 $2\" = 'store prune' ] && echo '5000 1 docker build .' > '{}'",
+        root.join("processes").display()
+    );
     stand_in::fake(&root, "pnpm", &build);
     let (code, v, err) = b.json(&["clean", "--apply"], &[("LOOM_TEST_CLEANUP_LOG", "run")]);
     assert_eq!(code, 0, "{err}");
@@ -1597,8 +1643,9 @@ fn tools_off_the_stand_in(dir: &std::path::Path) -> (PathBuf, PathBuf) {
     let pruned = dir.join("real-pruned");
     for tool in stand_in::CLEANUP_TOOLS {
         let script = format!(
-            "#!/bin/sh\ncase \"$1\" in\n  clean|store|builder) echo \"{tool} $*\" >> '{}' ;;\n  env) echo /x ;;\n  \
-             --version) echo 9 ;;\n  info) echo 27 ;;\nesac\nexit 0\n",
+            "#!/bin/sh\ncase \"$1 $2\" in\n  'store path') echo /x ;;\n  \
+             clean*|store*|builder*) echo \"{tool} $*\" >> '{}' ;;\n  env*) echo /x ;;\n  \
+             --version*) echo 9 ;;\n  info*) echo 27 ;;\nesac\nexit 0\n",
             pruned.display()
         );
         std::fs::write(real.join(tool), script).unwrap();
@@ -1685,7 +1732,7 @@ fn a_loom_started_without_the_stand_in_cleans_nothing() {
     assert_eq!(items.len(), 4, "the build folder and three caches: {v}");
     assert!(items.iter().all(|i| i["error"].as_str().is_some_and(|e| e.contains("test stand-in"))), "{v}");
     let calls = stand_in::tools_log(&b.dir);
-    assert!(!calls.contains("prune") && !calls.contains("-testcache"), "{calls}");
+    assert!(!calls.contains("prune") && !calls.contains("clean -cache"), "{calls}");
     assert_eq!(stand_in::cleanup_log(&b.dir), "");
 }
 

@@ -1,65 +1,38 @@
-//! The process table, read to prove that a pid is the process loom means before it signals one. A pid is reused once
-//! its process ends, so a recorded pid proves nothing by itself: the process must still run, run the program it
-//! should, have started when it should, and be read again unchanged just before the signal.
+//! Proving that a pid is the process loom means before it signals one. A pid is reused once its process ends, so a
+//! recorded pid proves nothing by itself: the process must still run, run the program it should, have started when
+//! it should, and be read again unchanged just before the signal. The table and that last check are `idle`'s, which
+//! stops loom's own leftovers the same way.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use super::idle::{self, Row};
 use crate::clock::Ts;
 
-/// One row of the process table.
+/// The process table now; `None` when it can't be read.
+pub fn table() -> Option<Vec<Row>> {
+    idle::table()
+}
+
+/// A process as read at `at`: the row a later check compares with.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Proc {
-    pub pid: i64,
-    pub ppid: i64,
-    /// When it started, to the second (from `ps`'s elapsed time).
-    pub started_at: Ts,
-    /// Its program's file name.
-    pub comm: String,
+pub struct Seen {
+    pub row: Row,
+    pub at: Instant,
 }
 
-/// Two reads of one process's start differ by `ps`'s rounding of its elapsed time.
-const SAME_START: Duration = Duration::from_secs(2);
-
-/// `ps -o pid=,ppid=,etime=,comm=` rows read at `now`.
-pub fn parse(text: &str, now: Ts) -> Vec<Proc> {
-    text.lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let pid = words.next()?.parse().ok()?;
-            let ppid = words.next()?.parse().ok()?;
-            let running = elapsed(words.next()?)?;
-            let path = words.collect::<Vec<_>>().join(" ");
-            let comm = std::path::Path::new(&path).file_name()?.to_string_lossy().into_owned();
-            Some(Proc { pid, ppid, started_at: now.minus(running), comm })
-        })
-        .collect()
-}
-
-/// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`.
-fn elapsed(text: &str) -> Option<Duration> {
-    let (days, clock) = match text.split_once('-') {
-        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
-        None => (0, text),
-    };
-    let parts: Vec<u64> = clock.split(':').map(str::parse).collect::<Result<_, _>>().ok()?;
-    let secs = match parts.as_slice() {
-        [m, s] => m * 60 + s,
-        [h, m, s] => h * 3600 + m * 60 + s,
-        _ => return None,
-    };
-    Some(Duration::from_secs(days * 86_400 + secs))
-}
-
-/// This machine's process table now; `None` when it can't be read.
-pub fn table() -> Option<Vec<Proc>> {
-    #[cfg(unix)]
-    {
-        let now = crate::clock::Clock::now(&crate::clock::SystemClock);
-        super::run("ps", &["-axo", "pid=,ppid=,etime=,comm="]).map(|t| parse(&t, now))
+impl Seen {
+    pub fn pid(&self) -> i64 {
+        i64::from(self.row.pid)
     }
-    #[cfg(not(unix))]
-    {
-        None
+}
+
+/// The program a row runs: its command's file name, or its script's when a script runner starts it.
+pub fn program(row: &Row) -> &str {
+    let name = |word: &'_ str| -> &'_ str { word.rsplit('/').next().unwrap_or(word) };
+    let mut words = row.args.split_whitespace().map(name);
+    match words.next().unwrap_or_default() {
+        "node" | "bun" | "deno" => words.next().unwrap_or_default(),
+        first => first,
     }
 }
 
@@ -73,8 +46,12 @@ pub struct Expect<'a> {
     pub not: &'a [i64],
 }
 
-/// The row of `pid` when it is the process `expect` describes, else why not.
-pub fn prove(rows: Option<&[Proc]>, pid: i64, expect: &Expect) -> Result<Proc, String> {
+/// Two reads of one process's start differ by `ps`'s rounding of its elapsed time.
+const ROUNDING: Duration = Duration::from_secs(2);
+
+/// The process `pid` when it is the one `expect` describes, in `rows` read at `now`, else why not.
+pub fn prove(rows: Option<&[Row]>, pid: i64, expect: &Expect, now: Ts) -> Result<Seen, String> {
+    let at = Instant::now();
     let rows = rows.ok_or_else(|| "loom couldn't read the process table".to_string())?;
     if pid <= 1 {
         return Err(format!("{pid} is not a process loom stops"));
@@ -82,37 +59,34 @@ pub fn prove(rows: Option<&[Proc]>, pid: i64, expect: &Expect) -> Result<Proc, S
     if expect.not.contains(&pid) {
         return Err(format!("process {pid} is its session's own"));
     }
-    let row = rows.iter().find(|p| p.pid == pid).ok_or_else(|| format!("process {pid} is not running"))?;
-    if !expect.programs.contains(&row.comm.as_str()) {
-        return Err(format!("process {pid} runs {}, not an agent", row.comm));
+    let row = rows.iter().find(|r| i64::from(r.pid) == pid).ok_or_else(|| format!("process {pid} is not running"))?;
+    let runs = program(row);
+    if !expect.programs.contains(&runs) {
+        return Err(format!("process {pid} runs {runs}, not an agent"));
     }
     if let Some(after) = expect.started_after
-        && row.started_at.plus(SAME_START) < after
+        && now.minus(row.running).plus(ROUNDING) < after
     {
         return Err(format!("process {pid} started before it, so the pid belongs to another process now"));
     }
-    Ok(row.clone())
+    Ok(Seen { row: row.clone(), at })
 }
 
-/// `before`'s process is still running in `rows`: the same pid, program and start.
-pub fn same(before: &Proc, rows: Option<&[Proc]>) -> bool {
-    rows.and_then(|rows| rows.iter().find(|p| p.pid == before.pid)).is_some_and(|now| {
-        now.comm == before.comm
-            && now.started_at.plus(SAME_START) >= before.started_at
-            && before.started_at.plus(SAME_START) >= now.started_at
-    })
+/// `seen` is still the same process in `rows`, read just now: the same command, started at the same moment.
+pub fn same(seen: &Seen, rows: Option<&[Row]>) -> bool {
+    rows.is_some_and(|rows| idle::same_process(&seen.row, rows, seen.at.elapsed()))
 }
 
-/// Signals `before`'s process when the table, read again just now, shows it unchanged; else says why not.
+/// Signals `seen` when the table, read again just now, shows it unchanged; else says why not.
 pub fn signal_if_same(
-    before: &Proc,
-    reread: &dyn Fn() -> Option<Vec<Proc>>,
+    seen: &Seen,
+    reread: &dyn Fn() -> Option<Vec<Row>>,
     signal: &dyn Fn(i64) -> Result<(), String>,
 ) -> Result<(), String> {
-    if !same(before, reread().as_deref()) {
-        return Err(format!("process {} changed or ended just now", before.pid));
+    if !same(seen, reread().as_deref()) {
+        return Err(format!("process {} changed or ended just now", seen.pid()));
     }
-    signal(before.pid)
+    signal(seen.pid())
 }
 
 #[cfg(test)]
@@ -123,46 +97,45 @@ mod tests {
         Ts::from_unix_ms(secs * 1000)
     }
 
-    fn row(pid: i64, started: i64, comm: &str) -> Proc {
-        Proc { pid, ppid: 1, started_at: at(started), comm: comm.into() }
+    /// Process `pid` running `args`, started `ago` seconds before the read.
+    fn row(pid: u32, ago: u64, args: &str) -> Row {
+        Row { pid, ppid: 1, running: Duration::from_secs(ago), rss_bytes: 0, args: args.into() }
     }
 
     #[test]
-    fn rows_read_their_start_from_the_elapsed_time() {
-        let rows =
-            parse("  4242     1  01:02:03 /usr/local/bin/claude\n 77 4242 2-00:00:05 codex\nbad line\n", at(100_000));
-        assert_eq!(
-            rows,
-            [row(4242, 100_000 - 3723, "claude"), Proc { ppid: 4242, ..row(77, 100_000 - 172_805, "codex") }]
-        );
+    fn a_rows_program_is_its_commands_file_name() {
+        assert_eq!(program(&row(1, 0, "/usr/local/bin/claude --resume x")), "claude");
+        assert_eq!(program(&row(1, 0, "codex")), "codex");
+        assert_eq!(program(&row(1, 0, "node /opt/lib/bin/claude --resume x")), "claude");
     }
 
     #[test]
     fn only_a_running_agent_started_since_and_not_excluded_is_proven() {
-        let rows = vec![row(10, 1000, "claude"), row(11, 500, "claude"), row(12, 1000, "zsh")];
-        let expect = |not: &'static [i64]| Expect { programs: &["claude", "codex"], started_after: Some(at(900)), not };
-        assert_eq!(prove(Some(&rows), 10, &expect(&[])).map(|p| p.pid), Ok(10));
-        assert!(prove(None, 10, &expect(&[])).unwrap_err().contains("process table"));
-        assert!(prove(Some(&rows), 10, &expect(&[10])).unwrap_err().contains("session's own"));
-        assert!(prove(Some(&rows), 13, &expect(&[])).unwrap_err().contains("not running"));
-        assert!(prove(Some(&rows), 12, &expect(&[])).unwrap_err().contains("runs zsh"));
-        assert!(prove(Some(&rows), 11, &expect(&[])).unwrap_err().contains("another process"));
-        assert!(prove(Some(&rows), 1, &expect(&[])).is_err());
+        let rows = vec![row(10, 100, "claude"), row(11, 600, "claude"), row(12, 100, "zsh")];
+        let now = at(1000);
+        let expect = |not: &'static [i64]| Expect { programs: &["claude", "codex"], started_after: Some(at(800)), not };
+        assert_eq!(prove(Some(&rows), 10, &expect(&[]), now).map(|p| p.pid()), Ok(10));
+        assert!(prove(None, 10, &expect(&[]), now).unwrap_err().contains("process table"));
+        assert!(prove(Some(&rows), 10, &expect(&[10]), now).unwrap_err().contains("session's own"));
+        assert!(prove(Some(&rows), 13, &expect(&[]), now).unwrap_err().contains("not running"));
+        assert!(prove(Some(&rows), 12, &expect(&[]), now).unwrap_err().contains("runs zsh"));
+        assert!(prove(Some(&rows), 11, &expect(&[]), now).unwrap_err().contains("another process"));
+        assert!(prove(Some(&rows), 1, &expect(&[]), now).is_err());
     }
 
     #[test]
     fn a_signal_goes_only_to_the_same_process_read_again() {
-        let before = row(10, 1000, "claude");
+        let seen = Seen { row: row(10, 100, "claude"), at: Instant::now() };
         let signalled = std::cell::RefCell::new(Vec::new());
         let signal = |pid: i64| {
             signalled.borrow_mut().push(pid);
             Ok(())
         };
-        assert!(signal_if_same(&before, &|| Some(vec![row(10, 1001, "claude")]), &signal).is_ok(), "rounding");
-        assert!(signal_if_same(&before, &|| Some(vec![row(10, 1500, "claude")]), &signal).is_err(), "pid reused");
-        assert!(signal_if_same(&before, &|| Some(vec![row(10, 1000, "node")]), &signal).is_err(), "another program");
-        assert!(signal_if_same(&before, &|| Some(vec![]), &signal).is_err(), "ended");
-        assert!(signal_if_same(&before, &|| None, &signal).is_err(), "unreadable");
+        assert!(signal_if_same(&seen, &|| Some(vec![row(10, 101, "claude")]), &signal).is_ok(), "rounding");
+        assert!(signal_if_same(&seen, &|| Some(vec![row(10, 3, "claude")]), &signal).is_err(), "pid reused");
+        assert!(signal_if_same(&seen, &|| Some(vec![row(10, 100, "node")]), &signal).is_err(), "another program");
+        assert!(signal_if_same(&seen, &|| Some(vec![]), &signal).is_err(), "ended");
+        assert!(signal_if_same(&seen, &|| None, &signal).is_err(), "unreadable");
         assert_eq!(signalled.into_inner(), [10]);
     }
 }
