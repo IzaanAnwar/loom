@@ -180,7 +180,7 @@ pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> 
     let grant = super::super::settings::get(r, cfg, AGENT_REPOS)?;
     let all = grant.trim() == "*";
     let given = pr.detail.repo_id.is_some_and(|id| ids_in(&grant).get(&pr.repo.to_ascii_lowercase()) == Some(&id));
-    let throttled = super::super::throttle::covers(r, pr, now)?;
+    let throttled = super::super::throttle::covers(r, cfg, pr, now)?;
     Ok(if all || given || throttled { Merger::Agent } else { Merger::Owner })
 }
 

@@ -48,6 +48,7 @@ operations! {
     GithubDisconnect => "github.disconnect",
     GithubRepos => "github.repos",
     GithubReposPick => "github.repos.pick",
+    GithubCloneSet => "github.clone.set",
     // The web board's pages, native: Now and Decisions.
     TownSnapshot => "town.snapshot",
     TownNext => "town.next",
@@ -258,6 +259,20 @@ pub struct Space {
     /// `owner/name`, or the entry as configured when it names no owner and `[gh] owner` is unset.
     pub repo: String,
     pub name: String,
+    /// The local clone loom reads the repo's commits in, when it has one.
+    #[serde(default)]
+    pub clone: Option<String>,
+    /// Whether loom found that clone by itself, rather than from `[gh] clones` or `clone_dirs`.
+    #[serde(default)]
+    pub clone_found: bool,
+}
+
+/// `github.clone.set`: the checkout `dir` becomes repo `key`'s clone, as `[gh.clone_dirs]` in loom.toml.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloneSetArgs {
+    pub key: String,
+    pub dir: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

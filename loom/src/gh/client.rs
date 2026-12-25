@@ -18,10 +18,12 @@ const PR_FIELDS: &str =
     reviews(first: 50) { nodes { id state submittedAt author { login } } }
     commits(last: 1) { nodes { commit { oid tree { oid } statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes {
       ... on CheckRun { name status conclusion startedAt completedAt detailsUrl steps(first: 1) { totalCount }
-        annotations(first: 5) { nodes { message } } checkSuite { app { slug } branch { name } workflowRun { event } } }
+        annotations(first: 5) { nodes { message } } checkSuite { app { slug } branch { name }
+          workflowRun { event databaseId workflow { databaseId } } } }
       ... on StatusContext { context state createdAt targetUrl } } } }
       checkSuites(first: 50) { pageInfo { hasNextPage }
-        nodes { status conclusion createdAt app { slug } branch { name } workflowRun { event } } } } } }
+        nodes { status conclusion createdAt app { slug } branch { name }
+          workflowRun { event databaseId workflow { databaseId } } } } } } }
     recent: commits(last: 10) { totalCount nodes { commit { oid messageHeadline committedDate
       author { name user { login } } } } }
     changedFiles files(first: 100) { nodes { path changeType } }";

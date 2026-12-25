@@ -842,7 +842,69 @@ pub struct SyncAll {
     pub health: SyncHealth,
 }
 
+/// Writes a fetched sync in one transaction.
 pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<SyncAll> {
+    let mut report = begin(tx, caller, &f)?;
+    if let (Ok(got), Some(report)) = (&f.prs, report.as_mut()) {
+        let written = sync::Written { resp: &got.resp, renames: &f.renames, fetched_at: f.at, only_pr: None };
+        sync::apply_from(tx, caller, &written, 0, None, report)?;
+    }
+    finish(tx, caller, plan, f, report)
+}
+
+/// One write of a sync: `write` runs it in a transaction of its own.
+pub type Step<'a> = &'a mut dyn FnMut(&mut dyn Tx, &Ctx) -> Result<()>;
+
+/// Writes a fetched sync in steps, each its own transaction through `write`: the PRs a `sync::STEP` at a time,
+/// then the rest. A sync of hundreds of PRs never holds the write lock for all of them at once, and each PR is
+/// written whole, so a sync that stops part way leaves every PR as one sync or the other wrote it.
+pub fn apply_steps(write: &mut dyn FnMut(Step) -> Result<()>, plan: &Plan, f: Fetched) -> Result<SyncAll> {
+    apply_steps_every(write, plan, f, sync::STEP)
+}
+
+/// `apply_steps` with each PR write ending once `step` has passed.
+pub fn apply_steps_every(
+    write: &mut dyn FnMut(Step) -> Result<()>,
+    plan: &Plan,
+    f: Fetched,
+    step: Duration,
+) -> Result<SyncAll> {
+    let mut report = None;
+    write(&mut |tx, ctx| {
+        report = begin(tx, ctx, &f)?;
+        Ok(())
+    })?;
+    if let (Ok(got), Some(report)) = (&f.prs, report.as_mut()) {
+        let written = sync::Written { resp: &got.resp, renames: &f.renames, fetched_at: f.at, only_pr: None };
+        let mut next = Some(0);
+        while let Some(from) = next {
+            write(&mut |tx, ctx| {
+                next = sync::apply_from(tx, ctx, &written, from, Some(step), report)?;
+                Ok(())
+            })?;
+        }
+    }
+    let (mut f, mut out) = (Some(f), None);
+    write(&mut |tx, ctx| {
+        let f = f.take().ok_or_else(|| crate::error::Error::internal("the sync's last write ran twice"))?;
+        out = Some(finish(tx, ctx, plan, f, report.take())?);
+        Ok(())
+    })?;
+    out.ok_or_else(|| crate::error::Error::internal("the sync's last write did not run"))
+}
+
+/// The sync's first write: the people the config names, and the required checks read over REST. The PRs' report
+/// to come, when the PR read went through.
+fn begin(tx: &mut dyn Tx, caller: &Ctx, f: &Fetched) -> Result<Option<SyncReport>> {
+    ops::people::reconcile(tx, caller.cfg)?;
+    let Ok(got) = &f.prs else { return Ok(None) };
+    required::Required::load(&*tx)?.store(tx, &f.required, f.at)?;
+    Ok(Some(sync::new_report(&got.resp, caller.now)))
+}
+
+/// The sync's last write, once its PRs are written: the PRs listed unchanged, lineage, deploys, tags, threads and
+/// the sync's health.
+fn finish(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched, report: Option<SyncReport>) -> Result<SyncAll> {
     // The clones are only read under the write lock; `fetch` brought in what they need.
     let _local = super::heads::local_only();
     let mut health = SyncHealth::read(&*tx)?;
@@ -861,13 +923,11 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
         health: SyncHealth::default(),
     };
 
-    ops::people::reconcile(tx, caller.cfg)?;
     // A full sync counts as done once every open PR it listed was refreshed; until then each sync is full again.
     let refreshed = matches!(&f.prs, Ok(got) if got.refreshed);
-    match &f.prs {
-        Ok(got) => {
-            required::Required::load(&*tx)?.store(tx, &f.required, f.at)?;
-            let mut report = sync::apply(tx, caller, &got.resp, &f.renames, f.at, None)?;
+    match (&f.prs, report) {
+        (Ok(got), Some(mut report)) => {
+            sync::finish(tx, caller, &got.resp, None, true, &mut report)?;
             sync::confirm(tx, caller, &got.unchanged, f.at)?;
             report.errors.extend(got.errors.iter().cloned());
             report.read = Some(got.stats.clone());
@@ -876,10 +936,11 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
             health.note_read(plan, got, f.at, caller.now);
             out.prs = Some(report);
         }
-        Err(e) => {
+        (Err(e), _) => {
             health.error = Some(e.clone());
             health.error_at = Some(caller.now);
         }
+        (Ok(_), None) => return Err(crate::error::Error::internal("the sync's PRs were never written")),
     }
     let ctx = sync_ctx(tx, caller)?;
     match &f.lineage {
