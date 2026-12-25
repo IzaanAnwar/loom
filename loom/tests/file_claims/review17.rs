@@ -134,7 +134,7 @@ fn seed(b: &Bench, prs: &[Pr]) {
 
 fn gate(b: &Bench, n: u32, head: &str) -> (i32, serde_json::Value) {
     let mut c = Command::new(BIN);
-    b.env(&mut c);
+    b.stand_in(&mut c);
     c.current_dir(&b.repo.root).env("LOOM_NOW", b.clock.borrow().as_str()).args([
         "--json",
         "gate",

@@ -1,0 +1,42 @@
+{
+  "desks": [
+    {
+      "desk": {
+        "pinned": false,
+        "x": 6.6,
+        "z": 0.0
+      },
+      "handle": "acme-12",
+      "hears_first": [
+        "acme-a0"
+      ]
+    },
+    {
+      "desk": {
+        "pinned": true,
+        "x": 0.0,
+        "z": 0.0
+      },
+      "handle": "acme-a0",
+      "hears_first": [
+        "acme-12"
+      ]
+    }
+  ],
+  "pairs": [
+    {
+      "a": "acme-12",
+      "b": "acme-a0",
+      "score": 4.5,
+      "sources": {
+        "files": 0.0,
+        "items": 0.0,
+        "messages": 1.0,
+        "overlaps": 0.0,
+        "repos": 0.5,
+        "requests": 3.0
+      },
+      "w": 0.43
+    }
+  ]
+}

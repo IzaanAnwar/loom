@@ -1,10 +1,13 @@
 //! WI-5 proofs: `import linear`, `import gh-issues` and `import owner-needs` on fixtures, each run twice.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
 
+use common::stand_in;
 use loom::cli::import::ImportReport;
 /// Every value set, for a made-up company (the built-in defaults are neutral).
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
@@ -56,6 +59,7 @@ impl Db {
         for (k, v) in env {
             cmd.env(k, v);
         }
+        stand_in::apply(&mut cmd, &self.dir);
         let out = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         let json = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
@@ -295,7 +299,7 @@ fn fake_gh(db: &Db, issues: &Path) -> Vec<(&'static str, String)> {
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     vec![
-        ("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())),
+        ("PATH", format!("{}:{}", bin.display(), stand_in::path(&db.dir))),
         ("LOOM_TEST_GH_JSON", issues.display().to_string()),
         ("LOOM_TEST_GH_VIEWS", fixture("gh-view").display().to_string()),
         ("LOOM_TEST_GH_LOG", db.dir.join("gh.log").display().to_string()),

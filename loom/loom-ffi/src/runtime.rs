@@ -144,6 +144,8 @@ pub(crate) struct Runtime {
     /// This app's bid to keep the search index; closing the runtime stops it.
     #[allow(dead_code)]
     keeper: std::sync::Arc<loom::search::fresh::Keeper>,
+    /// The town the page reads, kept between its reads.
+    place: crate::town::Place,
 }
 
 impl Runtime {
@@ -177,7 +179,7 @@ impl Runtime {
         } else {
             Some(desktop::spawn(paths.database, app.cfg.clone(), config_file.clone())?)
         };
-        Ok(Self { app, poller, live_link, config_file, sign_in: None, keeper })
+        Ok(Self { app, poller, live_link, config_file, sign_in: None, keeper, place: Default::default() })
     }
 
     /// One call from the apps. Whatever names an item in its arguments is read as one where it is looked up; the
@@ -205,6 +207,9 @@ impl Runtime {
     }
 
     fn run(&mut self, operation: Operation, args: Value) -> Result<Value> {
+        if crate::town::handles(operation) {
+            return self.place.dispatch(&mut self.app, operation, args);
+        }
         if crate::pages::handles(operation) {
             return crate::pages::dispatch(&mut self.app, operation, args)
                 .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));
@@ -583,10 +588,13 @@ mod tests {
         dir
     }
 
+    #[cfg(not(target_os = "linux"))]
     static DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     /// The words the last system check showed.
+    #[cfg(not(target_os = "linux"))]
     static SHOWN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+    #[cfg(not(target_os = "linux"))]
     fn counted(words: &str) -> bool {
         DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *SHOWN.lock().unwrap() = words.to_string();
@@ -594,6 +602,8 @@ mod tests {
     }
 
     /// The app shows a system check only for critical acts.
+    // Not on plain Linux: polkit can't show an act's words, so loom refuses critical acts there instead of asking.
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn only_critical_desktop_acts_ask_for_touch_id() {
         use loom::domain::model::{DecisionKind, GateFor};

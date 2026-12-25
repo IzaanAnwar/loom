@@ -331,6 +331,16 @@ fn review_at(
         Some((e, c)) if !independent(r, &builders, e)? => {
             (false, format!("the review of {} was recorded by its builder", at(c)), Some(e.id.clone()))
         }
+        Some((e, c)) if !first_principles_answered(r, cfg, pr, e)? => (
+            false,
+            format!(
+                "the review of {} has no \"First principles\" section: it must ask of the change \"{}\" and what it \
+                 settled for",
+                at(c),
+                super::principles::QUESTION
+            ),
+            Some(e.id.clone()),
+        ),
         Some((e, c)) => (true, format!("reviewed at {} by {}", at(c), e.created_by), Some(e.id.clone())),
         None => match about.iter().rev().find_map(|(_, heads)| heads.first().cloned()) {
             Some(old) if carry == Carry::Never => (
@@ -346,6 +356,12 @@ fn review_at(
             None => (false, format!("no review recorded for {}", short(head)), None),
         },
     })
+}
+
+/// With `principles.first_principles` on for the PR's repo, a review counts only with its first-principles answer.
+fn first_principles_answered(r: &dyn Reader, cfg: &Config, pr: &Pr, e: &Evidence) -> Result<bool> {
+    let on = super::principles::on(r, cfg, super::principles::FIRST_PRINCIPLES, Some(&pr.repo))?;
+    Ok(!on || super::principles::review_answers(&e.body_md))
 }
 
 /// A migration file's number: Flyway's `V140__x.sql`, golang-migrate's `000179_x.up.sql`, `0042_ds.sql`.

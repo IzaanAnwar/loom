@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-use common::{T0, temp_dir};
+use common::{T0, stand_in, temp_dir};
 use loom::store::{Db, EventQuery, Store};
 
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
@@ -51,6 +51,7 @@ impl Vault {
         if let Some(s) = agent {
             c.env("LOOM_SESSION", s).env("LOOM_ACTOR", "agent:main");
         }
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
@@ -171,7 +172,7 @@ fn a_cleared_environment_is_not_the_owner() {
         );
         let _ = std::fs::remove_file(format!("{}.done", out.display()));
         let mut sh = Command::new("sh");
-        sh.args(["-c", &script]);
+        sh.args(["-c", &script]).envs(stand_in::envs(&v.dir));
         // SAFETY: setsid in the child before exec; it touches no shared state.
         unsafe {
             sh.pre_exec(|| {

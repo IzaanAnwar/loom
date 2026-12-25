@@ -28,6 +28,9 @@ struct Cleanup {
 }
 
 pub(in crate::cli::core) fn before_heavy(app: &mut App) {
+    if super::command::refused().is_some() {
+        return;
+    }
     match prune_when_due(app, prune_root) {
         Ok(freed) if freed > 0 => crate::errln!("loom: pruned {} of stale Cargo artifacts", super::gb(freed)),
         Err(error) => crate::errln!("loom: could not prune stale Cargo artifacts: {error}"),
