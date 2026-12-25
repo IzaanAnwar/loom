@@ -18,15 +18,18 @@ actor DesktopClient: LoomCalls {
     private let core: DesktopCore
     private let decoder = JSONDecoder()
 
-    init() throws {
+    /// The window's client; with `worker`, a second one for slow calls that opens only the database, with no hub
+    /// link, change poller or search keeper of its own.
+    init(worker: Bool = false) throws {
         let launch = try LaunchPaths(CommandLine.arguments)
         let paths = desktopPaths(config: launch.config, database: launch.database)
         let defaults = try JSONSerialization.jsonObject(with: Data(paths.utf8))
-        guard let envelope = defaults as? [String: Any], let options = envelope["ok"] else {
+        guard let envelope = defaults as? [String: Any], var options = envelope["ok"] as? [String: Any] else {
             let failure = (defaults as? [String: Any])?["error"] as? [String: Any]
             throw ClientError.message(failure?["message"] as? String
                 ?? "loom could not locate its database. Check your loom configuration.")
         }
+        if worker { options["worker"] = true }
         let encoded = try JSONSerialization.data(withJSONObject: options)
         core = try DesktopCore.open(options: String(decoding: encoded, as: UTF8.self))
     }

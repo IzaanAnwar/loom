@@ -997,7 +997,8 @@ fn health(app: &mut App) -> Result<Value> {
     let facts = loom::host::facts(&work);
     let total = loom::host::df(&work).map(|(_, total)| total);
     let idle = loom::host::idle::list().len();
-    app.read(|r, ctx| value(ops::machine_health::view(r, ctx, &facts, total, idle)?))
+    let running = loom::cli::core::heavy::running_now(app, None)?;
+    app.read(|r, ctx| value(ops::machine_health::view(r, ctx, &facts, total, idle, &running)?))
 }
 
 /// Removes the items the owner saw in the preview, and says what each freed.
@@ -1568,13 +1569,26 @@ mod tests {
             cpus: Some(10),
             memory_total_bytes: Some(32 * gib),
         };
-        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &facts, Some(200 * gib), 2)).unwrap();
+        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &facts, Some(200 * gib), 2, &[])).unwrap();
         assert_eq!((h.disk.free_bytes, h.disk.floor_bytes), (Some(3 * gib), 10 * gib));
         assert!(!h.ok && h.why.contains("disk"), "under the floor a heavy run waits: {}", h.why);
         let alt = h.accounts.iter().find(|a| a.account == ".claude-work").unwrap();
         assert!(alt.stopped && alt.pct == 100.0, "{alt:?}");
         assert_eq!((h.heavy.held, h.idle), (0, 2));
         assert!(h.heavy.slots >= 1);
+
+        // The strip asks the gate heavy runs use: beside a run that was never measured, nothing starts, though every
+        // reading is inside its limit.
+        let roomy = Facts { disk_free_bytes: Some(80 * gib), ..facts.clone() };
+        let unmeasured = loom::domain::admission::Running {
+            cost: loom::domain::build_cost::BuildCost::unknown("app"),
+            memory_used: 0,
+        };
+        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &roomy, None, 0, &[unmeasured.clone()])).unwrap();
+        assert!(!h.ok, "{}", h.why);
+        assert!(h.checks.iter().any(|c| c.name == "unmeasured" && !c.ok), "{:?}", h.checks);
+        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &roomy, None, 0, &[])).unwrap();
+        assert!(h.ok, "alone, the same machine admits it: {}", h.why);
     }
 
     /// Freeing disk and stopping processes from the app name what they act on; an empty list does nothing.

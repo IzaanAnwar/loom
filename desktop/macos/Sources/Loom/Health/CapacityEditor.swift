@@ -19,9 +19,18 @@ private struct CapacityLines: View {
     let model: TodayModel
     let info: PageData
     let now: JSON
-    @State private var builders = 0
-    @State private var heavy = 1
+    @State private var builders: Int
+    @State private var heavy: Int
     @State private var why = ""
+
+    /// Starts at loom's values, so the first frame shows nothing changed.
+    init(model: TodayModel, info: PageData, now: JSON) {
+        self.model = model
+        self.info = info
+        self.now = now
+        _builders = State(initialValue: now["builders"].int ?? 0)
+        _heavy = State(initialValue: now["heavy"].int ?? 1)
+    }
 
     var body: some View {
         let current = now["builders"].int
@@ -70,6 +79,8 @@ private struct CapacityLines: View {
 /// changed only by the owner, by hand in loom.toml. The app opens the file and never writes them.
 struct GuardRows: View {
     let info: PageData
+    /// Why the new loom.toml could not be written, once a try failed.
+    @State private var failed: String?
 
     var body: some View {
         if let value = info.value, !value["guard"].entries.isEmpty {
@@ -89,12 +100,18 @@ struct GuardRows: View {
                             .help("Opens loom.toml in your editor")
                     }
                 } else if let file = LoomToml.userFile(value) {
-                    SettingsLine(title: "Change them", detail: "No loom.toml yet. Create one at \(file.path) with these values commented out, then uncomment what you change.") {
+                    SettingsLine(title: "Change them", detail: failed ?? "No loom.toml yet. Create one at \(file.path) with these values commented out, then uncomment what you change.") {
                         Button("Create loom.toml") {
-                            if LoomToml.create(file, guards: value["guard"]) { LoomToml.open(file) }
+                            do {
+                                try LoomToml.create(file, guards: value["guard"])
+                                failed = nil
+                                LoomToml.open(file)
+                            } catch {
+                                failed = "Could not write \(file.path): \(error.localizedDescription)"
+                            }
                         }
                         .buttonStyle(.secondary)
-                        .help("Writes a loom.toml whose lines are all comments, and opens it")
+                        .help("Writes a loom.toml whose values are all comments, and opens it")
                     }
                 }
             }
@@ -127,23 +144,33 @@ enum LoomToml {
     /// A new loom.toml holding only comments, each guard at its value now, so nothing changes until the owner
     /// uncomments a line. Never replaces a file that is there.
     static func template(_ guards: JSON) -> String {
-        var lines = ["# loom's settings on this Mac. Each line is a comment: remove the # to change a value.", "", "[guard]"]
+        var lines = ["# loom's settings on this Mac. Every value is a comment: remove its # to change it.", "", "[guard]"]
         for (key, title) in GuardRows.shown where !guards[key].isNull {
-            let value = guards[key].string.map { "\"\($0)\"" } ?? guards[key].text
+            let value = guards[key].string.map(quoted) ?? guards[key].text
             lines += ["# \(title)", "# \(key) = \(value)"]
         }
         return lines.joined(separator: "\n") + "\n"
     }
 
-    static func create(_ file: URL, guards: JSON) -> Bool {
-        guard !FileManager.default.fileExists(atPath: file.path) else { return true }
-        do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(template(guards).utf8).write(to: file, options: .withoutOverwriting)
-            return true
-        } catch {
-            return false
+    /// A TOML basic string: quotes and backslashes escaped, control characters as \u escapes.
+    static func quoted(_ text: String) -> String {
+        var out = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case _ where scalar.value < 0x20 || scalar.value == 0x7F: out += String(format: "\\u%04X", scalar.value)
+            default: out.unicodeScalars.append(scalar)
+            }
         }
+        return out + "\""
+    }
+
+    /// Writes the template at `file` unless a file is there; a file already there is left exactly as it is.
+    static func create(_ file: URL, guards: JSON) throws {
+        guard !FileManager.default.fileExists(atPath: file.path) else { return }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(template(guards).utf8).write(to: file, options: .withoutOverwriting)
     }
 
     /// In the app the Mac opens .toml files with, else TextEdit.

@@ -368,15 +368,15 @@ final class TodayModel {
         self.client = client
     }
 
-    /// Operations that walk the disk or wait on processes for seconds to minutes. They run on a connection of their
-    /// own, so the window's other reads (the change poll, Today, the strip) never queue behind them.
+    /// Operations that walk the disk or wait on processes for seconds to minutes. They run on a second database
+    /// connection (a worker instance: no hub link, poller or keeper), so the window's other reads never queue behind.
     static let slowOperations: Set<LoomOp> = [.cleanPreview, .cleanApply, .idleStop]
     @ObservationIgnored private var slowLane: (any LoomCalls)?
 
     /// The client to call `operation` on: the window's own, or for a slow one, the second connection.
     func caller(for operation: LoomOp) -> (any LoomCalls)? {
         guard let client, Self.slowOperations.contains(operation), client is DesktopClient else { return client }
-        if slowLane == nil { slowLane = try? DesktopClient() }
+        if slowLane == nil { slowLane = try? DesktopClient(worker: true) }
         return slowLane ?? client
     }
     @ObservationIgnored private var reading: Task<Void, Never>?

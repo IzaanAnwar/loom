@@ -30,6 +30,9 @@ pub struct CleanArgs {
     /// Remove them; without it, only list what would go.
     #[arg(long)]
     pub apply: bool,
+    /// With --apply, remove only the item with this id (as the list gives it); repeat for more.
+    #[arg(long, requires = "apply")]
+    pub only: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -610,7 +613,7 @@ pub fn text(r: &Report) -> String {
 }
 
 pub fn run_cmd(app: &mut App, a: CleanArgs) -> Result<Out> {
-    let report = clean(app, a.apply)?;
+    let report = if a.only.is_empty() { clean(app, a.apply)? } else { clean_only(app, &a.only)? };
     if a.apply && report.freed_bytes > 0 {
         tell_room(app, &report);
     }

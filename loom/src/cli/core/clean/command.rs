@@ -158,8 +158,8 @@ fn record(log: &Path, prog: &str, args: &[&str]) -> Ran {
     if wrote.is_ok() { Ran::Done(String::new()) } else { Ran::Failed }
 }
 
-/// Folders the cleanup tools are installed in that an app opened from the Finder has no `PATH` for: those only an
-/// admin can write first, then Homebrew's, then the user's own.
+/// Folders the cleanup tools are installed in that an app opened from the Finder has no `PATH` for: system install
+/// folders first, then Homebrew's, then the user's own.
 const TOOL_DIRS: &[&str] = &[
     "/usr/local/go/bin",
     "/Applications/Docker.app/Contents/Resources/bin",
@@ -205,7 +205,7 @@ pub(in crate::cli::core) fn on_path(prog: &str) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
 
-    /// The tool folders come after `PATH`, admin-only ones first, each once, and never a user's general bin folder.
+    /// The tool folders come after `PATH`, system ones first, each once, and never a user's general bin folder.
     #[test]
     fn tool_folders_follow_path() {
         let home = Path::new("/Users/sam");
