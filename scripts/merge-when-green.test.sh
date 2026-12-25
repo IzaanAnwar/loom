@@ -14,7 +14,8 @@ case "$1 $2" in
   "pr view") echo "OPEN false CLEAN ${GH_BASE} ${GH_HEAD}";;
   "pr merge") echo "$*" >>"$MARK";;
   "pr checks") echo '[{"name":"ci","bucket":"pass"}]';;
-  "api repos/"*) echo 0;;
+  "api repos/"*) echo "${BEHIND:-0}";;
+  "pr update-branch") echo "$*" >>"$UPDATED";;
   "repo view") echo main;;
   *) exit 0;;
 esac
@@ -23,7 +24,9 @@ cat >"$tmp/bin/loom" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   "--json sync gh --pr "*) echo "{\"pr\":{\"own\":true,\"work_id\":\"W-1\",\"head_sha\":\"${SYNCED_HEAD}\",\"base\":\"${SYNCED_BASE}\"}}";;
-  *"gate check"*) if [[ -n "${CLAIMS:-}" ]]; then echo "{\"ok\":false,\"claims\":{\"text\":\"${CLAIMS}\"}}"; exit 5; fi
+  *"gate check"*) if [[ -n "${STUCK:-}" ]]; then echo "{\"ok\":false,\"ready\":{\"missing\":[\"${STUCK}\"],\"stuck\":[\"${STUCK}\"]}}"; exit 5; fi
+    if [[ -n "${RUNNING:-}" ]]; then echo "{\"ok\":false,\"ready\":{\"missing\":[\"${RUNNING}\"]}}"; exit 5; fi
+    if [[ -n "${CLAIMS:-}" ]]; then echo "{\"ok\":false,\"claims\":{\"text\":\"${CLAIMS}\"}}"; exit 5; fi
     if [[ -n "${BUSY_ONCE:-}" && ! -e "$BUSY_ONCE" ]]; then
       touch "$BUSY_ONCE"
       echo '{"ok":false,"claims":{"reason":"busy","text":"loom: busy: judging it ran out of time"}}'; exit 5
@@ -56,6 +59,34 @@ PATH="$tmp/bin:$PATH" MARK="$tmp/merged" GH_HEAD=aaaa SYNCED_HEAD=aaaa GH_BASE=r
 [[ -e "$tmp/busy" ]] || { echo "FAIL: the busy claims check was never asked" >&2; exit 1; }
 grep -q -- '--match-head-commit aaaa' "$tmp/merged" || { echo "FAIL: a busy claims check stopped the merge instead of being asked again" >&2; exit 1; }
 rm -f "$tmp/merged"
+code=0
+err="$(PATH="$tmp/bin:$PATH" MARK="$tmp/merged" GH_HEAD=aaaa SYNCED_HEAD=aaaa GH_BASE=release SYNCED_BASE=release \
+  STUCK="the PR's agent clears it: fails without the fix: no evidence" MWG_TIMEOUT_SEC=30 MWG_POLL_SEC=10 \
+  bash "$here/merge-when-green.sh" acme/app 5 --keep-branch 2>&1 >/dev/null)" || code=$?
+[[ $code == 5 && ! -e "$tmp/merged" ]] || { echo "FAIL: missing evidence did not stop at once with exit 5 ($code)" >&2; exit 1; }
+[[ "$err" == *"waiting will not clear it"*"the PR's agent clears it: fails without the fix"* ]] || { echo "FAIL: what is missing was not said: $err" >&2; exit 1; }
+code=0
+started=$SECONDS
+PATH="$tmp/bin:$PATH" MARK="$tmp/merged" GH_HEAD=aaaa SYNCED_HEAD=aaaa GH_BASE=release SYNCED_BASE=release \
+  RUNNING="checks still running on aaaa" MWG_TIMEOUT_SEC=2 MWG_POLL_SEC=1 \
+  bash "$here/merge-when-green.sh" acme/app 5 --keep-branch >/dev/null 2>&1 || code=$?
+[[ $code == 5 && $((SECONDS - started)) -ge 2 ]] || { echo "FAIL: running checks were not waited for ($code)" >&2; exit 1; }
 run aaaa aaaa
 grep -q -- '--match-head-commit aaaa' "$tmp/merged" || { echo "FAIL: the synced head was not merged" >&2; exit 1; }
-echo "ok: merge-when-green merges only the head and base loom synced, stops at once on a claims conflict, and asks a busy claims check again"
+rm -f "$tmp/merged"
+code=0
+err="$(PATH="$tmp/bin:$PATH" MARK="$tmp/merged" UPDATED="$tmp/updated" GH_HEAD=cccc SYNCED_HEAD=cccc GH_BASE=release \
+  SYNCED_BASE=release MWG_EXPECT_HEAD=aaaa MWG_TIMEOUT_SEC=30 MWG_POLL_SEC=1 \
+  bash "$here/merge-when-green.sh" acme/app 5 --keep-branch 2>&1 >/dev/null)" || code=$?
+[[ $code == 6 && ! -e "$tmp/merged" ]] || { echo "FAIL: merged a head other than the confirmed one ($code)" >&2; exit 1; }
+[[ "$err" == *"moved to cccc since aaaa was confirmed"* ]] || { echo "FAIL: the moved head was not said: $err" >&2; exit 1; }
+code=0
+PATH="$tmp/bin:$PATH" MARK="$tmp/merged" UPDATED="$tmp/updated" GH_HEAD=aaaa SYNCED_HEAD=aaaa GH_BASE=release \
+  SYNCED_BASE=release MWG_EXPECT_HEAD=aaaa BEHIND=2 MWG_TIMEOUT_SEC=30 MWG_POLL_SEC=1 \
+  bash "$here/merge-when-green.sh" acme/app 5 --keep-branch >/dev/null 2>&1 || code=$?
+[[ $code == 6 && ! -e "$tmp/merged" && -e "$tmp/updated" ]] || { echo "FAIL: a behind PR with a pinned head was merged or not updated ($code)" >&2; exit 1; }
+PATH="$tmp/bin:$PATH" MARK="$tmp/merged" UPDATED="$tmp/updated" GH_HEAD=aaaa SYNCED_HEAD=aaaa GH_BASE=release \
+  SYNCED_BASE=release MWG_EXPECT_HEAD=aaaa MWG_TIMEOUT_SEC=3 MWG_POLL_SEC=1 \
+  bash "$here/merge-when-green.sh" acme/app 5 --keep-branch >/dev/null 2>&1 || true
+grep -q -- '--match-head-commit aaaa' "$tmp/merged" || { echo "FAIL: the confirmed head was not merged" >&2; exit 1; }
+echo "ok: merge-when-green merges only the head and base loom synced, stops at once on a claims conflict or on what no wait clears, waits for running checks, merges only a pinned head, and asks a busy claims check again"

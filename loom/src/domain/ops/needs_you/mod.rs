@@ -1,0 +1,273 @@
+//! Needs you: what the owner can act on now, computed from loom's state rather than kept by hand. One row per open
+//! decision, plus one derived merge row per ready PR the owner merges. Each row says in plain words what to do, how
+//! long it takes, what it unblocks and what happens if it waits, and carries the buttons that act on it. Rows are
+//! sorted by what they block (prod and security first, then how much waits on them); a row that waits on another
+//! row sits under it. A row on hold says so and is never ready. Rows whose PR merged or closed, or whose time passed,
+//! close themselves (`stale`).
+
+mod button;
+mod effect;
+mod hold;
+mod order;
+mod rows;
+mod stale;
+mod text;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::clock::Ts;
+use crate::config::Config;
+use crate::error::Result;
+use crate::store::Reader;
+
+pub use button::{MergeRun, merge_words};
+pub use effect::{has_effect, no_effect_refusal};
+pub use hold::{held, set_hold};
+pub use stale::{stale_why, sweep};
+pub use text::{BLOCK_CAP, block, fingerprint, stop_reason};
+
+/// The whole list as the app and the hooks read it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NeedsYou {
+    /// Top-level rows, most blocking first; rows that wait on one sit in its `under`.
+    pub rows: Vec<Row>,
+    /// Every row, nested ones included.
+    pub count: usize,
+    /// Rows on hold, nested ones included.
+    pub on_hold: usize,
+    /// Open decisions a row stands for, so no list shows them again: loom's "Ready to merge" lines (the merge row is
+    /// that PR's row) and asks folded into a merge row.
+    #[serde(default)]
+    pub hidden: Vec<String>,
+}
+
+/// One thing the owner can act on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    /// The decision's id (`D-12`), or the PR's label (`app#41`) for a merge row.
+    pub id: String,
+    pub kind: RowKind,
+    /// What to do, in one line.
+    pub what: String,
+    /// What it unblocks or does once acted on.
+    pub unblocks: String,
+    /// What happens while it waits.
+    pub if_waits: String,
+    /// About how long it takes the owner, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    pub state: RowState,
+    /// Why it is on hold, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    /// What the PR it asks to merge still lacks, each with who clears it, when it isn't ready.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+    /// The answer the owner typed in chat that still waits for his confirmation (a gate's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_answer: Option<String>,
+    pub stakes: Stakes,
+    pub waiting: Waiting,
+    /// The row this one waits on, when it sits under another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<Row>,
+    /// Agents' asks about this same PR, folded into its Merge row ("D-4: Merge app#41?"): merging answers them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<String>,
+    /// A merge started from Needs you: where it stands ("merging…", or why it stopped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    /// The buttons, the recommended one first. Empty means the row takes a typed answer.
+    pub actions: Vec<Action>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<Ts>,
+    /// The session that asked, when one did: the hooks show each session the rows it presents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by_session: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowKind {
+    Decision,
+    Gate,
+    Task,
+    Command,
+    /// The owner's look at a PR its agent merges.
+    Look,
+    /// A ready PR the owner merges.
+    Merge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowState {
+    /// The owner can act on it now.
+    Ready,
+    /// Someone put it on hold, with a reason.
+    OnHold,
+    /// The owner answered a gate in chat; it waits for his confirmation.
+    Confirm,
+    /// The PR it is about isn't ready, or must go after another: `missing` says what and who clears it.
+    NotReady,
+}
+
+/// What is at stake: prod and security sort first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stakes {
+    Prod,
+    Security,
+    Normal,
+}
+
+/// What waits on a row: items, PRs and sessions.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub items: Vec<String>,
+    pub prs: Vec<String>,
+    pub sessions: Vec<String>,
+    /// An urgent item waits on it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgent: bool,
+}
+
+impl Waiting {
+    /// How much waits, for sorting: items weigh most, then PRs, then sessions.
+    pub fn weight(&self) -> usize {
+        self.items.len() * 3 + self.prs.len() * 2 + self.sessions.len() + if self.urgent { 5 } else { 0 }
+    }
+
+    fn absorb(&mut self, other: &Waiting) {
+        for (mine, theirs) in [(&mut self.items, &other.items), (&mut self.prs, &other.prs)] {
+            for x in theirs {
+                if !mine.contains(x) {
+                    mine.push(x.clone());
+                }
+            }
+        }
+        for s in &other.sessions {
+            if !self.sessions.contains(s) {
+                self.sessions.push(s.clone());
+            }
+        }
+        self.urgent |= other.urgent;
+    }
+}
+
+/// One button: the core operation it calls with its arguments.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Action {
+    pub label: String,
+    /// `decision.answer` or `needs_you.merge`.
+    pub op: String,
+    pub args: Value,
+    /// The owner's system check (Touch ID) confirms it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub touch_id: bool,
+}
+
+/// A row put on hold or taken off it (subject the decision id or the PR url; `{on, reason}`).
+pub const HOLD_EVENT: &str = "needs_you.hold";
+/// The owner answered a gate by typing in chat (`{answer}`); it waits for his confirmation on Needs you.
+pub const CHAT_ANSWER_EVENT: &str = "decision.chat_answer";
+/// A row loom closed because it went stale (`{reason}`); the decision is dropped with it.
+pub const STALE_REASON: &str = "stale";
+
+/// The operation a decision row's buttons call.
+pub const ANSWER_OP: &str = "decision.answer";
+/// The operation a merge row's button calls.
+pub const MERGE_OP: &str = "needs_you.merge";
+/// The operation a held row's "Off hold" button calls.
+pub const HOLD_OP: &str = "needs_you.hold";
+
+/// Every row the owner can act on now, sorted and nested. Reads only; `sweep` closes stale rows first.
+pub fn list(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<NeedsYou> {
+    let facts = rows::Facts::read(r, now)?;
+    let merges = rows::merge_rows(r, cfg, &facts)?;
+    let (all, hidden) = rows::decision_rows(r, cfg, &facts, merges)?;
+    let mut list = order::arrange(r, cfg, &facts, all)?;
+    list.hidden = hidden;
+    Ok(list)
+}
+
+impl NeedsYou {
+    pub(crate) fn from_rows(rows: Vec<Row>) -> NeedsYou {
+        let flat: Vec<&Row> = rows.iter().flat_map(|r| std::iter::once(r).chain(r.under.iter())).collect();
+        let on_hold = flat.iter().filter(|r| r.state == RowState::OnHold).count();
+        NeedsYou { count: flat.len(), on_hold, rows, hidden: Vec::new() }
+    }
+
+    /// Every row in display order: each top-level row followed by the rows under it.
+    pub fn flat(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().flat_map(|r| std::iter::once(r).chain(r.under.iter()))
+    }
+
+    /// Only the rows `keep` keeps, nesting and order unchanged; a kept row under a dropped one moves up.
+    pub fn only(self, keep: impl Fn(&Row) -> bool) -> NeedsYou {
+        let hidden = self.hidden;
+        let mut out = Vec::new();
+        for mut row in self.rows {
+            let under = std::mem::take(&mut row.under);
+            let kept: Vec<Row> = under.into_iter().filter(|r| keep(r)).collect();
+            if keep(&row) {
+                row.under = kept;
+                out.push(row);
+            } else {
+                out.extend(kept.into_iter().map(|mut r| {
+                    r.after = None;
+                    r
+                }));
+            }
+        }
+        NeedsYou { hidden, ..NeedsYou::from_rows(out) }
+    }
+}
+
+/// The rows session `sid` presents: its own decisions (`cockpit::own_items`), and the merge rows of PRs it holds, or
+/// of PRs nobody live holds when it is the session that stands in (the orchestrator, else the oldest live one).
+pub fn for_session(r: &dyn Reader, now: Ts, sid: &str, list: NeedsYou) -> Result<NeedsYou> {
+    use crate::domain::model::{ClaimKind, DecisionState};
+    use crate::domain::ops::{claim, cockpit};
+    let ids: Vec<String> = list.flat().filter(|row| row.kind != RowKind::Merge).map(|row| row.id.clone()).collect();
+    let mut open = Vec::new();
+    for id in &ids {
+        if let Some(d) = r.decision(id)?.filter(|d| d.state == DecisionState::Open) {
+            open.push(d);
+        }
+    }
+    let own: Vec<String> = cockpit::own_items(r, now, sid, open)?.0.into_iter().map(|d| d.id).collect();
+    let mut live = Vec::new();
+    for s in r.live_sessions()?.into_iter().filter(|s| !s.is_guest()) {
+        if claim::session_live(r, &s.id, now)?.is_some() {
+            live.push(s);
+        }
+    }
+    let standby = live
+        .iter()
+        .find(|s| s.is_orchestrator)
+        .or_else(|| live.iter().min_by(|a, b| a.started_at.cmp(&b.started_at).then(a.id.cmp(&b.id))))
+        .map(|s| s.id.clone());
+    let mut merges = Vec::new();
+    for row in list.flat().filter(|row| row.kind == RowKind::Merge) {
+        let url = row.pr_url.clone().unwrap_or_default();
+        let mut holder = claim::owner(r, now, ClaimKind::Pr, &url)?.map(|o| o.claim.session_id);
+        if holder.is_none()
+            && let Some(w) = &row.work_id
+        {
+            holder = claim::owner(r, now, ClaimKind::Work, w)?.map(|o| o.claim.session_id);
+        }
+        let presenter = holder.filter(|h| live.iter().any(|s| &s.id == h)).or_else(|| standby.clone());
+        if presenter.as_deref() == Some(sid) {
+            merges.push(row.id.clone());
+        }
+    }
+    Ok(list.only(|row| own.contains(&row.id) || merges.contains(&row.id)))
+}

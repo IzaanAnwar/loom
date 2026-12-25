@@ -183,7 +183,7 @@ fn two_answers_on_one_line_get_a_one_per_line_note() {
     assert_eq!(decision(&mut env, &second).state, DecisionState::Open);
 }
 
-/// A gate is never passed by typing.
+/// A gate is never passed by typing: the typed answer is kept for the owner to confirm.
 #[test]
 fn a_typed_approve_never_passes_a_gate() {
     let mut env = Env::new("prompt-gate");
@@ -200,8 +200,8 @@ fn a_typed_approve_never_passes_a_gate() {
     };
     let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id;
     let got = typed(&mut env, &format!("approve {d}"));
-    assert!(matches!(got.first(), Some(Answered::Refused { why, .. }) if why.contains("gate")), "{got:?}");
-    assert_eq!(decision(&mut env, &d).state, DecisionState::Open);
+    assert!(matches!(got.first(), Some(Answered::Confirm { answer, .. }) if answer == "Approve"), "{got:?}");
+    assert_eq!(decision(&mut env, &d).state, DecisionState::Open, "kept for his confirmation, not passed");
 }
 
 /// Owner-facing text names each id with what it is; ids already described, and ids in `code`, stay as they are.
