@@ -402,6 +402,32 @@ impl Build {
         })
     }
 
+    /// Hands a shared folder to this run's worktree once, before the command, where no per-call shim can (Windows):
+    /// the profiles its Cargo calls build, or every one when loom can't read them.
+    pub fn hand_over(&self, target: &Path) -> std::result::Result<(), String> {
+        let cant = |e: &dyn std::fmt::Display| format!("loom can't hand {} to this run: {e}", target.display());
+        if let Some(tree) = &self.worktree {
+            let crates = super::clean::units::workspace_crates(Path::new(tree), &self.dir);
+            super::clean::units::note_crates(target, &crates).map_err(|e| cant(&e))?;
+        }
+        let profiles: Option<Vec<String>> = (!self.kinds.every_profile).then(|| {
+            let mut dirs: Vec<String> = self.kinds.builds.iter().flat_map(|k| profile_dirs(k)).collect();
+            dirs.sort();
+            dirs.dedup();
+            dirs
+        });
+        let handed = super::clean::units::hand_over(target, self.worktree.as_deref(), profiles.as_deref());
+        let (from, n) = handed.map_err(|e| cant(&e))?;
+        if n > 0 {
+            let from = if from.is_empty() { "sources loom can't name".to_string() } else { from.join(", ") };
+            crate::errln!(
+                "loom: {} was last built from {from}; its {n} workspace builds are built again from this run's sources",
+                target.display()
+            );
+        }
+        Ok(())
+    }
+
     /// Said before the run when the command points Cargo at a folder of its own: loom can take turns there only when
     /// it sees it.
     pub fn folder_note(&self) -> Option<String> {

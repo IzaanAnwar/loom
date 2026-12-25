@@ -405,9 +405,12 @@ pub(crate) fn hold(
     }
     let mut shim = None;
     if let (Some(hold), Some(b)) = (target_hold.as_ref().filter(|h| h.owned()), build.as_ref()) {
-        // In a shared folder each Cargo call is handed the folder as it starts (`cargo_shim`); a run that can't be
-        // must not run, since it could report another worktree's results.
-        let handed = if b.shared {
+        // In a shared folder each Cargo call is handed the folder as it starts (`cargo_shim`), or, with no shim
+        // (Windows), the run once before its command; a run that can't be must not run, since it could report another
+        // worktree's results.
+        let handed = if b.shared && !cfg!(unix) {
+            b.hand_over(hold.folder())
+        } else if b.shared {
             super::cargo_shim::Shim::install()
                 .map(|s| {
                     cmd.env("PATH", s.path());

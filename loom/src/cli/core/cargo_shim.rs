@@ -3,7 +3,7 @@
 //! starts here. Loom reads the folder the call really builds from, hands the folder's profiles to that worktree, and
 //! then runs the real Cargo in place of itself.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::clean::units;
@@ -12,6 +12,11 @@ use super::clean::units;
 const NAME: &str = "cargo";
 /// A file the shim leaves in its folder, so the run knows a Cargo call went through it.
 const CALLED: &str = "called";
+/// The file that marks a folder as a run's shim, whichever loom put it there.
+const MARK: &str = ".loom-cargo-shim";
+/// A shim folder's name in the temp folder, before its loom's pid.
+#[cfg(unix)]
+const PREFIX: &str = "loom-cargo-";
 /// The folder of per-profile locks Cargo calls hold in a shared folder for as long as they run.
 const CALLS: &str = ".loom-calls";
 
@@ -21,27 +26,28 @@ pub struct Shim {
 }
 
 impl Shim {
-    /// Makes this run's folder: `cargo` in it links to this loom.
+    /// Makes this run's folder: `cargo` in it links to this loom, beside the shim's mark.
     pub fn install() -> std::io::Result<Shim> {
         #[cfg(not(unix))]
         return Err(std::io::Error::other("a Cargo shim needs Unix"));
         #[cfg(unix)]
         {
-            let dir = std::env::temp_dir().join(format!("loom-cargo-{}", std::process::id()));
+            let tmp = std::env::temp_dir();
+            sweep(&tmp);
+            let dir = tmp.join(format!("{PREFIX}{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)?;
             let shim = Shim { dir };
+            std::fs::write(shim.dir.join(MARK), "")?;
             let me = std::fs::canonicalize(std::env::current_exe()?)?;
             std::os::unix::fs::symlink(me, shim.dir.join(NAME))?;
             Ok(shim)
         }
     }
 
-    /// PATH for the command: this folder, then loom's own PATH.
+    /// PATH for the command: this folder, then loom's own PATH without any other run's shim.
     pub fn path(&self) -> OsString {
-        let rest = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(self.dir.clone()).chain(std::env::split_paths(&rest));
-        std::env::join_paths(dirs).unwrap_or(rest)
+        path_with(&self.dir, &std::env::var_os("PATH").unwrap_or_default())
     }
 
     /// Whether any Cargo call of the run went through the shim.
@@ -53,6 +59,31 @@ impl Shim {
 impl Drop for Shim {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// `first`, then `rest` without its shim folders, so a command's PATH holds one shim at most.
+fn path_with(first: &Path, rest: &OsStr) -> OsString {
+    let others = std::env::split_paths(rest).filter(|d| !is_shim(d));
+    let dirs = std::iter::once(first.to_path_buf()).chain(others);
+    std::env::join_paths(dirs).unwrap_or_else(|_| rest.to_os_string())
+}
+
+/// Whether a run's shim put `dir` on PATH.
+fn is_shim(dir: &Path) -> bool {
+    dir.join(MARK).is_file()
+}
+
+/// Removes the shim folders of looms that are gone: a killed run never removes its own.
+#[cfg(unix)]
+fn sweep(tmp: &Path) {
+    let Ok(entries) = std::fs::read_dir(tmp) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let pid = name.to_str().and_then(|n| n.strip_prefix(PREFIX)).and_then(|p| p.parse::<i64>().ok());
+        if pid.is_some_and(|p| !super::lock::pid_alive(p)) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }
 
@@ -109,14 +140,21 @@ pub fn run() -> i32 {
 
 /// The first `cargo` on PATH that is not loom, and the PATH folders whose `cargo` is loom.
 fn real_cargo() -> Option<(PathBuf, Vec<PathBuf>)> {
-    let me = std::env::current_exe().and_then(std::fs::canonicalize).ok()?;
+    let me = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+    find_cargo(&std::env::var_os("PATH")?, me.as_deref())
+}
+
+/// The first executable `cargo` in `path` outside a shim folder, and the shim folders before it. A shim folder has the
+/// mark, whichever loom made it, or its `cargo` is `me`.
+fn find_cargo(path: &OsStr, me: Option<&Path>) -> Option<(PathBuf, Vec<PathBuf>)> {
     let mut shims = Vec::new();
-    for dir in std::env::split_paths(&std::env::var_os("PATH")?) {
-        let cand = dir.join(NAME);
-        if !cand.is_file() {
+    for dir in std::env::split_paths(path) {
+        let cand = dir.join(crate::sys::exe_name(NAME));
+        if !crate::sys::executable(&cand) {
             continue;
         }
-        if std::fs::canonicalize(&cand).is_ok_and(|c| c == me) {
+        let is_me = me.is_some_and(|m| std::fs::canonicalize(&cand).is_ok_and(|c| c == m));
+        if is_shim(&dir) || is_me {
             shims.push(dir);
             continue;
         }
@@ -284,6 +322,58 @@ mod tests {
         assert_eq!(tree_of(&words("-C ../../../b/crate test"), &a), Some(real("b")));
         assert_eq!(tree_of(&words("test -- --manifest-path ../../../b/crate/Cargo.toml"), &a), Some(real("a")));
         assert_eq!(tree_of(&words("test"), &base), None, "no manifest");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Two runs' shims linking to two different looms never take each other for Cargo: the real one is found past
+    /// every marked folder and any `cargo` that is not executable.
+    #[cfg(unix)]
+    #[test]
+    fn two_looms_shims_resolve_the_real_cargo() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("loom-shim-twins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let exe = |path: &Path, mode: u32| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for (shim, loom) in [("s1", "l1/loom"), ("s2", "l2/loom")] {
+            exe(&base.join(loom), 0o755);
+            std::fs::create_dir_all(base.join(shim)).unwrap();
+            std::fs::write(base.join(shim).join(MARK), "").unwrap();
+            std::os::unix::fs::symlink(base.join(loom), base.join(shim).join(NAME)).unwrap();
+        }
+        exe(&base.join("n/cargo"), 0o644);
+        exe(&base.join("r/cargo"), 0o755);
+        let path = std::env::join_paths(["s2", "s1", "n", "r"].map(|d| base.join(d))).unwrap();
+        let me = std::fs::canonicalize(base.join("l1/loom")).unwrap();
+        for me in [Some(me.as_path()), None] {
+            let (real, shims) = find_cargo(&path, me).unwrap();
+            assert_eq!(real, base.join("r/cargo"), "{me:?}");
+            assert_eq!(shims, [base.join("s2"), base.join("s1")]);
+        }
+        let others = std::env::join_paths([base.join("s2"), base.join("r")]).unwrap();
+        let joined = std::env::join_paths([base.join("s1"), base.join("r")]).unwrap();
+        assert_eq!(path_with(&base.join("s1"), &others), joined, "one shim on a command's PATH");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A shim folder whose loom is gone is removed; a live loom's stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_gone_looms_shim_folder_is_swept() {
+        let base = std::env::temp_dir().join(format!("loom-shim-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let gone = child.id();
+        child.wait().unwrap();
+        let (dead, live) = (base.join(format!("{PREFIX}{gone}")), base.join(format!("{PREFIX}{}", std::process::id())));
+        for d in [&dead, &live] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        sweep(&base);
+        assert!(!dead.exists() && live.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }
