@@ -110,11 +110,9 @@ pub fn check_merge(r: &dyn Reader, ctx: &Ctx, url: &str, pin: &super::merge::Pin
     let p = r.pr(url)?.ok_or_else(|| Error::not_found("PR", url))?;
     let claimed_by = super::claim::owner(r, ctx.now, ClaimKind::Pr, url)?
         .filter(|o| !ctx.is_human() && ctx.session_id.as_deref() != Some(o.claim.session_id.as_str()));
-    let (ready, refused) = match super::merge::check(r, ctx, &p, pin)? {
-        Ok(ready) => (Some(ready), None),
-        Err(why) => (None, Some(why)),
-    };
-    let ok = claimed_by.is_none() && ready.as_ref().is_some_and(|x| x.ready);
+    let (refused, ready) = super::merge::check(r, ctx, &p, pin)?;
+    let ok = claimed_by.is_none() && refused.is_none() && ready.ready;
+    let ready = Some(ready);
     let (work_id, pr) = (p.work_id, Some(p.url));
     Ok(GateCheck {
         work_id,

@@ -394,11 +394,12 @@ fn own_folder(root: &std::path::Path) -> Result<(), String> {
 fn sweep_old_probes(root: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     let day = Duration::from_secs(24 * 60 * 60);
+    let now = crate::clock::file_now();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let is_probe = name.to_str().is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()));
         let old = std::fs::symlink_metadata(entry.path())
-            .is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age > day)));
+            .is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > day)));
         if is_probe && old {
             // `remove_dir_all` never follows a link inside the folder.
             let _ = std::fs::remove_dir_all(entry.path());
@@ -901,7 +902,7 @@ mod tests {
         }
         let linked = root.join("c".repeat(32));
         std::os::unix::fs::symlink(&target, &linked).unwrap();
-        let two_days = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+        let two_days = crate::clock::file_now() - Duration::from_secs(2 * 24 * 60 * 60);
         for d in [&old, &other, &target] {
             std::fs::File::open(d).unwrap().set_modified(two_days).unwrap();
         }

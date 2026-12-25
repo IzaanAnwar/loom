@@ -91,17 +91,7 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
         let plan = plan.clone();
         tokio::task::spawn_blocking(move || pipeline::fetch(&plan, at)).await.map_err(|e| e.to_string())?
     };
-    let all = db
-        .steps_as(ACTOR, Source::Sync, move |steps| {
-            // The clones are read before the writes, on this thread, so no step runs git under the lock.
-            let _memo = crate::gh::cmd::git_memo();
-            if let Ok(got) = &fetched.prs {
-                let _ = steps.read(|r, cfg, now| crate::gh::sync::warm(r, cfg, &got.resp, now));
-            }
-            pipeline::apply_steps(&mut |step: pipeline::Step| steps.write(step), &plan, fetched)
-        })
-        .await
-        .map_err(|e| e.message)?;
+    let all = apply_stepped(db, plan, fetched).await?;
     // What the writes asked of GitHub's commits and couldn't fetch under the lock, off the database thread.
     if let Ok(cfg) = db.read(|_, ctx| Ok(ctx.cfg.clone())).await {
         let _ = tokio::task::spawn_blocking(move || crate::gh::heads::answer_pending(&cfg)).await;
@@ -136,6 +126,33 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
             .map_err(|e| e.message)?;
     }
     Ok(())
+}
+
+/// Writes a fetched sync in steps on the sync's own connection. A failure there, its connection's open included, is
+/// recorded in the sync's health as a failed plan is.
+async fn apply_stepped(
+    db: &DbHandle,
+    plan: pipeline::Plan,
+    fetched: pipeline::Fetched,
+) -> Result<pipeline::SyncAll, String> {
+    let stepped = db
+        .steps_as(ACTOR, Source::Sync, move |steps| {
+            // The clones are read before the writes, on this thread, so no step runs git under the lock.
+            let _memo = crate::gh::cmd::git_memo();
+            if let Ok(got) = &fetched.prs {
+                let _ = steps.read(|r, cfg, now| crate::gh::sync::warm(r, cfg, &got.resp, now));
+            }
+            pipeline::apply_steps(&mut |step: pipeline::Step| steps.write(step), &plan, fetched)
+        })
+        .await;
+    match stepped {
+        Ok(all) => Ok(all),
+        Err(e) => {
+            let msg = e.message.clone();
+            let _ = db.write_as(ACTOR, Source::Sync, move |tx, ctx| pipeline::record_failure(tx, ctx, &msg)).await;
+            Err(e.message)
+        }
+    }
 }
 
 /// Jira on `[jira] interval`, while `[jira] project` is set. `acli` runs off the database thread; writes go
@@ -226,4 +243,51 @@ pub async fn settle_waits(db: &DbHandle) -> Result<(), String> {
 /// The app's clock now (a test's pinned clock included).
 async fn now(db: &DbHandle) -> Result<Ts, String> {
     db.read(|_, ctx| Ok(ctx.now)).await.map_err(|e| e.message)
+}
+
+#[cfg(all(test, feature = "test-fault"))]
+mod tests {
+    use super::*;
+    use crate::server::worker::{
+        channel, run_one,
+        tests::{app_at, on_runtime},
+    };
+    use crate::store::Store;
+
+    /// A stepped sync whose own connection can't open (another loom moved the schema) is recorded in the sync's
+    /// health, as a failed plan is.
+    #[test]
+    fn a_stepped_sync_that_cannot_open_its_connection_is_recorded() {
+        let (dir, mut app) = app_at("sync-open");
+        // A sync plans only with a repo to read.
+        (app.cfg.gh.owner, app.cfg.gh.repos) = ("acme".into(), [("app".into(), "acme-app".into())].into());
+        let (cfg, now) = (app.cfg.clone(), app.clock.now());
+        let plan = app.db.read(|r| pipeline::plan(r, &cfg, now)).unwrap();
+        let fetched = pipeline::Fetched {
+            at: now,
+            prs: Err("not read".into()),
+            renames: Default::default(),
+            lineage: None,
+            tags: vec![],
+            threads: vec![],
+            contained: vec![],
+            releases: vec![],
+            required: vec![],
+        };
+        crate::store::fault::set_schema_version(app.db.path(), 999).unwrap();
+        let (handle, jobs) = channel(&app, 0).unwrap();
+        let sync = on_runtime(move || Box::pin(async move { apply_stepped(&handle, plan, fetched).await.map(|_| ()) }));
+        let until = Instant::now() + Duration::from_secs(30);
+        while !sync.is_finished() {
+            assert!(Instant::now() < until, "the stepped sync never finished");
+            if let Ok(job) = jobs.recv_timeout(Duration::from_millis(50)) {
+                run_one(&mut app, job);
+            }
+        }
+        let err = sync.join().unwrap().expect_err("the connection was refused");
+        assert!(err.contains("v999"), "{err}");
+        let health = app.db.read(pipeline::SyncHealth::read).unwrap();
+        assert!(health.error.as_deref().is_some_and(|e| e.contains("v999")), "{:?}", health.error);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -128,6 +128,13 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
             if let Some(rev) = input.revision.as_deref() {
                 sync_unknown_head(app, &input.work_id, input.reference.as_deref(), rev)?;
             }
+            app.read(|r, ctx| {
+                evidence::warm(r, ctx, &input);
+                Ok(())
+            })?;
+            if crate::gh::heads::unsaved() {
+                app.write(Source::Cli, |tx, _| crate::gh::heads::save(tx))?;
+            }
             let supersedes = a.supersedes.clone();
             let e = app.write(Source::Cli, |tx, ctx| match &supersedes {
                 Some(old) => evidence::supersede(tx, ctx, old, &input),
