@@ -46,6 +46,10 @@ extension TodayModel {
             AppAction(id: "refresh", menu: .file, title: "Refresh", symbol: "arrow.clockwise", key: "r") { [self] in
                 Task { await refresh(); await loadSpaces() }
             },
+            AppAction(id: "health.clean", menu: .file, title: "Free Up Space…", symbol: "externaldrive", key: "f",
+                      modifiers: [.command, .option], isEnabled: client != nil) { [self] in healthSheet = .clean },
+            AppAction(id: "health.idle", menu: .file, title: "Stop Idle Processes…", symbol: "stop.circle", key: "e",
+                      modifiers: [.command, .option], isEnabled: client != nil) { [self] in healthSheet = .idle },
 
             AppAction(id: "search", menu: .view, title: "Search or Run a Command…", symbol: "magnifyingglass", key: "k") { [self] in
                 search = true

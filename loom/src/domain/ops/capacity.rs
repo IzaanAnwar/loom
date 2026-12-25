@@ -482,9 +482,14 @@ pub fn compute(r: &dyn Reader, ctx: &Ctx) -> Result<Capacity> {
         .map(|r| QueuedRun { run_id: r.id, work_id: r.work_id, kind: r.kind, since: r.started_at })
         .collect();
     let line = line(&limits);
+    Ok(Capacity { at: ctx.now, limits, domains, queued, line, accounts: accounts(r, ctx)? })
+}
+
+/// Each model account's newest weekly sample, and whether loom stopped starting work on it.
+pub fn accounts(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<AccountUsage>> {
+    let stop = ctx.cfg.capacity.model.weekly_stop_pct;
     let stale = ctx.now.minus(ctx.cfg.usage_stale_after().unwrap_or_default());
-    let accounts = r
-        .latest_usage_each(WEEKLY)?
+    Ok(r.latest_usage_each(WEEKLY)?
         .into_iter()
         .map(|s| AccountUsage {
             fresh: s.ts >= stale,
@@ -495,8 +500,7 @@ pub fn compute(r: &dyn Reader, ctx: &Ctx) -> Result<Capacity> {
             at: s.ts,
             resets_at: s.resets_at,
         })
-        .collect();
-    Ok(Capacity { at: ctx.now, limits, domains, queued, line, accounts })
+        .collect())
 }
 
 /// The runs waiting on the machine and what holds them, and the build space loom can or cannot reclaim: shown, never

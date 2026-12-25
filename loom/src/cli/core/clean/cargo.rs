@@ -189,10 +189,12 @@ pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<
         .collect())
 }
 
-/// What was freed: bytes and the units.
+/// What was freed: bytes and the units, and the bytes per item `clean` listed (`unit_id`, `folder_id`).
+#[derive(Default)]
 pub(in crate::cli::core) struct Freed {
     pub bytes: u64,
     pub units: Vec<String>,
+    pub by_item: BTreeMap<String, u64>,
 }
 
 impl Freed {
@@ -200,33 +202,62 @@ impl Freed {
         self.bytes += bytes;
         self.units.extend(units.into_iter().map(|u| format!("{}/{u}", target.display())));
     }
+
+    fn take_for(&mut self, id: String, target: &Path, freed: (Vec<String>, u64)) {
+        *self.by_item.entry(id).or_default() += freed.1;
+        self.take(target, freed);
+    }
+}
+
+/// Why a unit can go, as `clean` lists it: one line per worktree and reason.
+pub(in crate::cli::core) fn unit_why(r: &units::Reclaimable) -> String {
+    match (r.incremental, r.superseded) {
+        (true, _) => "compiler cache (incremental/) no current build uses".to_string(),
+        (false, true) => "superseded by a newer build".to_string(),
+        (false, false) => r.why.clone(),
+    }
+}
+
+/// The item `clean` lists a unit under: its target, worktree and reason.
+pub(in crate::cli::core) fn unit_id(target: &Path, r: &units::Reclaimable) -> String {
+    format!("units {} {} {}", target.display(), r.worktree, unit_why(r))
+}
+
+/// The item `clean` lists a shared folder under, whether it goes whole or is trimmed.
+pub(in crate::cli::core) fn folder_id(target: &Path) -> String {
+    format!("shared {}", target.display())
 }
 
 /// Frees provably unused units, the gone and merged worktrees' first, then the shared folders that go whole, then
 /// trims the shared folders to `clean.shared_keep_gb` of workspace outputs in all, until `enough` bytes are free (all
 /// of it with `u64::MAX`), and records the scan for `loom capacity`. Nothing while another process cleans or a heavy
-/// run goes.
-pub(in crate::cli::core) fn reclaim(app: &mut App, enough: u64) -> crate::error::Result<Freed> {
+/// run goes. With `only`, just the items it names (`unit_id`, `folder_id`), and nothing an interrupted removal left.
+pub(in crate::cli::core) fn reclaim(
+    app: &mut App,
+    enough: u64,
+    only: Option<&BTreeSet<String>>,
+) -> crate::error::Result<Freed> {
     let scans = scan_all(app)?;
     let cap = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.shared_keep_gb"))?.saturating_mul(1 << 30);
     let root = app.read(|r, ctx| super::target_root(r, ctx.cfg))?;
     let walked = under_lease(app, || {
-        let mut freed = Freed { bytes: 0, units: Vec::new() };
-        if !root.as_os_str().is_empty() {
+        let mut freed = Freed::default();
+        if only.is_none() && !root.as_os_str().is_empty() {
             let bytes = super::super::heavy::collect_tombs(&root, crate::clock::file_now());
             if bytes > 0 {
                 freed.take(&root, (vec!["(folders an interrupted removal left)".into()], bytes));
             }
         }
-        let rest = free_scanned(&scans, enough.saturating_sub(freed.bytes), cap, &crate::host::usage::open_files);
+        let rest = free_scanned(&scans, enough.saturating_sub(freed.bytes), cap, only, &crate::host::usage::open_files);
         freed.bytes += rest.bytes;
         freed.units.extend(rest.units);
+        freed.by_item = rest.by_item;
         freed
     })?;
     if walked.is_none() {
         crate::errln!("loom: build units and shared folders are kept: a heavy run or another cleanup is going");
     }
-    let freed = walked.unwrap_or(Freed { bytes: 0, units: Vec::new() });
+    let freed = walked.unwrap_or_default();
     let after = if freed.bytes > 0 { scan_all(app)? } else { scans };
     record(app, &after)?;
     Ok(freed)
@@ -234,14 +265,17 @@ pub(in crate::cli::core) fn reclaim(app: &mut App, enough: u64) -> crate::error:
 
 /// The walk under the cleanup lease. The lease stops new heavy runs, and none was going when it was taken, but a
 /// Cargo or test run outside loom may be: what is open is read again here, at delete time (the scan's list was read
-/// before the lease and can be stale). A shared folder is trimmed only while nothing holds it (`units::held`).
+/// before the lease and can be stale). A shared folder is trimmed only while nothing holds it (`units::held`). With
+/// `only`, the items it doesn't name are left as they are.
 fn free_scanned(
     scans: &[TargetScan],
     enough: u64,
     cap: u64,
+    only: Option<&BTreeSet<String>>,
     open_now: &dyn Fn() -> Result<crate::host::usage::OpenFiles, String>,
 ) -> Freed {
-    let mut freed = Freed { bytes: 0, units: Vec::new() };
+    let picked = |id: &str| only.is_none_or(|ids| ids.contains(id));
+    let mut freed = Freed::default();
     let open = match open_now() {
         Ok(open) => open,
         Err(why) => {
@@ -254,12 +288,28 @@ fn free_scanned(
         if left == 0 {
             break;
         }
-        freed.take(&t.target, units::free(&t.target, &t.scan.reclaimable, &open.under(&t.target), left));
+        // One item at a time, in the scan's order (gone and merged worktrees first).
+        let mut groups: Vec<(String, Vec<units::Reclaimable>)> = Vec::new();
+        for r in t.scan.reclaimable.iter() {
+            let id = unit_id(&t.target, r);
+            match groups.iter_mut().find(|(g, _)| *g == id) {
+                Some((_, rs)) => rs.push(r.clone()),
+                None => groups.push((id, vec![r.clone()])),
+            }
+        }
+        let open_here = open.under(&t.target);
+        for (id, rs) in groups.into_iter().filter(|(id, _)| picked(id)) {
+            let left = enough.saturating_sub(freed.bytes);
+            if left == 0 {
+                break;
+            }
+            freed.take_for(id, &t.target, units::free(&t.target, &rs, &open_here, left));
+        }
     }
     // Each shared folder is changed only while loom holds it as a heavy run would, so no run takes it meanwhile.
     let who = format!("loom's cleanup (pid {})", std::process::id());
     let mut holds: Vec<super::super::heavy::TargetHold> = Vec::new();
-    for t in scans.iter().filter(|t| t.shared) {
+    for t in scans.iter().filter(|t| t.shared && picked(&folder_id(&t.target))) {
         let Some(hold) = super::super::heavy::take_hold(&t.target, &who) else {
             crate::errln!("loom: {} is not trimmed: a heavy run holds it", t.target.display());
             continue;
@@ -271,7 +321,7 @@ fn free_scanned(
         } else if t.stale.is_some() && freed.bytes < enough {
             let bytes = crate::host::usage::dir_bytes(&t.target);
             match hold.remove() {
-                Ok(()) => freed.take(&t.target, (vec!["(whole folder)".into()], bytes)),
+                Ok(()) => freed.take_for(folder_id(&t.target), &t.target, (vec!["(whole folder)".into()], bytes)),
                 Err(e) => crate::errln!("loom: {} was not removed: {e}", t.target.display()),
             }
         } else {
@@ -283,7 +333,7 @@ fn free_scanned(
     let free = |o: &units::Over| holds.iter().any(|h| h.folder() == o.target);
     let over: Vec<units::Over> = units::over_cap(&all, cap).into_iter().filter(free).collect();
     for (target, removed, bytes) in units::trim(&over, enough.saturating_sub(freed.bytes)) {
-        freed.take(&target, (removed, bytes));
+        freed.take_for(folder_id(&target), &target, (removed, bytes));
     }
     drop(holds);
     freed
@@ -377,18 +427,18 @@ mod tests {
         let scans = scan(&folder);
         let nothing_open = || Ok(crate::host::usage::OpenFiles::default());
         let run = super::super::super::heavy::hold_target(&folder, "/w/a (pid 1)", true).unwrap().unwrap();
-        assert!(free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open).units.is_empty());
+        assert!(free_scanned(&scans, u64::MAX, u64::MAX, None, &nothing_open).units.is_empty());
         assert!(folder.exists(), "a run holds it");
         drop(run);
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(1) {
-            assert!(free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open).units.is_empty());
+            assert!(free_scanned(&scans, u64::MAX, u64::MAX, None, &nothing_open).units.is_empty());
         }
         assert!(folder.exists(), "the run used it after the scan: kept");
         let scans = scan(&folder);
         let started = std::time::Instant::now();
         while folder.exists() && started.elapsed() < Duration::from_secs(5) {
-            free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open);
+            free_scanned(&scans, u64::MAX, u64::MAX, None, &nothing_open);
         }
         assert!(!folder.exists(), "scanned again and free, it goes whole");
         let _ = std::fs::remove_dir_all(&base);
@@ -413,11 +463,45 @@ mod tests {
         assert_eq!(scan.reclaimable.len(), 1, "nothing was open when it was scanned");
         let scans = [TargetScan { target: target.clone(), scan, shared: false, stale: None, used: None }];
         let opened_since = || Ok(crate::host::usage::OpenFiles::of([binary.clone()]));
-        let freed = free_scanned(&scans, u64::MAX, u64::MAX, &opened_since);
+        let freed = free_scanned(&scans, u64::MAX, u64::MAX, None, &opened_since);
         assert!(freed.units.is_empty() && binary.exists(), "a test binary opened after the scan stays");
         let nothing_open = || Ok(crate::host::usage::OpenFiles::default());
-        assert_eq!(free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open).units.len(), 1);
+        assert_eq!(free_scanned(&scans, u64::MAX, u64::MAX, None, &nothing_open).units.len(), 1);
         assert!(!binary.exists());
+        let _ = std::fs::remove_dir_all(target);
+    }
+
+    /// Freeing one listed item leaves another's units alone, in the same folder, and says what that one item freed.
+    #[test]
+    fn only_the_named_items_units_go() {
+        let target = std::env::temp_dir().join(format!("loom-cargo-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        let mut ledger = String::new();
+        let mut binaries = Vec::new();
+        for (unit, worktree) in [("loom-1111111111111111", "/w/gone-a"), ("loom-2222222222222222", "/w/gone-b")] {
+            let fp = target.join("debug/.fingerprint").join(unit);
+            std::fs::create_dir_all(&fp).unwrap();
+            std::fs::write(fp.join("test-lib-loom"), "fp").unwrap();
+            std::fs::write(fp.join("invoked.timestamp"), "").unwrap();
+            std::fs::create_dir_all(target.join("debug/deps")).unwrap();
+            let binary = target.join("debug/deps").join(unit);
+            std::fs::write(&binary, vec![0u8; 4096]).unwrap();
+            binaries.push(binary);
+            ledger.push_str(&format!("debug\t{unit}\t{worktree}\n"));
+        }
+        std::fs::write(target.join(".loom-units"), ledger).unwrap();
+        let scan = units::scan(&target, &BTreeSet::new(), &|_| Owner::Gone, false);
+        assert_eq!(scan.reclaimable.len(), 2);
+        let a = scan.reclaimable.iter().find(|r| r.worktree == "/w/gone-a").unwrap();
+        let picked = BTreeSet::from([unit_id(&target, a)]);
+        let scans = [TargetScan { target: target.clone(), scan: scan.clone(), shared: false, stale: None, used: None }];
+        let nothing_open = || Ok(crate::host::usage::OpenFiles::default());
+        let freed = free_scanned(&scans, u64::MAX, u64::MAX, Some(&picked), &nothing_open);
+        assert!(!binaries[0].exists(), "the named item's unit goes");
+        assert!(binaries[1].exists(), "the other item's unit stays");
+        assert_eq!(freed.by_item.keys().collect::<Vec<_>>(), picked.iter().collect::<Vec<_>>());
+        assert!(freed.by_item[&unit_id(&target, a)] >= 4096, "{:?}", freed.by_item);
+        assert_eq!(freed.bytes, freed.by_item.values().sum::<u64>());
         let _ = std::fs::remove_dir_all(target);
     }
 

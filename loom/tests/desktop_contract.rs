@@ -133,7 +133,7 @@ fn page_operation_args_round_trip() {
             | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
             | NeedsYouGet
             | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList
-            | SearchRecent | ThrottleOff => {
+            | SearchRecent | HealthGet | CleanPreview | IdleList | ThrottleOff => {
                 empty(name, value)
             }
             SessionsRestore => args::<SessionsRestoreArgs>(name, value),
@@ -189,6 +189,8 @@ fn page_operation_args_round_trip() {
             SearchLog => args::<SearchLogArgs>(name, value),
             FeedGet => args::<FeedArgs>(name, value),
             CapacitySet => args::<CapacityArgs>(name, value),
+            CleanApply => args::<CleanApplyArgs>(name, value),
+            IdleStop => args::<IdleStopArgs>(name, value),
             ThrottleOn => args::<ThrottleOnArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
         }

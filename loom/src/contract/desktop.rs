@@ -162,6 +162,12 @@ operations! {
     SettingsGet => "settings.get",
     SettingsList => "settings.list",
     CapacitySet => "capacity.set",
+    // This Mac's health: the strip, freeing disk, and stopping loom's leftover processes.
+    HealthGet => "health.get",
+    CleanPreview => "clean.preview",
+    CleanApply => "clean.apply",
+    IdleList => "idle.list",
+    IdleStop => "idle.stop",
     // Sessions: resume one in a terminal, or restore every one cut off.
     SessionsList => "sessions.list",
     SessionResume => "session.resume",
