@@ -229,7 +229,12 @@ fn builders(r: &dyn Reader, pr: &Pr) -> Result<BTreeSet<String>> {
 
 /// The PRs a review's ref names (URLs, `app#519`, `domains#847@0a653a08`), as loom resolves them.
 pub fn named_prs(cfg: &Config, e: &Evidence) -> Vec<String> {
-    let words = e.reference.as_deref().unwrap_or_default().split(|c: char| c.is_whitespace() || c == ',');
+    prs_in_ref(cfg, e.reference.as_deref())
+}
+
+/// The PRs an evidence ref names (`app#560`, `acme/app#560@<sha>`, a PR URL), as URLs.
+pub fn prs_in_ref(cfg: &Config, reference: Option<&str>) -> Vec<String> {
+    let words = reference.unwrap_or_default().split(|c: char| c.is_whitespace() || c == ',');
     words.filter_map(|w| super::proof::pr_url(cfg, w.split('@').next().unwrap_or(w))).collect()
 }
 

@@ -1997,7 +1997,7 @@ fn a_review_missing_its_parts_is_refused_when_recorded() {
     let report = format!("No findings.\n\nReview verdict: pass\nReviewed: app#560@{FULL}\n");
     let done = env.as_(&session("s1"), |tx, ctx| ops::review_report::record(tx, ctx, &reviewer, &report));
     assert!(done.ids.is_empty(), "nothing recorded: {done:?}");
-    assert!(done.refused.len() == 1 && done.refused[0].contains("First principles"), "{done:?}");
+    assert!(done.refused.len() == 1 && done.refused[0].to_string().contains("First principles"), "{done:?}");
     assert_eq!(reviews(&mut env, &w).len(), 2);
 }
 
@@ -2107,18 +2107,42 @@ fn a_reviewers_final_report_is_its_review_evidence() {
     assert_eq!(record(&mut env, &reviewer, &stale), 0, "a sha that is not the head records nothing");
 }
 
+/// An assistant line of a transcript: a hand-back of `report`.
+fn handback_line(report: &str) -> serde_json::Value {
+    let call = json!({"type": "tool_use", "name": "SubagentHandback", "input": {"message": report}});
+    json!({"type": "assistant", "message": {"role": "assistant", "content": [call]}})
+}
+
 /// Ends subagent `agent` of session s1 through the real SubagentStop hook, its transcript ending in a hand-back.
 fn subagent_stop(env: &Env, agent: &str, report: &str) {
+    subagent_stop_with(env, agent, &[handback_line(report)]);
+}
+
+/// Ends subagent `agent` of session s1 through the real SubagentStop hook, its transcript these lines.
+fn subagent_stop_with(env: &Env, agent: &str, lines: &[serde_json::Value]) {
     let transcript = env.dir.join(format!("{agent}.jsonl"));
-    let call = json!({"type": "tool_use", "name": "SubagentHandback", "input": {"message": report}});
-    let line = json!({"type": "assistant", "message": {"role": "assistant", "content": [call]}});
-    std::fs::write(&transcript, format!("{line}\n")).unwrap();
-    let config = env.dir.join("loom.toml");
-    std::fs::write(&config, include_str!("../fixtures/test-loom.toml")).unwrap();
+    std::fs::write(&transcript, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
     let input = json!({"session_id": "s1", "agent_id": agent, "hook_event_name": "SubagentStop",
                        "agent_transcript_path": transcript});
+    let out = hook(env, "subagent-stop", &input);
+    assert!(out.status.success(), "the hook ran: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Subagent `agent` of session s1 hands back `report`: the real PreToolUse hook's answer.
+fn pre_handback(env: &Env, agent: &str, report: &str) -> serde_json::Value {
+    let input = json!({"session_id": "s1", "agent_id": agent, "hook_event_name": "PreToolUse", "cwd": "/tmp",
+                       "tool_name": "SubagentHandback", "tool_input": {"message": report}});
+    let out = hook(env, "pre-handback", &input);
+    assert!(out.status.success(), "the hook ran: {}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null)
+}
+
+/// Runs `loom hook <name>` on this env's database with `input` on stdin.
+fn hook(env: &Env, name: &str, input: &serde_json::Value) -> std::process::Output {
+    let config = env.dir.join("loom.toml");
+    std::fs::write(&config, include_str!("../fixtures/test-loom.toml")).unwrap();
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_loom"))
-        .args(["hook", "subagent-stop"])
+        .args(["hook", name])
         .env("LOOM_DB", env.dir.join("loom.db"))
         .env("LOOM_CONFIG", &config)
         .env("LOOM_NOW", env.now().to_string())
@@ -2130,11 +2154,74 @@ fn subagent_stop(env: &Env, agent: &str, report: &str) {
         .env_remove("CLAUDECODE")
         .envs(stand_in::envs(&env.dir))
         .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     use std::io::Write;
     child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
-    assert!(child.wait().unwrap().success(), "the hook ran");
+    child.wait_with_output().unwrap()
+}
+
+/// The text of every room message sent so far.
+fn room_texts(env: &mut Env) -> Vec<String> {
+    let q = EventQuery { kinds: vec!["msg.sent".into()], ..Default::default() };
+    env.db_read(|r| r.events(&q)).iter().map(|e| e.data["text"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// With the first-principles rule on, a reviewer's report with a FAIL on one PR and an unanswered PASS on another
+/// keeps the FAIL; the PASS is not recorded, and its session hears why in one notice.
+#[test]
+fn the_subagent_stop_hook_keeps_a_fail_beside_a_refused_pass() {
+    let mut env = Env::new("merge-review-hook-refused");
+    env.start_session("s1");
+    let (w, w2) = (env.work("Invoices"), env.work("Receipts"));
+    sync(&mut env, &w, Pull { head: FULL, ..Pull::default() });
+    sync(&mut env, &w2, Pull { url: OTHER, head: FULL, ..Pull::default() });
+    let key = ops::principles::FIRST_PRINCIPLES;
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, key, Some("on"), None));
+    env.advance(1);
+    subagent_run(&mut env, &w, RunKind::Reviewer, "reviewer-1");
+    let report =
+        format!("Review verdict: fail\nReviewed: app#561@{FULL}\n\nReview verdict: pass\nReviewed: app#560@{FULL}\n");
+    subagent_stop(&env, "reviewer-1", &report);
+    assert_eq!(reviews(&mut env, &w2).iter().map(|e| e.ok).collect::<Vec<_>>(), [false], "the FAIL is kept");
+    assert!(reviews(&mut env, &w).is_empty(), "the unanswered PASS is not recorded");
+    let notices: Vec<String> = room_texts(&mut env).into_iter().filter(|t| t.contains("not recorded")).collect();
+    assert!(notices.len() == 1 && notices[0].contains("app#560") && !notices[0].contains("app#561"), "{notices:?}");
+}
+
+/// A reviewer's hand-back with an unanswered PASS is refused before delivery, naming what it lacks, once per report;
+/// a FAIL is never refused. Its corrected plain-text answer, written after the refused hand-back, is what is recorded.
+#[test]
+fn an_incomplete_pass_is_refused_before_its_hand_back_is_delivered() {
+    let mut env = Env::new("merge-review-handback");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, Pull { head: FULL, ..Pull::default() });
+    let key = ops::principles::FIRST_PRINCIPLES;
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, key, Some("on"), None));
+    env.advance(1);
+    subagent_run(&mut env, &w, RunKind::Reviewer, "reviewer-1");
+
+    let fail = format!("Review verdict: fail\nReviewed: app#560@{FULL}\n");
+    assert_eq!(pre_handback(&env, "reviewer-1", &fail), serde_json::Value::Null, "a FAIL is never refused");
+    let pass = format!("No findings.\n\nReview verdict: pass\nReviewed: app#560@{FULL}\n");
+    let out = pre_handback(&env, "reviewer-1", &pass);
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny", "{out}");
+    assert!(why.contains("NOT delivered") && why.contains("app#560") && why.contains("First principles"), "{why}");
+    assert_eq!(pre_handback(&env, "reviewer-1", &pass), serde_json::Value::Null, "the same report goes through");
+
+    let corrected = format!(
+        "{pass}\n## First principles\nThe retry wrapper is habit but right here: GitHub drops calls under load. The \
+         change settled for polling where a webhook exists; noted as a follow-up.\n"
+    );
+    let text = json!({"type": "assistant", "message": {"role": "assistant",
+                      "content": [{"type": "text", "text": corrected}]}});
+    subagent_stop_with(&env, "reviewer-1", &[handback_line(&pass), text]);
+    let found = reviews(&mut env, &w);
+    assert!(found.len() == 1 && found[0].ok && found[0].body_md.contains("First principles"), "{found:?}");
 }
 
 /// The SubagentStop hook records a reviewer's verdict; a builder's records nothing, and a reviewer that pushed the

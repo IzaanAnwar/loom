@@ -100,9 +100,20 @@ pub fn review_lacks(
     if input.kind != EvidenceKind::Review || !input.ok {
         return Ok(Vec::new());
     }
-    let pr = input.reference.as_deref().filter(|u| u.contains("/pull/")).map(|u| r.pr(u)).transpose()?.flatten();
-    let repo = pr.map(|p| p.repo).or_else(|| work.repo.clone());
-    if !on(r, cfg, FIRST_PRINCIPLES, repo.as_deref())? || review_answers(&input.body_md) {
+    // The repos of the PRs it names, as the gate reads them; else its item's.
+    let mut repos = Vec::new();
+    for url in super::council::prs_in_ref(cfg, input.reference.as_deref()) {
+        let known = r.pr(&url)?.map(|p| p.repo);
+        repos.push(known.or_else(|| crate::gh::parse_pr_url(&url).ok().map(|(o, n, _)| format!("{o}/{n}"))));
+    }
+    if repos.is_empty() {
+        repos.push(work.repo.clone());
+    }
+    let mut required = false;
+    for repo in &repos {
+        required |= on(r, cfg, FIRST_PRINCIPLES, repo.as_deref())?;
+    }
+    if !required || review_answers(&input.body_md) {
         return Ok(Vec::new());
     }
     Ok(vec![format!(

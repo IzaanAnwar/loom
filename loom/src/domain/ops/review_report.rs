@@ -15,7 +15,7 @@ use crate::config::Config;
 use crate::domain::input::EvidenceAdd;
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::store::Tx;
+use crate::store::{Reader, Tx};
 
 const PASS: [&str; 6] = ["pass", "passed", "approve", "approved", "ready", "clean"];
 const FAIL: [&str; 8] = ["fail", "failed", "blocked", "block", "changes", "reject", "rejected", "blocking"];
@@ -92,38 +92,47 @@ pub fn parse(report: &str) -> Vec<Verdict> {
         .collect()
 }
 
-/// What a report's verdicts came to: the evidence recorded, and each passing verdict refused for what its review
-/// lacks, in loom's words.
+/// A passing verdict refused for what its review lacks.
+#[derive(Debug)]
+pub struct Refused {
+    /// The PR and head as the report wrote them (`acme/app#23@<sha>`).
+    pub at: String,
+    /// Each part it lacks, in loom's words.
+    pub lacks: Vec<String>,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the pass on {} is not recorded: it lacks {}", self.at, self.lacks.join("; and "))
+    }
+}
+
+/// What a report's verdicts came to: the evidence recorded, and each passing verdict refused.
 #[derive(Debug, Default)]
 pub struct Recorded {
     pub ids: Vec<String>,
-    pub refused: Vec<String>,
+    pub refused: Vec<Refused>,
 }
 
-/// Records each verdict in `report` for the reviewer run `run`, once: nothing for another kind of run, or for a PR
-/// loom doesn't know or whose head is not the sha reviewed. The whole report is the evidence's body. A pass whose
-/// report lacks a part the merge gate requires is refused here, not recorded to fail at the merge.
-pub fn record(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, report: &str) -> Result<Recorded> {
-    let mut out = Recorded::default();
+/// A verdict loom would record for the run: its evidence, and its key in meta.
+struct Recordable {
+    input: EvidenceAdd,
+    key: String,
+    at: String,
+}
+
+/// Each verdict in `report` loom records for the reviewer run `run`: none for another kind of run, or for a PR loom
+/// doesn't know or whose head is not the sha reviewed. The whole report is the evidence's body.
+fn recordable(r: &dyn Reader, cfg: &Config, run: &Run, report: &str) -> Result<Vec<Recordable>> {
     if run.kind != RunKind::Reviewer {
-        return Ok(out);
+        return Ok(Vec::new());
     }
-    let reviewer = Ctx {
-        actor: actor_for(&*tx, &run.actor_id)?,
-        run_id: Some(run.id.clone()),
-        session_id: run.session_id.clone(),
-        grant: None,
-        on_behalf_of: None,
-        ..ctx.clone()
-    };
     let body = report.trim();
+    let mut out = Vec::new();
     for v in parse(report) {
-        let Some(pr) = head_pr(&*tx, ctx.cfg, &v)? else { continue };
+        let Some(pr) = head_pr(r, cfg, &v)? else { continue };
         let Some(work) = pr.work_id.clone().or_else(|| run.work_id.clone()) else { continue };
         let key = format!("review_report.{}.{}", run.id, digest(&format!("{}@{}:{}", pr.url, v.sha, v.ok)));
-        if tx.meta(&key)?.is_some() {
-            continue;
-        }
         let input = EvidenceAdd {
             work_id: work,
             kind: EvidenceKind::Review,
@@ -134,22 +143,59 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, report: &str) -> Result<Rec
             ok: v.ok,
             flags: Vec::new(),
         };
-        let lacks = super::evidence::review_lacks(&*tx, ctx.cfg, &super::need_work(&*tx, &input.work_id)?, &input)?;
+        out.push(Recordable { input, key, at: format!("{}@{}", v.pr, v.sha) });
+    }
+    Ok(out)
+}
+
+/// What the report's passes lack that the merge gate requires, read before it is delivered: a hand-back is refused
+/// with these, while the reviewer can still add them. A failed verdict is never refused.
+pub fn refusals(r: &dyn Reader, cfg: &Config, run: &Run, report: &str) -> Result<Vec<Refused>> {
+    let mut out = Vec::new();
+    for x in recordable(r, cfg, run, report)? {
+        let lacks = super::evidence::review_lacks(r, cfg, &super::need_work(r, &x.input.work_id)?, &x.input)?;
         if !lacks.is_empty() {
-            let lacks = lacks.join("; and ");
-            out.refused.push(format!("the pass on {}@{} is not recorded: it lacks {lacks}", v.pr, v.sha));
+            out.push(Refused { at: x.at, lacks });
+        }
+    }
+    Ok(out)
+}
+
+/// Records each verdict in `report` for the reviewer run `run`, once (`recordable`). A pass whose report lacks a
+/// part the merge gate requires is refused, not recorded to fail at the merge; the other verdicts are recorded.
+pub fn record(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, report: &str) -> Result<Recorded> {
+    let mut out = Recorded::default();
+    let todo = recordable(&*tx, ctx.cfg, run, report)?;
+    if todo.is_empty() {
+        return Ok(out);
+    }
+    let reviewer = Ctx {
+        actor: actor_for(&*tx, &run.actor_id)?,
+        run_id: Some(run.id.clone()),
+        session_id: run.session_id.clone(),
+        grant: None,
+        on_behalf_of: None,
+        ..ctx.clone()
+    };
+    for x in todo {
+        if tx.meta(&x.key)?.is_some() {
             continue;
         }
-        tx.set_meta(&key, "recorded")?;
-        out.ids.push(super::evidence::add(tx, &reviewer, &input)?.id);
+        let lacks = super::evidence::review_lacks(&*tx, ctx.cfg, &super::need_work(&*tx, &x.input.work_id)?, &x.input)?;
+        if !lacks.is_empty() {
+            out.refused.push(Refused { at: x.at, lacks });
+            continue;
+        }
+        tx.set_meta(&x.key, "recorded")?;
+        out.ids.push(super::evidence::add(tx, &reviewer, &x.input)?.id);
     }
     Ok(out)
 }
 
 /// The PR a verdict names, when loom knows it and its head is the sha reviewed.
-fn head_pr(tx: &dyn Tx, cfg: &Config, v: &Verdict) -> Result<Option<Pr>> {
+fn head_pr(r: &dyn Reader, cfg: &Config, v: &Verdict) -> Result<Option<Pr>> {
     let Some(url) = super::proof::pr_url(cfg, &v.pr) else { return Ok(None) };
-    let pr = tx.pr(&url)?;
+    let pr = r.pr(&url)?;
     Ok(pr.filter(|p| p.head_sha.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(&v.sha))))
 }
 
