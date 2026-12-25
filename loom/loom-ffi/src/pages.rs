@@ -74,6 +74,13 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         NeedsYouGet => empty(args).and_then(|()| needs_you(app)),
         NeedsYouMerge => arguments::<NeedsYouMergeArgs>(args).and_then(|a| needs_you_merge(app, &a)),
         NeedsYouHold => arguments::<NeedsYouHoldArgs>(args).and_then(|a| needs_you_hold(app, &a)),
+        NeedsYouBatch => arguments::<NeedsYouBatchArgs>(args).and_then(|a| needs_you_batch(app, &a)),
+        NeedsYouRemind => arguments::<NeedsYouRemindArgs>(args).and_then(|a| {
+            let hours = a.hours.unwrap_or(ops::needs_you::REMIND_HOURS);
+            owner_write(app, |tx, ctx| Ok(json!({"id": a.id, "until": ops::needs_you::remind(tx, ctx, &a.id, hours)?})))
+        }),
+        NeedsYouRun => arguments::<NeedsYouRunArgs>(args).and_then(|a| needs_you_run(app, &a)),
+        NeedsYouApply => arguments::<ItemArgs>(args).and_then(|a| needs_you_apply(app, &a.id)),
 
         // Room.
         RoomWho => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room::who(r, ctx, true)?))),
@@ -414,16 +421,46 @@ pub(crate) fn line(text: &str) -> String {
     if first.chars().count() > 120 { format!("{}…", first.chars().take(119).collect::<String>()) } else { first.into() }
 }
 
-/// Needs you: stale rows closed first, then every row the owner can act on, most blocking first, with any merge
-/// started from it.
+/// Needs you: scripts that ended answer their asks and stale rows close first, then every row the owner can act
+/// on, most blocking first, with any merge or script started from it.
 fn needs_you(app: &mut App) -> Result<Value> {
+    record_ended(app)?;
     let runs = merge_runs();
     owner_write(app, |tx, ctx| {
         ops::needs_you::sweep(tx, ctx)?;
         let mut list = ops::needs_you::list(&*tx, ctx.cfg, ctx.now)?;
         list.show_merges(&runs);
+        list.show_scripts(&scripts_running());
         value(list)
     })
+}
+
+/// Scripts started from Needs you, by ask id: None while running, then the answer and last lines their end gave.
+static SCRIPTS: Mutex<BTreeMap<String, Option<(String, String)>>> = Mutex::new(BTreeMap::new());
+
+fn scripts_running() -> Vec<String> {
+    let scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+    scripts.iter().filter(|(_, done)| done.is_none()).map(|(id, _)| id.clone()).collect()
+}
+
+/// Each script that ended since the last look answers its ask ("Ran" or "Failed (exit N)") with its last lines.
+/// One that can't be recorded stays in the registry for the next look. A run started by an app that quit before it
+/// ended is answered "Interrupted".
+fn record_ended(app: &mut App) -> Result<()> {
+    let ended: Vec<(String, String, String)> = {
+        let scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        scripts.iter().filter_map(|(id, done)| done.clone().map(|(a, t)| (id.clone(), a, t))).collect()
+    };
+    for (id, answer, tail) in ended {
+        owner_write(app, |tx, ctx| {
+            ops::needs_you::ended(tx, ctx, &id, &answer, &tail)?;
+            Ok(Value::Null)
+        })?;
+        SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+    let watched: Vec<String> = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+    owner_write(app, |tx, ctx| value(ops::needs_you::interrupted(tx, ctx, &watched)?))?;
+    Ok(())
 }
 
 /// The owner puts a row on hold with why, or takes it off.
@@ -481,6 +518,128 @@ fn needs_you_merge(app: &mut App, args: &NeedsYouMergeArgs) -> Result<Value> {
         set_merge(&pr, false, if ok { "merged".into() } else { format!("the merge stopped: {said}") });
     });
     Ok(json!({"merging": args.pr}))
+}
+
+/// A bulk button: one system check whose words list every row covers exactly those rows at the heads shown; the
+/// record keeps those words. Gates are approved together in one write, rechecked there, so either all pass or none
+/// does. Merges run one after another on their own thread, each pinned to its head; each row shows how its merge went.
+fn needs_you_batch(app: &mut App, args: &NeedsYouBatchArgs) -> Result<Value> {
+    use ops::needs_you::{BulkKind, batch_words};
+    let running = merge_runs();
+    if args.items.iter().any(|i| running.get(&i.id).is_some_and(|run| run.running)) {
+        return Err(Error::refused("one of these PRs is already merging"));
+    }
+    let batch = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        batch_words(r, ctx.cfg, ctx.now, args.kind, &args.items)
+    })?;
+    confirm(app, batch.act, &batch.words)?;
+    let ids: Vec<String> = args.items.iter().map(|i| i.id.clone()).collect();
+    if args.kind == BulkKind::Approve {
+        // Only the gates still ready: the ones the words leave out are neither recorded nor approved.
+        let ids: Vec<String> = batch.gates.iter().map(|g| g.id.clone()).collect();
+        return owner_write(app, |tx, ctx| {
+            if batch_words(&*tx, ctx.cfg, ctx.now, args.kind, &args.items)?.words != batch.words {
+                return Err(Error::refused("these gates changed while confirming: look at Needs you again"));
+            }
+            ops::needs_you::batched(tx, ctx, args.kind, &batch.words, &ids)?;
+            for gate in &batch.gates {
+                let how = decide::How {
+                    relayed: false,
+                    context: Some(format!("the owner's one confirmation of a batch: {}", batch.words)),
+                    head: gate.head.clone(),
+                };
+                decide::answer_with(tx, ctx, &gate.id, &gate.answer, &how)??;
+            }
+            Ok(json!({"approved": ids}))
+        });
+    }
+    owner_write(app, |tx, ctx| {
+        ops::needs_you::batched(tx, ctx, args.kind, &batch.words, &ids)?;
+        Ok(Value::Null)
+    })?;
+    let mut merges = Vec::new();
+    for item in &args.items {
+        let (owner, name, number) = loom::gh::parse_pr_url(&item.id)?;
+        let mut command = loom::cli::pr::merge_command(&format!("{owner}/{name}"), number, &[]);
+        command.env("PATH", merge_path()).env("MWG_EXPECT_HEAD", item.head.as_deref().unwrap_or_default());
+        set_merge(&item.id, true, "waiting to merge…".into());
+        merges.push((item.id.clone(), command));
+    }
+    std::thread::spawn(move || {
+        for (pr, mut command) in merges {
+            set_merge(&pr, true, "merging…".into());
+            let (ok, said) = run_merge(&mut command);
+            set_merge(&pr, false, if ok { "merged".into() } else { format!("the merge stopped: {said}") });
+        }
+    });
+    Ok(json!({"merging": ids}))
+}
+
+/// Runs one merge command: whether it merged, and its last words.
+fn run_merge(command: &mut std::process::Command) -> (bool, String) {
+    match command.output() {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stderr);
+            let last: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).rev().take(2).collect();
+            (out.status.success(), last.into_iter().rev().collect::<Vec<_>>().join(" "))
+        }
+        Err(e) => (false, format!("cannot run the merge: {e}")),
+    }
+}
+
+/// A Run ask's button: once the owner confirms loom's words with his system check, the exact text he was shown
+/// (read once, hash checked) runs as bash's command in the folder the agent asked from, on their own thread. A script
+/// runs at most once; its end answers the ask.
+fn needs_you_run(app: &mut App, args: &NeedsYouRunArgs) -> Result<Value> {
+    use ops::needs_you::{RUN_TIMEOUT, execute, pinned_text, run_plan, started};
+    record_ended(app)?;
+    let plan = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        run_plan(r, &args.id, &args.sha256)
+    })?;
+    {
+        let mut scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        if scripts.contains_key(&args.id) {
+            return Err(Error::refused(format!("{} is already running", args.id)));
+        }
+        scripts.insert(args.id.clone(), None);
+    }
+    let release = || SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&args.id);
+    let begun = confirm(app, loom::owner::Act::Script, &plan.words)
+        .and_then(|()| pinned_text(&plan))
+        .and_then(|text| owner_write(app, |tx, ctx| started(tx, ctx, &plan).map(|()| Value::Null)).map(|_| text));
+    let text = match begun {
+        Ok(text) => text,
+        Err(e) => {
+            release();
+            return Err(e);
+        }
+    };
+    let id = args.id.clone();
+    std::thread::spawn(move || {
+        let ended = execute(&plan, text, RUN_TIMEOUT);
+        SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Some(ended));
+    });
+    Ok(json!({"running": args.id}))
+}
+
+/// An Apply ask's button: the setting is set through the settings path, under the owner's system check with
+/// `key = value (now …)` for a critical or owner-only key (the app's own sheet shows the same for any other), then
+/// the ask is answered "Applied".
+fn needs_you_apply(app: &mut App, id: &str) -> Result<Value> {
+    let plan = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        ops::needs_you::apply_plan(r, ctx.cfg, id)
+    })?;
+    let args = SettingArgs { key: plan.key.clone(), value: Some(plan.value.clone()) };
+    crate::runtime::set_setting_for(app, args, plan.act, Some(&plan.words))?;
+    owner_write(app, |tx, ctx| {
+        if ops::needs_you::apply_plan(&*tx, ctx.cfg, id).is_err() {
+            return Ok(json!({"applied": plan.key}));
+        }
+        value(decide::answer_with(tx, ctx, id, "Applied", &decide::How::default())??)
+    })
 }
 
 /// The PATH the merge runs with: the app starts with a short one, so loom's and gh's usual homes come first.
@@ -1894,5 +2053,179 @@ mod tests {
         assert_eq!(all.as_array().unwrap().len(), 2);
         let latest = call(&mut app, Operation::DecisionList, json!({"state": "dropped", "limit": 1}));
         assert_eq!(latest.as_array().unwrap().len(), 1, "{latest}");
+    }
+
+    /// A task asked with a script to run (`decide ask --run`), from `cwd`.
+    fn run_ask(app: &mut App, script: &std::path::Path, cwd: &std::path::Path) -> String {
+        let run = ops::needs_you::script(&script.display().to_string(), Some(&cwd.display().to_string())).unwrap();
+        let ask = loom::domain::input::DecisionAsk {
+            kind: DecisionKind::Task,
+            what: "Switch the docs host".into(),
+            ask: "Switch the docs host with the script below".into(),
+            unblocks: "the docs site can leave the old host".into(),
+            options: vec![],
+            gate_for: None,
+            work_id: None,
+        };
+        app.write(Source::Cli, |tx, ctx| decide::ask_with(tx, ctx, &ask, json!({"run": run}))).unwrap().id
+    }
+
+    /// The Run button of `id` as Needs you shows it.
+    fn run_button(app: &mut App, id: &str) -> Option<Value> {
+        let list = call(app, Operation::NeedsYouGet, json!({}));
+        let rows = list["rows"].as_array().cloned().unwrap_or_default();
+        let row = rows.into_iter().find(|r| r["id"] == id)?;
+        row["actions"].as_array()?.iter().find(|a| a["op"] == ops::needs_you::RUN_OP).cloned()
+    }
+
+    /// Run pipes exactly the bytes the owner was shown: a script swapped after the row was read never runs; the
+    /// confirmed one runs once, in its folder, and its end answers the ask.
+    #[cfg(unix)]
+    #[test]
+    fn run_runs_only_the_bytes_shown_and_answers_once() {
+        let mut app = scratch("needs-run");
+        let dir = scratch_dir("needs-run");
+        let script = dir.join("switch.sh");
+        let original = "touch ran-marker\necho switched\n";
+        std::fs::write(&script, original).unwrap();
+        let id = run_ask(&mut app, &script, &dir);
+        let sha = run_button(&mut app, &id).expect("a Run button")["args"]["sha256"].as_str().unwrap().to_string();
+
+        std::fs::write(&script, "touch swapped-marker\n").unwrap();
+        let swapped = dispatch(&mut app, Operation::NeedsYouRun, json!({"id": id, "sha256": sha})).unwrap();
+        assert!(swapped.unwrap_err().message.contains("changed"), "a swapped script is refused");
+        assert!(!dir.join("swapped-marker").exists(), "the swapped bytes never ran");
+
+        std::fs::write(&script, original).unwrap();
+        call(&mut app, Operation::NeedsYouRun, json!({"id": id, "sha256": sha}));
+        let twice = dispatch(&mut app, Operation::NeedsYouRun, json!({"id": id, "sha256": sha})).unwrap();
+        assert!(twice.is_err(), "a script runs once");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !scripts_running().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let list = call(&mut app, Operation::NeedsYouGet, json!({}));
+        let d = app.read(|r, _| need_decision(r, &id)).unwrap();
+        assert_eq!((d.state, d.answer.as_deref()), (DecisionState::Answered, Some("Ran")), "{list}");
+        assert!(dir.join("ran-marker").exists(), "it ran in the folder it was asked from");
+        assert_eq!(list["ran"][0]["id"], id, "{list}");
+        assert!(run_button(&mut app, &id).is_none(), "Run never comes back");
+    }
+
+    /// Two gates approved with one confirmation: the words list both, each answer keeps those words, and a moved
+    /// head stops the whole batch.
+    #[test]
+    fn a_batch_approves_all_or_none() {
+        let mut app = scratch("needs-batch");
+        let gates: Vec<String> = app
+            .write(Source::Ui, |tx, ctx| {
+                let mut ids = Vec::new();
+                for (service, version) in [("invoices", "v1.4.0"), ("billing", "v2.0.1")] {
+                    let ask = loom::domain::input::DecisionAsk {
+                        kind: DecisionKind::Approval,
+                        what: format!("Release {service} {version} to prod"),
+                        ask: format!("May I release {service} {version}?"),
+                        unblocks: format!("customers get the {service} fixes"),
+                        options: vec!["Approve".into(), "Reject".into()],
+                        gate_for: Some(loom::domain::model::GateFor::Prod),
+                        work_id: None,
+                    };
+                    ids.push(decide::ask(tx, ctx, &ask)?.id);
+                }
+                Ok(ids)
+            })
+            .unwrap();
+        let item = |id: &str| json!({"id": id});
+        let mut moved_item = item(&gates[1]);
+        moved_item["head"] = "0ther".into();
+        let moved = json!({"kind": "approve", "items": [item(&gates[0]), moved_item]});
+        assert!(dispatch(&mut app, Operation::NeedsYouBatch, moved).unwrap().is_err(), "a moved head stops it");
+        let open = |app: &mut App| {
+            gates
+                .iter()
+                .filter(|id| app.read(|r, _| need_decision(r, id)).unwrap().state == DecisionState::Open)
+                .count()
+        };
+        assert_eq!(open(&mut app), 2, "none was approved");
+
+        let both = json!({"kind": "approve", "items": [item(&gates[0]), item(&gates[1])]});
+        call(&mut app, Operation::NeedsYouBatch, both);
+        assert_eq!(open(&mut app), 0, "both approved");
+        let q = EventQuery { kinds: vec![ops::needs_you::BATCH_EVENT.into()], ..Default::default() };
+        let batch = app.read(|r, _| r.events(&q)).unwrap();
+        let words = batch[0].data["words"].as_str().unwrap().to_string();
+        assert!(gates.iter().all(|id| words.contains(&format!("- {id} "))), "every id on its own line: {words}");
+        for id in &gates {
+            let d = app.read(|r, _| need_decision(r, id)).unwrap();
+            let context = d.answer_from.and_then(|f| f.context).unwrap_or_default();
+            assert!(context.contains(&words), "the answer keeps the words confirmed: {context}");
+        }
+    }
+
+    /// An answer carries the ask as the owner saw it; loom refuses it once the ask reads differently.
+    #[test]
+    fn an_answer_to_a_reworded_ask_is_refused() {
+        let mut app = scratch("needs-seen");
+        let ask = loom::domain::input::DecisionAsk {
+            kind: DecisionKind::Decision,
+            what: "Name the export".into(),
+            ask: "Short or long name?".into(),
+            unblocks: "the export ships".into(),
+            options: vec!["Short".into(), "Long".into()],
+            gate_for: None,
+            work_id: None,
+        };
+        let id = app.write(Source::Ui, |tx, ctx| Ok(decide::ask(tx, ctx, &ask)?.id)).unwrap();
+        let card = app.read(|r, ctx| loom::domain::ops::cockpit::card_for(r, ctx, &id)).unwrap();
+        let shown = || AskSeen {
+            what: "Name the export".into(),
+            ask: "Short or long name?".into(),
+            options: vec!["Short".into(), "Long".into()],
+            does: card.descriptions.clone(),
+            situation: card.situation.clone(),
+            why: card.why_given.then(|| card.why.clone()),
+        };
+        let answer = |seen: AskSeen| DecisionAnswerArgs { id: id.clone(), answer: "Short".into(), seen: Some(seen) };
+        let reworded = [
+            AskSeen { ask: "Short name?".into(), ..shown() },
+            AskSeen { does: vec!["Ships it short".into(), String::new()], ..shown() },
+            AskSeen { situation: Some("The export is late".into()), ..shown() },
+            AskSeen { why: Some("nothing waits".into()), ..shown() },
+        ];
+        for seen in reworded {
+            let refused = crate::runtime::answer(&mut app, answer(seen));
+            assert!(refused.unwrap_err().message.contains("changed"), "anything he read, reworded, refuses the answer");
+        }
+        crate::runtime::answer(&mut app, answer(shown())).unwrap();
+        let d = app.read(|r, _| need_decision(r, &id)).unwrap();
+        assert_eq!(d.answer.as_deref(), Some("Short"));
+    }
+
+    /// Apply sets the asked value through the settings path, then answers the ask.
+    #[test]
+    fn apply_sets_the_value_shown_and_answers() {
+        let mut app = scratch("needs-apply");
+        let ask = loom::domain::input::DecisionAsk {
+            kind: DecisionKind::Task,
+            what: "Allow two builders on this laptop".into(),
+            ask: "Apply the builder limit".into(),
+            unblocks: "builders stop starving the laptop".into(),
+            options: vec![],
+            gate_for: None,
+            work_id: None,
+        };
+        let apply = json!({"apply": {"key": "capacity.laptop_builders", "value": "2"}});
+        let id = app.write(Source::Cli, |tx, ctx| decide::ask_with(tx, ctx, &ask, apply.clone())).unwrap().id;
+        let list = call(&mut app, Operation::NeedsYouGet, json!({}));
+        let row = list["rows"].as_array().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap();
+        assert_eq!(row["actions"][0]["label"], "Apply capacity.laptop_builders = 2", "{row}");
+        assert_eq!(row["apply"]["current"], "0", "{row}");
+        call(&mut app, Operation::NeedsYouApply, json!({"id": id}));
+        let value = app.read(|r, ctx| ops::settings::get(r, ctx.cfg, "capacity.laptop_builders")).unwrap();
+        assert_eq!(value, "2");
+        let d = app.read(|r, _| need_decision(r, &id)).unwrap();
+        assert_eq!(d.answer.as_deref(), Some("Applied"));
+        let again = dispatch(&mut app, Operation::NeedsYouApply, json!({"id": id})).unwrap();
+        assert!(again.is_err(), "an answered ask applies nothing again");
     }
 }

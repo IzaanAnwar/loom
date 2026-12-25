@@ -81,6 +81,10 @@ operations! {
     NeedsYouGet => "needs_you.get",
     NeedsYouMerge => "needs_you.merge",
     NeedsYouHold => "needs_you.hold",
+    NeedsYouBatch => "needs_you.batch",
+    NeedsYouRemind => "needs_you.remind",
+    NeedsYouRun => "needs_you.run",
+    NeedsYouApply => "needs_you.apply",
     // Room.
     RoomWho => "room.who",
     RoomNow => "room.now",
@@ -297,6 +301,22 @@ pub struct CloneSetArgs {
 pub struct DecisionAnswerArgs {
     pub id: String,
     pub answer: String,
+    /// The ask as the owner saw it when he answered: refused if it has been reworded since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<AskSeen>,
+}
+
+/// All the owner read of an ask, as its card showed it: the question, its options and what each does, the situation
+/// and why it matters.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSeen {
+    pub what: String,
+    pub ask: String,
+    pub options: Vec<String>,
+    pub does: Vec<String>,
+    pub situation: Option<String>,
+    pub why: Option<String>,
 }
 
 /// `settings.set`: a new value, or null to go back to the default.

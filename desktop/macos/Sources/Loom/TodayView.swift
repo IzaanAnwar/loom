@@ -4,14 +4,25 @@ import SwiftUI
 /// finished today. The eye lands on the open ask; everything under it stays quiet.
 struct TodayView: View {
     let model: TodayModel
-    @State private var wide = false
+    /// The page's width, to set the asks beside the work when both fit.
+    @State private var width: CGFloat = 0
     /// Whether the last ask is still leaving the list: the asks column stays until it has, so the work column never
     /// jumps under an ask still fading out. Arriving needs no wait: the data says it in the same frame.
     @State private var asksLeaving = false
+    /// An answer sent from the keyboard, waiting 10 seconds for Undo.
+    /// The row H is holding, while its reason is asked.
+    @State private var holding: Need?
+    @State private var holdReason = ""
 
-    /// The asks and the work side by side, and the page width from which they fit with the column's margins.
-    private static let sideBySideWidth = Metrics.column + Metrics.sideGap + Metrics.sideColumn
-    private static let wideFrom = sideBySideWidth + Metrics.pageColumnMargins
+    /// Side by side from about 1000 pt, so the default window (1280 less the sidebar) shows the work beside the
+    /// asks: the asks column gives up width down to what is left beside a narrower work column.
+    private static let sideColumn: CGFloat = 300
+    private static let wideFrom: CGFloat = 1000
+
+    /// The asks column's width beside the work at this page width.
+    private var asksWidth: CGFloat {
+        min(Metrics.column, width - Metrics.pageColumnMargins - Metrics.sideGap - Self.sideColumn)
+    }
 
     var body: some View {
         PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) {
@@ -32,22 +43,30 @@ struct TodayView: View {
                     // Wide, what agents are on and what finished stand beside the asks, all in view at once; narrower,
                     // or with nothing to answer, they follow the headline in one column. One tree either way, so a
                     // width change keeps a half-typed reply and a picked answer.
-                    let sideBySide = wide && (board.needsYouCount > 0 || asksLeaving)
+                    let sideBySide = width >= Self.wideFrom && (board.needsYouCount + board.fromSessions > 0 || asksLeaving)
                     let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: Metrics.sideGap))
                                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                     VStack(alignment: .leading, spacing: 0) {
                         HealthStrip(model: model).padding(.bottom, 18)
                         layout {
-                            asks(board).frame(width: sideBySide ? Metrics.column : nil)
-                            work(board, narrow: sideBySide).frame(width: sideBySide ? Metrics.sideColumn : nil)
+                            asks(board).frame(width: sideBySide ? asksWidth : nil)
+                            work(board, narrow: sideBySide).frame(width: sideBySide ? Self.sideColumn : nil)
                                 .padding(.top, sideBySide ? Metrics.sideColumnTop : 0)
                         }
                     }
-                    .pageColumn(sideBySide ? Self.sideBySideWidth : Metrics.column)
+                    .pageColumn(sideBySide ? asksWidth + Metrics.sideGap + Self.sideColumn : Metrics.column)
                 }
                 .pageScroll()
-                .onGeometryChange(for: Bool.self) { [wideFrom = Self.wideFrom] in $0.size.width >= wideFrom } action: { wide = $0 }
-                .onChange(of: board.needsYouCount > 0) { had, has in asksLeaving = had && !has }
+                .modifier(NeedKeys(model: model, needs: board.owner ? Need.all(board) : [], holding: $holding))
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                .alert("Hold \(holding?.id ?? "it")", isPresented: Binding(get: { holding != nil }, set: { if !$0 { holding = nil } })) {
+                    TextField("Why it must wait", text: $holdReason)
+                    Button("Hold") { hold() }
+                    Button("Cancel", role: .cancel) { holding = nil }
+                } message: {
+                    Text("Needs you shows it on hold with your reason, and no button, until you take it off.")
+                }
+                .onChange(of: board.needsYouCount + board.fromSessions > 0) { had, has in asksLeaving = had && !has }
                 // With no list of asks in this window, none is left to say it has gone.
                 .onChange(of: board.owner) { _, owner in if !owner { asksLeaving = false } }
                 .onChange(of: model.wantedAsk, initial: true) { _, wanted in
@@ -74,7 +93,11 @@ struct TodayView: View {
         return VStack(alignment: .leading, spacing: 0) {
             PageHeadline(title: headline(board), lead: lead(board, needs), stakes: board.owner ? held(needs) : nil)
             if board.owner {
+                NeedsBulkBar(model: model, bulk: board.bulk)
+                RanScripts(runs: board.ranScripts)
                 NeedList(model: model, needs: needs) { withMotion(Motion.close) { asksLeaving = false } }
+                if !needs.isEmpty { NeedKeysHint() }
+                StaleFold(rows: board.staleRows)
                 AnswerHistory(model: model)
             } else if let hidden = board.hidden {
                 HiddenCard(hidden: hidden)
@@ -102,23 +125,97 @@ struct TodayView: View {
     private func headline(_ board: TodaySnapshot) -> String {
         guard board.owner else { return "Today" }
         switch board.needsYouCount {
+        case 0 where board.fromSessions > 0: return "Nothing waits on your answer"
         case 0: return "Nothing needs you"
         case 1: return "1 thing needs you"
         case let n: return "\(n) things need you"
         }
     }
 
-    /// What is at stake, not how to use the page: how long the oldest has waited; `held` says how many hold work back.
+    /// What is at stake, not how to use the page: how much there is of each kind, and how long the oldest has
+    /// waited; `held` says how many hold work back.
     private func lead(_ board: TodaySnapshot, _ needs: [Need]) -> String? {
         if !board.owner { return "Your asks show only in the window you open yourself." }
         guard !needs.isEmpty else { return "Agents ask here when they are stuck." }
-        if let oldest = needs.compactMap(\.at).min() { return "Oldest \(age(oldest))" }
-        return held(needs) == nil ? "The oldest comes first." : nil
+        // loom's own section counts, so the lead adds up to the headline; sessions' questions and reviews after.
+        let core = board.sections
+        var parts = [(Need.Section.decide, core.decide), (.chores, core.chores), (.approve, core.approve)]
+            .filter { $0.1 > 0 }
+            .map { $0.0.heading($0.1) }
+        if board.fromSessions > 0 { parts.append(Need.Section.room.heading(board.fromSessions)) }
+        if let oldest = needs.compactMap(\.at).min() { parts.append("oldest \(age(oldest))") }
+        if board.later > 0 { parts.append("\(board.later) put off") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Puts the row H picked on hold with the reason typed.
+    private func hold() {
+        guard let need = holding, let board = model.snapshot else { return }
+        let reason = holdReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        holding = nil
+        holdReason = ""
+        guard !reason.isEmpty else { model.notice = "A hold needs its reason"; return }
+        let subject = need.row(in: board)?["kind"].string == "merge" ? need.row(in: board)?["pr_url"].string ?? need.id : need.id
+        let args: JSON = ["subject": .string(subject), "on": .bool(true), "reason": .string(reason)]
+        Task { await model.act(.needsYouHold, args, done: "\(need.id) is on hold") }
     }
 
     /// How many asks are gates that hold work back, in the waits orange after the lead.
     private func held(_ needs: [Need]) -> String? {
         let gates = needs.filter { if case .ask(let ask) = $0.kind { ask.gate != nil } else { false } }.count
         return gates > 0 ? "\(gates) hold\(gates == 1 ? "s" : "") work back" : nil
+    }
+}
+/// Asks their askers didn't confirm are still needed: folded and quiet, out of the count, there if wanted.
+private struct StaleFold: View {
+    let rows: [JSON]
+
+    var body: some View {
+        if !rows.isEmpty {
+            DisclosureGroup("Stale · \(rows.count)") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(rows.map { "\($0["id"].text): \($0["what"].text)" }, id: \.self) { line in
+                        Text(line).font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(1)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .font(TextStyle.callout)
+            .foregroundStyle(Ink.secondary)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .help("Their askers didn't say they are still needed; they count nowhere")
+        }
+    }
+}
+
+/// Scripts the owner ran from Needs you that ended lately: the answer each gave its ask and its last lines.
+private struct RanScripts: View {
+    let runs: [JSON]
+
+    var body: some View {
+        if !runs.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
+                    let failed = run["answer"].text != "Ran"
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("\(run["id"].text): \(run["answer"].text) · \(run["what"].text)",
+                              systemImage: failed ? "xmark.octagon" : "checkmark.circle")
+                            .font(TextStyle.callout)
+                            .foregroundStyle(failed ? Ink.bad : Ink.secondary)
+                        if let tail = run["tail"].string, !tail.isEmpty {
+                            Text(tail)
+                                .font(TextStyle.code)
+                                .foregroundStyle(Ink.secondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+        }
     }
 }

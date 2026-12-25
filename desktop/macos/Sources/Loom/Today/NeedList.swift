@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// The asks, one open at a time. One loom accepted leaves in two steps: its content fades in 120 ms, then the gap
-/// closes over 240 ms and the page under it moves up with it; the next ask opens as it does. A newer change cancels
-/// the steps still to come, and the list then shows what is open now.
+/// The asks, one open at a time, and only the one he opens. One loom accepted leaves in two steps: its content fades
+/// in 120 ms, then the gap closes over 240 ms and the page under it moves up with it; no other ask opens. A newer
+/// change cancels the steps still to come, and the list then shows what is open now. The answer waiting for Undo and
+/// an ordinary setting's Apply sheet are the list's own, so every page that shows it has them.
 struct NeedList: View {
     let model: TodayModel
     let needs: [Need]
@@ -18,8 +19,20 @@ struct NeedList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            SendLaterBar(drafts: model.drafts)
             ForEach(shown) { need in
-                NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id, showsAsker: !need.isFrom(asker))
+                VStack(alignment: .leading, spacing: 0) {
+                    if let heading = heading(before: need) {
+                        Text(heading)
+                            .font(TextStyle.caption)
+                            .foregroundStyle(Ink.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.top, need.id == shown.first?.id ? 4 : 14)
+                            .padding(.bottom, 4)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    NeedRow(model: model, need: need, showsAsker: !need.isFrom(asker))
+                }
                     .opacity(fading.contains(need.id) ? 0 : 1)
                     .frame(height: closing.contains(need.id) ? 0 : nil, alignment: .top)
                     .clipped()
@@ -29,12 +42,44 @@ struct NeedList: View {
             }
         }
         .onChange(of: needs.map(\.id), initial: true) { _, ids in update(ids) }
+        // The button acts on the request it was shown for, so the sheet closing first can't lose it.
+        .confirmationDialog(model.drafts.confirming?.choice.confirm?.title ?? "Apply?",
+                            isPresented: Binding(get: { model.drafts.confirming != nil },
+                                                 set: { if !$0 { model.drafts.confirming = nil } }),
+                            presenting: model.drafts.confirming) { pending in
+            Button("Apply") { model.drafts.confirmed(pending) }
+            Button("Cancel", role: .cancel) {}
+        } message: { pending in
+            Text(pending.choice.confirm?.message ?? "")
+        }
+    }
+
+    /// The Needs-you row that holds `ask` back (on hold, its PR not ready, or a chore), shown in place of its card.
+    static func holdingRow(_ ask: Ask, in board: TodaySnapshot?) -> JSON? {
+        guard let row = board?.needsYouRow(ask.id) else { return nil }
+        return ["on_hold", "not_ready"].contains(row["state"].string) || row["section"].string == "do" ? row : nil
+    }
+
+    /// Whether `ask` shows as a question: options to pick from and one Send.
+    static func asksQuestion(_ ask: Ask, in board: TodaySnapshot?) -> Bool {
+        ask.gate == nil && ask.plan == nil && ask.options.count > 1 && !ask.isReadyToMerge && !ask.isChore
+            && holdingRow(ask, in: board) == nil
+    }
+
+    /// The heading of the section `need` starts, with how many it holds: none inside a section.
+    private func heading(before need: Need) -> String? {
+        guard let board = model.snapshot, let index = shown.firstIndex(where: { $0.id == need.id }) else { return nil }
+        // Prod and security come first under their own heading, whatever their section.
+        let group = { (n: Need) in n.isUrgent(in: board) ? "urgent" : n.section(in: board).rawValue }
+        if index > 0, group(shown[index - 1]) == group(need) { return nil }
+        let count = needs.filter { group($0) == group(need) }.count
+        return need.isUrgent(in: board) ? "\(count) with prod or security at stake" : need.section(in: board).heading(count)
     }
 
     private func update(_ ids: [String]) {
         leaving?.cancel()
         let gone = shown.map(\.id).filter { !ids.contains($0) }
-        let next = model.openNeed.map(ids.contains) == true ? model.openNeed : ids.first
+        let next = model.openNeed.map(ids.contains) == true ? model.openNeed : nil
         guard !shown.isEmpty else {
             // The first look: everything is simply there.
             shown = needs
@@ -77,7 +122,6 @@ struct NeedList: View {
 private struct NeedRow: View {
     let model: TodayModel
     let need: Need
-    let isFirst: Bool
     let showsAsker: Bool
 
     @State private var isClosing = false
@@ -86,10 +130,9 @@ private struct NeedRow: View {
     /// its own frame, and the whole answer is laid out once, in the frame after.
     @State private var isBuilt: Bool
 
-    init(model: TodayModel, need: Need, isFirst: Bool, showsAsker: Bool) {
+    init(model: TodayModel, need: Need, showsAsker: Bool) {
         self.model = model
         self.need = need
-        self.isFirst = isFirst
         self.showsAsker = showsAsker
         _isBuilt = State(initialValue: model.openNeed == need.id)
     }
@@ -133,6 +176,16 @@ private struct NeedRow: View {
             .accessibilityLabel("\(need.short), from \(need.from ?? "loom")")
             .accessibilityValue(isOpen ? "open" : "closed")
             .accessibilityHint(isOpen ? "Closes it" : "Opens it to answer")
+            // VoiceOver reaches the row's own buttons from its line; each goes as a click does, with its Undo.
+            .accessibilityActions {
+                if let board = model.snapshot {
+                    ForEach(Array(NeedChoice.of(need, in: board).enumerated()), id: \.offset) { _, choice in
+                        Button(choice.touchID ? "\(choice.label), with Touch ID" : choice.label) {
+                            model.drafts.send(choice, for: need.id)
+                        }
+                    }
+                }
+            }
             // Closing, the content stays inside the card, so it moves with it, and fades with the card's own spring as
             // the card closes round it; it leaves the hierarchy once the card has closed.
             if isBuilt && (isOpen || isClosing) {
@@ -174,11 +227,15 @@ private struct NeedRow: View {
     private var content: some View {
         switch need.kind {
         case .ask(let ask):
-            // An ask Needs you holds back (on hold, or its PR not ready) shows why, and only what it allows.
-            if let row = model.snapshot?.needsYouRow(ask.id), ["on_hold", "not_ready"].contains(row["state"].string) {
-                NeedsYouCard(row: row, model: model)
+            // An ask Needs you holds back (on hold, or its PR not ready) shows why, and only what it allows; a chore
+            // shows what to do and its Done, Remind me and Can't (or its Run or Apply).
+            if let row = NeedList.holdingRow(ask, in: model.snapshot) {
+                NeedsYouCard(row: row, model: model, detail: ask.lead, card: ask.card)
             } else {
-                AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    AskCard(ask: ask, model: model, inList: true)
+                    if let row = model.snapshot?.needsYouRow(ask.id) { SameSubject(row: row) }
+                }
             }
         case .row(let row): NeedsYouCard(row: row, model: model)
         case .question(let message): QuestionCard(message: message, model: model, inList: true)

@@ -531,6 +531,20 @@ pub(crate) fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::do
     let (decision, gate, ask) = app.read(|r, ctx| {
         require_owner(ctx)?;
         let decision = need_decision(r, &args.id)?;
+        if let Some(seen) = &args.seen {
+            let card = loom::domain::ops::cockpit::card_for(r, ctx, &args.id)?;
+            let now = AskSeen {
+                what: decision.what.clone(),
+                ask: decision.ask.clone(),
+                options: decision.options.clone(),
+                does: card.descriptions,
+                situation: card.situation,
+                why: card.why_given.then_some(card.why),
+            };
+            if *seen != now {
+                return Err(Error::refused("this question changed since you read it: look at it again"));
+            }
+        }
         let gate = if decision.gate_for.is_none() {
             None
         } else if decide::gate_approves(decision.kind, &decision.options, &args.answer) {
@@ -572,7 +586,18 @@ pub(crate) fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::do
     })?
 }
 
-fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
+pub(crate) fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
+    let act = loom::owner::Act::of_key(&args.key);
+    set_setting_for(app, args, act, None)
+}
+
+/// A setting changed under `act`'s system check, its dialog led by `lead` when given (an Apply ask's own words).
+pub(crate) fn set_setting_for(
+    app: &mut App,
+    args: SettingArgs,
+    act: loom::owner::Act,
+    lead: Option<&str>,
+) -> Result<settings::Setting> {
     let edit = settings::Edit::To(args.value.as_deref());
     let repo_ids =
         |app: &mut App| app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, edit))?.complete(loom::gh::repo_id);
@@ -586,7 +611,11 @@ fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
         return app.read(|r, ctx| settings::unchanged(r, ctx.cfg, &args.key, edit));
     };
     if native {
-        loom::owner::confirm_action(loom::owner::Act::of_key(&args.key), &confirmation.words)?;
+        let words = match lead {
+            Some(lead) => format!("{lead}: {}", confirmation.words),
+            None => confirmation.words.clone(),
+        };
+        loom::owner::confirm_action(act, &words)?;
     }
     let ids_after = repo_ids(app)?;
     // A critical key, who merges included, takes the owner's system check; any other takes his click.
@@ -744,7 +773,7 @@ mod tests {
         };
         let dialogs = || DIALOGS.load(Ordering::SeqCst);
         let release = gate(&mut app, GateFor::Release);
-        answer(&mut app, DecisionAnswerArgs { id: release.clone(), answer: "Reject".into() }).unwrap();
+        answer(&mut app, DecisionAnswerArgs { id: release.clone(), answer: "Reject".into(), seen: None }).unwrap();
         assert_eq!(dialogs(), 0, "turning a gate down");
         set_setting(&mut app, SettingArgs { key: "room.page".into(), value: Some("40".into()) }).unwrap();
         assert_eq!(dialogs(), 0, "a setting");
@@ -764,10 +793,10 @@ mod tests {
         crate::pages::dispatch(&mut app, Operation::RuleConfirm, json!({"id": rule})).unwrap().unwrap();
         assert_eq!(dialogs(), 0, "a rule");
         let done = gate(&mut app, GateFor::Done);
-        answer(&mut app, DecisionAnswerArgs { id: done.clone(), answer: "Approve".into() }).unwrap();
+        answer(&mut app, DecisionAnswerArgs { id: done.clone(), answer: "Approve".into(), seen: None }).unwrap();
         assert_eq!(dialogs(), 0, "approving a done gate");
         let other = gate(&mut app, GateFor::Release);
-        answer(&mut app, DecisionAnswerArgs { id: other, answer: "Approve".into() }).unwrap();
+        answer(&mut app, DecisionAnswerArgs { id: other, answer: "Approve".into(), seen: None }).unwrap();
         assert_eq!(dialogs(), 1, "approving a release gate");
         let dropped = gate(&mut app, GateFor::Release);
         crate::pages::dispatch(&mut app, Operation::DecisionDrop, json!({"id": dropped})).unwrap().unwrap();

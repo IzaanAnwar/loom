@@ -153,6 +153,13 @@ pub struct AskContext {
     /// The PR it asks to merge or look at (`--pr`): Needs you shows that PR's readiness on it, folds it into the PR's
     /// Merge row, and closes it once the PR merges or closes.
     pub pr: Option<String>,
+    /// A script the owner runs with one button (`--run`): its path, checked to exist; the row runs it under his
+    /// Touch ID, only while its contents are what was asked.
+    pub run: Option<String>,
+    /// A loom setting the owner applies with one button (`--apply key=value`).
+    pub apply: Option<String>,
+    /// The folder the asker asked from: a `--run` script runs there.
+    pub run_cwd: Option<String>,
     /// What else the asker weighed, and why not (`principles.first_principles`).
     pub alternatives: Option<String>,
     /// What stops an agent doing it itself (`principles.no_self_limits`).
@@ -216,6 +223,7 @@ fn said_in<'a>(input: &'a DecisionAsk, extra: &'a AskContext) -> Vec<(&'static s
         ("--alternatives", &extra.alternatives),
         ("--why-not-agent", &extra.why_not_agent),
         ("--critical", &extra.critical),
+        ("--apply", &extra.apply),
     ];
     said.extend(flags.into_iter().filter_map(|(f, t)| t.as_deref().map(|t| (f, t))));
     said
@@ -411,6 +419,26 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
     Ok(out)
 }
 
+/// An agent's ask that has the owner type is refused: a command ask, a command or pasted script in its words, and a
+/// time of day without `--until` (it would go stale on the page).
+fn typed_refusals(input: &DecisionAsk, extra: &AskContext) -> Result<()> {
+    use super::needs_you::{clock_time, owner_types, typed_refusal, until_refusal};
+    if input.kind == DecisionKind::Command {
+        return Err(Error::usage(typed_refusal("a command ask is the owner running a command")));
+    }
+    let body = extra.body.as_deref().unwrap_or_default();
+    let said = format!("{}\n{}\n{}\n{body}", input.what, input.ask, input.unblocks);
+    if let Some(why) = owner_types(&said) {
+        return Err(Error::usage(typed_refusal(&why)));
+    }
+    if extra.until.is_none()
+        && let Some(time) = clock_time(&format!("{}\n{}", input.what, input.ask))
+    {
+        return Err(Error::usage(until_refusal(&time)));
+    }
+    Ok(())
+}
+
 /// With a principle switch on, an agent's ask names what else it weighed (a question), and why an agent can't do
 /// it (a task, or an ask that claims a limit); refused with what is missing otherwise.
 fn principle_gaps(r: &dyn Reader, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<()> {
@@ -481,6 +509,10 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             return Err(Error::usage(super::needs_you::no_effect_refusal(&input.unblocks)));
         }
     }
+    if agent {
+        typed_refusals(input, extra)?;
+    }
+    super::needs_you::check_kind(input.kind, extra.run.is_some(), extra.apply.is_some())?;
     if agent {
         principle_gaps(&*tx, ctx, input, extra)?;
     }
@@ -564,6 +596,19 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     }
     if let Some(pr) = extra.pr.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         data["pr"] = ctx.cfg.gh.pr_url(pr)?.into();
+    }
+    let run = extra.run.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    if let Some(path) = run {
+        data["run"] = super::needs_you::script(path, extra.run_cwd.as_deref())?;
+    }
+    if let Some(apply) = extra.apply.as_deref() {
+        let (key, value) = apply.split_once('=').filter(|(k, _)| !k.trim().is_empty()).ok_or_else(|| {
+            Error::usage(format!("--apply takes <key>=<value>, as `loom settings set` does: \"{apply}\""))
+        })?;
+        let (key, value) = (key.trim(), value.trim());
+        // A value its setting would refuse fails now, not on the owner's click.
+        super::settings::check_value(&*tx, ctx.cfg, key, value)?;
+        data["apply"] = json!({"key": key, "value": value});
     }
     // An agent's routine question is decided now instead of waiting for the owner.
     let decides = sorts && critical_why(input, extra).is_none();

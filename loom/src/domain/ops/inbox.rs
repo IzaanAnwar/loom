@@ -151,7 +151,7 @@ fn text(e: &Event, what: &str) -> String {
         ty::WORK_PLANNED => format!("{who} planned {work} for {} (was {})", s("to"), s("from")),
         ty::WORK_HANDOFF => format!("{who} edited the handoff on {work}: `loom work handoff {work}`"),
         ty::MSG_RECEIVED => super::msg::line(&super::msg::incoming(e)),
-        ty::MSG_CHASED => s("text"),
+        ty::MSG_CHASED | super::needs_you::STILL_ASKED => s("text"),
         ty::WAIT_FIRE => {
             format!("{} fired: {}. `loom wait show {0}` has what you said you would do next", s("wait"), s("detail"))
         }

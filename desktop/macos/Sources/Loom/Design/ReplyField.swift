@@ -7,6 +7,8 @@ struct ReplyField: View {
     /// What the send button and the field are called for VoiceOver: "Send reply to Asahi".
     let sendHelp: String
     var takesFocus = false
+    /// Off where the card's own Send button sends the words.
+    var hasButton = true
     let send: () -> Void
     @FocusState private var focused: Bool
 
@@ -18,7 +20,7 @@ struct ReplyField: View {
                 .lineLimit(1...5)
                 .focused($focused)
                 .onSubmit(send)
-            SendButton(help: "\(sendHelp) (↩)", isEnabled: !text.trimmed.isEmpty, action: send)
+            if hasButton { SendButton(help: "\(sendHelp) (↩)", isEnabled: !text.trimmed.isEmpty, action: send) }
         }
         .padding(.leading, 12)
         .padding(.trailing, 6)

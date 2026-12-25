@@ -231,14 +231,16 @@ pub fn now(app: &mut App, a: NowArgs) -> Result<Out> {
             Out::new(&p, "Back: questions pop up in the terminal at once.")
         }
         None => {
-            let (away, open) = app.read(|r, ctx| {
+            let (away, open, count) = app.read(|r, ctx| {
                 let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
-                let open: Vec<Decision> = r.decisions(&q)?;
-                Ok((cockpit::owner_away(r, ctx)?, open))
+                let list = crate::domain::ops::needs_you::list(r, ctx.cfg, ctx.now)?;
+                // The asks Needs you stands in for (ready merges, folds, put off) aren't listed twice.
+                let open: Vec<Decision> =
+                    r.decisions(&q)?.into_iter().filter(|d| !list.hidden.contains(&d.id)).collect();
+                Ok((cockpit::owner_away(r, ctx)?, open, list.count))
             })?;
             let mut lines = vec![format!(
-                "{} waiting on you{}",
-                open.len(),
+                "{count} waiting on you{}",
                 if away { " · you are away: questions wait here first" } else { "" }
             )];
             lines.extend(open.iter().map(|d| {
@@ -248,7 +250,7 @@ pub fn now(app: &mut App, a: NowArgs) -> Result<Out> {
             if !open.is_empty() {
                 lines.push("next: `loom decide answer D-n \"<answer>\"` or the board's Now page".into());
             }
-            Out::new(&serde_json::json!({"away": away, "open": open}), lines.join("\n"))
+            Out::new(&serde_json::json!({"away": away, "open": open, "count": count}), lines.join("\n"))
         }
     }
 }

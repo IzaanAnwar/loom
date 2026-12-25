@@ -4,14 +4,25 @@
 //! sorted by what they block (prod and security first, then how much waits on them); a row that waits on another
 //! row sits under it. A row on hold says so and is never ready. Rows whose PR merged or closed, or whose time passed,
 //! close themselves (`stale`).
+//!
+//! Rows come in three sections: Decide (real questions, options on the row), Do (chores only the owner does: Done,
+//! Remind me, Can't) and Approve (merges, gates and looks, with bulk buttons that one Touch ID covers). Asks about
+//! the same tag, PR or item fold into one row; an ask its asker can't confirm is still needed waits in a quiet Stale
+//! fold, out of the count. `count` is the one number every surface shows.
 
+mod bulk;
 mod button;
 mod effect;
 mod hold;
 mod order;
 mod rows;
+mod run;
+mod section;
 mod stale;
+mod still;
+mod subject;
 mod text;
+mod typed;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,25 +32,49 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::store::Reader;
 
+pub use bulk::{BATCH_EVENT, BATCH_MAX, BATCH_OP, Batch, Bulk, BulkItem, BulkKind, CheckedGate, batch_words, batched};
 pub use button::{MergeRun, merge_words};
 pub use effect::{has_effect, no_effect_refusal};
 pub use hold::{held, set_hold};
+pub use run::{
+    APPLY_OP, ApplyPlan, INTERRUPTED, RUN_ENDED, RUN_OP, RUN_PATH, RUN_STARTED, RUN_TIMEOUT, RunEnded, RunPlan, Shell,
+    apply_act, apply_plan, check_kind, checked_text, ended, execute, interrupted, pinned_text, run_answer, run_path,
+    run_plan, script, sha256, started, started_at, started_by,
+};
+pub use section::{REMIND_EVENT, REMIND_HOURS, REMIND_OP, Section, Sections, remind, reminded_until};
 pub use stale::{stale_why, sweep};
+pub use still::{STILL_ASKED, STILL_NEEDED, still};
 pub use text::{BLOCK_CAP, block, fingerprint, stop_reason};
+pub use typed::{clock_time, owner_types, typed_refusal, until_refusal};
 
 /// The whole list as the app and the hooks read it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NeedsYou {
     /// Top-level rows, most blocking first; rows that wait on one sit in its `under`.
     pub rows: Vec<Row>,
-    /// Every row, nested ones included.
+    /// Every row, nested and folded ones included, stale ones not: the one count every surface shows.
     pub count: usize,
+    /// How many rows each section holds.
+    #[serde(default)]
+    pub sections: Sections,
+    /// The bulk buttons: every ready PR to merge, each asker's gates to approve.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bulk: Vec<Bulk>,
+    /// Asks their asker didn't confirm are still needed, oldest first: a quiet fold, out of the count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<Row>,
+    /// Chores the owner asked to be reminded of later: hidden until then.
+    #[serde(default)]
+    pub later: usize,
     /// Rows on hold, nested ones included.
     pub on_hold: usize,
     /// Open decisions a row stands for, so no list shows them again: loom's "Ready to merge" lines (the merge row is
-    /// that PR's row) and asks folded into a merge row.
+    /// that PR's row), asks folded into a merge row, and chores put off until later.
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// Scripts run from Needs you that ended within the last day: the answer each gave and its last lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<RunEnded>,
 }
 
 /// One thing the owner can act on.
@@ -48,6 +83,8 @@ pub struct Row {
     /// The decision's id (`D-12`), or the PR's label (`app#41`) for a merge row.
     pub id: String,
     pub kind: RowKind,
+    #[serde(default)]
+    pub section: Section,
     /// What to do, in one line.
     pub what: String,
     /// What it unblocks or does once acted on.
@@ -74,6 +111,15 @@ pub struct Row {
     pub after: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub under: Vec<Row>,
+    /// Rows about the same subject (a tag, PR or item this row names), folded into it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub same: Vec<Row>,
+    /// The tags, PRs and items it is about: rows sharing one fold together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
+    /// Its asker didn't confirm it is still needed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
     /// Agents' asks about this same PR, folded into its Merge row ("D-4: Merge app#41?"): merging answers them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folded: Vec<String>,
@@ -91,6 +137,18 @@ pub struct Row {
     /// The session that asked, when one did: the hooks show each session the rows it presents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by_session: Option<String>,
+    /// Who asked, by name ("Kai"), when an agent did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<String>,
+    /// The script a Run ask runs, as loom read it: `{path, sha256, cwd, text}`, or `changed` with no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<Value>,
+    /// The setting an Apply ask sets: `{key, value, current}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply: Option<Value>,
+    /// The kind of change a standing law could answer for good (`town.law.make`), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub law_kind: Option<String>,
     /// A plan an agent proposed: approving it creates its items, which only Today's plan card does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan: bool,
@@ -218,46 +276,90 @@ pub const MERGE_OP: &str = "needs_you.merge";
 /// The operation a held row's "Off hold" button calls.
 pub const HOLD_OP: &str = "needs_you.hold";
 
-/// Every row the owner can act on now, sorted and nested. Reads only; `sweep` closes stale rows first.
+/// Every row the owner can act on now, sorted, nested and folded by subject. Reads only; `sweep` closes stale rows
+/// and asks askers whether their old asks are still needed first.
 pub fn list(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<NeedsYou> {
-    let facts = rows::Facts::read(r, now)?;
+    let facts = rows::Facts::read(r, cfg, now)?;
     let merges = rows::merge_rows(r, cfg, &facts)?;
-    let (all, hidden) = rows::decision_rows(r, cfg, &facts, merges)?;
-    let mut list = order::arrange(r, cfg, &facts, all)?;
+    let (all, hidden, later) = rows::decision_rows(r, cfg, &facts, merges)?;
+    let (mut stale, fresh): (Vec<Row>, Vec<Row>) = all.into_iter().partition(|row| row.stale);
+    stale.sort_by_key(|row| row.opened_at);
+    let arranged = order::arrange(r, cfg, &facts, fresh)?;
+    let mut list = NeedsYou::from_rows(subject::fold(arranged.rows));
     list.hidden = hidden;
+    list.hidden.extend(stale.iter().map(|row| row.id.clone()));
+    list.stale = stale;
+    list.later = later;
+    list.bulk = bulk::groups(r, &list.rows)?;
+    list.ran = run::recent(r, now)?;
     Ok(list)
+}
+
+/// Agent-written text as an owner's dialog shows it: invisible and direction-changing characters spelled out.
+fn proven_words(text: &str) -> String {
+    crate::domain::ops::proven::shown(text)
+}
+
+/// How many things wait on the owner: the count Needs you, `loom now`, the decide list, Today, the sidebar and the
+/// Dock badge all show.
+pub fn count(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<usize> {
+    Ok(list(r, cfg, now)?.count)
 }
 
 impl NeedsYou {
     pub(crate) fn from_rows(rows: Vec<Row>) -> NeedsYou {
-        let flat: Vec<&Row> = rows.iter().flat_map(|r| std::iter::once(r).chain(r.under.iter())).collect();
-        let on_hold = flat.iter().filter(|r| r.state == RowState::OnHold).count();
-        NeedsYou { count: flat.len(), on_hold, rows, hidden: Vec::new() }
+        let mut list = NeedsYou { rows, ..Default::default() };
+        list.count = list.flat().count();
+        list.on_hold = list.flat().filter(|r| r.state == RowState::OnHold).count();
+        list.sections = section::count(&list.rows);
+        list
     }
 
-    /// Every row in display order: each top-level row followed by the rows under it.
+    /// Every row in display order: each top-level row, then the rows under it and the rows folded into it.
     pub fn flat(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().flat_map(|r| std::iter::once(r).chain(r.under.iter()))
-    }
-
-    /// Only the rows `keep` keeps, nesting and order unchanged; a kept row under a dropped one moves up.
-    pub fn only(self, keep: impl Fn(&Row) -> bool) -> NeedsYou {
-        let hidden = self.hidden;
-        let mut out = Vec::new();
-        for mut row in self.rows {
-            let under = std::mem::take(&mut row.under);
-            let kept: Vec<Row> = under.into_iter().filter(|r| keep(r)).collect();
-            if keep(&row) {
-                row.under = kept;
+        fn walk<'a>(rows: &'a [Row], out: &mut Vec<&'a Row>) {
+            for row in rows {
                 out.push(row);
-            } else {
-                out.extend(kept.into_iter().map(|mut r| {
-                    r.after = None;
-                    r
-                }));
+                walk(&row.under, out);
+                walk(&row.same, out);
             }
         }
-        NeedsYou { hidden, ..NeedsYou::from_rows(out) }
+        let mut out = Vec::new();
+        walk(&self.rows, &mut out);
+        out.into_iter()
+    }
+
+    /// Only the rows `keep` keeps, nesting and order unchanged; a kept row inside a dropped one moves up. Bulk
+    /// buttons keep only the rows kept.
+    pub fn only(self, keep: impl Fn(&Row) -> bool) -> NeedsYou {
+        fn kept(rows: Vec<Row>, keep: &dyn Fn(&Row) -> bool) -> Vec<Row> {
+            let mut out = Vec::new();
+            for mut row in rows {
+                row.under = kept(std::mem::take(&mut row.under), keep);
+                row.same = kept(std::mem::take(&mut row.same), keep);
+                if keep(&row) {
+                    out.push(row);
+                } else {
+                    let inner = row.under.into_iter().chain(row.same);
+                    out.extend(inner.map(|mut r| {
+                        r.after = None;
+                        r
+                    }));
+                }
+            }
+            out
+        }
+        let NeedsYou { rows, hidden, bulk, stale, later, ran, .. } = self;
+        let mut list = NeedsYou::from_rows(kept(rows, &keep));
+        let ids: Vec<String> = list.flat().map(|row| row.id.clone()).collect();
+        let urls: Vec<String> = list.flat().filter_map(|row| row.pr_url.clone()).collect();
+        list.bulk =
+            bulk.into_iter().filter(|b| b.items.iter().all(|i| ids.contains(&i.id) || urls.contains(&i.id))).collect();
+        list.stale = stale.into_iter().filter(|row| keep(row)).collect();
+        list.hidden = hidden;
+        list.later = later;
+        list.ran = ran;
+        list
     }
 }
 

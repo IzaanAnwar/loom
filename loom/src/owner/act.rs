@@ -15,6 +15,9 @@
 //! - `Delete`: deleting data or other people's work (`search forget`, `link leave`), and stopping a running agent,
 //!   whose unsaved work goes with it.
 //! - `OwnerIdentity`: who the owner is (`[self]`) or how he is proven (`owner.*` settings).
+//! - `Script`: running a script an agent asked for, from Needs you.
+//! - `OwnerSetting`: applying an agent's ask to change an owner-only setting (`principles.*`, `team.*`).
+//! - `Batch`: one bulk button covering many rows.
 //!
 //! Ordinary: answering decisions and merge or done gates, the owner's look, other settings and config keys, rules,
 //! the roadmap, plans, capacity, sync writes, rekey, moves, links, session rests.
@@ -36,6 +39,13 @@ pub enum Act {
     Merge,
     Delete,
     OwnerIdentity,
+    /// Running a script an agent asked the owner to run.
+    Script,
+    /// A setting only the owner changes that has no system check of its own (`principles.*`, `team.*`), applied
+    /// for an agent's ask.
+    OwnerSetting,
+    /// Many rows at once from one bulk button.
+    Batch,
     Ordinary,
 }
 
@@ -80,6 +90,9 @@ impl Act {
             Act::Merge => "merge",
             Act::Delete => "delete",
             Act::OwnerIdentity => "owner_identity",
+            Act::Script => "script",
+            Act::OwnerSetting => "owner_setting",
+            Act::Batch => "batch",
             Act::Ordinary => "ordinary",
         }
     }

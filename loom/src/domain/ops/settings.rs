@@ -714,6 +714,12 @@ pub fn set_confirmed(
     write(tx, &owner, key, stored, why)
 }
 
+/// Whether `value` is one `key` takes, as `setting set` would read it; refused (naming why) when it isn't.
+pub fn check_value(r: &dyn Reader, cfg: &Config, key: &str, value: &str) -> Result<()> {
+    spec(key)?;
+    pending(r, cfg, key, Edit::To(Some(value)), &merge::RepoIds::new()).map(|_| ())
+}
+
 /// The owner's own context to make `edit` to `key`.
 fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, edit: Edit) -> Result<Ctx<'a>> {
     let act = crate::owner::Act::of_key(key);

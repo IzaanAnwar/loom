@@ -235,8 +235,33 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
         let name: String
     }
 
-    /// Asks, room questions, reviews and ready PRs: the one count every surface shows.
-    var needsYouCount: Int { shownCards.count + asks.count + reviews.count + mergeRows.count }
+    /// The one count every surface shows: loom's own (`needs_you::count`, the number `loom now` and `decide list`
+    /// say). Sessions' questions and reviews are shown apart and never added in. Without a Needs-you read, the asks
+    /// Today lists.
+    var needsYouCount: Int {
+        needsYou?["count"].int ?? (shownCards.count + mergeRows.count)
+    }
+
+    /// Sessions' questions and PRs to review: shown on their own line, out of the count.
+    var fromSessions: Int { asks.count + reviews.count }
+
+    /// Scripts run from Needs you that ended lately: what each answered and its last lines.
+    var ranScripts: [JSON] { needsYou?["ran"].array ?? [] }
+
+    /// How many rows each section holds, as loom counts them.
+    var sections: (decide: Int, chores: Int, approve: Int) {
+        let counts = needsYou?["sections"] ?? .null
+        return (counts["decide"].int ?? 0, counts["do"].int ?? 0, counts["approve"].int ?? 0)
+    }
+
+    /// The bulk buttons: "Merge 8 ready PRs", "Approve Kai's 4 gates".
+    var bulk: [JSON] { needsYou?["bulk"].array ?? [] }
+
+    /// Asks their asker didn't confirm are still needed: a quiet fold, out of the count.
+    var staleRows: [JSON] { needsYou?["stale"].array ?? [] }
+
+    /// Chores the owner put off with Remind me.
+    var later: Int { needsYou?["later"].int ?? 0 }
 
     /// The ask cards Today lists: all of them, less those a Needs-you row stands for (a ready PR's own line, an ask
     /// folded into its Merge row). Without a Needs-you read, none is left out.
@@ -245,9 +270,9 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
         return cards.filter { !hidden.contains($0["id"].text) }
     }
 
-    /// Every Needs-you row in order, a row's waiting rows right after it.
+    /// Every Needs-you row in order, a row's waiting rows and the rows about the same subject right after it.
     var needsYouRows: [JSON] {
-        func flat(_ rows: [JSON]) -> [JSON] { rows.flatMap { [$0] + flat($0["under"].array) } }
+        func flat(_ rows: [JSON]) -> [JSON] { rows.flatMap { [$0] + flat($0["under"].array) + flat($0["same"].array) } }
         return flat(needsYou?["rows"].array ?? [])
     }
 
@@ -261,7 +286,9 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
 @MainActor
 @Observable
 final class TodayModel {
-    var snapshot: TodaySnapshot?
+    var snapshot: TodaySnapshot? {
+        didSet { if let snapshot { drafts.see(Need.all(snapshot)) } }
+    }
     var error: String?
     var sharedError: String?
     var shared: [SharedCard] = [] {
@@ -342,6 +369,8 @@ final class TodayModel {
     var wantedAsk: String?
     /// The ask open on Today and on an agent's page: one at a time.
     var openNeed: String?
+    /// Every row's answer in the making: what he saw, picked and typed, and what waits for Undo.
+    let drafts = Drafts()
     /// The agent whose page shows, by its session's id.
     var shownAgent: String?
     var wantedSession: String?
@@ -401,6 +430,10 @@ final class TodayModel {
     /// A window's model; with `client`, one that calls it instead of opening loom's database.
     init(client: (any LoomCalls)? = nil) {
         self.client = client
+        drafts.deliver = { [weak self] id, choice in
+            await self?.act(choice.op, choice.args, done: "\(id): \(choice.label)") ?? false
+        }
+        drafts.tell = { [weak self] words in self?.notice = words }
     }
 
     /// Operations that walk the disk or wait on processes for seconds to minutes. They run on a second database
@@ -763,8 +796,13 @@ final class TodayModel {
         select(selection == nil ? lastSelection : nil)
     }
 
-    func answer(_ id: String, _ answer: String) async -> Bool {
-        await act(.decisionAnswer, ["id": .string(id), "answer": .string(answer)], done: "Answer sent")
+    /// The answer `text` to ask `id` from outside the window (the menu bar, a notification), sent the list's one way:
+    /// the caller then shows the ask, where its Undo is. False when its row doesn't offer it.
+    @discardableResult
+    func answerFromOutside(_ id: String, _ text: String) -> Bool {
+        guard let board = snapshot, let need = Need.all(board).first(where: { $0.id == id }),
+              let choice = NeedChoice.answer(text, of: need, in: board) else { return false }
+        return drafts.send(choice, for: id)
     }
 
     /// Runs a page operation (an answer, done, drop, a room reply); true once loom took it. An ask it closes leaves

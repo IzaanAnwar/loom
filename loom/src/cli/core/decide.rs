@@ -48,6 +48,12 @@ pub struct NeedsArgs {
     /// and closes it once the PR merges or closes.
     #[arg(long)]
     pub pr: Option<String>,
+    /// A script the owner runs with one button, under his Touch ID (`--run <path>`): instead of asking him to paste it.
+    #[arg(long)]
+    pub run: Option<String>,
+    /// A loom setting the owner applies with one button (`--apply <key>=<value>`): instead of asking him to edit config.
+    #[arg(long)]
+    pub apply: Option<String>,
 }
 
 /// `--until`: a timestamp, or a span from `now`.
@@ -151,6 +157,11 @@ pub enum DecideCmd {
         /// Take the hold off.
         #[arg(long, conflicts_with = "reason")]
         off: bool,
+    },
+    /// Say your ask is still needed when loom asks ("Still needed?"): it stays on Needs you instead of moving to the
+    /// owner's Stale fold.
+    Still {
+        id: String,
     },
     /// What loom decided for the owner: agents' non-critical asks answered with their recommended option.
     Digest {
@@ -409,6 +420,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 if_waits: needs.if_waits.clone(),
                 until,
                 pr: needs.pr.clone(),
+                run: needs.run.clone(),
+                apply: needs.apply.clone(),
+                run_cwd: std::env::current_dir().ok().map(|d| d.display().to_string()),
                 alternatives,
                 why_not_agent,
             };
@@ -596,6 +610,11 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             };
             Out::new(&serde_json::json!({"id": id, "on_hold": !off}), text)
         }
+        DecideCmd::Still { id } => {
+            let id = id.trim().to_uppercase();
+            app.write(Source::Cli, |tx, ctx| needs_you::still(tx, ctx, &id))?;
+            Out::new(&serde_json::json!({"id": id, "still_needed": true}), format!("{id} stays on Needs you"))
+        }
         DecideCmd::Drop { id, reason, relayed, context } => {
             let how = decide::How { relayed, context, head: None };
             // A drop lets a gate through: the owner's check names the gate it drops.
@@ -605,8 +624,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         DecideCmd::List { all, work } => {
             let states = if all { vec![] } else { vec![DecisionState::Open] };
             let q = DecisionQuery { states, work_id: work, ..Default::default() };
-            let ds = app.read(|r, _| decide::list(r, &q))?;
-            Out::new(&ds, text::lines(&ds, text::decision_line, "No open decisions."))
+            let (ds, count) = app.read(|r, ctx| Ok((decide::list(r, &q)?, needs_you::count(r, ctx.cfg, ctx.now)?)))?;
+            let lines = text::lines(&ds, text::decision_line, "No open decisions.");
+            Out::new(&ds, format!("{lines}\n{count} on Needs you (`loom decide needs-you`)"))
         }
         DecideCmd::Digest { since } => {
             let since = app.clock.now().minus(parse_duration(&since)?);

@@ -7,22 +7,20 @@ import SwiftUI
 struct AskCard: View {
     let ask: Ask
     let model: TodayModel
-    /// The first card on the page takes ⌘↩, so the shortcut never answers one out of sight.
-    var isFirst = false
     /// Open in a list whose line already names it and says who asked: the card shows only what follows.
     var inList = false
-    @State private var picked: Int?
-    @State private var replying = false
-    @State private var reply = ""
     @State private var rejecting = false
 
-    init(ask: Ask, model: TodayModel, isFirst: Bool = false, inList: Bool = false) {
+    init(ask: Ask, model: TodayModel, inList: Bool = false) {
         self.ask = ask
         self.model = model
-        self.isFirst = isFirst
         self.inList = inList
-        _picked = State(initialValue: AskOptions.recommended(ask.options))
     }
+
+    /// The answer being made lives in the model's draft, which the keys, VoiceOver and Undo share.
+    private var draft: Draft { model.drafts[ask.id] }
+    private var need: Need { Need(kind: .ask(ask)) }
+    private var isQuestion: Bool { NeedList.asksQuestion(ask, in: model.snapshot) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -44,13 +42,22 @@ struct AskCard: View {
                 if isCommand { CommandBlock(command: ask.command) }
             }
             AskFacts(card: ask.card)
-            if ask.gate == nil && ask.plan == nil && ask.options.count > 1 {
-                AskOptions(options: ask.options, descriptions: ask.descriptions, picked: $picked)
+            if isQuestion {
+                AskOptions(options: ask.options, descriptions: ask.descriptions,
+                           picked: Binding(get: { draft.pick }, set: { model.drafts.pick(ask.id, $0) }))
             }
-            if replying {
-                ReplyField(placeholder: ask.plan == nil ? "Answer in your own words" : "What should change", text: $reply,
-                           sendHelp: "Send this answer", takesFocus: true, send: sendReply)
-                    .transition(.reducible(.opacity))
+            if draft.changed {
+                Label("This question changed", systemImage: "exclamationmark.circle")
+                    .font(TextStyle.callout)
+                    .foregroundStyle(Ink.ask)
+            }
+            if draft.words != nil {
+                ReplyField(placeholder: ask.plan == nil ? "Answer in your own words" : "What should change",
+                           text: Binding(get: { draft.words ?? "" }, set: { model.drafts.setWords(ask.id, $0) }),
+                           sendHelp: "Send this answer", takesFocus: true, hasButton: false) {
+                    model.drafts.sendWords(need)
+                }
+                .transition(.reducible(.opacity))
             }
             actions.off(model.acting.contains(ask.id) ? "Sending your answer" : nil).padding(.top, 2)
             InPlaceFailure(model: model, id: ask.id)
@@ -111,21 +118,16 @@ struct AskCard: View {
                 }
             } else if ask.isChore {
                 primary("Done", symbol: nil, help: "Tells the session you did it") { await finish() }
-            } else if ask.gate != nil || ask.options.count <= 1 {
+            } else if !isQuestion {
                 let approve = ask.gate != nil ? ask.approveTitle : (ask.options.first ?? "Approve")
                 primary(approve, symbol: ask.approveSymbol, help: ask.gate != nil ? ask.approveHelp : "Sends this answer to the session") {
-                    await answer(ask.gate != nil ? "Approve" : approve)
+                    send(ask.gate != nil ? "Approve" : approve)
                 }
-            } else {
-                // Until an option is picked it is a plain button: a primary one that does nothing reads as broken.
-                let help = picked == nil ? "Pick an answer first"
-                    : askerStopped ? "\(ask.asker ?? "Its session") has stopped: it reads this answer when it starts again"
-                    : "Sends the picked option to the session"
-                primary("Send Answer", symbol: nil, help: help, isPlain: picked == nil) { if let picked { await answer(ask.options[picked]) } }
-                    .off(picked == nil ? "Pick an answer first" : nil)
             }
-            Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for Changes") {
-                withMotion(replying ? Motion.shut : Motion.fold) { replying.toggle() }
+            if isQuestion || draft.words != nil { sendButton }
+            Button(draft.words != nil ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for Changes") {
+                let replying = draft.words != nil
+                withMotion(replying ? Motion.shut : Motion.fold) { model.drafts.setWords(ask.id, replying ? nil : "") }
             }
             .buttonStyle(.aside)
             .help(ask.plan == nil ? "Answer in your own words" : "Say what should change; nothing is created")
@@ -169,26 +171,38 @@ struct AskCard: View {
             .popover(isPresented: $rejecting, arrowEdge: .bottom) {
                 RejectForm(cancel: { rejecting = false }) { reason in
                     rejecting = false
-                    Task { await answer(reason.isEmpty ? "Reject" : "Reject: \(reason)") }
+                    send(reason.isEmpty ? "Reject" : "Reject: \(reason)")
                 }
             }
             Spacer(minLength: 0)
         }
     }
 
+    /// The one Send: it says what goes, his words over his pick, and is off until there is either. ⌘Return is its own
+    /// shortcut while its row is open, so the key does exactly what a click does; an approval takes no shortcut.
+    private var sendButton: some View {
+        let choice = model.drafts.sending(need, in: model.snapshot)
+        let title = choice.map { $0.isWords ? "Send reply" : "Send “\($0.label)”" } ?? "Send"
+        let help = choice == nil ? "Pick an answer or write a reply"
+            : askerStopped ? "\(ask.asker ?? "Its session") has stopped: it reads this answer when it starts again"
+            : "Sends it to the session, with 10 seconds to undo"
+        let keyed = model.openNeed == ask.id && ask.card["kind"].string != "approval"
+        // Until there is something to send it is a plain button: a primary one that does nothing reads as broken.
+        // What goes is read again at the press, so it is what the button says now.
+        return primary(title, symbol: nil, help: help, isPlain: choice == nil) {
+            if let choice = model.drafts.sending(need, in: model.snapshot) { model.drafts.send(choice, for: ask.id) }
+        }
+        .off(choice == nil ? "Pick an answer or write a reply" : nil)
+        .keyboardShortcut(keyed ? KeyboardShortcut(.return, modifiers: .command) : nil)
+    }
+
     @ViewBuilder
     private func primary(_ title: String, symbol: String?, help: String, isPlain: Bool = false,
                          action: @escaping () async -> Void) -> some View {
-        // The first ask answers with ⌘↩, and its button says so once there is something to send.
-        let hint = isFirst && !isPlain
-        let button = ActionButton(help: help, action: action) {
-            HStack(spacing: 6) {
-                if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
-                if hint { Text("⌘↩").font(TextStyle.footnote).opacity(0.6).accessibilityHidden(true) }
-            }
+        ActionButton(help: help, action: action) {
+            if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
         }
         .buttonStyle(isPlain ? .secondary : .primary)
-        if isFirst { button.keyboardShortcut(.return, modifiers: .command) } else { button }
     }
 
     private var askerStopped: Bool {
@@ -199,33 +213,10 @@ struct AskCard: View {
         await model.act(.decisionDone, ["id": .string(ask.id)], done: "Marked done")
     }
 
-    /// A plan's reply turns it down with what to change. One already answered for the owner gets that answer replaced.
-    private func sendReply() {
-        guard let plan = ask.plan else {
-            Task { await answer(reply) }
-            return
-        }
-        let change = reply.trimmed
-        guard !change.isEmpty else { return }
-        guard plan.relayedBy != nil else {
-            Task { await answer("Change it: \(change)") }
-            return
-        }
-        Task {
-            let args: JSON = ["id": .string(ask.id), "answer": .string("Change it: \(change)"), "reason": .string(change)]
-            if await model.act(.decisionSupersede, args, done: "Asked for changes") {
-                reply = ""
-                replying = false
-            }
-        }
-    }
-
-    /// Sends the answer; a refused one keeps what was typed.
-    private func answer(_ text: String) async {
-        let text = text.trimmed
-        guard !text.isEmpty, await model.answer(ask.id, text) else { return }
-        reply = ""
-        replying = false
+    /// Sends the answer `text` the way every answer goes (`Drafts.send`), if the row offers it.
+    private func send(_ text: String) {
+        guard let choice = NeedChoice.answer(text.trimmed, of: need, in: model.snapshot) else { return }
+        model.drafts.send(choice, for: ask.id)
     }
 }
 

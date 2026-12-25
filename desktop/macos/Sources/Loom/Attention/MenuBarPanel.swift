@@ -123,7 +123,15 @@ struct MenuBarPanel: View {
                     }
                 }
                 .padding(.horizontal, Self.edge - PanelNeedRow.inset)
-                if count == 0 {
+                // Sessions' questions and reviews are not loom's count: one quiet line, never rows under its header.
+                if board.fromSessions > 0 {
+                    Button { open() } label: {
+                        Text(Need.Section.room.heading(board.fromSessions)).font(TextStyle.callout)
+                    }
+                    .buttonStyle(.quietLink)
+                    .help("Questions and reviews from sessions: opens Today")
+                    .padding(.leading, Self.edge + Self.lead)
+                } else if count == 0 {
                     Text("Agents ask here when they are stuck.").font(TextStyle.callout).foregroundStyle(Ink.secondary)
                         .padding(.leading, Self.edge + Self.lead)
                 }
@@ -221,12 +229,14 @@ struct MenuBarPanel: View {
     }
 }
 
-/// The asks the panel shows: security, prod and gates first, then the oldest.
+/// The asks the panel shows: security, prod and gates first, then the oldest. Only loom's own Needs you rows, the
+/// ones its count counts, so the header and the rows under it never disagree.
 enum PanelNeeds {
     static let limit = 3
 
     static func top(_ board: TodaySnapshot, limit: Int = limit) -> [Need] {
-        let ranked = Need.all(board).enumerated().map { index, need in (rank(need), index, need) }
+        let counted = Need.all(board).filter { $0.section(in: board) != .room }
+        let ranked = counted.enumerated().map { index, need in (rank(need), index, need) }
         return ranked.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.prefix(limit).map(\.2)
     }
 
@@ -360,8 +370,9 @@ private struct PanelNeedRow: View {
         let busy = model.acting.contains(need.id) ? "Sending your answer" : nil
         switch action {
         case .approve(let proof):
-            ActionButton(help: proof ? "Asks for Touch ID, then approves" : "Sends your approval") {
-                _ = await model.answer(need.id, "Approve")
+            ActionButton(help: proof ? "Asks for Touch ID, then approves" : "Sends your approval, with Undo in loom") {
+                model.answerFromOutside(need.id, "Approve")
+                open()
             } title: {
                 if proof { Label("Approve", systemImage: "touchid") } else { Text("Approve") }
             }
@@ -374,7 +385,10 @@ private struct PanelNeedRow: View {
             .buttonStyle(PanelButtonStyle())
             .off(busy)
         case .answer(let option):
-            ActionButton(action.title, help: "Sends “\(action.title)” to the session") { _ = await model.answer(need.id, option) }
+            ActionButton(action.title, help: "Sends “\(action.title)” to the session, with Undo in loom") {
+                model.answerFromOutside(need.id, option)
+                open()
+            }
                 .buttonStyle(PanelButtonStyle())
                 .off(busy)
         case .review(let url):
