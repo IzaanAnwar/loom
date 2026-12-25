@@ -1064,8 +1064,9 @@ fn a_run_refuses_a_folder_that_changed() {
     std::os::unix::fs::symlink(&other, &folder).unwrap();
     let swapped = env.db_read(|r| Ok(needs_you::run_plan(r, &id, &sha)));
     assert!(swapped.is_err_and(|e| e.message.contains("another folder")), "a link never sends it elsewhere");
+    // Another real folder moved to the path (a fresh mkdir could reuse the old inode on some file systems).
     std::fs::remove_file(&folder).unwrap();
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::rename(&other, &folder).unwrap();
     let replaced = env.db_read(|r| Ok(needs_you::run_plan(r, &id, &sha)));
     assert!(replaced.is_err_and(|e| e.message.contains("another folder")), "a new folder at the path is another");
 }
