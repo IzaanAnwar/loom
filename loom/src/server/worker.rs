@@ -233,7 +233,7 @@ pub fn run_one(app: &mut App, job: Job) {
 }
 
 #[cfg(all(test, feature = "test-fault"))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::cli::app::Caller;
 
@@ -264,7 +264,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn app_at(name: &str) -> (std::path::PathBuf, App) {
+    pub(in crate::server) fn app_at(name: &str) -> (std::path::PathBuf, App) {
         let dir = std::env::temp_dir().join(format!("loom-worker-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -280,7 +280,7 @@ mod tests {
     }
 
     /// Runs `f` on a runtime of its own on another thread.
-    fn on_runtime<T: Send + 'static>(
+    pub(in crate::server) fn on_runtime<T: Send + 'static>(
         f: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>> + Send + 'static,
     ) -> std::thread::JoinHandle<T> {
         std::thread::spawn(move || {
@@ -343,9 +343,7 @@ mod tests {
         crate::store::fault::set_schema_version(&path, 999).unwrap();
         let err = Db::open_peer(&path).err().expect("another schema is refused");
         assert!(err.message.contains("v999"), "{}", err.message);
-        let v: i64 =
-            rusqlite::Connection::open(&path).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(v, 999, "nothing was migrated");
+        assert_eq!(crate::store::fault::schema_version(&path).unwrap(), 999, "nothing was migrated");
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
