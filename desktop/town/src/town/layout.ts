@@ -1,9 +1,10 @@
 // Where things stand in the town, in world metres: district pads and their lots, a home's workshop seats, the
 // roads between them and the shared places around the plaza. Districts and lots are placed by loom; this file
 // only lays out what follows from them.
+import { LOT_W, TOWER_W, lotsIn, outward, streetW } from './place';
 import type { DistrictView, Lot, ResidentView } from './types';
 
-export const LOT_W = 10.5;
+export { LOT_W };
 export const PAD_D = 18;
 /** The east-west avenue and the north-south avenue cross at the plaza, the town's centre. */
 export const PLAZA_R = 11;
@@ -45,11 +46,15 @@ export interface TownLayout {
   taken: Rect[];
 }
 
-export const padSize = (d: DistrictView) => ({ w: d.lots * LOT_W + 2, d: PAD_D });
+export const padSize = (d: Pick<DistrictView, 'lots'>) => ({ w: streetW(d.lots), d: PAD_D });
 
-/** The lots of a district, west to east, as loom spaces them. */
-export function lotsOf(d: DistrictView): Lot[] {
-  return Array.from({ length: d.lots }, (_, i) => ({ x: d.x + (i - (d.lots - 1) / 2) * LOT_W, z: d.z, pinned: false }));
+/** The lots of a district, west to east: one per home. */
+export const lotsOf = (d: Pick<DistrictView, 'x' | 'z' | 'lots'>): Lot[] => lotsIn(d);
+
+/** A district's tower: in line with its homes, at the street's outer end. */
+export function towerAt(d: Pick<DistrictView, 'x' | 'z' | 'lots'>) {
+  const side = outward(d);
+  return { x: d.x + side * (padSize(d).w / 2 - 1 - TOWER_W / 2), z: d.z - 3.6, side };
 }
 
 /** The lot of `lots` nearest to (x, z), by index. */
@@ -69,6 +74,18 @@ const HELPER_X = [-3.9, -1.3, 1.3, 3.9];
 export function seatAt(home: Lot, seat: number): { x: number; z: number } {
   const i = Math.max(0, seat) % 8;
   return { x: home.x + HELPER_X[i % 4], z: home.z + (i < 4 ? 2.55 : 5.0) };
+}
+
+/** The coffee corner beside a home: a counter, and spots round it facing it, the nearest first. */
+export const COFFEE = { x: -3.85, z: -3.4 };
+const CUP_SPOTS: [number, number][] = [
+  [-3.85, -2.35], [-3.85, -4.45], [-4.4, -1.55], [-3.3, -1.55], [-4.4, -5.25], [-3.3, -5.25], [-3.85, -0.75], [-3.85, -6.0],
+];
+
+/** Where the `i`th idle helper of a home drinks its coffee, facing the counter. */
+export function coffeeAt(home: Lot, i: number): { x: number; z: number; yaw: number } {
+  const [dx, dz] = CUP_SPOTS[i % CUP_SPOTS.length];
+  return { x: home.x + dx, z: home.z + dz, yaw: Math.atan2(COFFEE.x - dx, COFFEE.z - dz) };
 }
 
 /** The session's own desk, on its porch. */
@@ -96,7 +113,8 @@ export function layoutOf(districts: DistrictView[]): TownLayout {
     taken.push({ x0: d.x - w / 2 - 1, z0: d.z - dp / 2 - 13, x1: d.x + w / 2 + 1, z1: d.z + dp / 2 + 1 });
   }
   const southStreet = Math.max(32, maxZ + 7);
-  const halfW = Math.max(63, Math.max(-minX, maxX) + 8);
+  // the island ends a short walk past the outermost street
+  const halfW = Math.max(36, Math.max(-minX, maxX) + 7);
   const memory = southStreet + 6.4;
   const halfD = Math.max(47, (memory + 8 + 47) / 2);
   const roads: Road[] = [

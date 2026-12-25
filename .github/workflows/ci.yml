@@ -109,11 +109,12 @@ jobs:
       - run: pnpm lint
       - run: pnpm build
 
-  # The desktop apps' town: types, unit tests and the bundle the apps ship.
+  # The desktop apps' town: types, unit tests, the bundle the apps ship, and the town played in WebKit, the engine
+  # of the Mac app's web view.
   town:
     name: town (check, test, build)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: desktop/town
@@ -131,3 +132,9 @@ jobs:
       - run: pnpm check
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm exec playwright install --with-deps webkit
+      - run: pnpm build:harness
+      - name: Play the town in WebKit
+        run: pnpm exec playwright test town.spec.ts play.spec.ts
+        env:
+          OFFICE_BROWSER: webkit

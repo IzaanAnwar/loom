@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { smallTown, bigTown } from './fixture';
-import { layoutOf, seatAt } from './layout';
+import { coffeeAt, porchAt, seatAt } from './layout';
 import { TownModel } from './model';
 import { PickGrid } from './pick';
 import type { ResidentView } from './types';
@@ -109,9 +109,10 @@ describe('level of detail', () => {
 
   it('a big town seen from up close draws at most 24 full characters, the selected one among them', () => {
     const m = new TownModel(bigTown(200));
-    const lay = layoutOf([...m.districts.values()]);
     const far = [...m.residents.values()].at(-1)!.id;
-    const spec = specOf(m, lay.places, view(-96, 10, -14, far));
+    // low over the avenue between two facing streets, so more than the cap stand near
+    const d = [...m.districts.values()][0];
+    const spec = specOf(m, view(d.x, 10, 0, far));
     const full = [...spec.residents.values()].filter((n) => n.lod === 2);
     expect(full.length).toBe(MAX_FULL);
     expect(full.some((n) => n.id === far)).toBe(true);
@@ -119,7 +120,7 @@ describe('level of detail', () => {
 
   it('from the sky the whole town is windows', () => {
     const m = new TownModel(bigTown(200));
-    const spec = specOf(m, layoutOf([...m.districts.values()]).places, view(0, 400, 200));
+    const spec = specOf(m, view(0, 600, 300));
     expect([...spec.residents.values()].every((n) => n.lod === 0)).toBe(true);
     expect(spec.homes.size).toBe(32);
   });
@@ -127,10 +128,9 @@ describe('level of detail', () => {
 
 describe('the scene from the model', () => {
   const town = () => new TownModel(smallTown());
-  const places = () => layoutOf([...town().districts.values()]).places;
 
   it('a home lights a pane per resident: its session, then each helper by seat', () => {
-    const spec = specOf(town(), places(), view(0, 200, 100));
+    const spec = specOf(town(), view(0, 200, 100));
     expect(spec.homes.get('home:s-haru')?.panes).toEqual(['blocked', 'busy', 'busy', 'busy', 'idle', 'idle', 'busy', 'busy', 'busy']);
     expect(spec.homes.get('home:s-kai')?.bang).toBe(true);
     // waiting on the owner outranks busy: its window shows it
@@ -139,29 +139,59 @@ describe('the scene from the model', () => {
     expect(spec.homes.get('home:s-ren')?.panes).toEqual(['dark']);
   });
 
-  it('who has questions waits at the owner\'s door; the dark stand nowhere', () => {
-    const spec = specOf(town(), places(), view(0, 200, 100));
-    expect(spec.residents.get('res:s-kai')?.pose).toBe('door');
+  it('who has questions and has stopped waits with a hand up; one still at work keeps working; the dark stand nowhere', () => {
+    const spec = specOf(town(), view(0, 200, 100));
+    // Kai is busy with 7 questions open: it types, and its tag and window carry the hand
+    expect(spec.residents.get('res:s-kai')!.pose).toBe('type');
+    expect(spec.homes.get('home:s-kai')?.bang).toBe(true);
+    const stopped = town();
+    stopped.residents.get('s-kai')!.status = 'idle';
+    const kai = specOf(stopped, view(0, 200, 100)).residents.get('res:s-kai')!;
+    expect(kai.pose).toBe('raise');
+    expect({ x: kai.x, z: kai.z }).toEqual(porchAt(town().residents.get('s-kai')!.lot!));
     expect(spec.residents.get('res:s-sora')?.pose).toBe('type');
     expect(spec.residents.has('res:s-ren')).toBe(false);
     // a dark house sends nobody to the door, even with questions open
     const dark = town();
     dark.residents.get('s-ren')!.needs_you = 2;
-    expect(specOf(dark, places(), view(0, 200, 100)).residents.has('res:s-ren')).toBe(false);
+    expect(specOf(dark, view(0, 200, 100)).residents.has('res:s-ren')).toBe(false);
     const bram = spec.residents.get('res:s-haru/bram')!;
     expect({ x: bram.x, z: bram.z }).toEqual(seatAt(town().residents.get('s-haru')!.lot!, 0));
   });
 
+  it('an idle helper has a coffee in its home\'s corner; a busy one types at its stall', () => {
+    const m = town();
+    const haru = m.residents.get('s-haru')!;
+    const idle = m.helpersOf('s-haru').filter((h) => !h.block && (h.status === 'idle' || h.status === 'waiting') && !h.needs_you);
+    expect(idle.length).toBeGreaterThan(0);
+    const spec = specOf(m, view(0, 200, 100));
+    idle.forEach((h, i) => {
+      const n = spec.residents.get(`res:${h.id}`)!;
+      expect(n.pose).toBe('coffee');
+      expect({ x: n.x, z: n.z, yaw: n.yaw }).toEqual(coffeeAt(haru.lot!, i));
+    });
+    const busy = m.helpersOf('s-haru').find((h) => h.status === 'busy' && !h.block)!;
+    expect(spec.residents.get(`res:${busy.id}`)?.pose).toBe('type');
+  });
+
+  it('someone talking stands by the one it talks to', () => {
+    const m = town();
+    const kai = m.residents.get('s-kai')!;
+    const visits = new Map([['s-sora', { x: kai.lot!.x + 1, z: kai.lot!.z, yaw: -Math.PI / 2 }]]);
+    const n = specOf(m, { ...view(0, 200, 100), visits }).residents.get('res:s-sora')!;
+    expect({ x: n.x, z: n.z, pose: n.pose }).toEqual({ x: kai.lot!.x + 1, z: kai.lot!.z, pose: 'talk' });
+  });
+
   it('a roadblock stands at its district\'s gate', () => {
-    const spec = specOf(town(), places(), view(0, 200, 100));
+    const spec = specOf(town(), view(0, 200, 100));
     expect([...spec.blocks.keys()].sort()).toEqual(['blk:ci', 'blk:slot']);
   });
 
   it('the diff adds, updates and removes by key', () => {
     const m = town();
-    const a = specOf(m, places(), view(0, 200, 100));
+    const a = specOf(m, view(0, 200, 100));
     m.apply({ cursor: cursor(2), ops: [{ op: 'res~', id: 's-sora', f: { status: 'idle' } }, { op: 'res-', id: 's-sora/ilse', why: 'gone' }, { op: 'res+', r: helper('s-shiro/eve', 'Eve', 's-shiro', 'beacon', 0) }] });
-    const b = specOf(m, places(), view(0, 200, 100));
+    const b = specOf(m, view(0, 200, 100));
     const p = diff(a.residents, b.residents);
     expect(p.add.map((n) => n.key)).toEqual(['res:s-shiro/eve']);
     expect(p.update.map((n) => n.key)).toEqual(['res:s-sora']);

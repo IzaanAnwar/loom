@@ -308,11 +308,18 @@ pub fn ci_start(pr: &Pr) -> CiStart {
 
 /// A workflow job GitHub refused to start, by its own account: failed with no step run and GitHub's annotation saying
 /// the job was not started. Zero steps alone is no proof.
-fn refused_to_start(check: &Value) -> bool {
+pub(crate) fn refused_to_start(check: &Value) -> bool {
     check.get("app").and_then(Value::as_str) == Some(ACTIONS)
         && check.get("conclusion").and_then(Value::as_str) == Some("failure")
         && check.get("steps").and_then(Value::as_u64) == Some(0)
         && check.get("not_started").and_then(Value::as_str).is_some_and(|a| a.starts_with(NOT_STARTED))
+}
+
+/// A GitHub Actions job that really ran: it took at least one step. A refused job also has a start time, so the
+/// time alone does not say it ran.
+pub(crate) fn ran_steps(check: &Value) -> bool {
+    check.get("app").and_then(Value::as_str) == Some(ACTIONS)
+        && check.get("steps").and_then(Value::as_u64).is_some_and(|n| n > 0)
 }
 
 /// What a merge on local proof stands on: the head's tree, the checks GitHub refused to start, and each confirmed

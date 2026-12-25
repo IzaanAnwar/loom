@@ -11,12 +11,12 @@ describe('the sky the top bar names', () => {
     const m = new TownModel(smallTown());
     const sky = skyOf(m);
     expect(sky.rain.map((d) => d.id)).toEqual(['weft']);
-    expect(skyLine(sky, 41)).toBe('Rain over Weft: CI stopped · disk 41 GB');
+    expect(skyLine(sky, 41)).toBe("Rain over Weft: GitHub won't start CI · disk 41 GB");
   });
   it('counts only the clouds it draws: a CI block outside the town brings no rain', () => {
     const t = smallTown();
     const m = new TownModel({ ...t, blocks: [...t.blocks, ci('ci:gone', 'gone'), ci('ci:loom', 'loom')] });
-    expect(skyLine(skyOf(m))).toBe('Rain over 2 districts: CI stopped');
+    expect(skyLine(skyOf(m))).toBe("Rain over 2 districts: GitHub won't start CI");
   });
   it('is clear with no trouble, and a storm covers everything', () => {
     const t = smallTown();

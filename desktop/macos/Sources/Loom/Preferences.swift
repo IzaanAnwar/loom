@@ -5,6 +5,8 @@ import SwiftUI
 enum Preference: String {
     case appearance, accent, workLayout, workGrouping, lastSpace, sidebarShown, sidebarWidth, panelWidth, workLookedAt
     case avatarColors, roomChannelsOpen, insightsDays, settingsPane
+    /// Room's conversation dock beside the town, and its pinned conversation list.
+    case roomDockShown, roomListPinned
     /// The owner's id and name as loom last said them, for a window that can't read loom yet.
     case ownerID, ownerName
     /// The asks already notified, the kinds switched off, the asks in the last summary, and the Dock and menu bar.

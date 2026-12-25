@@ -10,12 +10,12 @@ use super::view::{self, *};
 use super::{blocks, letters, plaque};
 use crate::clock::Ts;
 use crate::domain::health::Facts;
-use crate::domain::model::{ExecState, Resident, Session, Stage};
+use crate::domain::model::{ExecState, Resident, ResidentKind, Session, Stage};
 use crate::domain::ops::resident::{self as res, Life, pool};
 use crate::domain::ops::room::{self, RoomMember};
 use crate::domain::ops::{Ctx, cards, msg, throttle};
 use crate::error::Result;
-use crate::store::{Reader, WorkQuery};
+use crate::store::{Reader, RunQuery, WorkQuery};
 
 /// Where a session's home stands when its repo is none loom knows.
 pub const ELSEWHERE: &str = "elsewhere";
@@ -33,8 +33,8 @@ pub struct Cache {
     pub ties: Ties,
     /// Each session's district, read once: a session's working folder does not move.
     pub district_of: BTreeMap<String, String>,
-    /// District counts, read again only when an item or PR moved.
-    pub stats: BTreeMap<String, (u32, u32, u32)>,
+    /// District counts and their newest items, read again only when an item or PR moved.
+    pub stats: BTreeMap<String, Stats>,
     pub stats_fresh: bool,
     /// Plaques of residents already retired: their record is final.
     pub plaques: BTreeMap<String, PlaqueView>,
@@ -323,7 +323,7 @@ fn districts(r: &dyn Reader, ctx: &Ctx, cache: &mut Cache, st: &mut State) -> Re
                 v.lot = Some(Lot { x: *x, z: *z, pinned: *pinned });
             }
         }
-        let (shipped, review, landed) = cache.stats.get(id).copied().unwrap_or_default();
+        let Stats { shipped, review, landed, items, last } = cache.stats.get(id).cloned().unwrap_or_default();
         let lots = MIN_LOTS.max(homes.len() as u32 + 2);
         st.districts.insert(
             id.clone(),
@@ -338,33 +338,78 @@ fn districts(r: &dyn Reader, ctx: &Ctx, cache: &mut Cache, st: &mut State) -> Re
                 shipped,
                 review,
                 landed,
+                items,
+                last,
             },
         );
     }
     Ok(())
 }
 
-/// Per district: items shipped in the last 30 days, in review now, and landed in the last day.
-fn stats(r: &dyn Reader, ctx: &Ctx, ids: &[String]) -> Result<BTreeMap<String, (u32, u32, u32)>> {
+/// A district's counts: items shipped in the last 30 days, in review now, landed in the last day; the newest of
+/// those items, and the last work in the repo.
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    shipped: u32,
+    review: u32,
+    landed: u32,
+    items: Vec<DistrictItem>,
+    last: Option<LastWork>,
+}
+
+fn stats(r: &dyn Reader, ctx: &Ctx, ids: &[String]) -> Result<BTreeMap<String, Stats>> {
     let mut out = BTreeMap::new();
     for id in ids {
         let q = WorkQuery { repo: Some(id.clone()), ..Default::default() };
-        let (mut shipped, mut review, mut landed) = (0, 0, 0);
+        let mut st = Stats::default();
+        let (mut shipped, mut review) = (Vec::new(), Vec::new());
+        let mut latest: Option<(Ts, String)> = None;
         for w in r.works(&q)? {
             let since = w.stage_since.unwrap_or(w.created_at);
+            let touched = w.state_since.unwrap_or(since).max(since);
+            if latest.as_ref().is_none_or(|(at, _)| touched > *at) {
+                latest = Some((touched, w.id.clone()));
+            }
+            let item = |state: &str| DistrictItem { id: w.id.clone(), title: w.title.clone(), state: state.into(), at: since };
             if w.stage.is_shipped() && w.stage != Stage::Cancelled && since >= ctx.now.minus(SHIPPED_FOR) {
-                shipped += 1;
+                st.shipped += 1;
                 if since >= ctx.now.minus(LANDED_FOR) {
-                    landed += 1;
+                    st.landed += 1;
                 }
+                shipped.push(item("shipped"));
             }
             if w.stage == Stage::InPr {
-                review += 1;
+                st.review += 1;
+                review.push(item("review"));
             }
         }
-        out.insert(id.clone(), (shipped, review, landed));
+        for list in [&mut review, &mut shipped] {
+            list.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+            list.truncate(view::DISTRICT_ITEMS);
+        }
+        st.items = review.into_iter().chain(shipped).collect();
+        st.last = match latest {
+            Some((at, item)) => Some(last_work(r, at, item)?),
+            None => None,
+        };
+        out.insert(id.clone(), st);
     }
     Ok(out)
+}
+
+/// The last work on `item`: its newest run's session names who, and a later run moves the time on.
+fn last_work(r: &dyn Reader, at: Ts, item: String) -> Result<LastWork> {
+    let q = RunQuery { work_id: Some(item.clone()), newest_first: true, limit: Some(1), ..Default::default() };
+    let Some(run) = r.runs(&q)?.into_iter().next() else { return Ok(LastWork { at, item, by: None }) };
+    // the town's name for that session when it had one, else the session's own name
+    let by = match &run.session_id {
+        Some(s) => match r.residents_of_session(s)?.into_iter().find(|v| v.kind == ResidentKind::Session) {
+            Some(v) => Some(v.name),
+            None => r.session(s)?.and_then(|s| s.name),
+        },
+        None => None,
+    };
+    Ok(LastWork { at: at.max(run.last_seen_at), item, by })
 }
 
 fn hall(r: &dyn Reader, ctx: &Ctx) -> Result<HallView> {

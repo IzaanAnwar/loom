@@ -1,5 +1,5 @@
-// The Room page's town: loom town from desktop/town in a web view, so WebGL draws through Metal; a home's inside is
-// the office. Its files come from the app's resources, never a server; its calls go to loom's core through the
+// Room's world: loom town from desktop/town in a web view, so WebGL draws through Metal; a home's inside is the
+// office. Its files come from the app's resources, never a server; its calls go to loom's core through the
 // window's client, as the owner, like every other page's actions.
 import IOKit.ps
 import SwiftUI
@@ -7,14 +7,20 @@ import WebKit
 
 struct RoomOffice: View {
     let model: TodayModel
-    /// Opens a session's conversation: the office's "Open conversation".
+    /// The session whose conversation the dock shows: the town lights its resident.
+    var focus: String?
+    /// Something the dock's head asks of the town: pick a helper, step inside, let loom place a home.
+    var ask: TownAsk?
+    /// The resident the town shows picked, for the dock's head; nil when none is.
+    var picked: (TownPick?) -> Void = { _ in }
+    /// Opens a session's conversation in the dock: a click on a resident.
     let open: (String) -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if OfficeFiles.root.map({ FileManager.default.fileExists(atPath: $0.appending(path: "index.html").path) }) == true {
-            OfficeWeb(model: model, night: scheme == .dark, reduced: reduceMotion, wakes: model.refreshCount, open: open)
+            OfficeWeb(model: model, night: scheme == .dark, reduced: reduceMotion, wakes: model.refreshCount, focus: focus, ask: ask, picked: picked, open: open)
         } else {
             ContentUnavailableView("The town isn't in this build", systemImage: "cube.transparent",
                                    description: Text("Build the app with build.sh, which bundles the town."))
@@ -28,18 +34,25 @@ private struct OfficeWeb: NSViewRepresentable {
     let reduced: Bool
     /// Counts what happened in loom: each change wakes the office to read its feed.
     let wakes: Int
+    let focus: String?
+    let ask: TownAsk?
+    let picked: (TownPick?) -> Void
     let open: (String) -> Void
 
     func makeCoordinator() -> OfficeHost { OfficeHost(model: model) }
 
     func makeNSView(context: Context) -> WKWebView {
         context.coordinator.open = open
+        context.coordinator.picked = picked
         return context.coordinator.makeView(night: night, reduced: reduced)
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
         context.coordinator.open = open
+        context.coordinator.picked = picked
         context.coordinator.update(night: night, reduced: reduced, wakes: wakes)
+        context.coordinator.focus(focus)
+        context.coordinator.ask(ask)
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: OfficeHost) {
@@ -67,11 +80,21 @@ private final class OfficeSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
 }
 
+/// Something the dock's head asks of the town, once per `seq`: pick a resident (a helper, the lead), step inside its
+/// home, or let loom place a home the owner moved.
+struct TownAsk: Equatable {
+    enum Kind: String { case pick, inside, unpin }
+    let seq: Int
+    let kind: Kind
+    let resident: String
+}
+
 /// The web view's side of the bridge: answers the office's calls and tells it when loom changed.
 final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     static let handler = "room"
     let model: TodayModel
     var open: (String) -> Void = { _ in }
+    var picked: (TownPick?) -> Void = { _ in }
     private weak var web: WKWebView?
     private var look: (night: Bool, reduced: Bool)?
     private var wakes: Int?
@@ -93,7 +116,7 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         config.userContentController.add(self, contentWorld: .page, name: Self.handler)
         // the office keeps nothing between launches: no cookies, no storage
         config.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = TownWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.underPageBackgroundColor = .windowBackgroundColor
         web.setAccessibilityLabel("loom town")
@@ -141,6 +164,26 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
     }
 
+    private var focused: String?
+
+    /// Lights the resident of `session` in the town, once per change.
+    func focus(_ session: String?) {
+        // no session (Everyone) forgets the last, so picking the same one again still flies to it
+        guard let session else { focused = nil; return }
+        guard session != focused else { return }
+        focused = session
+        run("window.loomTown && window.loomTown.focus(session)", ["session": session])
+    }
+
+    private var asked = 0
+
+    /// Passes the dock head's ask to the town, once.
+    func ask(_ ask: TownAsk?) {
+        guard let ask, ask.seq != asked else { return }
+        asked = ask.seq
+        run("window.loomTown && window.loomTown.act(kind, resident)", ["kind": ask.kind.rawValue, "resident": ask.resident])
+    }
+
     func tearDown(_ view: WKWebView) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: Self.handler, contentWorld: .page)
         view.navigationDelegate = nil
@@ -180,6 +223,16 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             clear(call)
             return
         }
+        // the town picked a resident: its facts go to the dock's head
+        if call.op == .picked {
+            if case .object(let args) = call.args, case .success(let pick) = TownPick.read(args) { picked(pick) }
+            return
+        }
+        // an Esc the town had nothing to close for closes the conversation dock; with none open it does nothing
+        if call.op == .escape {
+            store.set(false, forKey: Preference.roomDockShown.rawValue)
+            return
+        }
         guard let op = call.op.loom else { return }
         guard let client = model.client else {
             answer(call.id, .failure("loom is not open yet"))
@@ -209,6 +262,8 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         switch target {
         case .ask(let id):
             model.showAsk(id)
+        case .item(let id):
+            model.select(.agent(id))
         case .needsYou:
             model.page = .today
         case .coordination:
@@ -241,6 +296,11 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// The page's process died (memory pressure or a crash): load the town again, with the current look, at most
     /// three times in ten minutes; after that it opens stopped, as the list with a Reopen button.
+    /// A page loaded again (a reopen, a crash) lights the dock's resident again.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let focused { run("window.loomTown && window.loomTown.focus(session)", ["session": focused]) }
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         let look = look ?? (false, false)
         let again = crashes.reload(at: .now)
@@ -254,5 +314,21 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// Runs a fixed script with its values passed as arguments, never spliced into the script.
     private func run(_ script: String, _ arguments: [String: Any] = [:]) {
         web?.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page, completionHandler: nil)
+    }
+}
+
+/// The town's web view keeps Esc: the town closes its own panels with it, and an Esc it let through must never reach
+/// the window, where it would leave full screen.
+final class TownWebView: WKWebView {
+    override func cancelOperation(_ sender: Any?) {}
+
+    /// Room opened: the town takes the keyboard, so its keys and Esc work at once.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window === window else { return }
+            window.makeFirstResponder(self)
+        }
     }
 }

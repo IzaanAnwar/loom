@@ -20,7 +20,7 @@ struct RoomConversation: View {
     @State private var picked: String?
     /// Whether the column beside the feed is open. The thread stays in it while it closes, so it never empties first.
     @State private var isColumnOpen = false
-    @State private var draft = ""
+    @State private var draft: String
     @State private var asRequest = false
     /// Who a message in an item's channel reaches now (`room.thread`'s `reaches`).
     @State private var reaches: JSON?
@@ -36,6 +36,7 @@ struct RoomConversation: View {
         self.work = work
         let data = PageData(.roomStream, args: Self.streamArgs(target) ?? [:], answered: model)
         _data = State(initialValue: data)
+        _draft = State(initialValue: ReplyDrafts["\(target)"])
         _lines = State(initialValue: Self.lines(target, older: [], page: data.value))
     }
 
@@ -130,6 +131,7 @@ struct RoomConversation: View {
         .keepsFresh(data, model, every: 4, key: "\(notes)")
         .onChange(of: data.revision) { lines = Self.lines(target, older: older, page: data.value) }
         .onChange(of: older.count) { lines = Self.lines(target, older: older, page: data.value) }
+        .onChange(of: draft) { ReplyDrafts["\(target)"] = draft }
     }
 
     /// Marks the channel read up to its newest message.

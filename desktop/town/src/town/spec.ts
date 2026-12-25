@@ -1,20 +1,24 @@
 // The scene as data: what to draw for each resident, home and roadblock, at which level of detail, from the
 // model, the layout and the camera. Tested without a GPU; the renderer only applies it (`stage.ts`).
-import { porchAt, seatAt, type Places } from './layout';
+import { coffeeAt, porchAt, seatAt } from './layout';
 import type { TownModel } from './model';
 import type { ResidentStatus, ResidentView } from './types';
 
-/** 0: a lit window (city), 1: an instanced figure (district), 2: a full character (street). */
+/** 0: a lit window (a very big town from far off), 1: an instanced figure (the town and its streets), 2: a full
+ *  character (up close). */
 export type Lod = 0 | 1 | 2;
 
-/** Camera distances, in metres, where a resident changes tier, and the band that keeps it from flickering. */
+/** Camera distances, in metres, where a resident changes tier, and the band that keeps it from flickering. The
+ *  town's own view stays inside FAR_M, so everyone shows at their desk from the first look. */
 export const NEAR_M = 25;
-export const FAR_M = 120;
+export const FAR_M = 520;
 export const BAND = 0.15;
 /** At most this many full characters at once. */
 export const MAX_FULL = 24;
 
-export type Pose = 'type' | 'lean' | 'sleep' | 'wait' | 'door' | 'blocked' | 'away';
+/** What a resident is doing, as a body: typing at its desk, a hand up for the owner, coffee when idle, talking to
+ *  someone it walked over to. */
+export type Pose = 'type' | 'lean' | 'sleep' | 'wait' | 'raise' | 'coffee' | 'talk' | 'blocked' | 'away';
 
 export type Pane = 'busy' | 'idle' | 'resting' | 'needs' | 'blocked' | 'dark';
 
@@ -73,6 +77,8 @@ export interface ViewState {
   selected: string | null;
   /** Each resident's tier last frame, for the hysteresis band. */
   tiers: Map<string, Lod>;
+  /** Residents over at another's place to talk: where they stand and whom they face. */
+  visits?: Map<string, { x: number; z: number; yaw: number }>;
 }
 
 /** The tier at camera distance `d`, given the tier it had: a change needs a move past the band. */
@@ -92,20 +98,13 @@ const paneByStatus: Record<ResidentStatus, Pane> = { busy: 'busy', idle: 'idle',
 
 const poseByStatus: Record<ResidentStatus, Pose> = { busy: 'type', idle: 'lean', resting: 'sleep', waiting: 'wait', limited: 'blocked', dark: 'away', parked: 'sleep' };
 
-/** Places in the owner's door queue: the first sessions with questions for the owner wait there. */
-export const DOOR_SPOTS = 6;
-
-export function doorSpot(places: Places, i: number) {
-  return { x: places.ownerDoor.x + (i % 2 ? 2 : -2), z: places.ownerDoor.z + 5.2 + i * 2.2 };
-}
 
 /** The scene for `model` seen from `view`. */
-export function specOf(model: TownModel, places: Places, view: ViewState): SceneSpec {
+export function specOf(model: TownModel, view: ViewState): SceneSpec {
   const residents = new Map<string, ResidentNode>();
   const homes = new Map<string, HomeNode>();
   const blocks = new Map<string, BlockNode>();
   const hueOf = (district: string) => model.districts.get(district)?.hue ?? '#8A8F98';
-  let atDoor = 0;
   const sessions = [...model.residents.values()].filter((r) => r.kind === 'session' && r.lot).sort((a, b) => a.id.localeCompare(b.id));
   for (const s of sessions) {
     const helpers = model.helpersOf(s.id);
@@ -114,11 +113,24 @@ export function specOf(model: TownModel, places: Places, view: ViewState): Scene
       items: helpers.map((h) => h.work ?? ''),
       panes: [paneOf(s), ...helpers.map(paneOf)], bang: (s.needs_you ?? 0) > 0, flag: (s.letters ?? 0) > 0,
     });
-    const waits = (s.needs_you ?? 0) > 0 && atDoor < DOOR_SPOTS && s.status !== 'dark';
-    const at = waits ? doorSpot(places, atDoor++) : porchAt(s.lot!);
-    const pose: Pose = waits ? 'door' : s.block ? 'blocked' : poseByStatus[s.status];
-    residents.set(`res:${s.id}`, node(s, 'session', at, waits ? Math.PI : 0, pose, hueOf(s.district), view));
-    for (const h of helpers) residents.set(`res:${h.id}`, node(h, 'helper', seatAt(s.lot!, h.seat ?? 0), 0, h.block ? 'blocked' : poseByStatus[h.status], hueOf(s.district), view));
+    // a question for the owner: a session still at work keeps working, its tag and window carrying the hand; one
+    // that has stopped for it waits with its hand up. The owner's door counts them all
+    const waits = (s.needs_you ?? 0) > 0 && s.status !== 'dark' && s.status !== 'busy';
+    const pose: Pose = waits ? 'raise' : s.block ? 'blocked' : poseByStatus[s.status];
+    residents.set(`res:${s.id}`, node(s, 'session', porchAt(s.lot!), 0, pose, hueOf(s.district), view));
+    let cups = 0;
+    for (const h of helpers) {
+      // an idle helper has a coffee in the corner of its home; one at work sits at its stall
+      const idle = !h.block && (h.status === 'idle' || h.status === 'waiting') && !(h.needs_you ?? 0);
+      const at = idle ? coffeeAt(s.lot!, cups++) : { ...seatAt(s.lot!, h.seat ?? 0), yaw: 0 };
+      const pose: Pose = (h.needs_you ?? 0) > 0 && h.status !== 'busy' ? 'raise' : h.block ? 'blocked' : idle ? 'coffee' : poseByStatus[h.status];
+      residents.set(`res:${h.id}`, node(h, 'helper', at, at.yaw, pose, hueOf(s.district), view));
+    }
+  }
+  // someone talking walks over: it stands by the one it talks to while the words show
+  for (const [id, v] of view.visits ?? []) {
+    const n = residents.get(`res:${id}`);
+    if (n) Object.assign(n, { x: v.x, z: v.z, yaw: v.yaw, pose: 'talk' as Pose });
   }
   // the dark don't stand anywhere: their home is dark
   for (const [k, n] of residents) if (n.pose === 'away') residents.delete(k);

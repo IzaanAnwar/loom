@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { bake } from '../bake';
 import { day, when } from './clock';
 import { put, rng, tiled, type TownKit } from './kit';
-import { isFree, islandCentreZ, lotsOf, padSize, type TownLayout } from './layout';
+import { isFree, islandCentreZ, lotsOf, padSize, towerAt, type TownLayout } from './layout';
 import type { DistrictView, PlaqueView, ResidentView } from './types';
 
 const M4 = new THREE.Matrix4();
@@ -189,10 +189,9 @@ function district(k: TownKit, parent: THREE.Object3D, d: DistrictView, taken: Se
  *  with a crate per item in review. */
 function tower(k: TownKit, parent: THREE.Object3D, d: DistrictView) {
   const { G, M } = k;
-  const { w } = padSize(d),
-    side = d.x < 0 ? -1 : 1;
+  const at = towerAt(d);
   const g = new THREE.Group();
-  g.position.set(d.x + side * (w / 2 - 3.2), 0, d.z - 12.6);
+  g.position.set(at.x, 0, at.z);
   parent.add(g);
   put(g, G.box, M.stoneDark, 0, 0.2, 0, 6, 0.4, 6);
   put(g, G.box, M.stone, 0, 1.0, 0, 5, 1.6, 5);
@@ -212,7 +211,7 @@ function tower(k: TownKit, parent: THREE.Object3D, d: DistrictView) {
   for (let i = 0; i < 5; i++) put(crane, G.box, M.yellow, -1.4, 0.5 + i * 0.9, -1.4, 0.5, 0.06, 0.5, i * 0.5, false);
   const jib = new THREE.Group();
   jib.position.set(-1.4, 4.6, -1.4);
-  jib.rotation.y = side < 0 ? -0.9 : 0.9 + Math.PI;
+  jib.rotation.y = at.side < 0 ? -0.9 : 0.9 + Math.PI;
   crane.add(jib);
   put(jib, G.box, M.yellow, 2.6, 0, 0, 6.6, 0.26, 0.26);
   put(jib, G.box, M.dark, -1.2, -0.15, 0, 1.0, 0.6, 0.6);

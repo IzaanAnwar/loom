@@ -13,6 +13,9 @@ export default defineConfig({
   testDir: 'e2e',
   testMatch: ['**/*.spec.ts', '**/*.perf.ts'],
   workers: 1,
+  // CI draws in software, many times slower than a Mac's GPU: the same steps get more time there
+  timeout: process.env.CI ? 120_000 : 30_000,
+  expect: { timeout: process.env.CI ? 25_000 : 5_000 },
   reporter: [['list']],
   webServer: { command: `vite preview --mode harness --outDir ${dist} --host 127.0.0.1 --port ${port} --strictPort --bypass-lock`, port, reuseExistingServer: false },
   use: {

@@ -22,6 +22,8 @@ export interface CardState {
   answering?: string;
   /** The last call's failure, in loom's words. */
   error?: string;
+  /** The app's dock holds the conversation: the card has no letter box of its own. */
+  docked?: boolean;
 }
 
 export interface CardActions {
@@ -50,6 +52,57 @@ const STATUS: Record<string, string> = { busy: 'Busy', idle: 'Idle', resting: 'R
 const vendor = (rt?: string) => (rt === 'codex' ? 'Codex' : rt === 'claude' ? 'Claude' : rt ?? '');
 const initials = (n: string) => n.slice(0, 2);
 
+/** The session a resident's conversation lives in: its own, or its lead's for a helper. Ids are `s_<session>`. */
+export function sessionOf(r: ResidentView): string {
+  const id = r.kind === 'session' ? r.id : r.parent ?? r.id;
+  return id.startsWith('s_') ? id.slice(2) : id;
+}
+
+/** A resident's card as plain facts, for the app's dock to show at its head: beside the dock the town draws no card
+ *  of its own, so the resident has one panel. */
+export interface ResidentFacts {
+  resident: string;
+  /** The session whose conversation is the resident's: a helper's is its lead's. */
+  session: string;
+  name: string;
+  /** "Session in loom" or "reviewer, helper of Kai", with how long it has been in its state. */
+  about: string;
+  /** loom's word for its state: busy, idle, resting, waiting, limited, dark or parked. */
+  state: string;
+  /** What it does now, in loom's words, with how long ago that began. */
+  now: string;
+  /** The item it is on, by its title. */
+  work?: string;
+  needs: number;
+  lead?: { id: string; name: string };
+  helpers: { id: string; name: string; role: string; state: string }[];
+  pinned: boolean;
+}
+
+export function residentFacts(model: TownModel, id: string, now: number): ResidentFacts | null {
+  const r = model.residents.get(id);
+  if (!r) return null;
+  const d = model.districts.get(r.district);
+  const lead = r.parent ? model.residents.get(r.parent) : undefined;
+  const role = ROLE[r.role ?? ''] ?? r.role ?? 'helper';
+  const since = r.since ? `, ${(STATUS[r.status] ?? r.status).toLowerCase()} since ${when(r.since, new Date(now))}` : '';
+  const about = r.kind === 'session' ? `Session in ${d?.name ?? r.district}${since}` : `${role[0].toUpperCase()}${role.slice(1)}, helper of ${lead?.name ?? 'a session'}${since}`;
+  const doing = r.action ?? STATUS[r.status] ?? r.status;
+  return {
+    resident: r.id,
+    session: sessionOf(r),
+    name: r.name,
+    about,
+    state: r.status,
+    now: r.action && r.action_at ? `${doing} · ${ago(r.action_at, now)}` : doing,
+    ...(r.work ? { work: r.work } : {}),
+    needs: r.needs_you ?? 0,
+    ...(lead ? { lead: { id: lead.id, name: lead.name } } : {}),
+    helpers: (r.kind === 'session' ? model.helpersOf(r.id) : []).map((x) => ({ id: x.id, name: x.name, role: ROLE[x.role ?? ''] ?? x.role ?? 'helper', state: x.status })),
+    pinned: !!r.lot?.pinned,
+  };
+}
+
 /** A card's head: a resident's initials on its district's colour, or a place's or roadblock's icon. */
 function head(name: string, hue: string, sub: (Node | string)[], badge?: string, glyph?: string) {
   const av = h('div', { class: `av${glyph ? ' glyph' : ''}`, style: `background:${hue}`, 'aria-hidden': 'true' }, glyph ? icon(glyph) : initials(name));
@@ -63,7 +116,7 @@ const BLOCK: Record<string, string> = {
   disk: 'Disk is nearly full',
   slot: 'Builders are queued',
   lock: 'Waiting on a lock',
-  ci: 'CI stopped',
+  ci: "CI won't start",
   hold: 'On hold',
   limit: 'At its usage limit',
   reach: "Can't be reached",
@@ -93,10 +146,10 @@ export function cardFor(model: TownModel, t: Target, a: CardActions, st: CardSta
       r.block ? blockLine(model, r.block, a) : '',
       helpers.length ? h('div', { class: 'eyebrow' }, 'Helpers ', h('span', {}, `${helpers.length} at its stalls`)) : '',
       helpers.length ? h('div', { class: 'helpers' }, ...helpers.map((x) => h('button', { type: 'button', class: `hp ${x.status}`, 'aria-label': `${x.name}, ${ROLE[x.role ?? ''] ?? x.role}, ${x.status}`, onclick: () => a.pick({ kind: 'resident', id: x.id }) }, h('div', { class: 'av', style: `background:${hue}` }, initials(x.name)), h('b', {}, x.name), h('span', {}, ROLE[x.role ?? ''] ?? x.role ?? '')))) : '',
-      st.talk?.to === r.id ? letterBox(model, r, st.talk, a) : '',
+      !st.docked && st.talk?.to === r.id ? letterBox(model, r, st.talk, a) : '',
       h('div', { class: 'row-acts' },
-        st.talk?.to === r.id ? null : btn(`Talk to ${r.name}`, () => a.talk(r), 'primary'),
-        btn('Open conversation', () => a.conversation(r)),
+        st.docked || st.talk?.to === r.id ? null : btn(`Talk to ${r.name}`, () => a.talk(r), 'primary'),
+        st.docked ? null : btn('Open conversation', () => a.conversation(r)),
         btn('Inside', () => a.inside(r)),
         r.lot?.pinned ? btn('Let loom place it', () => a.unpin(r), 'ghost') : null),
     );
@@ -105,11 +158,25 @@ export function cardFor(model: TownModel, t: Target, a: CardActions, st: CardSta
     const d = model.districts.get(t.id);
     if (!d) return null;
     const homes = model.homesIn(d.id);
+    const items = d.items ?? [];
+    const review = items.filter((i) => i.state === 'review'),
+      shipped = items.filter((i) => i.state === 'shipped');
+    const open = (id: string) => a.clear({ label: id, op: 'work.get', args: { id }, act: 'ordinary', proof: false, who: 'anyone' });
+    const row = (i: (typeof items)[number]) =>
+      h('button', { type: 'button', class: 'law', title: `Open ${i.id}`, onclick: () => open(i.id) }, h('i', { style: `background:${i.state === 'review' ? '#E5B53B' : d.hue}` }), h('div', {}, h('b', {}, i.id), ' ', h('span', { class: 'd' }, i.title), h('div', { class: 'd' }, `${i.state === 'review' ? 'in review since' : 'shipped'} ${when(i.at, at(a))}`)));
+    const more = (shown: number, all: number) => (all > shown ? h('div', { class: 'tert more' }, `and ${all - shown} more`) : '');
+    const last = d.last ? `Last worked ${ago(Date.parse(d.last.at) / 1000, a.now())}${d.last.by ? ` by ${d.last.by}` : ''} on ${d.last.item}.` : 'Nobody has worked here yet.';
     return body(
-      head(d.name, d.hue, ['One floor per item in prod this month; a crane while items are in review.']),
-      h('div', { class: 'chips' }, h('span', { class: 'chip land' }, h('b', {}, String(d.shipped)), ' floors'), h('span', { class: 'chip' }, `${d.review} on the crane`), d.landed ? h('span', { class: 'chip land' }, `+${d.landed} overnight`) : ''),
-      h('div', { class: 'eyebrow' }, 'Homes ', h('span', {}, `${homes.length} of ${d.lots} lots`)),
+      head(d.name, d.hue, [homes.length ? `${homes.length} ${homes.length === 1 ? 'home' : 'homes'} · ${last}` : `Nobody home. ${last}`]),
+      h('div', { class: 'chips' }, h('span', { class: 'chip land' }, h('b', {}, String(d.shipped)), d.shipped === 1 ? ' floor: shipped this month' : ' floors: shipped this month'), h('span', { class: 'chip' }, h('b', {}, String(d.review)), ' on the crane: in review'), d.landed ? h('span', { class: 'chip land' }, `+${d.landed} today`) : ''),
+      homes.length ? h('div', { class: 'eyebrow' }, 'Homes') : '',
       ...homes.map((r) => h('button', { type: 'button', class: 'law', onclick: () => a.pick({ kind: 'resident', id: r.id }) }, h('i', { style: `background:${d.hue}` }), h('div', {}, h('b', {}, r.name), h('div', { class: 'd' }, r.action ?? r.status)), r.needs_you ? h('span', { class: 'needpill' }, String(r.needs_you)) : '')),
+      review.length ? h('div', { class: 'eyebrow' }, 'On the crane ', h('span', {}, 'in review')) : '',
+      ...review.map(row),
+      more(review.length, d.review),
+      shipped.length ? h('div', { class: 'eyebrow' }, 'Floors ', h('span', {}, 'shipped this month')) : '',
+      ...shipped.map(row),
+      more(shipped.length, d.shipped),
     );
   }
   if (t.kind === 'block') {

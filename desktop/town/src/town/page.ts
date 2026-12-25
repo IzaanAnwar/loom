@@ -2,17 +2,18 @@
 // and the accessible tree that doubles as the list view (the whole page without WebGL). It reads the town with a
 // snapshot, then one `town.next` at a time; it stops reading and drawing while hidden.
 import { h } from '../dom';
-import { cardFor, type CardState } from './card';
+import { cardFor, residentFacts, sessionOf, type CardState, type ResidentFacts } from './card';
 import { clockLine, isNightHour, skyMark } from './clock';
 import type { Target } from './labels';
 import { TownModel } from './model';
 import type { LookName } from './look';
 import type { TierName } from './pipeline';
 import { DEFAULT_PREFS, nextAmbient, type Prefs } from './prefs';
-import type { Ambient, Power, Resume, TierChoice, TownStage, View } from './stage';
+import type { Ambient, CameraKey, Power, Resume, TierChoice, TownStage, View } from './stage';
 import { ReadPacer } from '../pacer';
 import { NEEDS_TOWN, beforeTown, explainTown, type TownTransport } from './transport';
 import { TownTree } from './tree';
+import { lotsOf, nearestLot } from './layout';
 import { skyLine, skyOf } from './sky';
 import type { Clear, Cue, ResidentView, TownDelta } from './types';
 
@@ -28,6 +29,8 @@ export interface TownPageOptions {
   inside?: (r: ResidentView, host: HTMLElement) => () => void;
   /** An owner action from a roadblock's card. */
   clear?: (c: Clear) => void;
+  /** Esc with nothing of the town's open: the app closes its own panel. */
+  escape?: () => void;
   /** The owner's settings from last time, and where a change is kept (the app's preferences). */
   prefs?: Prefs;
   savePrefs?: (p: Prefs) => void;
@@ -40,6 +43,10 @@ export interface TownPageOptions {
   now?: () => Date;
   /** Hidden this long, the town lets go of its WebGL context (tests shorten it). */
   releaseAfterMs?: number;
+  /** The app shows conversations in a dock beside the town: a click on a resident opens its conversation there. */
+  dock?: boolean;
+  /** Beside the dock: the picked resident's facts for the dock's head, or null when none is picked. */
+  picked?: (facts: ResidentFacts | null) => void;
 }
 
 export interface StageHooks {
@@ -58,6 +65,34 @@ export interface StageHooks {
   onCarry(carrying: boolean): void;
   /** Built again after a release: the camera and tier to resume. */
   resume?: Resume;
+  /** The device's time, epoch ms. */
+  now?: () => number;
+  /** The camera came to rest. */
+  onSettle?: () => void;
+}
+
+/** The width a card covers, with its margin: the card's 360 and 16 each side. */
+const CARD_COVERS = 392;
+/** How often, and how many times, a speaker still walking is looked for again before its words go to a toast. */
+const SPEAK_RETRY_MS = 250,
+  SPEAK_TRIES = 120;
+
+/** The keys that move the camera, by physical key, so they work on any keyboard layout. */
+export const CAMERA_KEYS: Record<string, CameraKey> = {
+  KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+  KeyQ: 'turnLeft', KeyE: 'turnRight', Minus: 'out', Equal: 'in', NumpadSubtract: 'out', NumpadAdd: 'in',
+};
+
+/** Up and Down (and Home and End) move the focus through `root`'s buttons and fields; true when the key was used. */
+export function rove(root: HTMLElement, e: KeyboardEvent): boolean {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return false;
+  const all = [...root.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], textarea, input, [tabindex="0"]')].filter((x) => x.offsetParent !== null);
+  if (!all.length) return false;
+  const i = all.indexOf(document.activeElement as HTMLElement);
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : e.key === 'ArrowDown' ? Math.min(all.length - 1, i + 1) : Math.max(0, i - 1);
+  all[next].focus();
+  e.preventDefault();
+  return true;
 }
 
 /** A drag holds loom's own moves for at most this long. */
@@ -150,6 +185,7 @@ export class TownPage {
     if (opts.reopen) this.showStopped(opts.reopen);
     this.renderTools();
     document.addEventListener('keydown', this.onKey);
+    document.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('resize', this.onResize);
     document.addEventListener('visibilitychange', this.onVisibility);
     // opened hidden: the release clock starts now
@@ -173,6 +209,8 @@ export class TownPage {
         onDrop: (r, d, x, z) => void this.drop(r, d, x, z),
         onCarry: (c) => this.carry(c),
         resume,
+        now: () => this.now().getTime(),
+        onSettle: () => this.renderBar(),
       });
     } catch {
       return null;
@@ -212,6 +250,7 @@ export class TownPage {
     this.unsubscribe = this.opts.transport.subscribe(() => this.pacer.wake());
     this.show();
     this.run();
+    if (this.wantFocus) this.focus(this.wantFocus);
   }
 
   /** Draws and reads while shown. */
@@ -371,49 +410,62 @@ export class TownPage {
     this.renderTools();
   }
 
+  /** The bar names where the camera looks, as a path to click back along: Town › street › home. */
   private renderBar() {
-    const v = this.stage?.view ?? { kind: 'city' };
+    const v = this.stage?.where() ?? { kind: 'city' };
     const m = this.model!;
-    const path: (Node | string)[] = [h('b', {}, 'Town')];
-    if (v.kind === 'district') path.push(' › ', h('b', {}, m.districts.get(v.id)?.name ?? v.id));
-    if (v.kind === 'home') {
-      const r = m.residents.get(v.id);
-      path.push(' › ', m.districts.get(r?.district ?? '')?.name ?? '', ' › ', h('b', {}, r ? `${r.name}’s ${r.kind === 'helper' ? 'stall' : 'home'}` : v.id));
-    }
-    const barKey = JSON.stringify([v, path.map((p) => (typeof p === 'string' ? p : p.textContent)), !!this.stage]);
+    const crumb = (label: string, go: () => void, here: boolean) =>
+      h('button', { type: 'button', class: 'crumb', 'aria-current': here ? 'location' : 'false', onclick: go }, label);
+    const path: Node[] = [crumb('Town', () => this.go(1), v.kind === 'city' || v.kind === 'place')];
+    const r = v.kind === 'home' ? m.residents.get(v.id) : undefined;
+    const d = m.districts.get(v.kind === 'district' ? v.id : r?.district ?? '');
+    if (d) path.push(h('span', { class: 'sep' }, '›'), crumb(d.name, () => this.stage?.go({ kind: 'district', id: d.id }), v.kind === 'district'));
+    if (r) path.push(h('span', { class: 'sep' }, '›'), crumb(`${r.name}’s ${r.kind === 'helper' ? 'stall' : 'home'}`, () => this.stage?.go({ kind: 'home', id: r.id }), true));
+    const barKey = JSON.stringify([v, path.map((p) => p.textContent), !!this.stage]);
     if (barKey === this.barKey) return;
     this.barKey = barKey;
-    const zoom = (label: string, key: string, kind: View['kind'], go: () => void) => h('button', { type: 'button', 'aria-pressed': v.kind === kind ? 'true' : 'false', onclick: go }, label, ' ', h('kbd', {}, key));
-    this.parts.bar.replaceChildren(
-      h('span', { class: 'c' }, ...path),
-      this.stage ? h('span', { class: 'zoom', role: 'group', 'aria-label': 'Zoom' }, zoom('City', '1', 'city', () => this.go(1)), zoom('Street', '2', 'district', () => this.go(2)), zoom('Home', '3', 'home', () => this.go(3))) : '',
-      h('span', { class: 'tert' }, 'Click anyone to talk · drag a home to move it · ', h('kbd', {}, '⌘K'), ' find and settings'),
-    );
+    this.parts.bar.replaceChildren(h('nav', { class: 'c', 'aria-label': 'Where you are' }, ...path), h('span', { class: 'tert hint' }, ...this.hint(v)));
   }
 
-  /** The three zoom levels; Street and Home follow what is selected. */
+  /** The view bar's hint: only what works in this view, each word doing what it says. */
+  private hint(v: View): (Node | string)[] {
+    const k = (t: string) => h('kbd', {}, t);
+    if (!this.stage) return ['Up and Down walk the list · Enter opens · ', k('⌘K'), ' find'];
+    const talk = this.opts.dock ? 'Click anyone for their conversation' : 'Click anyone to talk';
+    const carry = v.kind === 'district' || v.kind === 'home' ? [' · drag a home to move it'] : [];
+    return [talk, ' · drag to move · scroll to zoom · ', k('⌥'), ' drag to turn', ...carry, ' · ', k('?'), ' keys'];
+  }
+
+  /** The three zoom levels; Street and Home follow what is selected, else the busiest street. */
   private go(level: 1 | 2 | 3) {
     const s = this.stage,
       m = this.model;
     if (!s || !m) return;
     const sel = this.pick?.kind === 'resident' ? m.residents.get(this.pick.id) : undefined;
-    const district = sel?.district ?? (this.pick?.kind === 'district' ? this.pick.id : [...m.districts.keys()][0]);
-    const home = sel ?? m.homesIn(district)[0];
+    const busiest = [...m.districts.keys()].sort((a, b) => m.homesIn(b).length - m.homesIn(a).length || a.localeCompare(b))[0];
+    const district = sel?.district ?? (this.pick?.kind === 'district' ? this.pick.id : busiest);
+    const home = sel ?? m.homesIn(district)[0] ?? m.homesIn(busiest)[0];
     if (level === 1) s.go({ kind: 'city' });
     else if (level === 2 && district) s.go({ kind: 'district', id: district });
     else if (level === 3 && home) s.go({ kind: 'home', id: home.id });
     this.renderBar();
   }
 
-  /** Selects something: its card opens, and the camera goes to it when `fly`. */
-  select(t: Target, fly: boolean) {
+  /** Selects something: its card opens, and the camera goes to it when `fly`. A resident the owner picks opens its
+   *  conversation in the app's dock; one the app asks for (`from` the app) doesn't ask back. */
+  select(t: Target, fly: boolean, from: 'owner' | 'app' = 'owner') {
     const same = this.pick?.kind === t.kind && this.pick.id === t.id;
     this.pick = t;
+    if (t.kind === 'resident' && this.opts.dock && from === 'owner') {
+      const r = this.model?.residents.get(t.id);
+      if (r) this.opts.transport.open(sessionOf(r));
+    }
     if (!same) this.openCard(t);
     else this.desk.plaque = undefined;
     const s = this.stage,
       m = this.model;
     if (s && m) {
+      s.setInset(this.insetFor(t));
       s.selected = t.kind === 'resident' ? t.id : null;
       if (t.kind === 'resident') s.go({ kind: 'home', id: t.id });
       else if (t.kind === 'district') s.go({ kind: 'district', id: t.id });
@@ -428,6 +480,27 @@ export class TownPage {
     this.renderCard();
   }
 
+  /** The app's dock shows `session`'s conversation: its resident is picked and the camera goes to it. Asked before
+   *  the town is read, it waits for the first snapshot. */
+  focus(session: string) {
+    const m = this.model;
+    if (!m) {
+      this.wantFocus = session;
+      return;
+    }
+    this.wantFocus = null;
+    const cur = this.pick?.kind === 'resident' ? m.residents.get(this.pick.id) : undefined;
+    // the dock echoes what the owner picked: a helper's conversation is its lead's, so the helper stays picked
+    if (cur && sessionOf(cur) === session) {
+      this.stage?.go({ kind: 'home', id: cur.id });
+      return;
+    }
+    const r = [...m.residents.values()].find((x) => x.kind === 'session' && sessionOf(x) === session);
+    if (r) this.select({ kind: 'resident', id: r.id }, true, 'app');
+  }
+
+  private wantFocus: string | null = null;
+
   /** The device's time: the clock, ages and resident-minutes (tests fix it). */
   private now() {
     return this.opts.now?.() ?? new Date();
@@ -439,7 +512,10 @@ export class TownPage {
     const active = document.activeElement;
     const typing = active instanceof HTMLTextAreaElement && this.parts.panel.contains(active) ? active : null;
     const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
-    const card = m && this.pick ? cardFor(m, this.pick, {
+    // beside the app's dock a resident's facts sit at the dock's head: one panel, and the town keeps its width
+    const docked = !!this.opts.dock && this.pick?.kind === 'resident';
+    this.tellPicked(docked && m && this.pick ? residentFacts(m, this.pick.id, this.now().getTime()) : null);
+    const card = m && this.pick && !docked ? cardFor(m, this.pick, {
       pick: (t) => this.select(t, true),
       talk: (r) => void this.openLetter(r),
       draft: (text) => {
@@ -456,7 +532,7 @@ export class TownPage {
       answer: (id, answer) => void this.answer(id, answer),
       close: () => this.closeCard(),
       now: () => this.now().getTime(),
-    }, this.desk) : null;
+    }, { ...this.desk, docked: this.opts.dock }) : null;
     const fresh = card?.querySelector('textarea');
     if (typing && fresh) fresh.replaceWith(typing);
     this.parts.panel.replaceChildren(...(card ? [card] : []));
@@ -465,6 +541,26 @@ export class TownPage {
       typing.focus({ preventScroll: true });
       typing.setSelectionRange(caret[0], caret[1]);
     }
+  }
+
+  private lastPicked = 'null';
+
+  /** Tells the app the picked resident's facts, only when they changed. */
+  private tellPicked(facts: ResidentFacts | null) {
+    const text = JSON.stringify(facts);
+    if (text === this.lastPicked) return;
+    this.lastPicked = text;
+    this.opts.picked?.(facts);
+  }
+
+  /** The dock's head asks for something of the town: pick a helper or the lead, step inside, or let loom place a
+   *  home again. */
+  act(kind: 'pick' | 'inside' | 'unpin', resident: string) {
+    const r = this.model?.residents.get(resident);
+    if (!r) return;
+    if (kind === 'pick') this.select({ kind: 'resident', id: r.id }, true);
+    else if (kind === 'inside') this.enter(r);
+    else void this.unpin(r);
   }
 
   /** What a card shows when it opens: the hall's laws and the yard are read from loom then, never kept up to date
@@ -583,9 +679,16 @@ export class TownPage {
     }
   }
 
+  /** Where the card for `t` covers the town: the right, or the left beside the app's dock. */
+  private insetFor(t: Target | null): number {
+    if (!t) return 0;
+    return this.opts.dock && t.kind === 'resident' ? 0 : CARD_COVERS;
+  }
+
   private closeCard() {
     this.pick = null;
     this.desk = {};
+    this.stage?.setInset(0);
     if (this.stage) {
       this.stage.selected = null;
       if (this.model) this.stage.setModel(this.model);
@@ -630,11 +733,18 @@ export class TownPage {
     } else void this.opts.transport.hold(0).catch(() => {});
   }
 
+  /** A home dropped on another lot of its street: it takes that home's place in loom, which swaps the two. */
   private async drop(resident: string, district: string, x: number, z: number) {
     const m = this.model;
     const r = m?.residents.get(resident);
+    const d = m?.districts.get(district);
+    if (!m || !d) return;
+    const slot = nearestLot(lotsOf(d), x, z);
+    const other = m.homesIn(district)[slot];
+    const to = m.coreLotAt(district, slot);
+    if (!to || other?.id === resident) return;
     try {
-      await this.opts.transport.pin(resident, district, x, z);
+      await this.opts.transport.pin(resident, district, to.x, to.z);
       this.say(`${r?.name ?? 'The home'} moved. Loom keeps it there.`);
       this.toast(`${r?.name ?? 'The home'} moved. Loom keeps it there until you let it place it.`);
     } catch (e) {
@@ -658,7 +768,16 @@ export class TownPage {
     const name = (id: string) => m.residents.get(id)?.name ?? id;
     // talk shows over the speaker's head when its name is on screen, else as a toast
     if (c.k === 'talk') {
-      if (!this.stage?.say(c.from, c.text)) this.toast(`${name(c.from)} → ${name(c.to)}: ${c.text}`);
+      // the speaker walks over to the one it talks to; its words show over its head once it is there
+      const there = this.stage?.visit(c.from, c.to);
+      // the words wait for the walk to end, however slowly frames come; past a while they go to a toast
+      const speak = (tries = 0) => {
+        if (this.stage?.say(c.from, c.text)) return;
+        if (tries < SPEAK_TRIES && this.stage?.isWalking(c.from)) window.setTimeout(() => speak(tries + 1), SPEAK_RETRY_MS);
+        else this.toast(`${name(c.from)} → ${name(c.to)}: ${c.text}`);
+      };
+      if (there) window.setTimeout(() => speak(), there * 1000);
+      else speak();
       this.say(`${name(c.from)} to ${name(c.to)}: ${c.text}`);
     } else if (c.k === 'ring') {
       this.stage?.say(c.from, c.text);
@@ -704,35 +823,124 @@ export class TownPage {
     const input = h('input', { type: 'search', 'aria-label': 'Find a resident, district or place', placeholder: 'Find a resident, district or place' }) as HTMLInputElement;
     const out = h('ul', { role: 'listbox' });
     const blocks = (this.stage?.lookName ?? 'blocks') === 'blocks';
+    // who and where first: the homes (those with questions for you first), the places, the streets, the helpers;
+    // the town's own settings last, under Settings
+    const sessions = [...m.residents.values()].filter((r) => r.kind === 'session').sort((a, b) => (b.needs_you ?? 0) - (a.needs_you ?? 0) || a.name.localeCompare(b.name));
+    const helpers = [...m.residents.values()].filter((r) => r.kind === 'helper').sort((a, b) => a.name.localeCompare(b.name));
+    const who = (r: ResidentView) => ({
+      label: r.name,
+      sub: r.kind === 'helper' ? `${r.role ?? 'helper'} of ${m.residents.get(r.parent ?? '')?.name ?? ''}` : `${m.districts.get(r.district)?.name ?? ''}${r.needs_you ? ` · ${r.needs_you} for you` : ''}`,
+      t: { kind: 'resident', id: r.id } as Target,
+    });
     const all: ({ label: string; sub: string; t: Target } | { label: string; sub: string; run: () => void })[] = [
-      ...(this.stage ? [{ label: 'Look: Blocks / Smooth', sub: blocks ? 'now Blocks' : 'now Smooth', run: () => this.useLook(blocks ? 'smooth' : 'blocks') }, ...this.graphicsRows()] : []),
-      ...[...m.residents.values()].map((r) => ({ label: r.name, sub: r.kind === 'helper' ? `${r.role ?? 'helper'} of ${m.residents.get(r.parent ?? '')?.name ?? ''}` : m.districts.get(r.district)?.name ?? '', t: { kind: 'resident', id: r.id } as Target })),
-      ...[...m.districts.values()].map((d) => ({ label: d.name, sub: 'district', t: { kind: 'district', id: d.id } as Target })),
+      ...sessions.map(who),
       ...(['door', 'hall', 'everyone', 'ideas', 'yard', 'memory'] as const).map((id) => ({ label: { door: 'Your door', hall: 'Town hall', everyone: 'Everyone', ideas: 'Idea board', yard: 'Workshop yard', memory: 'Memory lane' }[id], sub: 'place', t: { kind: 'place', id } as Target })),
+      ...[...m.districts.values()].sort((a, b) => m.homesIn(b.id).length - m.homesIn(a.id).length || a.name.localeCompare(b.name)).map((d) => ({ label: d.name, sub: 'street', t: { kind: 'district', id: d.id } as Target })),
+      ...helpers.map(who),
+      ...(this.stage ? [{ label: 'Look: Blocks / Smooth', sub: `Settings · now ${blocks ? 'Blocks' : 'Smooth'}`, run: () => this.useLook(blocks ? 'smooth' : 'blocks') }, ...this.graphicsRows().map((r) => ({ ...r, sub: `Settings · ${r.sub}` }))] : []),
     ];
-    let shown = all.slice(0, 8);
+    const ROWS = 10;
+    let shown = all.slice(0, ROWS);
+    let at = 0;
     const draw = () => {
       const q = input.value.trim().toLowerCase();
-      shown = (q ? all.filter((x) => x.label.toLowerCase().includes(q)) : all).slice(0, 8);
-      out.replaceChildren(...shown.map((x, i) => h('li', { role: 'option', 'aria-selected': i === 0 ? 'true' : 'false', onclick: () => pick(x) }, h('b', {}, x.label), ' ', h('span', { class: 'tert' }, x.sub))));
+      // a name that starts with what was typed first, then one that has it, then a row whose detail has it
+      const rank = (x: (typeof all)[number]) => {
+        const label = x.label.toLowerCase();
+        return label.startsWith(q) ? 0 : label.includes(q) ? 1 : x.sub.toLowerCase().includes(q) ? 2 : 3;
+      };
+      shown = (q ? all.map((x, i) => ({ x, i, r: rank(x) })).filter((y) => y.r < 3).sort((a, b) => a.r - b.r || a.i - b.i).map((y) => y.x) : all).slice(0, ROWS);
+      at = Math.min(at, Math.max(0, shown.length - 1));
+      out.replaceChildren(
+        ...shown.map((x, i) =>
+          h('li', { role: 'option', id: `cmd-${i}`, 'aria-selected': i === at ? 'true' : 'false', onclick: () => pick(x), onpointermove: () => mark(i) }, h('b', {}, x.label), ' ', h('span', { class: 'tert' }, x.sub)),
+        ),
+        ...(shown.length ? [] : [h('li', { class: 'none' }, 'Nothing matches')]),
+      );
+      input.setAttribute('aria-activedescendant', shown.length ? `cmd-${at}` : '');
+    };
+    const mark = (i: number) => {
+      if (i === at) return;
+      at = i;
+      out.querySelectorAll('[role=option]').forEach((li, k) => li.setAttribute('aria-selected', k === at ? 'true' : 'false'));
+      out.children[at]?.scrollIntoView({ block: 'nearest' });
+      input.setAttribute('aria-activedescendant', `cmd-${at}`);
     };
     const pick = (x: (typeof all)[number]) => {
       this.closeCommand();
       if ('run' in x) x.run();
       else this.select(x.t, true);
     };
-    input.addEventListener('input', draw);
+    input.addEventListener('input', () => {
+      at = 0;
+      draw();
+    });
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && shown[0]) pick(shown[0]);
-      else if (e.key === 'Escape') this.closeCommand();
+      if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) mark((at + 1) % Math.max(1, shown.length));
+      else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) mark((at - 1 + shown.length) % Math.max(1, shown.length));
+      else if (e.key === 'Enter') {
+        if (shown[at]) pick(shown[at]);
+      } else if (e.key === 'Tab') {
+        // Tab completes the field to the marked row; Shift-Tab steps back
+        if (e.shiftKey) mark((at - 1 + shown.length) % Math.max(1, shown.length));
+        else if (shown[at] && input.value !== shown[at].label) {
+          const chosen = shown[at];
+          input.value = chosen.label;
+          draw();
+          // the completed row stays the marked one, wherever the new list puts it
+          mark(Math.max(0, shown.indexOf(chosen)));
+        } else mark((at + 1) % Math.max(1, shown.length));
+      } else if (e.key === 'Escape' || (e.key === 'k' && (e.metaKey || e.ctrlKey))) this.closeCommand();
       else return;
       e.preventDefault();
       e.stopPropagation();
     });
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-controls', 'cmd-list');
+    out.id = 'cmd-list';
     c.replaceChildren(h('div', { class: 'glass palette' }, input, out));
+    // a click beside the box closes it, as Esc does
+    c.onpointerdown = (e) => {
+      if (e.target === c) this.closeCommand();
+    };
     c.hidden = false;
     draw();
     input.focus();
+  }
+
+  /** `?`: every key and gesture the town answers, in one card. */
+  private showKeys() {
+    const c = this.parts.command;
+    const row = (keys: string[], what: string) => h('li', {}, h('span', { class: 'keys' }, ...keys.map((x) => h('kbd', {}, x))), ' ', what);
+    c.replaceChildren(
+      h('div', { class: 'glass palette keys-help', role: 'dialog', 'aria-label': 'Keys' },
+        h('b', {}, 'Moving around'),
+        h('ul', {},
+          row(['drag'], 'move over the town'),
+          row(['⌥ drag', 'right drag'], 'turn'),
+          row(['scroll'], 'zoom to the pointer'),
+          row(['pinch'], 'zoom'),
+          row(['double-click'], 'fly there'),
+          row(['W', 'A', 'S', 'D'], 'or the arrows: move'),
+          row(['Q', 'E'], 'turn'),
+          row(['−', '='], 'zoom'),
+          row(['1', '2', '3'], 'City, Street, Home'),
+        ),
+        h('b', {}, 'Doing things'),
+        h('ul', {},
+          row(['click'], this.opts.dock ? 'a resident: their conversation and what they do, beside the town' : 'anyone: their card'),
+          row(['drag a home'], 'move it to another lot of its street'),
+          row(['⌘K', '/'], 'find a resident, street or place; settings'),
+          row(['↑', '↓'], 'in a card or list: step through it'),
+          row(['Esc'], 'close the top card, cancel a drag, leave a home'),
+        ),
+      ),
+    );
+    c.onpointerdown = (e) => {
+      if (e.target === c) this.closeCommand();
+    };
+    c.hidden = false;
   }
 
   /** ⌘K → Graphics: the quality tier (with the town's own pick for this Mac) and ambient motion. */
@@ -785,19 +993,52 @@ export class TownPage {
 
   private readonly onKey = (e: KeyboardEvent) => {
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-    if (typing || this.tree.movingNow || this.leaveInside && e.key !== 'Escape') return;
+    // Esc is always the town's: it closes the top thing open and never reaches the app
     if (e.key === 'Escape') {
-      if (this.leaveInside) return this.leave();
-      if (this.stage?.carrying) return this.stage.cancelCarry();
-      if (!this.parts.command.hidden) return this.closeCommand();
-      return this.closeCard();
+      e.preventDefault();
+      this.escape(e.target);
+      return;
     }
-    if (this.tree.el.contains(e.target as Node)) return;
+    // with ⌘ down macOS sends no key-up for the other keys, so a held camera key would run on forever
+    if (e.metaKey || e.key === 'Meta') this.stage?.releaseKeys();
+    if (typing || this.tree.movingNow || this.leaveInside) return;
     if (e.key === '/' || (e.key === 'k' && (e.metaKey || e.ctrlKey))) {
       e.preventDefault();
-      this.openCommand();
-    } else if (e.key === '1' || e.key === '2' || e.key === '3') this.go(Number(e.key) as 1 | 2 | 3);
+      return this.parts.command.hidden ? this.openCommand() : this.closeCommand();
+    }
+    if (e.key === '?') {
+      e.preventDefault();
+      return this.parts.command.hidden ? this.showKeys() : this.closeCommand();
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    // arrows walk the open card's buttons, and the list's rows, before they move the camera
+    if (this.tree.el.contains(e.target as Node)) return;
+    if (this.parts.panel.contains(e.target as Node) && rove(this.parts.panel, e)) return;
+    const cam = CAMERA_KEYS[e.code];
+    if (cam && this.stage) {
+      e.preventDefault();
+      this.stage.hold(cam, true);
+      return;
+    }
+    if (e.key === '1' || e.key === '2' || e.key === '3') this.go(Number(e.key) as 1 | 2 | 3);
   };
+
+  private readonly onKeyUp = (e: KeyboardEvent) => {
+    const cam = CAMERA_KEYS[e.code];
+    if (cam) this.stage?.hold(cam, false);
+  };
+
+  /** Esc closes the topmost thing: a drag, the inside of a home, the find box, then the card. */
+  private escape(target: EventTarget | null) {
+    if (this.stage?.carrying) return this.stage.cancelCarry();
+    if (this.tree.movingNow) return;
+    if (this.leaveInside) return this.leave();
+    if (!this.parts.command.hidden) return this.closeCommand();
+    if (target instanceof HTMLElement && this.parts.panel.contains(target)) target.blur();
+    if (this.pick) return this.closeCard();
+    // nothing of the town's was open: the app's own panel is next, never the window
+    this.opts.escape?.();
+  }
 
   private readonly onResize = () => this.stage?.resize();
   private readonly onVisibility = () => this.setHidden(document.visibilityState === 'hidden');
@@ -824,6 +1065,7 @@ export class TownPage {
     clearTimeout(this.releaseTimer);
     this.leaveInside?.();
     document.removeEventListener('keydown', this.onKey);
+    document.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('resize', this.onResize);
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.stage?.dispose();
@@ -831,8 +1073,4 @@ export class TownPage {
   }
 }
 
-/** The session a resident's conversation lives in: its own, or its lead's for a helper. Ids are `s_<session>`. */
-export function sessionOf(r: ResidentView): string {
-  const id = r.kind === 'session' ? r.id : r.parent ?? r.id;
-  return id.startsWith('s_') ? id.slice(2) : id;
-}
+export { sessionOf } from './card';

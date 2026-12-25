@@ -199,23 +199,29 @@
   padding: 7px 10px 7px 14px;
   white-space: nowrap;
 }
-.town .zoom {
+.town .view-bar .c {
   display: flex;
+  align-items: center;
   gap: 2px;
-  background: var(--fill);
-  border-radius: 9px;
-  padding: 2px;
 }
-.town .zoom button {
+.town .crumb {
   border: 0;
   background: transparent;
-  font: 600 12px var(--font);
-  padding: 4px 9px;
+  font: 600 12.5px var(--font);
+  color: var(--secondary);
+  padding: 4px 7px;
   border-radius: 7px;
+  cursor: pointer;
 }
-.town .zoom button[aria-pressed='true'] {
-  background: var(--glass);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+.town .crumb:hover {
+  background: var(--fill);
+}
+.town .crumb[aria-current='location'] {
+  color: var(--label);
+  font-weight: 750;
+}
+.town .view-bar .sep {
+  color: var(--tertiary);
 }
 
 /* the side card */
@@ -223,7 +229,8 @@
   position: absolute;
   right: 16px;
   top: 70px;
-  bottom: 70px;
+  /* as tall as what it holds, never a tall empty sheet */
+  max-height: calc(100% - 140px);
   width: 360px;
   z-index: 7;
   overflow: auto;
@@ -233,6 +240,13 @@
 }
 .town .panel.open {
   transform: none;
+}
+.town .palette li {
+  cursor: pointer;
+}
+.town .palette li.none {
+  cursor: default;
+  color: var(--tertiary);
 }
 .town .card .close {
   position: absolute;
@@ -526,11 +540,20 @@
   background: rgba(255, 255, 255, 0.08);
 }
 .town .tag .need {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   background: #f08a2e;
   color: #fff;
   font: 800 10.5px var(--font);
   border-radius: 999px;
-  padding: 1px 6px;
+  padding: 1px 6px 1px 4px;
+}
+.town .tag .need .ic,
+.town .tag .need .ic svg {
+  display: block;
+  width: 11px;
+  height: 11px;
 }
 .town .bang {
   pointer-events: auto;
@@ -1059,4 +1082,18 @@
   .town .say-bubble {
     animation: none;
   }
+}
+.town .keys-help ul {
+  margin: 4px 0 10px;
+}
+.town .keys-help li {
+  display: flex;
+  gap: 10px;
+  cursor: default;
+  padding: 4px 6px;
+}
+.town .keys-help .keys {
+  display: inline-flex;
+  gap: 3px;
+  min-width: 150px;
 }

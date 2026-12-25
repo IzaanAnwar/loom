@@ -5,15 +5,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::letters::resident_id;
 use super::view::*;
 use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::health::Facts;
-use crate::domain::model::{DecisionState, ExecState, GateFor, PrState};
-use crate::domain::ops::local_proof::{CiStart, ci_start};
+use crate::domain::model::{DecisionState, ExecState, GateFor, Pr, PrState};
+use crate::domain::ops::local_proof::{CiStart, ci_start, ran_steps, refused_to_start};
 use crate::domain::ops::msg::Member;
 use crate::domain::ops::room::{Room, Waiting};
 use crate::domain::ops::{Ctx, law, lock, queue};
@@ -215,24 +215,23 @@ pub fn derive(
         out.insert(key, d.b);
     }
 
-    // CI GitHub refused to start, per repo.
-    let open = r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() })?;
-    let mut ci: BTreeMap<String, (Ts, BTreeSet<String>)> = BTreeMap::new();
-    for pr in open.iter().filter(|pr| matches!(ci_start(pr), CiStart::Refused(_))) {
-        let repo = crate::gh::GhConfig::repo_name(&pr.repo).to_string();
-        let e = ci.entry(repo).or_insert((pr.synced_at, BTreeSet::new()));
-        e.0 = e.0.min(pr.synced_at);
-        for v in st.residents.values() {
-            if pr.work_id.is_some() && v.work == pr.work_id {
-                e.1.insert(v.id.clone());
-            }
-        }
-    }
-    for (repo, (since, stops)) in ci {
+    // CI GitHub refused to start, per repo, while it still refuses: a job that ran in the repo since a refusal, on
+    // any PR, merged ones included, means GitHub starts jobs again, and that PR only needs its checks re-run.
+    let prs = r.prs(&PrQuery {
+        states: vec![PrState::Draft, PrState::Open, PrState::Merged, PrState::Closed],
+        ..Default::default()
+    })?;
+    for (repo, stopped) in ci_stopped(&prs) {
         let id = format!("ci:{repo}");
-        let mut d =
-            draft(&id, BlockKind::Ci, format!("CI stopped in {repo} · GitHub refused to start its jobs"), since);
-        d.b.stops = stops.into_iter().collect();
+        let numbers: Vec<String> = stopped.prs.iter().map(|n| format!("#{n}")).collect();
+        let title = format!("CI stopped in {repo}: GitHub refused to start the jobs of {}", numbers.join(", "));
+        let mut d = draft(&id, BlockKind::Ci, title, stopped.since);
+        d.b.stops = st
+            .residents
+            .values()
+            .filter(|v| v.work.is_some() && stopped.work.contains(v.work.as_deref().unwrap_or_default()))
+            .map(|v| v.id.clone())
+            .collect();
         d.b.severity = Severity::Slows;
         d.b.district = Some(repo);
         d.b.clears.push(clear(
@@ -383,6 +382,64 @@ fn chain(out: &mut BTreeMap<String, BlockView>, _st: &State) {
     }
 }
 
+/// A repo whose CI GitHub refuses to start: the open PRs it refused, their items, and since when.
+#[derive(Debug, PartialEq)]
+struct CiStopped {
+    prs: Vec<i64>,
+    work: BTreeSet<String>,
+    since: Ts,
+}
+
+/// Per repo, the open PRs GitHub refused to start CI on after the newest job that really ran in that repo, on any of
+/// `prs` (open, merged or closed). A refusal loom has no time for can't be placed against the jobs, so it counts for
+/// nothing: no rain when loom can't tell.
+fn ci_stopped(prs: &[Pr]) -> BTreeMap<String, CiStopped> {
+    let at = |c: &Value, key: &str| c.get(key).and_then(Value::as_str).and_then(|t| t.parse::<Ts>().ok());
+    // the newest job that really ran, per repo
+    let mut ran: BTreeMap<String, Ts> = BTreeMap::new();
+    for pr in prs {
+        let repo = crate::gh::GhConfig::repo_name(&pr.repo).to_string();
+        let newest = pr
+            .checks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| ran_steps(c))
+            .filter_map(|c| at(c, "started_at"))
+            .max();
+        if let Some(t) = newest {
+            let e = ran.entry(repo).or_insert(t);
+            *e = (*e).max(t);
+        }
+    }
+    let mut out: BTreeMap<String, CiStopped> = BTreeMap::new();
+    for pr in prs
+        .iter()
+        .filter(|p| matches!(p.state, PrState::Open | PrState::Draft) && matches!(ci_start(p), CiStart::Refused(_)))
+    {
+        let repo = crate::gh::GhConfig::repo_name(&pr.repo).to_string();
+        let checks = pr.checks.as_array().into_iter().flatten();
+        let Some(when) = checks
+            .filter(|c| refused_to_start(c))
+            .filter_map(|c| at(c, "completed_at").or_else(|| at(c, "started_at")))
+            .max()
+        else {
+            continue;
+        };
+        if ran.get(&repo).is_some_and(|t| *t >= when) {
+            continue;
+        }
+        let s = out.entry(repo).or_insert_with(|| CiStopped { prs: Vec::new(), work: BTreeSet::new(), since: when });
+        s.prs.push(pr.number);
+        s.work.extend(pr.work_id.clone());
+        s.since = s.since.min(when);
+    }
+    for s in out.values_mut() {
+        s.prs.sort();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +450,70 @@ mod tests {
         b.stops = stops.iter().map(|s| s.to_string()).collect();
         b.clears = vec![clear(id, "coord.get", json!({}), Act::Ordinary, Clearer::Owner, None)];
         b
+    }
+
+    fn pr(repo: &str, number: i64, checks: Value) -> Pr {
+        let mut p: Pr = serde_json::from_value(json!({
+            "url": format!("https://github.com/{repo}/pull/{number}"), "repo": repo, "number": number,
+            "author_id": null, "branch": null, "base": null, "work_id": null, "title": null, "state": "open",
+            "review": "none", "awaiting": "none", "review_rounds": 0, "ci": "failure", "checks": checks,
+            "head_sha": "1234567abcd", "merge_sha": null, "opened_at": null, "merged_at": null,
+            "synced_at": "2026-12-25T09:00:00.000Z", "detail": {}
+        }))
+        .unwrap();
+        p.work_id = Some(format!("W-{number}"));
+        p
+    }
+
+    fn refused(at: &str) -> Value {
+        json!({"app": "github-actions", "name": "build", "conclusion": "failure", "state": "failure", "steps": 0,
+            "started_at": at, "completed_at": at,
+            "not_started": "The job was not started because recent account payments have failed or your spending limit needs to be increased."})
+    }
+
+    fn ran(at: &str, conclusion: &str) -> Value {
+        json!({"app": "github-actions", "name": "build", "conclusion": conclusion, "state": conclusion, "steps": 9,
+            "started_at": at, "completed_at": at, "not_started": null})
+    }
+
+    #[test]
+    fn ci_rains_only_while_github_still_refuses_and_names_the_prs() {
+        let old = [
+            pr("o/loom", 9, json!([refused("2026-12-17T03:42:00.000Z")])),
+            pr("o/loom", 38, json!([refused("2026-12-23T10:59:00.000Z")])),
+        ];
+        let stopped = ci_stopped(&old);
+        assert_eq!(stopped["loom"].prs, vec![9, 38]);
+        assert_eq!(stopped["loom"].since, "2026-12-17T03:42:00.000Z".parse::<Ts>().unwrap());
+        assert!(stopped["loom"].work.contains("W-38"));
+        // a later PR whose jobs ran, green or red: GitHub starts jobs again, the old PRs only need a re-run
+        for conclusion in ["success", "failure"] {
+            let mut now = old.to_vec();
+            let mut p = pr("o/loom", 67, json!([ran("2026-12-25T09:05:00.000Z", conclusion)]));
+            p.ci = if conclusion == "success" { crate::domain::model::CiState::Success } else { p.ci };
+            now.push(p);
+            assert!(ci_stopped(&now).is_empty(), "{conclusion}");
+        }
+        // a job that ran between two refusals: only the PR refused after it is still stopped, from its refusal
+        let mut later = old.to_vec();
+        later.push(pr("o/loom", 30, json!([ran("2026-12-20T00:00:00.000Z", "success")])));
+        let stopped = ci_stopped(&later);
+        assert_eq!(stopped["loom"].prs, vec![38]);
+        assert_eq!(stopped["loom"].since, "2026-12-23T10:59:00.000Z".parse::<Ts>().unwrap());
+        // the newer PRs merged: their jobs still say GitHub starts jobs again
+        let mut merged = pr("o/loom", 67, json!([ran("2026-12-25T09:05:00.000Z", "success")]));
+        merged.state = PrState::Merged;
+        let mut now = old.to_vec();
+        now.push(merged);
+        assert!(ci_stopped(&now).is_empty());
+        // a refused job has a start time too: it is no sign that jobs run again
+        let mut both = old.to_vec();
+        both.push(pr("o/loom", 70, json!([refused("2026-12-25T09:05:00.000Z")])));
+        assert_eq!(ci_stopped(&both)["loom"].prs, vec![9, 38, 70]);
+        // a refusal with no time can't be placed against the jobs: no rain
+        let untimed = json!([{"app": "github-actions", "name": "build", "conclusion": "failure", "state": "failure", "steps": 0,
+            "not_started": "The job was not started because recent account payments have failed."}]);
+        assert!(ci_stopped(&[pr("o/loom", 71, untimed)]).is_empty());
     }
 
     #[test]

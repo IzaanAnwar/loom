@@ -17,11 +17,12 @@ export function skyOf(model: TownModel): Sky {
   return { rain };
 }
 
-/** The top bar's words for the sky: "Storm · disk 1.8 GB", "Rain over Weft: CI stopped · disk 41 GB", "Clear". */
+/** The top bar's words for the sky: "Storm · disk 1.8 GB", "Rain over Weft: GitHub won't start CI · disk 41 GB",
+ *  "Clear". Loom rains only while GitHub still refuses to start jobs in that repo; a red check is no weather. */
 export function skyLine(sky: Sky, diskGb?: number): string {
   const disk = diskGb === undefined ? '' : ` · disk ${diskGb} GB`;
   if (sky.storm) return `Storm${disk}`;
-  if (sky.rain.length === 1) return `Rain over ${sky.rain[0].name}: CI stopped${disk}`;
-  if (sky.rain.length > 1) return `Rain over ${sky.rain.length} districts: CI stopped${disk}`;
+  if (sky.rain.length === 1) return `Rain over ${sky.rain[0].name}: GitHub won't start CI${disk}`;
+  if (sky.rain.length > 1) return `Rain over ${sky.rain.length} districts: GitHub won't start CI${disk}`;
   return `Clear${disk}`;
 }

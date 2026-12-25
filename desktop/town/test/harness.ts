@@ -1,4 +1,4 @@
-// The test page: the town (or, with `page=office`, the office) over a fake bridge. Query keys: `town=small|big`,
+// The test page: the town (or, with `page=office`, the office) over a fake bridge. Query keys: `town=small|big|owner`,
 // `n=<residents>` (big town), `view=city|district:<id>|home:<resident id>`, `select=<resident id>`,
 // `theme=dark|light`, `rm=1` (reduced motion), `nogl=1` (no WebGL), `old=1` (a loom without the town feed),
 // `hour=<0-24>` (10:30 by default, so every run draws the same light), and the app's settings `look`, `tier`,
@@ -7,7 +7,7 @@
 import '../src/office.css';
 import '../src/town/town.css';
 import { OfficePage } from '../src/page';
-import { bigTown, smallTown } from '../src/town/fixture';
+import { bigTown, ownerNeeds, ownerTown, smallTown } from '../src/town/fixture';
 import { TownPage } from '../src/town/page';
 import { hourOf } from '../src/town/clock';
 import { prefsOf, type Prefs } from '../src/town/prefs';
@@ -26,7 +26,7 @@ const old = q.get('old') === '1';
 // a view without WebGL: every context request fails, as on a GPU the browser refuses
 if (q.get('nogl') === '1') HTMLCanvasElement.prototype.getContext = () => null;
 const target = document.getElementById('room')!;
-const w = window as unknown as { officePage?: OfficePage; townPage?: TownPage; opened?: string; reopened?: number; clockHour?: number };
+const w = window as unknown as { officePage?: OfficePage; townPage?: TownPage; opened?: string; reopened?: number; escaped?: number; picked?: unknown; clockHour?: number };
 
 if (q.get('page') === 'office') {
   officeHarness(q, target);
@@ -42,11 +42,18 @@ if (q.get('page') === 'office') {
   const kept = sessionStorage.getItem(PREFS);
   const prefs: Prefs = { ...prefsOf(q), ...(kept ? (JSON.parse(kept) as Partial<Prefs>) : {}) };
   for (const k of ['look', 'tier', 'ambient'] as const) if (q.has(k)) Object.assign(prefs, { [k]: prefsOf(q)[k] });
-  const town = q.get('town') === 'big' ? bigTown(Number(q.get('n') ?? 200)) : smallTown();
-  installFakeTown(window, town, fixtureNamed('six')!.snapshot, { oldLoom: old });
+  const which = q.get('town');
+  const town = which === 'big' ? bigTown(Number(q.get('n') ?? 200)) : which === 'owner' ? ownerTown() : smallTown();
+  const fake = installFakeTown(window, town, fixtureNamed('six')!.snapshot, { oldLoom: old });
+  if (which === 'owner') fake.needs = ownerNeeds();
   const bridge = bridgeTransport();
   const page = new TownPage(target, {
     transport: townTransport(bridge.call, (id) => (w.opened = id), bridge.subscribe),
+    // `dock=1`: the app's Room, a resident's conversation opening beside the town
+    dock: q.get('dock') === '1',
+    // an Esc the town left to the app
+    escape: () => (w.escaped = (w.escaped ?? 0) + 1),
+    picked: (facts) => (w.picked = facts),
     night,
     reduced,
     capture: true,

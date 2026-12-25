@@ -338,6 +338,15 @@ type DistrictView = {
   shipped: number;               // items in prod in the last 30 days: a floor each
   review: number;                // items in review: a crate each
   landed: number;                // items that reached prod since the owner was last here
+  items?: DistrictItem[];        // the newest in review, then the newest shipped: at most 12 of each
+  last?: LastWork;               // the last work in the repo
+};
+
+type DistrictItem = { id: string; title: string; state: 'shipped' | 'review'; at: string };
+type LastWork = {
+  at: string;                    // the item's last change, or its newest run's last sign of life if later
+  item: string;
+  by?: string;                   // the town name of that run's session
 };
 
 type BlockKind = 'ask' | 'gate' | 'disk' | 'slot' | 'lock' | 'ci' | 'hold' | 'limit' | 'reach';
