@@ -5,16 +5,38 @@
 use crate::cli::app::App;
 use crate::contract::{Started, Stopped};
 use crate::domain::model::{ExecState, RunOutcome, Source};
-use crate::domain::ops::resume::{self, Probe, Resume};
+use crate::domain::ops::resume::{self, Resume};
 use crate::domain::ops::{self, need_run, need_work};
+use crate::domain::runtime;
 use crate::error::{Error, Result};
+use crate::host::ResumeFacts;
+use crate::host::procs::{self, Expect, Proc};
+use crate::owner::Act;
 use crate::store::RunQuery;
 use crate::terminal::{self, Terminal};
 
 /// Ends a process: its pid, `Err` with why when the signal was refused.
 pub type Signal<'a> = &'a dyn Fn(i64) -> std::result::Result<(), String>;
 
-/// Asks process `pid` to end (SIGTERM); one already gone counts as ended.
+/// The machine a stop reads and acts on; each read is fresh, so one taken after the owner's check sees the machine
+/// as it is then.
+pub struct Machine<'a> {
+    /// The sessions' processes: loom's records and Claude Code's registry.
+    pub facts: &'a dyn Fn() -> ResumeFacts,
+    /// The process table.
+    pub table: &'a dyn Fn() -> Option<Vec<Proc>>,
+    pub signal: Signal<'a>,
+}
+
+impl Machine<'static> {
+    /// This computer.
+    pub fn here() -> Machine<'static> {
+        Machine { facts: &ResumeFacts::read, table: &procs::table, signal: &terminate }
+    }
+}
+
+/// Asks process `pid` to end (SIGTERM); one already gone counts as ended. Only the pid: an agent ends its own tool
+/// processes when asked to end, and its process group can hold processes that are not its own.
 pub fn terminate(pid: i64) -> std::result::Result<(), String> {
     if pid <= 1 {
         return Err(format!("{pid} is not a process loom stops"));
@@ -31,7 +53,8 @@ pub fn terminate(pid: i64) -> std::result::Result<(), String> {
     }
     #[cfg(not(unix))]
     {
-        let status = std::process::Command::new("taskkill").args(["/PID", &pid.to_string()]).status();
+        // A console program takes no polite close, so the stop is forced.
+        let status = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).status();
         match status {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => Err(format!("taskkill exited with {s}")),
@@ -53,25 +76,81 @@ fn person_only(app: &mut App) -> Result<()> {
     })
 }
 
+/// Stopping an agent loses its unsaved work, so it is a critical act: the owner's own system check every time
+/// (`Act::of_stop`), shown with `words`. In the app it is asked while proof is on; in a terminal always.
+pub fn prove_stop(app: &mut App, source: Source, words: &str) -> Result<()> {
+    let ask = app.read(|r, ctx| {
+        if !(ctx.is_human() && ctx.actor.is_self) {
+            return Err(Error::refused("only the owner stops an agent"));
+        }
+        crate::owner::proof_on(r)
+    })?;
+    match source {
+        Source::Cli | Source::Import => app.read(|_, ctx| ctx.prove_owner_for(Act::of_stop(), words)),
+        _ if ask => crate::owner::confirm_action(Act::of_stop(), words),
+        _ => Ok(()),
+    }
+}
+
 /// The session `spec` names, when there is something to stop: a process running it, or a record still open.
-pub fn stop_target(app: &mut App, spec: &str, probe: &Probe) -> Result<Resume> {
+pub fn stop_target(app: &mut App, spec: &str, facts: &ResumeFacts) -> Result<Resume> {
     person_only(app)?;
-    let x = app.read(|r, ctx| resume::find(r, ctx.now, spec, probe))?;
+    let x = app.read(|r, ctx| resume::find(r, ctx.now, spec, &facts.probe()))?;
     if x.running.is_none() && x.ended_at.is_some() {
         return Err(Error::refused(format!("{} has ended already: nothing to stop", named(&x))));
     }
     Ok(x)
 }
 
-/// Stops session `x` as `stop_target` read it: signals its process, then records it stopped by the owner, which ends
-/// its live runs and keeps a restore from reopening it. Refused, with nothing done, when its process changed since.
-pub fn stop_session(app: &mut App, source: Source, x: &Resume, probe: &Probe, signal: Signal) -> Result<Stopped> {
-    let now = app.read(|r, ctx| resume::find(r, ctx.now, &x.session_id, probe))?;
-    if now.running != x.running {
-        return Err(Error::refused(format!("{} changed while you confirmed: look again, then stop it", named(x))));
+/// The process running session `x`, proven from `facts` and the process table: it runs the session's program, and
+/// Claude Code's registry neither gives it to another session nor gives the session another process.
+fn session_process(x: &Resume, facts: &ResumeFacts, rows: Option<&[Proc]>) -> std::result::Result<Proc, String> {
+    let pid = x.running.ok_or_else(|| "it shows no process".to_string())?;
+    if let Some((other, _)) = facts.live().iter().find(|(id, p)| **p == pid && **id != x.session_id) {
+        return Err(format!("process {pid} runs session {other} now"));
     }
-    if let Some(pid) = x.running {
-        signal(pid).map_err(|why| Error::refused(format!("loom couldn't stop {} (process {pid}): {why}", named(x))))?;
+    if let Some(other) = facts.live().get(&x.session_id).filter(|p| **p != pid) {
+        return Err(format!("it runs in process {other} now, not {pid}"));
+    }
+    procs::prove(rows, pid, &Expect { programs: &[x.runtime.as_str()], started_after: None, not: &[] })
+}
+
+/// Stops session `spec` after the owner's check: signals its process, then records it stopped by the owner, which
+/// ends its live runs and keeps a restore from reopening it. The machine is read again after the check, which can
+/// stay open for minutes; anything that changed meanwhile refuses the stop with nothing done.
+pub fn stop_session(app: &mut App, source: Source, spec: &str, m: &Machine) -> Result<Stopped> {
+    let facts = (m.facts)();
+    let x = stop_target(app, spec, &facts)?;
+    let name = named(&x);
+    let seen = match x.running {
+        Some(_) => Some(
+            session_process(&x, &facts, (m.table)().as_deref())
+                .map_err(|why| Error::refused(format!("loom can't stop {name}: {why}")))?,
+        ),
+        None => None,
+    };
+    let words = match &seen {
+        Some(p) => format!("Stop session {name} (process {}): it ends now and its unsaved work is lost", p.pid),
+        None => format!("Mark session {name} stopped: it shows no process, and loom stops listing it"),
+    };
+    prove_stop(app, source, &words)?;
+    let changed = |why: String| Error::refused(format!("{name} changed while you confirmed ({why}): nothing was stopped"));
+    let fresh = (m.facts)();
+    let now = app.read(|r, ctx| resume::find(r, ctx.now, &x.session_id, &fresh.probe()))?;
+    if now.ended_at.is_some() && x.ended_at.is_none() {
+        return Err(changed("it ended".into()));
+    }
+    if now.running != x.running {
+        return Err(changed("its process changed".into()));
+    }
+    if let Some(seen) = &seen {
+        let rows = (m.table)();
+        session_process(&now, &fresh, rows.as_deref()).map_err(changed)?;
+        if !procs::same(seen, rows.as_deref()) {
+            return Err(changed(format!("process {} is another process now", seen.pid)));
+        }
+        procs::signal_if_same(seen, m.table, m.signal)
+            .map_err(|why| Error::refused(format!("loom couldn't stop {name} (process {}): {why}", seen.pid)))?;
     }
     let id = x.session_id.clone();
     let runs = app.write(source, |tx, ctx| {
@@ -80,35 +159,60 @@ pub fn stop_session(app: &mut App, source: Source, x: &Resume, probe: &Probe, si
         ops::session::end(tx, ctx, &id, resume::STOPPED_BY_OWNER, None)?;
         Ok(runs)
     })?;
-    Ok(Stopped { id, name: named(x), process: x.running, runs, told_session: false })
+    Ok(Stopped { id, name, process: x.running, runs, told_session: false, unsignalled: None })
 }
 
-/// Stops helper run `id`: its own process when it has one apart from its session's, else its session is told to
-/// stop it. Either way the run is recorded as killed by the owner.
-pub fn stop_run(app: &mut App, source: Source, id: &str, probe: &Probe, signal: Signal) -> Result<Stopped> {
+/// Stops helper run `id` after the owner's check. Its recorded process is signalled only when proven its own: running
+/// an agent's program, started since the run, and none of its session's processes (a subagent usually runs inside
+/// its session's process). Otherwise its session is told to stop it; with no session either, nothing is done.
+pub fn stop_run(app: &mut App, source: Source, id: &str, m: &Machine) -> Result<Stopped> {
     person_only(app)?;
+    let run = app.read(|r, _| Ok(need_run(r, id)?.clone()))?;
+    let stoppable = |run: &crate::domain::model::Run| run.exec_state.is_live() || run.exec_state == ExecState::Queued;
+    if !stoppable(&run) {
+        return Err(Error::refused(format!("run {id} is {} already: nothing to stop", run.exec_state)));
+    }
+    let on = run.work_id.as_deref().map(|w| format!(" on {w}")).unwrap_or_default();
+    prove_stop(app, source, &format!("Stop helper run {id}{on}: its unsaved work is lost"))?;
     let (run, own) = app.read(|r, _| {
         let run = need_run(r, id)?;
         Ok((run.clone(), ops::run::agent_process(r, &run)?))
     })?;
-    if !(run.exec_state.is_live() || run.exec_state == ExecState::Queued) {
-        return Err(Error::refused(format!("run {id} is {} already: nothing to stop", run.exec_state)));
+    if !stoppable(&run) {
+        return Err(Error::refused(format!("run {id} ended while you confirmed: nothing to stop")));
     }
-    let host = match run.session_id.as_deref() {
-        Some(s) => app.read(|r, ctx| resume::find(r, ctx.now, s, probe).map(|x| x.running).or(Ok(None)))?,
-        None => None,
+    let fresh = (m.facts)();
+    let session_pids = match run.session_id.as_deref() {
+        Some(s) => app.read(|r, _| resume::session_pids(r, s, &fresh.probe())).map_err(|e| e.message),
+        None => Ok(Vec::new()),
     };
-    let own = own.map(i64::from).filter(|pid| Some(*pid) != host);
-    if let Some(pid) = own {
-        signal(pid).map_err(|why| Error::refused(format!("loom couldn't stop run {id} (process {pid}): {why}")))?;
+    let programs: Vec<&str> = runtime::ALL.iter().map(|rt| rt.process).collect();
+    let signalled = match (own, session_pids) {
+        (None, _) => Err("it has no process of its own on record".to_string()),
+        (Some(_), Err(why)) => Err(format!("its session's processes couldn't be read ({why})")),
+        (Some(pid), Ok(not)) => {
+            let rows = (m.table)();
+            let expect = Expect { programs: &programs, started_after: Some(run.started_at), not: &not };
+            procs::prove(rows.as_deref(), i64::from(pid), &expect)
+                .and_then(|proc| procs::signal_if_same(&proc, m.table, m.signal).map(|()| proc.pid))
+        }
+    };
+    let (process, unsignalled) = match signalled {
+        Ok(pid) => (Some(pid), None),
+        Err(why) => (None, Some(why)),
+    };
+    let told = process.is_none();
+    if told && run.session_id.is_none() {
+        return Err(Error::refused(format!(
+            "loom can't stop run {id}: {}, and it has no session to tell. Stop it where it runs",
+            unsignalled.unwrap_or_default()
+        )));
     }
-    let told = own.is_none() && run.session_id.is_some();
-    let what = run.work_id.as_deref().map(|w| format!(" on {w}")).unwrap_or_default();
     app.write(source, |tx, ctx| {
         ops::run::stop(tx, ctx, id, RunOutcome::Killed, Some("stopped by the owner"))?;
         if let (true, Some(session)) = (told, run.session_id.as_deref()) {
             let text = format!(
-                "The owner stopped your helper run {id}{what} from the app: stop that helper now and don't start it \
+                "The owner stopped your helper run {id}{on} from the app: stop that helper now and don't start it \
                  again unless the owner asks."
             );
             ops::msg::send(tx, ctx, session, &text)?;
@@ -116,7 +220,7 @@ pub fn stop_run(app: &mut App, source: Source, id: &str, probe: &Probe, signal: 
         Ok(())
     })?;
     let name = run.agent_id.clone().unwrap_or_else(|| format!("run {id}"));
-    Ok(Stopped { id: id.to_string(), name, process: own, runs: vec![id.to_string()], told_session: told })
+    Ok(Stopped { id: id.to_string(), name, process, runs: vec![id.to_string()], told_session: told, unsignalled })
 }
 
 /// Asks the session that ran helper `id` to resume it: the helper lived in that session, so only it can start one
@@ -148,12 +252,13 @@ pub fn resume_run(app: &mut App, source: Source, id: &str) -> Result<String> {
     })
 }
 
-/// The shell line that starts a builder on item `id`: a new Claude Code session whose prompt starts `Work: <id>`.
-pub fn builder_line(id: &str, title: &str) -> String {
+/// The shell line that starts a builder on item `id` in `dir`: a new Claude Code session there whose prompt starts
+/// `Work: <id>`. It changes to `dir` itself, since not every terminal opens a tab in a given folder.
+pub fn builder_line(dir: &str, id: &str, title: &str) -> String {
     let prompt =
         format!("Work: {id} ({title}). Build it end to end: read `loom work show {id}` and `loom brief` first.");
     let prompt: String = prompt.chars().filter(|c| !c.is_control()).collect();
-    format!("claude {}", ops::home::shell_quote(&prompt))
+    format!("cd {} && claude {}", ops::home::shell_quote(dir), ops::home::shell_quote(&prompt))
 }
 
 /// Opens a terminal tab in the clone of item `id`'s repo, starting a builder on it. With no tab, says why and gives
@@ -170,14 +275,14 @@ pub fn start_builder(app: &mut App, id: &str, t: Terminal) -> Result<Started> {
         return Err(Error::refused(format!("{id} is {}: nothing to build", work.state)));
     }
     let dir = dir.display().to_string();
-    let command = builder_line(&work.id, &work.title);
+    let command = builder_line(&dir, &work.id, &work.title);
     let opened = terminal::open(t, &dir, &command);
     let not_opened = match opened {
         Ok(Ok(())) => None,
         Ok(Err(why)) => Some(why),
         Err(e) => Some(e.message),
     };
-    let paste = not_opened.as_ref().map(|_| format!("cd {} && {command}", ops::home::shell_quote(&dir)));
+    let paste = not_opened.as_ref().map(|_| command.clone());
     Ok(Started { id: work.id, dir, command, opened: not_opened.is_none(), not_opened, paste })
 }
 
@@ -187,10 +292,13 @@ mod tests {
 
     #[test]
     fn a_builder_line_quotes_the_title_and_starts_with_the_work_line() {
-        let line = builder_line("ITEM-4", "Fix the user's cart; it's empty");
-        assert!(line.starts_with("claude 'Work: ITEM-4 (Fix the user'\\''s cart; it'\\''s empty)."), "{line}");
+        let line = builder_line("/src/my app", "ITEM-4", "Fix the user's cart; it's empty");
+        assert!(
+            line.starts_with("cd '/src/my app' && claude 'Work: ITEM-4 (Fix the user'\\''s cart; it'\\''s empty)."),
+            "{line}"
+        );
         assert!(!line.chars().any(char::is_control));
-        assert!(!builder_line("ITEM-4", "two\nlines").chars().any(char::is_control));
+        assert!(!builder_line("/src", "ITEM-4", "two\nlines").chars().any(char::is_control));
     }
 
     #[test]

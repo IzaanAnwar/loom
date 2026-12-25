@@ -173,6 +173,17 @@ fn live_process(events: &[Event], probe: &Probe) -> Option<i64> {
     })
 }
 
+/// Every process session `id` is known to run in: its process records and Claude Code's registry. A session loom
+/// has no record of is an error, never an empty list.
+pub fn session_pids(r: &dyn Reader, id: &str, probe: &Probe) -> Result<Vec<i64>> {
+    r.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
+    let mut pids: Vec<i64> = processes(r, id)?.iter().filter_map(|e| e.data["pid"].as_i64()).collect();
+    pids.extend(probe.live.get(id));
+    pids.sort_unstable();
+    pids.dedup();
+    Ok(pids)
+}
+
 /// The session's latest process records, newest first.
 fn processes(r: &dyn Reader, id: &str) -> Result<Vec<Event>> {
     r.events(&EventQuery {

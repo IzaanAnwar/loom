@@ -182,6 +182,7 @@ operations! {
     WorkDone => "work.done",
     WorkDoneCheck => "work.done.check",
     EvidenceQa => "evidence.qa",
+    SharedArchiveMany => "shared.archive.many",
 }
 
 /// The agent board: work still going, or with `done` the newest finished items.

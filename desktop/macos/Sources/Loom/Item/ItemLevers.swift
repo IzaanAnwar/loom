@@ -66,7 +66,12 @@ struct ItemLevers: View {
     /// What `work.done.check` said; read when the item or loom changes.
     @State private var check: JSON?
 
-    private var missing: String? { check.map { $0["ready"].bool ? nil : $0["missing"].string ?? "loom has no evidence it is done" } ?? "Checking its evidence" }
+    /// Done is offered only when loom has the evidence for it.
+    private var ready: Bool { check?["ready"].bool == true }
+    private var missing: String? {
+        guard let check, !ready else { return nil }
+        return check["missing"].string ?? "loom has no evidence it is done"
+    }
 
     var body: some View {
         if item.kind == .agent, item.isOpen {
@@ -78,20 +83,22 @@ struct ItemLevers: View {
                     ActionButton("Start a Builder", help: "Open a terminal tab in its repo with a builder on it") {
                         await model.startBuilder(item)
                     }
-                    ActionButton("Mark Done", help: missing ?? "Mark it done: loom has the evidence") {
-                        if await model.perform(.markDone(item.id, short: item.short)) { await readCheck() }
+                    if ready {
+                        ActionButton("Accept as Done", help: "loom has the evidence it works: close it as Done") {
+                            if await model.perform(.markDone(item.id, short: item.short)) { await readCheck() }
+                        }
                     }
-                    .disabled(missing != nil)
                     Menu("More") { ItemLeverMenu(model: model, item: item) }
                         .menuStyle(.button)
+                        .menuIndicator(.visible)
                         .fixedSize()
                         .accessibilityLabel("More levers for \(item.short)")
                 }
                 .buttonStyle(.secondary)
                 .controlSize(.small)
-                if let missing, check != nil {
-                    Text(missing).font(TextStyle.detail).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel("Not done yet: \(missing)")
+                if let missing {
+                    Text("Not done yet: \(missing)").font(TextStyle.detail).foregroundStyle(Ink.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .task(id: "\(item.id)|\(item.stage)|\(model.refreshCount)") { await readCheck() }
@@ -112,8 +119,10 @@ struct ItemSheetView: View {
     var body: some View {
         switch sheet {
         case .give(let item): GiveSheet(model: model, item: item)
-        case .cancel(let ids): ReasonSheet(model: model, ids: ids, verb: "Cancel", prompt: "Why it is no longer wanted") { .cancel(ids, why: $0) }
-        case .block(let ids): ReasonSheet(model: model, ids: ids, verb: "Block", prompt: "What it waits on") { .block(ids, why: $0) }
+        case .cancel(let ids):
+            ReasonSheet(model: model, ids: ids, verb: "Cancel", keep: "Keep", prompt: "Why it is no longer wanted") { .cancel(ids, why: $0) }
+        case .block(let ids):
+            ReasonSheet(model: model, ids: ids, verb: "Block", keep: "Cancel", prompt: "What it waits on") { .block(ids, why: $0) }
         case .snooze(let ids): SnoozeSheet(model: model, ids: ids)
         case .qa(let item): QASheet(model: model, item: item)
         case .why(let item): WhySheet(model: model, item: item)
@@ -125,6 +134,8 @@ struct ItemSheetView: View {
 private struct LeverForm<Fields: View>: View {
     let title: String
     let act: String
+    /// The button that closes the form with nothing done.
+    var keep = "Cancel"
     var role: ButtonRole?
     /// Why the act can't run yet, in words; nil when it can.
     var notYet: String?
@@ -141,7 +152,7 @@ private struct LeverForm<Fields: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(keep, role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 ActionButton(act, role: role, help: notYet) {
                     if await run() { dismiss() }
                 }
@@ -165,12 +176,13 @@ private struct GiveSheet: View {
 
     var body: some View {
         LeverForm(title: "Give “\(item.short)” to…", act: "Give", notYet: to.isEmpty ? "Pick an agent first" : nil) {
-            await model.perform(.give(item.id, short: item.short, to: to, note: note))
+            let name = live.first { $0.id == to }?.name ?? to
+            return await model.perform(.give(item.id, short: item.short, to: to, name: name, note: note))
         } fields: {
             Picker("Agent", selection: $to) {
                 Text("Pick one").tag("")
                 ForEach(live) { session in
-                    Text(session.isResting ? "\(session.name) (resting)" : session.name).tag(session.name)
+                    Text(session.isResting ? "\(session.name) (resting)" : session.name).tag(session.id)
                 }
             }
             TextField("Note", text: $note, prompt: Text("What to do first; empty asks it to take the item from here"), axis: .vertical)
@@ -178,7 +190,7 @@ private struct GiveSheet: View {
             Text("It gets the item as a handoff in the room, takes the item’s claims and owns it from there.")
                 .font(TextStyle.detail).foregroundStyle(Ink.secondary)
         }
-        .onAppear { to = live.count == 1 ? live[0].name : to }
+        .onAppear { to = live.count == 1 ? live[0].id : to }
     }
 }
 
@@ -187,6 +199,8 @@ private struct ReasonSheet: View {
     let model: TodayModel
     let ids: [String]
     let verb: String
+    /// The button that keeps things as they are.
+    let keep: String
     let prompt: String
     let act: (String) -> OwnerAct
     @State private var reason = ""
@@ -195,9 +209,12 @@ private struct ReasonSheet: View {
     private var what: String {
         ids.count == 1 ? (model.agentItems.first { $0.id == ids[0] }.map { "“\($0.short)”" } ?? ids[0]) : plural(ids.count, "item")
     }
+    /// The buttons name what they do to the item: Keep Item and Cancel Item, not Cancel and Cancel.
+    private var noun: String { ids.count == 1 ? "Item" : "Items" }
 
     var body: some View {
-        LeverForm(title: "\(verb) \(what)", act: verb, role: verb == "Cancel" ? .destructive : nil,
+        LeverForm(title: "\(verb) \(what)", act: "\(verb) \(noun)", keep: keep == "Keep" ? "Keep \(noun)" : keep,
+                  role: verb == "Cancel" ? .destructive : nil,
                   notYet: reason.trimmed.isEmpty ? "Say why first" : nil) {
             if ids.count == 1 { return await model.performBulk(act(reason)) }
             let done = await model.performBulk(act(reason))
@@ -215,6 +232,10 @@ private struct SnoozeSheet: View {
     let model: TodayModel
     let ids: [String]
     @State private var day = Calendar.current.date(byAdding: .day, value: 7, to: .now) ?? .now
+    /// A snooze lasts until a later day: tomorrow at the soonest.
+    private var tomorrow: Date {
+        Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: .now)) ?? .now
+    }
 
     var body: some View {
         LeverForm(title: "Snooze \(ids.count == 1 ? "until" : "\(plural(ids.count, "item")) until")", act: "Snooze") {
@@ -222,7 +243,7 @@ private struct SnoozeSheet: View {
             if done, ids.count > 1 { model.shell.picks.clear() }
             return done
         } fields: {
-            DatePicker("Until", selection: $day, in: Date.now..., displayedComponents: .date)
+            DatePicker("Until", selection: $day, in: tomorrow..., displayedComponents: .date)
                 .datePickerStyle(.graphical)
             Text("It leaves Today and the Stale list until that morning.")
                 .font(TextStyle.detail).foregroundStyle(Ink.secondary)
@@ -238,14 +259,17 @@ private struct QASheet: View {
 
     var body: some View {
         LeverForm(title: "QA check of “\(item.short)”", act: "Record", notYet: check.missing) {
-            await model.perform(.qaCheck(item.id, check))
+            guard let act = OwnerAct.qaCheck(item.id, check) else { return false }
+            return await model.perform(act)
         } fields: {
             Section {
                 Picker("Result", selection: $check.passed) {
-                    Text("Passed").tag(true)
-                    Text("Failed").tag(false)
+                    Text("Passed").tag(Bool?.some(true))
+                    Text("Failed").tag(Bool?.some(false))
                 }
                 .pickerStyle(.segmented)
+                Text(check.passed == false ? "Failed records what broke; the item stays open." : "Passed marks the item Done.")
+                    .font(TextStyle.detail).foregroundStyle(Ink.secondary)
                 TextField("Where", text: $check.environment, prompt: Text("QA, staging, this Mac"))
                 TextField("Checked", text: $check.checks, prompt: Text("What you tried"), axis: .vertical).lineLimit(2...4)
                 TextField("Saw", text: $check.result, prompt: Text("What happened"), axis: .vertical).lineLimit(2...4)

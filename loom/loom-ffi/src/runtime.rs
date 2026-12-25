@@ -150,15 +150,25 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     pub(crate) fn open(paths: Paths) -> Result<Self> {
+        Self::open_with(paths, &|cfg| loom::cli::ancestry::agent_ancestor(&cfg.agent.ancestors))
+    }
+
+    /// Opens with `in_agent_tree` saying whether an agent's process started this one. Only that makes the caller an
+    /// agent: an agent's variables outlive its shell (an app opened from one keeps them) and prove nothing alone, but a
+    /// process an agent started is the agent's, whatever it says.
+    pub(crate) fn open_with(paths: Paths, in_agent_tree: &dyn Fn(&Config) -> bool) -> Result<Self> {
         let cfg = paths.config()?;
         let config_file = paths.picker_file();
-        // The app is a person's surface: an agent's shell that launched it leaves its variables behind, and they never
-        // make the app's caller an agent. Owner-only acts still take the owner's proof.
-        let caller = match paths.caller {
+        let mut caller = match paths.caller {
             Identity::Owner => Caller::default(),
             Identity::Session { id } if !id.trim().is_empty() => Caller { session_id: Some(id), ..Default::default() },
             Identity::Session { .. } => return Err(Error::usage("a desktop session needs an id")),
         };
+        if in_agent_tree(&cfg) {
+            let host = Caller::from_env();
+            caller.in_agent = true;
+            caller.agent_session = host.session_id.or(host.agent_session);
+        }
         let app = App::open_embedded(cfg, &paths.database, caller, Box::new(SystemClock))?;
         // A launch pinned to its own files (`--db`, a scratch run) never reaches the user's GitHub sign-in: the
         // keychain entry is the host's, shared by every database.
@@ -614,6 +624,7 @@ mod tests {
         )
         .unwrap();
         app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
+        let _one = crate::steer::tests::PROOF_CHECK.lock().unwrap_or_else(|e| e.into_inner());
         loom::owner::testing::fake(counted);
         let gate = |app: &mut App, gate: GateFor| {
             app.write(Source::Ui, |tx, ctx| {
@@ -710,7 +721,8 @@ mod tests {
     }
 
     /// An app opened from an agent's shell inherits the agent's variables and still acts as the person: it reads
-    /// Today as the owner and takes the owner's acts. The check runs in a child test process with those variables set.
+    /// Today as the owner, takes the owner's acts, and a critical setting still asks for the owner's check. The check
+    /// runs in a child test process with those variables set.
     #[test]
     fn an_app_launched_from_an_agent_shell_acts_as_the_person() {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -734,11 +746,45 @@ mod tests {
         assert!(Caller::from_env().has_env_signal(), "the parent test sets an agent's variables");
         let dir = scratch("agent-shell");
         let paths = Paths::launch(None, Some(dir.join("loom.db").display().to_string())).unwrap();
-        let mut runtime = Runtime::open(paths).unwrap();
+        let mut runtime = Runtime::open_with(paths, &|_| false).unwrap();
         let today = runtime.dispatch("today.get", "{}").unwrap();
         assert_eq!((&today["owner"], &today["hidden"]), (&json!(true), &Value::Null), "Today reads as the owner");
         let made = runtime.dispatch("work.new", r#"{"title": "Owner's item", "type": "chore"}"#).unwrap();
         assert_eq!(made["title"], "Owner's item", "an owner's act passes");
+        #[cfg(not(target_os = "linux"))]
+        {
+            static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            fn decline(_: &str) -> bool {
+                ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                false
+            }
+            runtime.app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
+            loom::owner::testing::fake(decline);
+            let args = json!({"key": loom::owner::UNLOCK_FOR, "value": "7m"}).to_string();
+            let refused = runtime.dispatch("settings.set", &args);
+            assert!(refused.is_err(), "the declined check changes nothing");
+            assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 1, "a critical setting asks the owner's check");
+        }
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The app opened by an agent's own process is the agent's: every lever is refused, and nothing is written.
+    #[test]
+    fn an_app_an_agent_started_pulls_no_lever() {
+        let dir = scratch("agent-tree");
+        let launch = || Paths::launch(None, Some(dir.join("loom.db").display().to_string())).unwrap();
+        let mut owner = Runtime::open_with(launch(), &|_| false).unwrap();
+        let (work, run) = crate::steer::tests::seed(&mut owner.app);
+        drop(owner);
+        let mut runtime = Runtime::open_with(launch(), &|_| true).unwrap();
+        let seq = |rt: &mut Runtime| rt.app.read(|r, _| r.last_seq()).unwrap();
+        let before = seq(&mut runtime);
+        for (op, args) in crate::steer::tests::lever_calls(&work, &run) {
+            let refused = runtime.dispatch(op, &args.to_string()).unwrap_err();
+            assert_eq!(refused.code, loom::error::ErrorCode::Refused, "{op}: {}", refused.message);
+        }
+        assert_eq!(seq(&mut runtime), before, "nothing was written");
         drop(runtime);
         let _ = std::fs::remove_dir_all(dir);
     }

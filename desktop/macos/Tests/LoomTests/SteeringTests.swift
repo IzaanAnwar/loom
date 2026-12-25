@@ -77,20 +77,25 @@ import Testing
     @Test func leversSendLoomsArguments() {
         #expect(OwnerAct.cancel(["A", "B"], why: " stale ").args == ["ids": ["A", "B"], "reason": "stale"])
         #expect(OwnerAct.plan(["A"], for: .later).args == ["ids": ["A"], "horizon": "later"])
-        #expect(OwnerAct.give("ITEM-7", short: "Billing", to: "Kai", note: "").args
-            == ["to": "Kai", "kind": "handoff", "work": "ITEM-7", "text": "Please take Billing (ITEM-7) from here."])
+        let give = OwnerAct.give("ITEM-7", short: "Billing", to: "6f1c2d3e", name: "Kai", note: "")
+        #expect(give.args == ["to": "6f1c2d3e", "kind": "handoff", "work": "ITEM-7", "text": "Please take Billing (ITEM-7) from here."],
+                "the handoff goes to the session's id, since two can share a name")
+        #expect(give.done == "Gave “Billing” to Kai")
         #expect(OwnerAct.stop(session: "s1", name: "Kai").operation == .sessionStop)
         #expect(OwnerAct.stop(helper: "r1", name: "builder-1").operation == .runStop)
         let draft = LocalDraft(title: " Faster sign-in ", body: "", repo: nil)
         #expect(OwnerAct.newItem(draft).args == ["title": "Faster sign-in", "type": "feature", "horizon": "next", "priority": "medium"],
                 "an empty description and no repo send nothing")
         let check = QACheck(passed: false, environment: "qa", checks: "signed in", result: "500")
-        #expect(OwnerAct.qaCheck("ITEM-7", check).args
+        #expect(OwnerAct.qaCheck("ITEM-7", QACheck()) == nil, "nothing is recorded before Passed or Failed is picked")
+        #expect(OwnerAct.qaCheck("ITEM-7", check)?.args
             == ["id": "ITEM-7", "ok": false, "environment": "qa", "checks": "signed in", "result": "500"])
     }
 
     @Test func aQACheckSaysWhatItStillNeeds() {
         var check = QACheck()
+        #expect(check.missing == "Pick Passed or Failed", "the form starts with no answer")
+        check.passed = true
         #expect(check.missing == "Say where you checked it")
         check.environment = "qa"
         #expect(check.missing == "Say what you checked")

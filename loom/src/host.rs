@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::health::Facts;
 
+pub mod procs;
 pub mod usage;
 
 pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
@@ -260,6 +261,20 @@ impl ResumeFacts {
         let live = crate::domain::ops::resume::live_registry(&home, &|pid, comm| procs.runs(pid, comm));
         let runs = Box::new(move |pid: i64, comm: &str| procs.runs(pid, comm));
         ResumeFacts { home, booted_at: booted_at(), runs, live }
+    }
+
+    /// Facts given outright: a test's machine.
+    pub fn fixed(
+        home: std::path::PathBuf,
+        live: std::collections::BTreeMap<String, i64>,
+        runs: Box<dyn Fn(i64, &str) -> bool>,
+    ) -> ResumeFacts {
+        ResumeFacts { home, booted_at: None, runs, live }
+    }
+
+    /// Session id to pid, from Claude Code's registry.
+    pub fn live(&self) -> &std::collections::BTreeMap<String, i64> {
+        &self.live
     }
 
     pub fn probe(&self) -> crate::domain::ops::resume::Probe<'_> {

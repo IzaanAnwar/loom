@@ -200,6 +200,7 @@ fn page_operation_args_round_trip() {
             WorkHorizon => args::<HorizonArgs>(name, value),
             WorkDone => args::<DoneArgs>(name, value),
             EvidenceQa => args::<QaArgs>(name, value),
+            SharedArchiveMany => args::<SharedArchiveManyArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
         }
     }

@@ -319,6 +319,10 @@ pub fn snooze(tx: &mut dyn Tx, ctx: &Ctx, id: &str, until: &str) -> Result<Date>
     ctx.as_owner("only the owner can snooze an item")?;
     let work = need_work(tx, id)?;
     let date = Date::parse(until, DATE).map_err(|_| Error::usage("use a date in YYYY-MM-DD form"))?;
+    let today = day_start(ctx.now, offset_at(ctx.cfg.today.utc_offset_minutes)).0;
+    if date <= today {
+        return Err(Error::usage(format!("snooze until a day after today ({today}), not {date}")));
+    }
     tx.set_meta(&format!("{SNOOZE}{}", work.id), &date.to_string())?;
     Ok(date)
 }

@@ -306,6 +306,13 @@ fn a_started_item_nobody_touched_for_a_week_is_stale_until_snoozed() {
     assert!(stale(&rows(&mut env)).is_empty(), "nothing is stale on its first day");
     env.advance(8 * 24 * 60);
     let until = env.now().plus(std::time::Duration::from_secs(3 * 86_400)).to_string();
+    env.cfg.today.utc_offset_minutes = Some(0);
+    let today = env.now().to_string();
+    let past = env.now().minus(std::time::Duration::from_secs(86_400)).to_string();
+    for day in [&today[..10], &past[..10]] {
+        let refused = env.try_as(&human(), Source::Ui, |tx, ctx| today_board::snooze(tx, ctx, &snoozed, day));
+        assert!(refused.unwrap_err().message.contains("a day after today"), "{day} is not in the future");
+    }
     env.try_as(&human(), Source::Ui, |tx, ctx| today_board::snooze(tx, ctx, &snoozed, &until[..10])).unwrap();
     let now = rows(&mut env);
     assert_eq!(stale(&now), [old.clone()], "the planned one never started and the snoozed one waits");

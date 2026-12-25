@@ -114,10 +114,11 @@ nonisolated enum AwaySpan: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Hands an item to a live session, with what to do first.
-    static func give(_ item: String, short: String, to session: String, note: String) -> OwnerAct {
+    /// Hands an item to the session with id `session`; its id, since two sessions can share a name.
+    static func give(_ item: String, short: String, to session: String, name: String, note: String) -> OwnerAct {
         let text = note.trimmed.isEmpty ? "Please take \(short) (\(item)) from here." : note.trimmed
         return OwnerAct(operation: .roomPost, args: ["to": .string(session), "kind": "handoff", "work": .string(item), "text": .string(text)],
-                        done: "Gave “\(short)” to \(session)")
+                        done: "Gave “\(short)” to \(name)")
     }
 
     static func startBuilder(_ item: String, short: String) -> OwnerAct {
@@ -160,12 +161,14 @@ nonisolated enum AwaySpan: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// The owner's own QA check of an item, recorded as loom's QA-verified evidence.
-    static func qaCheck(_ item: String, _ check: QACheck) -> OwnerAct {
-        OwnerAct(operation: .evidenceQa, args: JSON.args([
-            "id": .string(item), "ok": .bool(check.passed), "revision": Optional(check.revision).json,
+    /// The owner's QA check; nil until he has picked Passed or Failed.
+    static func qaCheck(_ item: String, _ check: QACheck) -> OwnerAct? {
+        guard let passed = check.passed else { return nil }
+        return OwnerAct(operation: .evidenceQa, args: JSON.args([
+            "id": .string(item), "ok": .bool(passed), "revision": Optional(check.revision).json,
             "environment": .string(check.environment.trimmed), "checks": .string(check.checks.trimmed),
             "result": .string(check.result.trimmed), "links": Optional(check.links).json, "notes": Optional(check.notes).json,
-        ]), done: check.passed ? "QA check recorded: passed" : "QA check recorded: failed")
+        ]), done: passed ? "QA check recorded: passed, so the item is Done" : "QA check recorded: failed")
     }
 }
 
@@ -184,7 +187,8 @@ struct LocalDraft: Equatable {
 
 /// The owner's QA check, as the form fills it in: the fields of loom's verification template.
 nonisolated struct QACheck: Equatable, Sendable {
-    var passed = true
+    /// Passed or Failed; nothing until the owner picks, since Passed marks the item Done.
+    var passed: Bool?
     var revision = ""
     var environment = ""
     var checks = ""
@@ -195,6 +199,7 @@ nonisolated struct QACheck: Equatable, Sendable {
     /// What the form still needs before it can be recorded, in words; nil when it is complete.
     var missing: String? {
         let blank = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if passed == nil { return "Pick Passed or Failed" }
         if blank(environment) { return "Say where you checked it" }
         if blank(checks) { return "Say what you checked" }
         if blank(result) { return "Say what you saw" }

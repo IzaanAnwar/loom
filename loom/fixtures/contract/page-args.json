@@ -108,5 +108,6 @@
   "work.unblock": {"id": "ITEM-1"},
   "work.done": {"id": "ITEM-1", "reason": "checked on QA"},
   "work.done.check": {"id": "ITEM-1"},
-  "evidence.qa": {"id": "ITEM-1", "ok": true, "revision": "3f2a1c9e", "environment": "qa.example.com", "checks": "Opened it on a phone", "result": "It works", "links": "https://example.com/run/1", "notes": "Safari only"}
+  "evidence.qa": {"id": "ITEM-1", "ok": true, "revision": "3f2a1c9e", "environment": "qa.example.com", "checks": "Opened it on a phone", "result": "It works", "links": "https://example.com/run/1", "notes": "Safari only"},
+  "shared.archive.many": {"ids": ["shared:01JAAAAAAAAAAAAAAAAAAAAAAA", "shared:01JBBBBBBBBBBBBBBBBBBBBBBB"], "archived": true}
 }

@@ -27,7 +27,7 @@ import Testing
         .rest(session: "6f1c2d3e", name: "Kai"), .wake(session: "6f1c2d3e", name: "Kai"),
         .stop(session: "6f1c2d3e", name: "Kai"), .stop(helper: "01RUN", name: "builder-1"),
         .resume(helper: "01RUN", name: "builder-1"),
-        .give("ITEM-7", short: "Billing", to: "Kai", note: ""),
+        .give("ITEM-7", short: "Billing", to: "6f1c2d3e", name: "Kai", note: ""),
         .startBuilder("ITEM-7", short: "Billing"),
         .cancel(["ITEM-7", "ITEM-8"], why: "stale"), .block(["ITEM-7"], why: "waits on the bank"), .unblock("ITEM-7"),
         .snooze(["ITEM-7"], until: Date(timeIntervalSince1970: 1_800_000_000)),
@@ -35,7 +35,7 @@ import Testing
         .markDone("ITEM-7", short: "Billing"),
         .newItem(LocalDraft(title: "Faster sign-in", body: "Why", repo: "app", kind: "bug", lane: .now, priority: "high")),
         .qaCheck("ITEM-7", QACheck(passed: true, revision: "3f2a1c9e", environment: "qa", checks: "signed in", result: "works",
-                                   links: "https://example.com", notes: "Safari")),
+                                   links: "https://example.com", notes: "Safari"))!,
     ]
 
     private static let reads: [PageRead] = [

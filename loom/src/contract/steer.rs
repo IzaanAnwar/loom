@@ -104,6 +104,9 @@ pub struct Stopped {
     /// For a helper with no process of its own: its session was told to stop it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told_session: bool,
+    /// Why no process was signalled, when its session was told instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsignalled: Option<String>,
 }
 
 /// What starting a builder did: the tab it opened, else why not and the line to paste.
@@ -117,4 +120,13 @@ pub struct Started {
     pub not_opened: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paste: Option<String>,
+}
+
+/// `shared.archive.many`: archive (`true`) or restore (`false`) the shared items picked on Work, each in turn; the
+/// answer lists each one done or refused (`Bulk`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedArchiveManyArgs {
+    pub ids: Vec<crate::contract::SharedId>,
+    pub archived: bool,
 }
