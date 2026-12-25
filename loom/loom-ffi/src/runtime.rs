@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use loom::cli::ancestry;
 use loom::cli::app::{App, Caller};
 use loom::clock::SystemClock;
 use loom::config::Config;
@@ -37,6 +38,10 @@ pub(crate) struct Paths {
     /// Opened from `--db` (and `--config`): nothing falls back to the user's files, not even the repo picker's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
+    /// A second instance for calls that take long (a clean, a stop): only the database, with no hub link, change
+    /// poller or search keeper, which the window's own instance already runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    worker: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -70,6 +75,7 @@ impl Paths {
                     acli: find_tool("acli"),
                     caller: Identity::Owner,
                     pinned: true,
+                    worker: false,
                 };
                 paths.config()?;
                 Ok(paths)
@@ -89,6 +95,7 @@ impl Paths {
             acli: find_tool("acli"),
             caller: Identity::Owner,
             pinned: false,
+            worker: false,
         })
     }
 
@@ -132,42 +139,40 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 }
 
 /// The programs whose process, among this app's ancestors, makes it an agent's: loom's own runtimes, which a config
-/// can't remove (the caller names the config), and any the config adds.
+/// can't remove (the caller names the config), and any the config adds. The app's own tests open it with
+/// `open_with`, so even a test build keeps loom's runtimes here.
 pub(crate) fn agent_programs(configured: &[String]) -> Vec<String> {
-    let mut names: Vec<String> = loom::domain::runtime::ALL.iter().map(|rt| rt.process.to_string()).collect();
-    for name in configured {
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
-    names
+    ancestry::programs(configured, false)
 }
 
-/// Whether an agent's process started this app: one of `names` among its ancestors when the process tree can be read
-/// (`nearest`); when it can't, the agent's variables (`env_signal`) decide, as the command line's do. An app opened
-/// the usual way has no agent ancestor, so the variables an agent's shell passed it change nothing then.
-pub(crate) fn agent_started_by(
+/// Whether an agent's process started this app: one of `names` among its ancestors from `parent` up, in the process
+/// table read once (`table`); when it can't be read, the agent's variables (`env_signal`) decide, as the command
+/// line's do. An app opened the usual way has no agent ancestor, so the variables an agent's shell passed it change
+/// nothing then.
+pub(crate) fn agent_started_in(
     names: &[String],
-    nearest: Option<&dyn Fn(&[&str]) -> bool>,
+    table: Option<&ancestry::Table>,
+    parent: u32,
     env_signal: impl FnOnce() -> bool,
 ) -> bool {
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    match nearest {
-        Some(nearest) => nearest(&names),
+    match table {
+        Some(table) => ancestry::nearest_in(table, parent, &names).is_some(),
         None => env_signal(),
     }
 }
 
-/// [`agent_started_by`] on this machine, with `cfg`'s programs added to loom's own.
+/// [`agent_started_in`] on this machine, with `cfg`'s programs added to loom's own.
 fn agent_started(cfg: &Config) -> bool {
-    let nearest: &dyn Fn(&[&str]) -> bool = &|names| loom::cli::ancestry::nearest(names).is_some();
-    let tree = loom::sys::process_table(false).is_some().then_some(nearest);
-    agent_started_by(&agent_programs(&cfg.agent.ancestors), tree, || Caller::from_env().has_env_signal())
+    let table = loom::sys::process_table(false);
+    let names = agent_programs(&cfg.agent.ancestors);
+    agent_started_in(&names, table.as_ref(), loom::sys::parent_pid(), || Caller::from_env().has_env_signal())
 }
 
 pub(crate) struct Runtime {
     app: App,
-    poller: ChangePoller,
+    /// None in a worker instance (`Paths::worker`), as are the link and the keeper.
+    poller: Option<ChangePoller>,
     /// The background link; its refusal of a secret is what `shared.list` answers while it stands.
     live_link: Option<desktop::LiveLink>,
     /// The config file this instance runs on, which the repo picker writes; with none (loom's built-in defaults) the
@@ -177,7 +182,7 @@ pub(crate) struct Runtime {
     sign_in: Option<(Endpoints, DeviceCode)>,
     /// This app's bid to keep the search index; closing the runtime stops it.
     #[allow(dead_code)]
-    keeper: std::sync::Arc<loom::search::fresh::Keeper>,
+    keeper: Option<std::sync::Arc<loom::search::fresh::Keeper>>,
     /// The town the page reads, kept between its reads.
     place: crate::town::Place,
 }
@@ -209,12 +214,24 @@ impl Runtime {
         if paths.pinned {
             github::isolate_thread(&app.cfg.gh);
         }
+        // A worker opens the database only; the window's instance follows changes and keeps the index.
+        if paths.worker {
+            return Ok(Self {
+                app,
+                poller: None,
+                live_link: None,
+                config_file,
+                sign_in: None,
+                keeper: None,
+                place: Default::default(),
+            });
+        }
         // The app keeps the search index fresh and embedded while it runs, unless `loom serve` already does; a
         // launch pinned to its own files indexes loom's rows only, never the owner's transcripts and docs.
         let embedder = loom::search::fresh::embedder(&paths.database);
         let keeper =
-            loom::search::fresh::start_keeper(paths.database.clone(), app.cfg.clone(), !paths.pinned, embedder)?;
-        let poller = ChangePoller::new(&app, &paths.database)?;
+            Some(loom::search::fresh::start_keeper(paths.database.clone(), app.cfg.clone(), !paths.pinned, embedder)?);
+        let poller = Some(ChangePoller::new(&app, &paths.database)?);
         let live_link = if app.caller.has_env_signal() {
             None
         } else {
@@ -347,7 +364,9 @@ impl Runtime {
             }
             Operation::ChangesPoll => {
                 let denied = self.live_link.as_ref().and_then(desktop::LiveLink::denied);
-                value(self.poller.poll(arguments(args)?, denied)?)
+                let poller =
+                    self.poller.as_mut().ok_or_else(|| Error::usage("a worker instance follows no changes"))?;
+                value(poller.poll(arguments(args)?, denied)?)
             }
             Operation::GithubStatus => {
                 empty(args)?;
@@ -808,6 +827,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A worker instance opens the database only: no hub link, change poller or search keeper beside the window's.
+    #[test]
+    fn a_worker_instance_runs_no_link_poller_or_keeper() {
+        let dir = scratch("worker");
+        let database = dir.join("loom.db");
+        let mut paths = Paths::launch(None, Some(database.display().to_string())).unwrap();
+        paths.worker = true;
+        let mut runtime = Runtime::open(paths).unwrap();
+        assert!(runtime.live_link.is_none() && runtime.poller.is_none() && runtime.keeper.is_none());
+        assert!(runtime.dispatch("health.get", "{}").is_ok(), "it answers page calls");
+        assert!(runtime.dispatch("changes.poll", r#"{"after_seq": -1, "limit": 1}"#).is_err());
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// An app opened from an agent's shell inherits the agent's variables and still acts as the person: it reads
     /// Today as the owner, takes the owner's acts, and a critical setting still asks for the owner's check. The check
     /// runs in a child test process with those variables set.
@@ -837,14 +871,16 @@ mod tests {
         let added = agent_programs(&["my-agent".into(), "claude".into()]);
         assert_eq!(added.iter().filter(|n| *n == "claude").count(), 1, "{added:?}");
         assert!(added.iter().any(|n| n == "my-agent"));
-        let under_claude: &dyn Fn(&[&str]) -> bool = &|names| names.contains(&"claude");
-        let under_none: &dyn Fn(&[&str]) -> bool = &|_| false;
         let cfg: Config = Config::layered("[agent]\nancestors = []\n", "test config").unwrap();
         assert!(cfg.agent.ancestors.is_empty(), "the config names no agent program");
-        assert!(agent_started_by(&agent_programs(&cfg.agent.ancestors), Some(under_claude), || false));
-        assert!(!agent_started_by(&agent_programs(&[]), Some(under_none), || true), "the tree decides");
-        assert!(agent_started_by(&agent_programs(&[]), None, || true), "no tree: the variables decide");
-        assert!(!agent_started_by(&agent_programs(&[]), None, || false));
+        let under_claude: ancestry::Table =
+            std::collections::HashMap::from([(30, (20, "zsh".to_string())), (20, (1, "claude".to_string()))]);
+        let under_none: ancestry::Table = std::collections::HashMap::from([(30, (1, "zsh".to_string()))]);
+        let names = agent_programs(&cfg.agent.ancestors);
+        assert!(agent_started_in(&names, Some(&under_claude), 30, || false));
+        assert!(!agent_started_in(&names, Some(&under_none), 30, || true), "the tree decides");
+        assert!(agent_started_in(&names, None, 30, || true), "no tree: the variables decide");
+        assert!(!agent_started_in(&names, None, 30, || false));
     }
 
     /// `Runtime::open` itself checks the ancestry: a config naming this test's parent program (`cargo`) makes the

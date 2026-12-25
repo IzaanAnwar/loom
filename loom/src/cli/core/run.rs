@@ -184,7 +184,7 @@ pub fn run(app: &mut App, cmd: RunCmd) -> Result<Out> {
             let r = app.write(Source::Cli, |tx, ctx| {
                 run::sweep(tx, ctx)?;
                 let started = run::start(tx, ctx, &input)?;
-                if let (Ok(run), Some(pid)) = (&started, a.agent_pid) {
+                if let (Ok(run), Some(pid)) = (&started, crate::cli::hook::system::vouched(a.agent_pid)) {
                     run::track_agent_process(tx, run, pid)?;
                 }
                 Ok(started)
