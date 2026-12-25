@@ -138,18 +138,19 @@ struct ShortcutHintTests {
 /// Actions that open a sheet are off while one is up, so a shortcut never queues a second sheet behind it.
 @MainActor @Suite
 struct SheetActionTests {
-    @Test func sheetActionsWaitWhileASheetIsUp() throws {
+    @Test func sheetActionsWaitWhileASheetIsUp() {
         let model = TodayModel(client: StandInLoom(issues: []))
-        let opensSheet = ["health.clean", "health.idle"]
-        #expect(model.actions.filter { opensSheet.contains($0.id) }.allSatisfy(\.isEnabled))
+        func enabled() -> [Bool] { model.actions.filter { ["health.clean", "health.idle"].contains($0.id) }.map(\.isEnabled) }
+        #expect(enabled() == [true, true])
         model.healthSheet = .clean
-        #expect(model.actions.filter { opensSheet.contains($0.id) }.allSatisfy { !$0.isEnabled })
+        #expect(enabled() == [false, false])
         model.healthSheet = nil
         model.create = true
-        #expect(model.actions.filter { opensSheet.contains($0.id) }.allSatisfy { !$0.isEnabled })
+        #expect(enabled() == [false, false])
         model.create = false
-        model.previewedHit = try #require(SearchHit(["id": "msg:M-1", "kind": "message", "group": "messages", "title": "A hit",
-                                                       "target": "/room?m=M-1", "at": "2026-12-23T10:00:00.000Z"]))
-        #expect(model.actions.filter { opensSheet.contains($0.id) }.allSatisfy { !$0.isEnabled })
+        model.previewedHit = SearchHit(["id": "msg:M-1", "kind": "message", "group": "messages", "title": "A hit",
+                                        "target": "/room?m=M-1", "at": "2026-12-23T10:00:00.000Z"])
+        #expect(model.previewedHit != nil)
+        #expect(enabled() == [false, false])
     }
 }
