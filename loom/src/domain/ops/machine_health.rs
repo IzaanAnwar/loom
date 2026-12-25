@@ -1,12 +1,14 @@
 //! The Mac app's health strip: free disk against the floor heavy runs wait for, memory and swap, load, each model
 //! account's week and the heavy-run slots in use, each with the limit loom holds it to. Whether a reading is near its
-//! limit is the app's to show; whether one is over it, and whether a heavy run may start, is loom's (`health::admit`).
+//! limit is the app's to show; whether one is over it, and whether a heavy run may start, is loom's own gate
+//! (`admission::admit`, as `loom lock run heavy` asks it).
 
 use serde::Serialize;
 
 use super::Ctx;
 use crate::clock::Ts;
-use crate::domain::health::{Check, Facts, admit};
+use crate::domain::admission::{self, Running};
+use crate::domain::health::{Check, Facts};
 use crate::domain::model::AccountUsage;
 use crate::error::Result;
 use crate::store::Reader;
@@ -25,10 +27,12 @@ pub struct Health {
     /// The weekly use at which loom stops starting work on an account.
     pub weekly_stop_pct: f64,
     pub heavy: Slots,
-    /// Whether another heavy run may start now, with the runs already going; `why` names the limits crossed when not.
+    /// Whether one more heavy run would start now, priced as the next build on this Mac (`heavy::per_builder`) beside
+    /// the runs going and what they still reserve; `why` names what holds it back when not.
     pub ok: bool,
     pub why: String,
-    /// loom's own check of each reading (disk, memory, swap, load) for that start: the strip shows these as over.
+    /// The gate's check of each reading (disk, memory, swap, load, and the builds' memory or an unmeasured run when they
+    /// hold it back): the strip shows these as over.
     pub checks: Vec<Check>,
     /// loom's own processes left running with nobody waiting on them (`host::idle`).
     pub idle: usize,
@@ -65,11 +69,21 @@ pub struct Slots {
     pub slots: u32,
 }
 
-/// The strip for `facts` read from the host, the disk's size, and how many leftover processes it found.
-pub fn view(r: &dyn Reader, ctx: &Ctx, facts: &Facts, disk_total: Option<u64>, idle: usize) -> Result<Health> {
+/// The strip for `facts` read from the host, the disk's size, how many leftover processes it found, and the heavy runs
+/// going (`heavy::running_now`).
+pub fn view(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    facts: &Facts,
+    disk_total: Option<u64>,
+    idle: usize,
+    running: &[Running],
+) -> Result<Health> {
     let guard = &ctx.cfg.guard;
     let held = super::lock::held(r, "heavy", ctx.now)?.len() as u32;
-    let v = admit(facts, guard, held);
+    let mut next = super::heavy::per_builder(r, ctx.now)?;
+    next.repo = "the next heavy run".into();
+    let v = admission::admit(facts, guard, running, &next);
     Ok(Health {
         at: ctx.now,
         disk: Disk {

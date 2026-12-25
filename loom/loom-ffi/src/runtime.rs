@@ -37,6 +37,10 @@ pub(crate) struct Paths {
     /// Opened from `--db` (and `--config`): nothing falls back to the user's files, not even the repo picker's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
+    /// A second instance for calls that take long (a clean, a stop): only the database, with no hub link, change
+    /// poller or search keeper, which the window's own instance already runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    worker: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -70,6 +74,7 @@ impl Paths {
                     acli: find_tool("acli"),
                     caller: Identity::Owner,
                     pinned: true,
+                    worker: false,
                 };
                 paths.config()?;
                 Ok(paths)
@@ -89,6 +94,7 @@ impl Paths {
             acli: find_tool("acli"),
             caller: Identity::Owner,
             pinned: false,
+            worker: false,
         })
     }
 
@@ -131,9 +137,44 @@ fn find_tool(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The programs whose process, among this app's ancestors, makes it an agent's: loom's own runtimes, which a config
+/// can't remove (the caller names the config), and any the config adds.
+pub(crate) fn agent_programs(configured: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = loom::domain::runtime::ALL.iter().map(|rt| rt.process.to_string()).collect();
+    for name in configured {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// Whether an agent's process started this app: one of `names` among its ancestors when the process tree can be read
+/// (`nearest`); when it can't, the agent's variables (`env_signal`) decide, as the command line's do. An app opened
+/// the usual way has no agent ancestor, so the variables an agent's shell passed it change nothing then.
+pub(crate) fn agent_started_by(
+    names: &[String],
+    nearest: Option<&dyn Fn(&[&str]) -> bool>,
+    env_signal: impl FnOnce() -> bool,
+) -> bool {
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    match nearest {
+        Some(nearest) => nearest(&names),
+        None => env_signal(),
+    }
+}
+
+/// [`agent_started_by`] on this machine, with `cfg`'s programs added to loom's own.
+fn agent_started(cfg: &Config) -> bool {
+    let nearest: &dyn Fn(&[&str]) -> bool = &|names| loom::cli::ancestry::nearest(names).is_some();
+    let tree = loom::sys::process_table(false).is_some().then_some(nearest);
+    agent_started_by(&agent_programs(&cfg.agent.ancestors), tree, || Caller::from_env().has_env_signal())
+}
+
 pub(crate) struct Runtime {
     app: App,
-    poller: ChangePoller,
+    /// None in a worker instance (`Paths::worker`), as are the link and the keeper.
+    poller: Option<ChangePoller>,
     /// The background link; its refusal of a secret is what `shared.list` answers while it stands.
     live_link: Option<desktop::LiveLink>,
     /// The config file this instance runs on, which the repo picker writes; with none (loom's built-in defaults) the
@@ -143,13 +184,20 @@ pub(crate) struct Runtime {
     sign_in: Option<(Endpoints, DeviceCode)>,
     /// This app's bid to keep the search index; closing the runtime stops it.
     #[allow(dead_code)]
-    keeper: std::sync::Arc<loom::search::fresh::Keeper>,
+    keeper: Option<std::sync::Arc<loom::search::fresh::Keeper>>,
     /// The town the page reads, kept between its reads.
     place: crate::town::Place,
 }
 
 impl Runtime {
     pub(crate) fn open(paths: Paths) -> Result<Self> {
+        Self::open_with(paths, &agent_started)
+    }
+
+    /// Opens with `in_agent_tree` saying whether an agent's process started this one. Only that makes the caller an
+    /// agent: an agent's variables outlive its shell (an app opened from one keeps them) and prove nothing alone, but a
+    /// process an agent started is the agent's, whatever it says.
+    pub(crate) fn open_with(paths: Paths, in_agent_tree: &dyn Fn(&Config) -> bool) -> Result<Self> {
         let cfg = paths.config()?;
         let config_file = paths.picker_file();
         let mut caller = match paths.caller {
@@ -157,8 +205,8 @@ impl Runtime {
             Identity::Session { id } if !id.trim().is_empty() => Caller { session_id: Some(id), ..Default::default() },
             Identity::Session { .. } => return Err(Error::usage("a desktop session needs an id")),
         };
-        let host = Caller::from_env();
-        if host.has_env_signal() || loom::cli::ancestry::agent_ancestor(&cfg.agent.ancestors) {
+        if in_agent_tree(&cfg) {
+            let host = Caller::from_env();
             caller.in_agent = true;
             caller.agent_session = host.session_id.or(host.agent_session);
         }
@@ -168,12 +216,24 @@ impl Runtime {
         if paths.pinned {
             github::isolate_thread(&app.cfg.gh);
         }
+        // A worker opens the database only; the window's instance follows changes and keeps the index.
+        if paths.worker {
+            return Ok(Self {
+                app,
+                poller: None,
+                live_link: None,
+                config_file,
+                sign_in: None,
+                keeper: None,
+                place: Default::default(),
+            });
+        }
         // The app keeps the search index fresh and embedded while it runs, unless `loom serve` already does; a
         // launch pinned to its own files indexes loom's rows only, never the owner's transcripts and docs.
         let embedder = loom::search::fresh::embedder(&paths.database);
         let keeper =
-            loom::search::fresh::start_keeper(paths.database.clone(), app.cfg.clone(), !paths.pinned, embedder)?;
-        let poller = ChangePoller::new(&app, &paths.database)?;
+            Some(loom::search::fresh::start_keeper(paths.database.clone(), app.cfg.clone(), !paths.pinned, embedder)?);
+        let poller = Some(ChangePoller::new(&app, &paths.database)?);
         let live_link = if app.caller.has_env_signal() {
             None
         } else {
@@ -307,7 +367,9 @@ impl Runtime {
             }
             Operation::ChangesPoll => {
                 let denied = self.live_link.as_ref().and_then(desktop::LiveLink::denied);
-                value(self.poller.poll(arguments(args)?, denied)?)
+                let poller =
+                    self.poller.as_mut().ok_or_else(|| Error::usage("a worker instance follows no changes"))?;
+                value(poller.poll(arguments(args)?, denied)?)
             }
             Operation::GithubStatus => {
                 empty(args)?;
@@ -665,6 +727,7 @@ mod tests {
         )
         .unwrap();
         app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
+        let _one = crate::steer::tests::PROOF_CHECK.lock().unwrap_or_else(|e| e.into_inner());
         loom::owner::testing::fake(counted);
         let gate = |app: &mut App, gate: GateFor| {
             app.write(Source::Ui, |tx, ctx| {
@@ -772,6 +835,145 @@ mod tests {
         assert_eq!(github::status(&gh).via, "none");
         github::configure_thread(&gh, true);
         assert!(github::repos(&gh).is_err() && !github::keychain_allowed(), "a later setup never undoes the isolation");
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A worker instance opens the database only: no hub link, change poller or search keeper beside the window's.
+    #[test]
+    fn a_worker_instance_runs_no_link_poller_or_keeper() {
+        let dir = scratch("worker");
+        let database = dir.join("loom.db");
+        let mut paths = Paths::launch(None, Some(database.display().to_string())).unwrap();
+        paths.worker = true;
+        let mut runtime = Runtime::open(paths).unwrap();
+        assert!(runtime.live_link.is_none() && runtime.poller.is_none() && runtime.keeper.is_none());
+        assert!(runtime.dispatch("health.get", "{}").is_ok(), "it answers page calls");
+        assert!(runtime.dispatch("changes.poll", r#"{"after_seq": -1, "limit": 1}"#).is_err());
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An app opened from an agent's shell inherits the agent's variables and still acts as the person: it reads
+    /// Today as the owner, takes the owner's acts, and a critical setting still asks for the owner's check. The check
+    /// runs in a child test process with those variables set.
+    #[test]
+    fn an_app_launched_from_an_agent_shell_acts_as_the_person() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runtime::tests::opened_with_agent_variables", "--ignored", "--test-threads=1"])
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", "6f1c2d3e-0000-4000-8000-0000000000bb")
+            .env("LOOM_SESSION", "6f1c2d3e-0000-4000-8000-0000000000bb")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A config can add agent programs but never remove loom's own: one naming none still finds a `claude` ancestor.
+    /// With the process tree unreadable, an agent's variables decide.
+    #[test]
+    fn a_config_never_removes_an_agent_program() {
+        let names = agent_programs(&[]);
+        assert!(names.iter().any(|n| n == "claude") && names.iter().any(|n| n == "codex"), "{names:?}");
+        let added = agent_programs(&["my-agent".into(), "claude".into()]);
+        assert_eq!(added.iter().filter(|n| *n == "claude").count(), 1, "{added:?}");
+        assert!(added.iter().any(|n| n == "my-agent"));
+        let under_claude: &dyn Fn(&[&str]) -> bool = &|names| names.contains(&"claude");
+        let under_none: &dyn Fn(&[&str]) -> bool = &|_| false;
+        let cfg: Config = Config::layered("[agent]\nancestors = []\n", "test config").unwrap();
+        assert!(cfg.agent.ancestors.is_empty(), "the config names no agent program");
+        assert!(agent_started_by(&agent_programs(&cfg.agent.ancestors), Some(under_claude), || false));
+        assert!(!agent_started_by(&agent_programs(&[]), Some(under_none), || true), "the tree decides");
+        assert!(agent_started_by(&agent_programs(&[]), None, || true), "no tree: the variables decide");
+        assert!(!agent_started_by(&agent_programs(&[]), None, || false));
+    }
+
+    /// `Runtime::open` itself checks the ancestry: a config naming this test's parent program (`cargo`) makes the
+    /// app an agent's, and its levers are refused.
+    #[cfg(unix)]
+    #[test]
+    fn opening_the_app_checks_who_started_it() {
+        let table = loom::sys::process_table(false).expect("the process table");
+        let (_, comm) = table.get(&loom::sys::parent_pid()).expect("this test's parent");
+        let parent = comm.rsplit('/').next().unwrap_or(comm).trim_start_matches('-').to_string();
+        let dir = scratch("opened-by");
+        let config = dir.join("loom.toml");
+        std::fs::write(&config, format!("[agent]\nancestors = [{parent:?}]\n")).unwrap();
+        let text = |path: &Path| Some(path.display().to_string());
+        let mut runtime = Runtime::open(Paths::launch(text(&config), text(&dir.join("loom.db"))).unwrap()).unwrap();
+        assert!(runtime.app.caller.in_agent, "started by {parent}, which the config names");
+        let refused = runtime.dispatch("work.new", r#"{"title": "An agent's item", "type": "chore"}"#).unwrap_err();
+        assert_eq!(refused.code, loom::error::ErrorCode::Refused, "{}", refused.message);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "run by an_app_launched_from_an_agent_shell_acts_as_the_person, with an agent's variables set"]
+    fn opened_with_agent_variables() {
+        assert!(Caller::from_env().has_env_signal(), "the parent test sets an agent's variables");
+        let dir = scratch("agent-shell");
+        let paths = Paths::launch(None, Some(dir.join("loom.db").display().to_string())).unwrap();
+        let mut runtime = Runtime::open_with(paths, &|_| false).unwrap();
+        let today = runtime.dispatch("today.get", "{}").unwrap();
+        assert_eq!((&today["owner"], &today["hidden"]), (&json!(true), &Value::Null), "Today reads as the owner");
+        let made = runtime.dispatch("work.new", r#"{"title": "Owner's item", "type": "chore"}"#).unwrap();
+        assert_eq!(made["title"], "Owner's item", "an owner's act passes");
+        #[cfg(not(target_os = "linux"))]
+        {
+            static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            fn decline(_: &str) -> bool {
+                ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                false
+            }
+            runtime.app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
+            loom::owner::testing::fake(decline);
+            let args = json!({"key": loom::owner::UNLOCK_FOR, "value": "7m"}).to_string();
+            let refused = runtime.dispatch("settings.set", &args);
+            assert!(refused.is_err(), "the declined check changes nothing");
+            assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 1, "a critical setting asks the owner's check");
+        }
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The app opened by an agent's own process is the agent's: every lever is refused, and changes nothing. (Each
+    /// lever writing no event at all is `steer::tests::only_the_owner_pulls_a_lever`; here the app's own background
+    /// work also runs, so what the levers act on is compared instead.)
+    #[test]
+    fn an_app_an_agent_started_pulls_no_lever() {
+        use crate::steer::tests::{SID, lever_calls, seed};
+        let dir = scratch("agent-tree");
+        let launch = || Paths::launch(None, Some(dir.join("loom.db").display().to_string())).unwrap();
+        let mut owner = Runtime::open_with(launch(), &|_| false).unwrap();
+        let (work, run) = seed(&mut owner.app);
+        drop(owner);
+        let mut runtime = Runtime::open_with(launch(), &|_| true).unwrap();
+        let levers_act_on = |rt: &mut Runtime| {
+            rt.app
+                .read(|r, ctx| {
+                    let works = r.works(&loom::store::WorkQuery::default())?.len();
+                    let inbox = loom::domain::ops::msg::list(r, ctx.now, SID, true)?.len();
+                    let snoozed = r.meta(&format!("today.snooze.{work}"))?;
+                    let item = loom::domain::ops::need_work(r, &work)?;
+                    let state = (item.state, item.horizon, item.block_note, item.stage);
+                    let session = r.session(SID)?.map(|s| (s.rest_since, s.ended_at));
+                    let run = loom::domain::ops::need_run(r, &run)?.exec_state;
+                    Ok(format!("{works} {inbox} {snoozed:?} {state:?} {session:?} {run:?}"))
+                })
+                .unwrap()
+        };
+        let before = levers_act_on(&mut runtime);
+        for (op, args) in lever_calls(&work, &run) {
+            let refused = runtime.dispatch(op, &args.to_string()).unwrap_err();
+            assert_eq!(refused.code, loom::error::ErrorCode::Refused, "{op}: {}", refused.message);
+        }
+        assert_eq!(levers_act_on(&mut runtime), before, "nothing changed");
         drop(runtime);
         let _ = std::fs::remove_dir_all(dir);
     }

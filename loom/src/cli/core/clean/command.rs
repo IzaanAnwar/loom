@@ -158,8 +158,8 @@ fn record(log: &Path, prog: &str, args: &[&str]) -> Ran {
     if wrote.is_ok() { Ran::Done(String::new()) } else { Ran::Failed }
 }
 
-/// Folders the cleanup tools are installed in that an app opened from the Finder has no `PATH` for: those only an
-/// admin can write first, then Homebrew's, then the user's own.
+/// Folders the cleanup tools are installed in that an app opened from the Finder has no `PATH` for: system install
+/// folders first, then Homebrew's, then the user's own.
 const TOOL_DIRS: &[&str] = &[
     "/usr/local/go/bin",
     "/Applications/Docker.app/Contents/Resources/bin",
@@ -205,7 +205,7 @@ pub(in crate::cli::core) fn on_path(prog: &str) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
 
-    /// The tool folders come after `PATH`, admin-only ones first, each once, and never a user's general bin folder.
+    /// The tool folders come after `PATH`, system ones first, each once, and never a user's general bin folder.
     #[test]
     fn tool_folders_follow_path() {
         let home = Path::new("/Users/sam");
@@ -225,6 +225,12 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         path
+    }
+
+    /// Runs a `script` through sh: the file is never executed itself, so a writable handle another test thread's
+    /// fork still holds can't make the exec fail (ETXTBSY).
+    fn run_script(tool: &Path, deadline: Duration) -> Ran {
+        run_for(None, "/bin/sh", &[&tool.display().to_string()], deadline)
     }
 
     /// Whether `pid` still runs a moment after a kill. A killed process stays a zombie until its new parent reaps it,
@@ -251,7 +257,7 @@ mod tests {
         let pid_file = std::env::temp_dir().join(format!("loom-clean-cmd-pid-{}", std::process::id()));
         let tool = script("hang", &format!("tail -f /dev/null &\necho $! > {}\nwait", pid_file.display()));
         let started = Instant::now();
-        let ran = run_for(None, &tool.display().to_string(), &[], Duration::from_millis(500));
+        let ran = run_script(&tool, Duration::from_millis(500));
         assert_eq!(ran, Ran::Cut(Duration::from_millis(500)));
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
         let grandchild = std::fs::read_to_string(&pid_file).unwrap();
@@ -264,7 +270,7 @@ mod tests {
     fn a_child_left_holding_the_output_is_cut_too() {
         let pid_file = std::env::temp_dir().join(format!("loom-clean-cmd-orphan-pid-{}", std::process::id()));
         let tool = script("orphan", &format!("tail -f /dev/null &\necho $! > {}\necho done", pid_file.display()));
-        let ran = run_for(None, &tool.display().to_string(), &[], Duration::from_millis(500));
+        let ran = run_script(&tool, Duration::from_millis(500));
         assert_eq!(ran, Ran::Cut(Duration::from_millis(500)));
         let orphan = std::fs::read_to_string(&pid_file).unwrap();
         let _ = std::fs::remove_file(pid_file);
@@ -279,9 +285,9 @@ mod tests {
     #[test]
     fn a_command_in_time_gives_its_output() {
         let ok = script("ok", "echo ' 27.0 '");
-        assert_eq!(run_for(None, &ok.display().to_string(), &[], DEADLINE), Ran::Done("27.0".into()));
+        assert_eq!(run_script(&ok, DEADLINE), Ran::Done("27.0".into()));
         let bad = script("bad", "exit 3");
-        assert_eq!(run_for(None, &bad.display().to_string(), &[], DEADLINE), Ran::Failed);
+        assert_eq!(run_script(&bad, DEADLINE), Ran::Failed);
         assert_eq!(run_for(None, "/nonexistent/loom-tool", &[], DEADLINE), Ran::Failed);
     }
 

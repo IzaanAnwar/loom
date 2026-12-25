@@ -101,7 +101,7 @@ private struct AgentRow: View {
                           isStopped: session.endedAt != nil)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
-                    LineTwo(line: line, isCurrent: isCurrent).font(TextStyle.detail)
+                    LineTwo(line: line, isCurrent: isCurrent, isResting: session.isResting).font(TextStyle.detail)
                 }
             }
             .padding(.horizontal, 8)
@@ -113,7 +113,7 @@ private struct AgentRow: View {
             if inside { Task { await PageData.readAhead(model, .sessionGet, args: AgentPage.args(session.id)) } }
         }
         .help("\(session.name): \(line.spoken)")
-        .accessibilityLabel("\(session.name), \(line.spoken)")
+        .accessibilityLabel("\(session.name)\(session.isResting ? ", resting" : ""), \(line.spoken)")
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
         .contextMenu {
             Button("Open Its Page") { model.showAgent(session.id) }
@@ -125,6 +125,17 @@ private struct AgentRow: View {
                     model.select(.agent(work.id))
                 }
             }
+            Divider()
+            if session.endedAt == nil {
+                if session.isResting {
+                    Button("Wake") { Task { await model.perform(.wake(session: session.id, name: session.name)) } }
+                } else {
+                    Button("Rest") { Task { await model.perform(.rest(session: session.id, name: session.name)) } }
+                }
+                Button("Stop…", role: .destructive) { model.askToStop(session: session.id, name: session.name) }
+            } else {
+                Button("Resume in a Terminal Tab") { Task { await model.resume(session: session.id, name: session.name) } }
+            }
         }
         .transition(.opacity)
     }
@@ -135,10 +146,12 @@ private struct AgentRow: View {
 private struct LineTwo: View {
     let line: AgentBoard.LiveSession.SidebarLine
     let isCurrent: Bool
+    var isResting = false
 
     var body: some View {
         HStack(spacing: 0) {
             if line.isStopped { Text("Stopped · ").foregroundStyle(Ink.quiet(selected: isCurrent)) }
+            else if isResting { Text("Resting · ").foregroundStyle(Ink.quiet(selected: isCurrent)) }
             Text(line.title)
                 .foregroundStyle(line.age == nil && !isCurrent ? Ink.tertiary : Ink.secondary)
                 .lineLimit(1)

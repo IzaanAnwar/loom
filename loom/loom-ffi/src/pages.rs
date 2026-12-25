@@ -318,6 +318,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         ThrottleOff => empty(args).and_then(|()| {
             owner_write(app, |tx, ctx| Ok(json!({"on": false, "was": ops::throttle::off(tx, ctx)?})))
         }),
+        // The owner's levers on agents and items.
+        op if crate::steer::handles(op) => crate::steer::dispatch(app, op, args),
 
         _ => return None,
     })
@@ -366,7 +368,7 @@ fn session_describe(app: &mut App, a: SessionDescribeArgs) -> Result<Value> {
 }
 
 /// The `session.terminal` setting, else Ghostty or iTerm when installed, else Terminal.
-fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
+pub(crate) fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
     let setting = app.read(|r, ctx| ops::settings::get(r, ctx.cfg, "session.terminal"))?;
     loom::terminal::choose(&setting, None, &loom::terminal::installed)
 }
@@ -383,12 +385,12 @@ fn sessions_restore(app: &mut App, ids: &[String]) -> Result<Value> {
     value(loom::sessions::restore_sessions(app, Source::Ui, None, Some(ids), terminal)?)
 }
 
-fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {
+pub(crate) fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {
     app.read(|r, ctx| f(r, ctx))
 }
 
 /// A write only the desktop's owner makes, as the board's signed-in owner.
-fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> Result<Value>) -> Result<Value> {
+pub(crate) fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> Result<Value>) -> Result<Value> {
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
         f(tx, ctx)
@@ -407,7 +409,7 @@ pub(crate) fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Resu
 }
 
 /// One line of an owner's text in a confirm dialog.
-fn line(text: &str) -> String {
+pub(crate) fn line(text: &str) -> String {
     let first = text.lines().next().unwrap_or_default().trim();
     if first.chars().count() > 120 { format!("{}…", first.chars().take(119).collect::<String>()) } else { first.into() }
 }
@@ -1000,7 +1002,8 @@ fn health(app: &mut App) -> Result<Value> {
     let facts = loom::host::facts(&work);
     let total = loom::host::df(&work).map(|(_, total)| total);
     let idle = loom::host::idle::list().len();
-    app.read(|r, ctx| value(ops::machine_health::view(r, ctx, &facts, total, idle)?))
+    let running = loom::cli::core::heavy::running_now(app, None)?;
+    app.read(|r, ctx| value(ops::machine_health::view(r, ctx, &facts, total, idle, &running)?))
 }
 
 /// Removes the items the owner saw in the preview, and says what each freed.
@@ -1571,13 +1574,26 @@ mod tests {
             cpus: Some(10),
             memory_total_bytes: Some(32 * gib),
         };
-        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &facts, Some(200 * gib), 2)).unwrap();
+        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &facts, Some(200 * gib), 2, &[])).unwrap();
         assert_eq!((h.disk.free_bytes, h.disk.floor_bytes), (Some(3 * gib), 10 * gib));
         assert!(!h.ok && h.why.contains("disk"), "under the floor a heavy run waits: {}", h.why);
         let alt = h.accounts.iter().find(|a| a.account == ".claude-work").unwrap();
         assert!(alt.stopped && alt.pct == 100.0, "{alt:?}");
         assert_eq!((h.heavy.held, h.idle), (0, 2));
         assert!(h.heavy.slots >= 1);
+
+        // The strip asks the gate heavy runs use: beside a run that was never measured, nothing starts, though every
+        // reading is inside its limit.
+        let roomy = Facts { disk_free_bytes: Some(80 * gib), ..facts.clone() };
+        let unmeasured = loom::domain::admission::Running {
+            cost: loom::domain::build_cost::BuildCost::unknown("app"),
+            memory_used: 0,
+        };
+        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &roomy, None, 0, &[unmeasured.clone()])).unwrap();
+        assert!(!h.ok, "{}", h.why);
+        assert!(h.checks.iter().any(|c| c.name == "unmeasured" && !c.ok), "{:?}", h.checks);
+        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &roomy, None, 0, &[])).unwrap();
+        assert!(h.ok, "alone, the same machine admits it: {}", h.why);
     }
 
     /// Freeing disk and stopping processes from the app name what they act on; an empty list does nothing.

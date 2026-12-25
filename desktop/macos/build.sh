@@ -35,7 +35,7 @@ if [[ "$arch" != "$host_arch" ]]; then
     (cd "$root/loom" && cargo build --locked --release -p loom-ffi --lib --target "$rust_target")
     rust_out="$CARGO_TARGET_DIR/$rust_target/release"
 fi
-(cd "$root/loom" && "$CARGO_TARGET_DIR/release/loom-bindgen" generate \
+(cd "$root/loom" && "$CARGO_TARGET_DIR/release/loom-bindgen" generate --no-format \
     --library "$CARGO_TARGET_DIR/release/libloom_ffi.dylib" \
     --crate loom_ffi \
     --language swift --out-dir "$generated")

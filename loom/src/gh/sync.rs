@@ -96,6 +96,11 @@ impl PrFetch {
         self.at
     }
 
+    /// GitHub's answer.
+    pub fn response(&self) -> &Response {
+        &self.resp
+    }
+
     /// The base branch's required checks it read over REST, if any.
     pub fn required(&self) -> &[(required::Branch, required::Read)] {
         &self.required
@@ -121,12 +126,35 @@ pub fn fetch_pr(cfg: &crate::config::Config, url: &str, have: &Required, timeout
     Ok(PrFetch { url: url.to_string(), resp, renames, required, at })
 }
 
+/// Reads, before the write, what writing `resp` will read of the clones: each open PR of the owner's that loom has, at
+/// the head and base GitHub shows now. Under a `cmd::git_memo` that the write keeps, the write then finds those
+/// answers and runs no git while it holds the database's write lock; anything else it reads it still runs git for.
+/// It runs without `heads::local_only`, so its answers are at least as complete as the write's own would be.
+pub fn warm(r: &dyn Reader, cfg: &crate::config::Config, resp: &Response, now: Ts) -> Result<()> {
+    let Some(data) = resp.data.as_ref() else { return Ok(()) };
+    for (_, node) in data.prs() {
+        let Some(mut pr) = r.pr(&node.url)? else { continue };
+        if !matches!(pr.state, PrState::Open | PrState::Draft) || node.state != "OPEN" {
+            continue;
+        }
+        pr.head_sha = node.head_ref_oid.clone().or(pr.head_sha);
+        pr.base = node.base_ref_name.clone().or(pr.base);
+        ops::merge::warm(r, cfg, &pr, now)?;
+    }
+    Ok(())
+}
+
 /// Writes a fetched PR, as the sync writes it; its row's `synced_at` is the fetch's time.
 pub fn apply_pr(tx: &mut dyn Tx, caller: &Ctx, f: &PrFetch) -> Result<SyncReport> {
     Required::load(&*tx)?.store(tx, &f.required, f.at)?;
     apply(tx, caller, &f.resp, &f.renames, f.at, Some(&f.url))
 }
 
+/// How long one write of a sync over many PRs runs before it commits and lets other writers in.
+pub const STEP: Duration = Duration::from_millis(250);
+
+/// Writes every PR of `resp` and finishes the sync, in one transaction. A one-PR sync (`only_pr`) leaves `relink`
+/// to the full sync: it reads every stored PR, and no single PR's read changes which items exist.
 pub fn apply(
     tx: &mut dyn Tx,
     caller: &Ctx,
@@ -135,22 +163,17 @@ pub fn apply(
     fetched_at: Ts,
     only_pr: Option<&str>,
 ) -> Result<SyncReport> {
-    let _local = super::heads::local_only();
-    let ctx = Ctx {
-        cfg: caller.cfg,
-        now: caller.now,
-        actor: service_actor(),
-        session_id: None,
-        run_id: None,
-        source: Source::Sync,
-        grant: None,
-        on_behalf_of: None,
-    };
-    if tx.actor(ACTOR)?.is_none() {
-        tx.upsert_actor(&ctx.actor)?;
-    }
-    let mut report = SyncReport {
-        at: ctx.now,
+    let mut report = new_report(resp, caller.now);
+    let written = Written { resp, renames, fetched_at, only_pr };
+    apply_from(tx, caller, &written, 0, None, &mut report)?;
+    finish(tx, caller, resp, only_pr, only_pr.is_none(), &mut report)?;
+    Ok(report)
+}
+
+/// A sync's report before it writes anything.
+pub fn new_report(resp: &Response, now: Ts) -> SyncReport {
+    SyncReport {
+        at: now,
         skipped: false,
         repos: Vec::new(),
         prs_seen: 0,
@@ -164,18 +187,42 @@ pub fn apply(
         merged_on_local_proof: None,
         errors: resp.errors.iter().map(|e| e.message.clone()).collect(),
         read: None,
-    };
+    }
+}
+
+/// What a sync writes: the response, the renames read before it, when it was fetched, and the one PR it was for.
+#[derive(Clone, Copy)]
+pub struct Written<'a> {
+    pub resp: &'a Response,
+    pub renames: &'a Renames,
+    pub fetched_at: Ts,
+    pub only_pr: Option<&'a str>,
+}
+
+/// Writes the PRs of the response from the `from`th on, each whole, until all are written or `step` has passed.
+/// Returns where the next write goes on, or None once every PR is written.
+pub fn apply_from(
+    tx: &mut dyn Tx,
+    caller: &Ctx,
+    w: &Written,
+    from: usize,
+    step: Option<Duration>,
+    report: &mut SyncReport,
+) -> Result<Option<usize>> {
+    let Written { resp, renames, fetched_at, only_pr } = *w;
+    let started = std::time::Instant::now();
+    let _local = super::heads::local_only();
+    let ctx = sync_ctx(tx, caller)?;
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
     let ci_settle = ops::settings::duration(&*tx, ctx.cfg, super::snapshot::CI_SETTLE_KEY)?;
     let (blocked, manual, repo_ids) = (unlinked(tx)?, manual_links(tx)?, data.repo_ids());
     let known = Known { blocked, manual, repo_ids, renames, ci_settle, required: Required::load(&*tx)? };
-    let mut read = Vec::new();
-    for (repo, node) in data.prs() {
-        read.push(node.url.clone());
+    let prs = data.prs();
+    for (i, (repo, node)) in prs.iter().enumerate().skip(from) {
         if !report.repos.iter().any(|r| r == repo) {
             report.repos.push(repo.to_string());
         }
-        let synced = match sync_one(tx, &ctx, repo, node, fetched_at, &known, &mut report)? {
+        let synced = match sync_one(tx, &ctx, repo, node, fetched_at, &known, report)? {
             Some(snap) => SyncedPr { pr: snap.pr, own: snap.own },
             None => {
                 let pr = tx.pr(&node.url)?.ok_or_else(|| Error::internal("a newer row vanished"))?;
@@ -185,15 +232,42 @@ pub fn apply(
         if only_pr.is_some_and(|u| u == synced.pr.url) {
             report.pr = Some(synced);
         }
+        if step.is_some_and(|s| started.elapsed() >= s) && i + 1 < prs.len() {
+            return Ok(Some(i + 1));
+        }
     }
+    Ok(None)
+}
+
+/// A sync's last write, once its PRs are written: links stored PRs to items made since (`relink`), drops old gates,
+/// settles the waits on the PRs read and counts the open PRs. With `only_pr`, the report carries that PR.
+pub fn finish(
+    tx: &mut dyn Tx,
+    caller: &Ctx,
+    resp: &Response,
+    only_pr: Option<&str>,
+    relink_all: bool,
+    report: &mut SyncReport,
+) -> Result<()> {
+    let _local = super::heads::local_only();
+    let ctx = sync_ctx(tx, caller)?;
+    let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
+    let read: Vec<String> = data.prs().iter().map(|(_, node)| node.url.clone()).collect();
     report.repos.sort();
-    relink(tx, &ctx, &known, &mut report)?;
-    ops::merge::drop_old_gates(tx, &ctx)?;
     if let Some(url) = only_pr
         && report.pr.is_none()
     {
         return Err(Error::not_found("PR", url));
     }
+    if relink_all {
+        let ci_settle = ops::settings::duration(&*tx, ctx.cfg, super::snapshot::CI_SETTLE_KEY)?;
+        let renames = Renames::default();
+        let (blocked, manual) = (unlinked(tx)?, manual_links(tx)?);
+        let required = Required::load(&*tx)?;
+        let known = Known { blocked, manual, repo_ids: data.repo_ids(), renames: &renames, ci_settle, required };
+        relink(tx, &ctx, &known, report)?;
+    }
+    ops::merge::drop_old_gates(tx, &ctx)?;
     ops::wait::settle_synced(tx, &ctx, &read)?;
     if let Some(synced) = report.pr.as_ref().filter(|p| p.pr.state == PrState::Merged) {
         report.merged_on_local_proof = ops::local_proof::authorized(&*tx, &synced.pr)?;
@@ -211,7 +285,25 @@ pub fn apply(
             PrAwaiting::None => {}
         }
     }
-    Ok(report)
+    Ok(())
+}
+
+/// The sync's own context: it writes as the GitHub sync service, whoever runs it.
+fn sync_ctx<'a>(tx: &mut dyn Tx, caller: &Ctx<'a>) -> Result<Ctx<'a>> {
+    let ctx = Ctx {
+        cfg: caller.cfg,
+        now: caller.now,
+        actor: service_actor(),
+        session_id: None,
+        run_id: None,
+        source: Source::Sync,
+        grant: None,
+        on_behalf_of: None,
+    };
+    if tx.actor(ACTOR)?.is_none() {
+        tx.upsert_actor(&ctx.actor)?;
+    }
+    Ok(ctx)
 }
 
 fn sync_one(
