@@ -416,8 +416,9 @@ impl SqliteStore {
         let store = SqliteStore::on(conn, path);
         let v = store.schema_version()?;
         if v != SCHEMA_VERSION {
+            let restart = if v > SCHEMA_VERSION { "the newer loom that moved it" } else { "this loom" };
             return Err(Error::internal(format!(
-                "the database is at schema v{v}, not v{SCHEMA_VERSION}: restart loom serve with this loom"
+                "the database is at schema v{v}, not v{SCHEMA_VERSION}: restart loom serve with {restart}"
             )));
         }
         Ok(store)

@@ -247,6 +247,7 @@ mod tests {
         channel, run_one,
         tests::{app_at, on_runtime},
     };
+    use crate::store::Store;
 
     /// A stepped sync whose own connection can't open (another loom moved the schema) is recorded in the sync's
     /// health, as a failed plan is.
@@ -269,7 +270,9 @@ mod tests {
         crate::store::fault::set_schema_version(app.db.path(), 999).unwrap();
         let (handle, jobs) = channel(&app, 0).unwrap();
         let sync = on_runtime(move || Box::pin(async move { apply_stepped(&handle, plan, fetched).await.map(|_| ()) }));
+        let until = Instant::now() + Duration::from_secs(30);
         while !sync.is_finished() {
+            assert!(Instant::now() < until, "the stepped sync never finished");
             if let Ok(job) = jobs.recv_timeout(Duration::from_millis(50)) {
                 run_one(&mut app, job);
             }

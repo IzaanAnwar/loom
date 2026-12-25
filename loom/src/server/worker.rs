@@ -306,7 +306,7 @@ pub(super) mod tests {
                         .steps_as(crate::gh::sync::ACTOR, Source::Sync, move |steps| {
                             steps.write(&mut |tx, _| tx.set_meta("test.step", "1"))?;
                             entered.send(()).unwrap();
-                            held.recv().unwrap();
+                            held.recv_timeout(wait).expect("the test released the job");
                             steps.write(&mut |tx, _| tx.set_meta("test.step", "2"))?;
                             steps.read(|r, _, _| r.meta("test.app"))
                         })
