@@ -38,6 +38,44 @@ shows it as after `work rekey` (left out when never moved, or not an item id of 
 The desktop bridge takes `call(name, args)` and returns a JSON value or a
 structured error. These are the named operations for the first desktop app.
 
+The Town page's town is `desktop/town` (loom town in three.js, with the office as a home's inside; `pnpm build`
+makes `dist`, which the app copies into `Contents/Resources/Room`) in a `WKWebView`, served under
+`loom-room://office/` with no network (`connect-src 'none'`). It calls loom through the message handler `room` with
+`{id, op, args}`, where `op` is `town.snapshot {}`, `town.next {cursor: {epoch, seq, tick, v}}`,
+`town.pin {resident, district, x, z}`, `town.unpin {resident}`, `town.hold`, `town.route {to}`,
+`town.say {to, text (1 to 4000 characters), reply_to?}`, `town.receipts {letter}`, `town.plaque {resident}`,
+`town.laws`, `town.law.make {kind, from? (at most 50 ids)}`, `town.law.revoke {law}`, `town.yard`, `needs_you.get {}`
+(the door's rows, the same as Today's Needs you), `town.answer {id, answer}` (a plain ask answered at the door; the
+core refuses anything else),
+`room.snapshot`,
+`room.events`, `room.desk.pin`, `room.desk.unpin` or `room.desk.hold` with those operations' own arguments and limits,
+`room.open {session}` (the app shows that conversation), `town.clear {op, args}` (a roadblock's clear the app carries
+out: `decision.card {id}` opens the ask on Today, `needs_you.get {}` opens Today's Needs you, `coord.get {}` the
+coordination view, `settings.get {}` Settings,
+and `capacity.set {builders (1 to 64), why?}` sets the builders as Settings does; any other clear is refused), or
+`town.prefs.set {look?, tier?, ambient?}` (the app keeps the owner's town
+settings in its own preferences, never in loom: `look` is `blocks|smooth`, `tier` is `auto|high|balanced|low`,
+`ambient` is `attended|always|off`); anything else, or any other argument, is refused. The app calls the operation through
+`call` as the owner and answers with `window.loomRoom.reply({id, ok, value | error})`; when loom changes it calls
+`window.loomRoom.wake()`. `window.loomOffice.look(night, reduced)` follows the window's appearance and reduce-motion
+setting, and `window.loomOffice.clock(hour, battery, lowPower)` runs once a minute and when the power state changes;
+the page's address carries the same at load (`theme`, `rm`, `look`, `tier`, `ambient`, `hour`, `power`, `lp`). The page carries the same policy as a `<meta>` copy. The town reads loom only when woken: the app calls
+`window.loomRoom.wake()` when loom's change counter moves, the page then calls `town.next` with at most one in
+flight and at most two a second (wakes in between are folded into one read), plus one safety read every 30 s while
+it is shown, and none while hidden or minimized. Hidden for 60 s (another page, the window minimized or covered), the
+page frees its WebGL context with its buffers and textures and keeps only the model; shown again, it builds the
+town where the camera was, inside a home if one was open. `town.hold {secs}` (0–600, 0 lets go) holds the layout while the
+owner drags a home. A page whose web process crashed is reloaded at most 3 times in 10 minutes; after that it
+loads with `stopped=1` and shows the list with "The town stopped" and Reopen, which calls `town.reopen` (the app
+resets the count and loads the town again). Until the core answers `town.*`, the page shows the list with "The town
+arrives with the next loom update", never an error. Every number it shows (homes, helpers, who needs you, shipped, in review,
+laws, plaques, disk) is a field loom sent, never counted by the page. The office keeps no count of its own either:
+the raised hand and each desk's action come from `room.snapshot`, read again on a `needs_you` event, after a message
+to or from the owner, and every 30 s. A hidden page reads and draws nothing, and a page at rest draws nothing (gentle motion runs at 30 fps for 20 s after
+the last input while the window has focus, then stops); a lost WebGL context builds the town again; a loom without
+the town's operations shows "Town needs loom's town feed" (the office: "Office needs loom's room map"); without
+WebGL the page is the town's list, the same tree VoiceOver reads; if the page's process ends the app loads it again.
+
 | Name | Args | Result |
 |---|---|---|
 | `today.get` | `{flight_limit?, ship_days?, agents?}` | Today sections, the owner's ask cards in full (`cards`; a proposed plan's carries its items as `plan`, approved with `plan.approve`), why decisions are hidden (`hidden`), in-flight work by what it waits on (`in_flight`), the per-person limit and ship nudge (`flight`), the day's moves (`moved_today`), full throttle's `throttle {on, reach, line?, until?}` (`reach` {logins, from, covers, misses, pending_logins?}, `throttle::reach`: the configured repos under `logins` and under none of them, so the app can say when it covers nothing. While off, `logins` are the ones turning it on would use, from the `self.github_logins` setting or, while that is empty, `[self]` (`from`). While on, they are the ones it was turned on for, which `throttle::covers` merges by, and `pending_logins` the ones in force now when they differ, which take effect only when it is turned on again; while it is on, `line` speaks to the owner, `ops::throttle::owner_line`, and `until` is when it ends, for the app to say by its own clock), the owner's presence (`presence {away, away_until?}`: whether loom counts him away, said or by no prompt for `cockpit.away_after`, and until when he said; `presence.set` changes it), the owner's asks loom answered for him in the last day as `digest.get` lists them (`decided_for_you`, empty outside the owner's window) and workload warnings; with `agents` (`"open"` or `"done"`) the agent board as `agent.list` answers it (`agents`) and the shared cards as `shared.list` marks them (`shared`, left out while the hub link stands refused), from the same read |
@@ -103,7 +141,7 @@ the options from the app's `--config` and `--db` arguments (null when not given)
 `loom_desktop_owner_window(hwnd)` names the window that owns the Windows Hello dialog for a gate or an owner setting
 (`loom-ffi/src/c_abi_launch.rs`).
 
-**Needs you** (`ops::needs_you`). `needs_you.get` closes stale rows (`sweep`) and answers `NeedsYou` {rows, count, on_hold}: one `Row` {id, kind (`decision`, `gate`, `task`, `command`, `look`, `merge`), what, unblocks, if_waits, minutes?, state (`ready`, `on_hold`, `confirm`, `not_ready`), hold?, missing?, chat_answer?, stakes (`prod`, `security`, `normal`), waiting {items, prs, sessions, urgent?}, after?, under, folded?, progress?, actions: [{label, op, args, touch_id?}], work_id?, pr_url?, opened_at?, asked_by_session?} per open decision that is not a note (loom's own "Ready to merge" lines are left to the merge rows), plus one `merge` row per open PR of the owner's that he merges (`merge::line_merger`) and whose merge checks pass on its head (`merge::readiness`), its `unblocks` the first plain line of the PR body that is no `Needs:`-style line (`ask_card::summary_of`). One row per PR: a decision recorded as being about a PR that has a merge row (`decide ask --pr`, or loom's own line) is folded into it (`folded`: "D-n: <what>"), and merging answers it. A merge row whose PR must go after another still open (the open PR its branch is stacked on, an open PR or unfinished item its body's `Needs:` lines name, an unfinished item its item is blocked by or ordered after) is `not_ready`, `missing` "after <label>: …", with no Merge button, whether or not that PR has a row. A decision recorded as being about an open PR that isn't ready (not loom's look line, which is itself what an agent's merge waits for) is `not_ready` with what the PR lacks, each line led by who clears it (`Readiness.stuck`, else `missing`), and no buttons. A row's `waiting` is its item, the items blocked by its gate, every open item that waits on those (`Dep`, `After`, followed through), their open PRs, and the live sessions that asked, joined or wait on it. Its stakes are `prod` for a release or prod gate, else `prod` or `security` when its words or a waiting item's title name them. Rows sort by: held last, stakes, `Waiting::weight` (items 3, PRs 2, sessions 1, an urgent item 5) most first, minutes fewest first, oldest first. A row waits under another (`after`, in that row's `under`; the parent counts the child's waiting) when it follows that decision (`--follows`), its item is blocked by or ordered after that row's item, its PR is stacked on that row's PR, or its PR body's `Needs:` lines name that row's PR or item. A held row (`decide hold`, `pr hold`, `needs_you.hold`, or the hold of the PR it is recorded as being about) is `on_hold`, and its one action is "Off hold" (`needs_you.hold {subject}`, the owner's). Only the owner holds a release or prod gate, or a decision whose words name prod or security (exit 3 for an agent). A gate the owner answered by typing in chat (the prompt hook's owner-typed lines, `prompt_answer::record`, which records `decision.chat_answer` {answer, session} as the owner instead of refusing, and tells the session it waits for his confirmation) is `confirm`: its first action confirms that answer through `decision.answer` (Touch ID for a release or prod gate). An option button calls `decision.answer {id, answer}`; a merge row's one button calls `needs_you.merge {pr, head}` (`head` required), which finds the PR's merge row ready and not held at exactly that head (`needs_you::merge_words`, else exit 3), asks the owner's system check with "Merge <label> (<title>) at <head> into <base>" (`owner::Act::Merge`), then starts the same merge-when-green.sh as `loom pr merge` on its own thread with `MWG_EXPECT_HEAD` = that head and `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` first on PATH, and answers `{merging}` at once. The script syncs the PR and never merges another head (exit 6, the row says so: a PR behind its base is updated and its new head needs a new confirmation). Meanwhile the row has `progress` "merging…" and no Merge button; then "merged" or "the merge stopped: <its last lines>", kept 10 minutes.
+**Needs you** (`ops::needs_you`). `needs_you.get` closes stale rows (`sweep`) and answers `NeedsYou` {rows, count, on_hold}: one `Row` {id, kind (`decision`, `gate`, `task`, `command`, `look`, `merge`), what, unblocks, if_waits, minutes?, state (`ready`, `on_hold`, `confirm`, `not_ready`), hold?, missing?, chat_answer?, stakes (`prod`, `security`, `normal`), waiting {items, prs, sessions, urgent?}, after?, under, folded?, progress?, actions: [{label, op, args, touch_id?}], work_id?, pr_url?, opened_at?, asked_by_session?, plan? (a proposed plan, approved with its items on Today's plan card)} per open decision that is not a note (loom's own "Ready to merge" lines are left to the merge rows), plus one `merge` row per open PR of the owner's that he merges (`merge::line_merger`) and whose merge checks pass on its head (`merge::readiness`), its `unblocks` the first plain line of the PR body that is no `Needs:`-style line (`ask_card::summary_of`). One row per PR: a decision recorded as being about a PR that has a merge row (`decide ask --pr`, or loom's own line) is folded into it (`folded`: "D-n: <what>"), and merging answers it. A merge row whose PR must go after another still open (the open PR its branch is stacked on, an open PR or unfinished item its body's `Needs:` lines name, an unfinished item its item is blocked by or ordered after) is `not_ready`, `missing` "after <label>: …", with no Merge button, whether or not that PR has a row. A decision recorded as being about an open PR that isn't ready (not loom's look line, which is itself what an agent's merge waits for) is `not_ready` with what the PR lacks, each line led by who clears it (`Readiness.stuck`, else `missing`), and no buttons. A row's `waiting` is its item, the items blocked by its gate, every open item that waits on those (`Dep`, `After`, followed through), their open PRs, and the live sessions that asked, joined or wait on it. Its stakes are `prod` for a release or prod gate, else `prod` or `security` when its words or a waiting item's title name them. Rows sort by: held last, stakes, `Waiting::weight` (items 3, PRs 2, sessions 1, an urgent item 5) most first, minutes fewest first, oldest first. A row waits under another (`after`, in that row's `under`; the parent counts the child's waiting) when it follows that decision (`--follows`), its item is blocked by or ordered after that row's item, its PR is stacked on that row's PR, or its PR body's `Needs:` lines name that row's PR or item. A held row (`decide hold`, `pr hold`, `needs_you.hold`, or the hold of the PR it is recorded as being about) is `on_hold`, and its one action is "Off hold" (`needs_you.hold {subject}`, the owner's). Only the owner holds a release or prod gate, or a decision whose words name prod or security (exit 3 for an agent). A gate the owner answered by typing in chat (the prompt hook's owner-typed lines, `prompt_answer::record`, which records `decision.chat_answer` {answer, session} as the owner instead of refusing, and tells the session it waits for his confirmation) is `confirm`: its first action confirms that answer through `decision.answer` (Touch ID for a release or prod gate). An option button calls `decision.answer {id, answer}`; a merge row's one button calls `needs_you.merge {pr, head}` (`head` required), which finds the PR's merge row ready and not held at exactly that head (`needs_you::merge_words`, else exit 3), asks the owner's system check with "Merge <label> (<title>) at <head> into <base>" (`owner::Act::Merge`), then starts the same merge-when-green.sh as `loom pr merge` on its own thread with `MWG_EXPECT_HEAD` = that head and `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` first on PATH, and answers `{merging}` at once. The script syncs the PR and never merges another head (exit 6, the row says so: a PR behind its base is updated and its new head needs a new confirmation). Meanwhile the row has `progress` "merging…" and no Merge button; then "merged" or "the merge stopped: <its last lines>", kept 10 minutes.
 
 ## Room and Brief (LOOM-901)
 
@@ -187,6 +225,7 @@ closed or hidden page costs nothing. No town operation calls a model, writes an 
 | `town.law.make` | `{kind, from?}` | `LawView`: a critical act (the owner's proof every time); `from` the decisions it answers |
 | `town.law.revoke` | `{law}` | `LawView` |
 | `town.yard` | `{}` | `[PlotView]` |
+| `town.answer` | `{id, answer}` | `Decision`, as `decision.answer`; refused unless `id` is a ready plain ask on Needs you and `answer` one of its own buttons, none needing Touch ID: a plan, gate, look, merge, task or held row is refused ("open it on Today") |
 
 `town.next` answers at once: the core serves every page from one worker, so it never parks a call. While no event,
 commit, shown disk figure or minute moved, a pull reads nothing and answers no ops. The page keeps
@@ -201,7 +240,8 @@ confirmation of a letter, `loom.toml` (laws' guards, the yard's caps) and the fr
 shown to 0.1 GB).
 
 A clear on a roadblock names an existing operation (`Clear.op`, `Clear.args`); the page calls that operation, under
-its own rules and act class. The town adds no power of its own.
+its own rules and act class. The town adds no power of its own. An ask whose `decision.asked` recorded a
+`law_kind` also offers "Make it a law": `town.law.make {kind, from: [the ask]}`, act `grant`, with proof.
 
 ### Types
 
@@ -365,7 +405,7 @@ type PlaqueDetail = PlaqueView & {
 type HallView = {
   laws: LawView[];               // standing laws first, revoked ones last
   throttle: { on: boolean; until?: string };
-  builders: { live: number; limit: number; queued: number };
+  builders: { live: number; limit: number; queued: number; ceiling?: number };  // ceiling: the owner's, when set
   yard: {
     slots: number; used: number;
     spent: number;               // builder-minutes plot agents ran, for runs last seen in the last day
@@ -396,9 +436,10 @@ type PlotView = {
 
 type Summary = {
   homes: number; helpers: number;
-  need_you: number;              // the door's count: open owner questions, each once; the same number as the door
+  need_you: number;              // Needs you's count, the same as `needs_you.get`'s `count`
   letters: number;               // letters not yet confirmed
-  laws: number; plaques: number; yard: number;
+  laws: number;                  // standing laws; revoked ones are listed in the hall but not counted
+  plaques: number; yard: number;
   disk_free_gb?: number;
   everyone?: { from: string; text: string; at: string };  // the last letter to everyone
   light: 'night' | 'dawn' | 'day' | 'dusk';  // from the owner's local hour (5, 8, 17, 20); sent when it changes
@@ -414,8 +455,8 @@ type Summary = {
 - Ticks the page missed come merged in one answer: their ops in order. Cues are news only on the tick they happen:
   a late page gets the newest tick's cues, and the rest count in `dropped`. A cue older than 5 s is never sent.
 - `town.next` never waits: the core answers each pull on its own thread, so a page has one pull in flight.
-- `needs_you` and `summary.need_you` are recounted by loom from the open decisions and requests whenever the log
-  moves; the page never adds or subtracts.
+- `summary.need_you` is `needs_you::list`'s count (the rows `needs_you.get` answers), and a resident's `needs_you` its
+  session's open questions; both are recounted by loom whenever the log moves; the page never adds or subtracts.
 
 ### Names
 

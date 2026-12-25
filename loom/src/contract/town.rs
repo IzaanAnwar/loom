@@ -61,6 +61,14 @@ pub struct TownLawMakeArgs {
     pub from: Vec<String>,
 }
 
+/// `town.answer`: the owner answers a plain ask at the door with one of its own buttons.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TownAnswerArgs {
+    pub id: String,
+    pub answer: String,
+}
+
 /// `town.law.revoke`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

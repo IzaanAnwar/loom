@@ -62,6 +62,7 @@ operations! {
     TownLawMake => "town.law.make",
     TownLawRevoke => "town.law.revoke",
     TownYard => "town.yard",
+    TownAnswer => "town.answer",
     NowGet => "now.get",
     HomeGet => "home.get",
     CardsList => "cards.list",
