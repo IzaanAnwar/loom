@@ -73,6 +73,9 @@ export interface StageHooks {
 
 /** The width a card covers, with its margin: the card's 360 and 16 each side. */
 const CARD_COVERS = 392;
+/** How often, and how many times, a speaker still walking is looked for again before its words go to a toast. */
+const SPEAK_RETRY_MS = 250,
+  SPEAK_TRIES = 120;
 
 /** The keys that move the camera, by physical key, so they work on any keyboard layout. */
 export const CAMERA_KEYS: Record<string, CameraKey> = {
@@ -767,10 +770,13 @@ export class TownPage {
     if (c.k === 'talk') {
       // the speaker walks over to the one it talks to; its words show over its head once it is there
       const there = this.stage?.visit(c.from, c.to);
-      const speak = () => {
-        if (!this.stage?.say(c.from, c.text)) this.toast(`${name(c.from)} → ${name(c.to)}: ${c.text}`);
+      // the words wait for the walk to end, however slowly frames come; past a while they go to a toast
+      const speak = (tries = 0) => {
+        if (this.stage?.say(c.from, c.text)) return;
+        if (tries < SPEAK_TRIES && this.stage?.isWalking(c.from)) window.setTimeout(() => speak(tries + 1), SPEAK_RETRY_MS);
+        else this.toast(`${name(c.from)} → ${name(c.to)}: ${c.text}`);
       };
-      if (there) window.setTimeout(speak, there * 1000);
+      if (there) window.setTimeout(() => speak(), there * 1000);
       else speak();
       this.say(`${name(c.from)} to ${name(c.to)}: ${c.text}`);
     } else if (c.k === 'ring') {

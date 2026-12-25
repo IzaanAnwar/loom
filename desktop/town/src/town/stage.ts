@@ -91,6 +91,8 @@ const DRAG_PX = 5;
 /** The town's usual angle: from the south, a little east; and the turns a long street or a narrow canvas may use. */
 const FRONT_AZ = 0.3;
 const TURNS = [-0.3, 0.6, -0.6, 0.9, -0.9, 1.2, -1.2];
+const HOME_M = 30,
+  HOME_POLAR = 1.08;
 const STREET_POLAR = 0.95,
   CITY_POLAR = 0.86,
   MAX_DIST_M = 420;
@@ -947,7 +949,12 @@ export class TownStage {
     if (view.kind === 'home') {
       const r = this.model?.residents.get(view.id);
       const lot = r?.lot ?? (r?.parent ? this.model?.residents.get(r.parent)?.lot : undefined);
-      if (lot) return [new THREE.Vector3(lot.x, 1.0, lot.z + 1.2), 30, 1.08, 0.3];
+      if (lot) {
+        // the house and its porch in view, from 30 m or as far as a narrow canvas needs
+        const box = [-3, 3].flatMap((dx) => [-7.1, 0].flatMap((dz) => [0, 6.2].map((y) => new THREE.Vector3(lot.x + dx, y, lot.z + dz))));
+        const at = new THREE.Vector3(lot.x, 1.0, lot.z + 1.2);
+        return [at, Math.max(HOME_M, this.fitDistance(at, box, HOME_POLAR, FRONT_AZ)), HOME_POLAR, FRONT_AZ];
+      }
     }
     if (view.kind === 'place') {
       const p = lay.places;
@@ -1222,6 +1229,12 @@ export class TownStage {
 
   /** Resident `from` walks over to `to`, talks a while, then walks back. Answers the seconds until it is there,
    *  or null when either isn't drawn or the two share a home. */
+  /** Whether resident `id` is on its way somewhere now. */
+  isWalking(id: string): boolean {
+    for (const w of this.people.walkers?.() ?? []) if (w.id === id) return true;
+    return false;
+  }
+
   visit(from: string, to: string): number | null {
     const a = this.spec?.residents.get(`res:${from}`),
       b = this.spec?.residents.get(`res:${to}`);
