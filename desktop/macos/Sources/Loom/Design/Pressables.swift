@@ -59,9 +59,11 @@ private struct PressBody<Label: View>: View {
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isFocused) private var isFocused
 
     var body: some View {
         styled
+            .overlay { if isFocused { focusRing } }
             // A pick moves at once, as in Mail and Finder, whatever animation the change came in.
             .transaction(value: kind.isSelected) { $0.animation = nil }
             .scaleEffect(isPressed && isEnabled && !reduceMotion ? pressedScale : 1)
@@ -73,9 +75,25 @@ private struct PressBody<Label: View>: View {
     private func pushInk(_ emphasis: PressKind.Emphasis) -> AnyShapeStyle {
         switch emphasis {
         case .primary: AnyShapeStyle(.white)
-        case _ where !isEnabled: AnyShapeStyle(Ink.tertiary)
+        case _ where !isEnabled: AnyShapeStyle(Ink.quiet)
         case .secondary: AnyShapeStyle(Ink.label)
         case .aside: AnyShapeStyle(isHovered ? Ink.label : Ink.secondary)
+        }
+    }
+
+    /// The keyboard's place, in the accent, on the control's own outline: Tab and Full Keyboard Access always show it.
+    private var focusRing: some View {
+        RoundedRectangle(cornerRadius: focusRadius, style: .continuous)
+            .strokeBorder(Ink.accent, lineWidth: 2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var focusRadius: CGFloat {
+        switch kind {
+        case .card: Radius.card
+        case .icon: Radius.control
+        default: Radius.row
         }
     }
 
@@ -101,6 +119,7 @@ private struct PressBody<Label: View>: View {
         case .row(let selected):
             let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
             label
+                .environment(\.rowLifted, selected || isPressed || isHovered)
                 .background(shape.fill(selected || isPressed ? Ink.selected : isHovered ? Ink.hover : .clear))
                 .contentShape(shape)
         case .card(let selected):
@@ -120,7 +139,7 @@ private struct PressBody<Label: View>: View {
                 .foregroundStyle(pushInk(emphasis))
                 .padding(.horizontal, 13)
                 .frame(height: 30)
-                .background(shape.fill(primary ? AnyShapeStyle(Ink.accent) : AnyShapeStyle(isHovered || isPressed ? Ink.selected : Ink.fill)))
+                .background(shape.fill(primary ? AnyShapeStyle(Ink.primaryFill) : AnyShapeStyle(isHovered || isPressed ? Ink.selected : Ink.fill)))
                 .overlay { if primary && (isHovered || isPressed) { shape.fill(.white.opacity(isPressed ? 0.12 : 0.07)) } }
                 // A quiet button that is off reads in tertiary ink, still legible; only the accent one fades.
                 .opacity(isEnabled || !primary ? 1 : 0.4)

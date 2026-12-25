@@ -22,7 +22,7 @@ struct SendButton: View {
                 }
             }
             .frame(width: size, height: size)
-            .background(Circle().fill(isEnabled || isSending ? AnyShapeStyle(Ink.accent) : AnyShapeStyle(Ink.selected)))
+            .background(Circle().fill(isEnabled || isSending ? AnyShapeStyle(Ink.primaryFill) : AnyShapeStyle(Ink.selected)))
             .contentShape(Circle())
         }
         .buttonStyle(.plain(scale: 0.94))

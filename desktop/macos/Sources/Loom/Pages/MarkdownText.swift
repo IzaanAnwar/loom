@@ -17,6 +17,8 @@ struct MarkdownText: View {
     var body: some View {
         let blocks = whole?.source == source ? whole?.blocks ?? [] : Self.shownAtOnce(source)
         VStack(alignment: .leading, spacing: MarkdownStyle.blockSpacing) { rows(blocks) }
+        // Links in AppKit's link blue, which reads 4.5:1 where the accent may not.
+        .tint(Ink.link)
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: source) {
@@ -66,8 +68,8 @@ struct MarkdownText: View {
         case .item(let text, let marker, let level):
             HStack(alignment: .firstTextBaseline, spacing: MarkdownStyle.markerGap) {
                 switch marker {
-                case .bullet: Text("•").foregroundStyle(Ink.tertiary)
-                case .number(let number): Text("\(number).").monospacedDigit().foregroundStyle(Ink.tertiary)
+                case .bullet: Text("•").foregroundStyle(Ink.quiet)
+                case .number(let number): Text("\(number).").monospacedDigit().foregroundStyle(Ink.quiet)
                 case .box(let checked):
                     Image(systemName: checked ? "checkmark.square.fill" : "square")
                         .foregroundStyle(checked ? Ink.ok : Ink.tertiary)
