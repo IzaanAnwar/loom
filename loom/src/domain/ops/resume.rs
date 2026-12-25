@@ -27,7 +27,10 @@ pub const LIST_FOR: Duration = Duration::from_secs(7 * 86_400);
 /// How far back `session resume` looks up a name or id.
 const FIND_FOR: Duration = Duration::from_secs(60 * 86_400);
 /// End reasons a person chose (`/exit`, `/clear`, logout, `/resume`); any other end means it was cut off.
-const LEFT_ON_PURPOSE: &[&str] = &["prompt_input_exit", "clear", "logout", "resume", "bypass_permissions_disabled"];
+const LEFT_ON_PURPOSE: &[&str] =
+    &["prompt_input_exit", "clear", "logout", "resume", "bypass_permissions_disabled", STOPPED_BY_OWNER];
+/// The end reason the owner's stop records; a later end from the stopped process keeps it.
+pub const STOPPED_BY_OWNER: &str = "stopped";
 /// A tab loom opened this recently may still be starting: it is not opened again.
 const OPENING_FOR: Duration = Duration::from_secs(120);
 /// Process records read per session: a resumed session has one per process it ran in.

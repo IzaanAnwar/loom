@@ -281,3 +281,41 @@ fn a_shared_item_lists_its_linked_local_items() {
     assert!(env.db_read(|r| today_board::links(r, unrelated)).is_empty());
     let _ = other;
 }
+
+/// An item is stale once it started, no session is on it and nothing moved for a week; snoozing it takes it off the
+/// Stale list until the day, and the board says that day.
+#[test]
+fn a_started_item_nobody_touched_for_a_week_is_stale_until_snoozed() {
+    let mut env = Env::new("today-stale");
+    env.start_session("s1");
+    let old = env.work("Retry failed webhooks");
+    let snoozed = env.work("Audit log export");
+    let planned = env.work("Dark mode");
+    env.builder("s1", &old).unwrap();
+    env.builder("s1", &snoozed).unwrap();
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "other", None));
+    let rows = |env: &mut Env| {
+        let now = env.now();
+        env.db.read(|r| {
+            let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
+            let doing = Doing::read(r, &ctx, true)?;
+            today_board::agent_board(r, &ctx, &doing, AgentFilter::Open)
+        }).unwrap()
+    };
+    let stale = |rows: &[today_board::Row]| rows.iter().filter(|row| row.stale).map(|row| row.work.id.clone()).collect::<Vec<_>>();
+    assert!(stale(&rows(&mut env)).is_empty(), "nothing is stale on its first day");
+    env.advance(8 * 24 * 60);
+    let until = env.now().plus(std::time::Duration::from_secs(3 * 86_400)).to_string();
+    env.try_as(&human(), Source::Ui, |tx, ctx| today_board::snooze(tx, ctx, &snoozed, &until[..10])).unwrap();
+    let now = rows(&mut env);
+    assert_eq!(stale(&now), [old.clone()], "the planned one never started and the snoozed one waits");
+    let held = now.iter().find(|row| row.work.id == snoozed).unwrap();
+    assert_eq!(held.snoozed_until.as_deref(), Some(&until[..10]));
+    assert!(now.iter().any(|row| row.work.id == planned && !row.stale));
+    env.advance(4 * 24 * 60);
+    let mut after = stale(&rows(&mut env));
+    after.sort();
+    let mut both = vec![old, snoozed];
+    both.sort();
+    assert_eq!(after, both, "the snooze ran out");
+}

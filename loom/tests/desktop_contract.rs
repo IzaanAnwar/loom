@@ -76,6 +76,8 @@ fn an_agent_card_says_when_it_finished() {
         place: None,
         ask: None,
         health: None,
+        stale: false,
+        snoozed_until: Some("2027-01-05".into()),
     };
     assert_eq!(serde_json::to_value(&card).unwrap(), expected);
 }
@@ -101,6 +103,7 @@ fn a_stopped_asker_stays_listed_with_when_it_ended() {
             stage: Stage::Building,
         }),
         ended_at: Some("2026-12-18T22:00:00Z".parse().unwrap()),
+        resting: true,
     };
     assert_eq!(serde_json::to_value(&session).unwrap(), expected);
 }
@@ -186,6 +189,14 @@ fn page_operation_args_round_trip() {
             SearchLog => args::<SearchLogArgs>(name, value),
             FeedGet => args::<FeedArgs>(name, value),
             CapacitySet => args::<CapacityArgs>(name, value),
+            SessionRest | SessionWake | SessionStop | RunStop | RunResume | WorkStart | WorkUnblock
+            | WorkDoneCheck => args::<ItemArgs>(name, value),
+            WorkNew => args::<NewWorkArgs>(name, value),
+            WorkCancel | WorkBlock => args::<ItemsWhyArgs>(name, value),
+            WorkSnooze => args::<SnoozeArgs>(name, value),
+            WorkHorizon => args::<HorizonArgs>(name, value),
+            WorkDone => args::<DoneArgs>(name, value),
+            EvidenceQa => args::<QaArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
         }
     }
@@ -250,7 +261,6 @@ const REPLACED: &[(&str, &str)] = &[
     ("decision.get", "an ask reads its full card from today.get"),
     ("decision.card", NEVER_CALLED),
     ("work.get", "the item panel reads agent.get"),
-    ("work.why", NEVER_CALLED),
     ("work.burnup", NEVER_CALLED),
     ("work.plan", "lanes move with agent.order, which plans and ranks in one write"),
     ("room.now", NEVER_CALLED),

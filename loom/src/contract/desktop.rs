@@ -162,6 +162,22 @@ operations! {
     SessionResume => "session.resume",
     SessionsRestore => "sessions.restore",
     SessionDescribe => "session.describe",
+    // The owner's levers: stop, rest and wake agents; an item's lifecycle.
+    SessionRest => "session.rest",
+    SessionWake => "session.wake",
+    SessionStop => "session.stop",
+    RunStop => "run.stop",
+    RunResume => "run.resume",
+    WorkNew => "work.new",
+    WorkStart => "work.start",
+    WorkCancel => "work.cancel",
+    WorkSnooze => "work.snooze",
+    WorkHorizon => "work.horizon",
+    WorkBlock => "work.block",
+    WorkUnblock => "work.unblock",
+    WorkDone => "work.done",
+    WorkDoneCheck => "work.done.check",
+    EvidenceQa => "evidence.qa",
 }
 
 /// The agent board: work still going, or with `done` the newest finished items.

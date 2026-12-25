@@ -36,6 +36,7 @@ struct ItemDetail: View {
                         TitleLine(model: model, item: item)
                         Steps(stage: stage(of: item), hue: item.place?.hue).padding(.top, 2)
                         Properties(model: model, item: item, stage: stage(of: item), card: shared, detail: detail, since: since, cause: detail?.movedBy)
+                        ItemLevers(model: model, item: item)
                         Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
                         switch tab {
                         case .overview:
@@ -119,6 +120,11 @@ struct ItemDetail: View {
                 if model.hasWaitingParts(item) {
                     Button("Put on Now With Its Parts") { Task { await model.perform(.putOnNow(item.id, short: item.short)) } }
                 }
+                if item.kind == .agent {
+                    Divider()
+                    ItemLeverMenu(model: model, item: item)
+                    Divider()
+                }
                 Button("Copy for an Agent") { Pasteboard.copy(model.agentBrief(for: item)) }
                 Button("Copy Link") { Pasteboard.copy(item.link) }
                 Button("Copy ID") { Pasteboard.copy(item.id) }
@@ -134,7 +140,7 @@ struct ItemDetail: View {
             .buttonStyle(.icon)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Rename, copy, share and archive")
+            .help(item.kind == .agent ? "Rename, hand on, snooze, block, cancel and copy" : "Rename, copy, share and archive")
             if isPanel {
                 IconButton("xmark", help: "Close (Esc)") { model.select(nil) }
             }

@@ -90,5 +90,20 @@
   "sessions.list": {},
   "session.resume": {"id": "6f1c2d3e-0000-4000-8000-000000000001"},
   "sessions.restore": {"ids": ["6f1c2d3e-0000-4000-8000-000000000001"]},
-  "session.describe": {"id": "6f1c2d3e-0000-4000-8000-000000000001", "refresh": true}
+  "session.describe": {"id": "6f1c2d3e-0000-4000-8000-000000000001", "refresh": true},
+  "session.rest": {"id": "6f1c2d3e-0000-4000-8000-000000000001"},
+  "session.wake": {"id": "6f1c2d3e-0000-4000-8000-000000000001"},
+  "session.stop": {"id": "6f1c2d3e-0000-4000-8000-000000000001"},
+  "run.stop": {"id": "RUN-1"},
+  "run.resume": {"id": "RUN-1"},
+  "work.new": {"title": "Faster sign-in", "body_md": "Why it matters", "repo": "app", "type": "feature", "horizon": "next", "priority": "high"},
+  "work.start": {"id": "ITEM-1"},
+  "work.cancel": {"ids": ["ITEM-1", "ITEM-2"], "reason": "stale since November"},
+  "work.snooze": {"ids": ["ITEM-1"], "until": "2027-01-15"},
+  "work.horizon": {"ids": ["ITEM-1", "ITEM-2"], "horizon": "later"},
+  "work.block": {"ids": ["ITEM-1"], "reason": "waits on the vendor"},
+  "work.unblock": {"id": "ITEM-1"},
+  "work.done": {"id": "ITEM-1", "reason": "checked on QA"},
+  "work.done.check": {"id": "ITEM-1"},
+  "evidence.qa": {"id": "ITEM-1", "ok": true, "revision": "3f2a1c9e", "environment": "qa.example.com", "checks": "Opened it on a phone", "result": "It works", "links": "https://example.com/run/1", "notes": "Safari only"}
 }

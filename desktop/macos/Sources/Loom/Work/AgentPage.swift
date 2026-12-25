@@ -10,6 +10,8 @@ struct AgentPage: View {
     /// The last messages between the owner and this agent, made once per answer from loom.
     @State private var messages: [RoomPost] = []
     @State private var renaming = false
+    /// Its helpers, from `agents.list`.
+    @State private var helpers = PageData(.agentsList)
 
     init(model: TodayModel, id: String) {
         self.model = model
@@ -75,6 +77,7 @@ struct AgentPage: View {
         // An item named in a message opens in the panel beside the page.
         .environment(\.openItem) { id in model.select(.agent(id)) }
         .keepsFresh(data, model, every: 4, key: id)
+        .keepsFresh(helpers, model, every: 6, key: "helpers")
     }
 
     /// The page for a listed agent and for a stopped one alike: what it waits on you for, what it is or was on, and
@@ -96,6 +99,8 @@ struct AgentPage: View {
                     AgentByline(who: who)
                 }
                 Spacer(minLength: 8)
+                SessionControls(model: model, id: id, name: who.name, isRunning: who.stoppedAt == nil && !who.isRecord,
+                                isResting: session?.isResting == true, canResume: who.stoppedAt != nil || who.isRecord)
                 Menu {
                     Button("Rename…") { renaming = true }
                     Button("Copy Session ID") { Pasteboard.copy(id) }
@@ -107,6 +112,7 @@ struct AgentPage: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Rename and copy")
+                .padding(.top, -2)
             }
             let title = who.workShort ?? items.first?.short ?? asks.first?.short
             PageHeadline(title: title ?? "Not on an item", lead: [items.isEmpty ? nil : plural(items.count, "item"),
@@ -120,6 +126,11 @@ struct AgentPage: View {
             if !items.isEmpty {
                 ItemSection(model: model, title: who.stoppedAt == nil ? "Working on" : "Was working on", items: items, none: "",
                             showsAgent: false)
+            }
+            let mine = (helpers.value?.array ?? []).filter { $0["session_id"].string == id && $0["kind"].string != "session" }
+            if !mine.isEmpty {
+                SectionLabel("Helpers", count: mine.count)
+                ForEach(mine, id: \.["id"]) { run in AgentHelperLine(model: model, run: run).padding(.leading, -20) }
             }
             if let held = data.value, !SessionHolds(held).isEmpty {
                 HoldsSection(model: model, data: data, holds: SessionHolds(held))

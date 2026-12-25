@@ -293,6 +293,9 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SessionsRestore => arguments::<SessionsRestoreArgs>(args).and_then(|a| sessions_restore(app, &a.ids)),
         SessionDescribe => arguments::<SessionDescribeArgs>(args).and_then(|a| session_describe(app, a)),
 
+        // The owner's levers on agents and items.
+        op if crate::steer::handles(op) => crate::steer::dispatch(app, op, args),
+
         _ => return None,
     })
 }
@@ -320,7 +323,7 @@ fn session_describe(app: &mut App, a: SessionDescribeArgs) -> Result<Value> {
 }
 
 /// The `session.terminal` setting, else Ghostty or iTerm when installed, else Terminal.
-fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
+pub(crate) fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
     let setting = app.read(|r, ctx| ops::settings::get(r, ctx.cfg, "session.terminal"))?;
     loom::terminal::choose(&setting, None, &loom::terminal::installed)
 }
@@ -337,12 +340,12 @@ fn sessions_restore(app: &mut App, ids: &[String]) -> Result<Value> {
     value(loom::sessions::restore_sessions(app, Source::Ui, None, Some(ids), terminal)?)
 }
 
-fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {
+pub(crate) fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {
     app.read(|r, ctx| f(r, ctx))
 }
 
 /// A write only the desktop's owner makes, as the board's signed-in owner.
-fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> Result<Value>) -> Result<Value> {
+pub(crate) fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> Result<Value>) -> Result<Value> {
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
         f(tx, ctx)
@@ -361,7 +364,7 @@ pub(crate) fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Resu
 }
 
 /// One line of an owner's text in a confirm dialog.
-fn line(text: &str) -> String {
+pub(crate) fn line(text: &str) -> String {
     let first = text.lines().next().unwrap_or_default().trim();
     if first.chars().count() > 120 { format!("{}…", first.chars().take(119).collect::<String>()) } else { first.into() }
 }

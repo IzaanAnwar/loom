@@ -59,6 +59,7 @@ import Testing
     @Test func anAgentCardSaysWhenItFinished() throws {
         let card = try JSONDecoder().decode(AgentCard.self, from: Data(contentsOf: Self.fixture("agent-card.json")))
         #expect(card.finishedAt == Self.date("2026-12-10T09:00:00Z") && card.isDone)
+        #expect(card.snoozedUntil == "2027-01-05" && card.stale == nil, "the day it is snoozed until; stale only when it is")
         let open = try item(#""stage": "in_prod", "state": "in_review", "finished_at": null"#)
         #expect(open.finishedAt == nil && !open.isDone)
     }

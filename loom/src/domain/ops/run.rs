@@ -466,7 +466,8 @@ fn retrack(tx: &mut dyn Tx, run: &Run, named: Option<u32>, host: impl FnOnce() -
     }
 }
 
-fn agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
+/// The process recorded for a helper run: its own, or the runtime hosting it.
+pub fn agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
     Ok(r.meta(&agent_pid_key(run))?.and_then(|value| value.parse().ok()))
 }
 

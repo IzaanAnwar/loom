@@ -396,6 +396,37 @@ fn is_placeholder(v: &str) -> bool {
 
 /// The verification template's format rules: every field filled, no placeholder, Revision a commit SHA,
 /// Checks and Result more than links. The problems, empty when the body passes.
+/// The owner's own QA check as a filled-in `templates/verification.md`, accepted by `by`. Without a revision it is
+/// the item's newest merge; with none known it is refused, as the template needs the commit that was checked.
+pub fn owner_check(r: &dyn Reader, check: &crate::contract::QaArgs, by: &str) -> Result<String> {
+    let revision = match check.revision.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        Some(given) => given.to_string(),
+        None => newest_merge(r, &check.id)?.ok_or_else(|| {
+            Error::usage(format!("{} has no merged commit loom knows: give the commit you checked", check.id))
+        })?,
+    };
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let links = one_line(&check.links);
+    let mut body = format!(
+        "Revision: {revision}\nEnvironment: {}\nChecks: {}\nResult: {}\nEvidence: {}\nAccepted by: {by}\n",
+        one_line(&check.environment),
+        one_line(&check.checks),
+        one_line(&check.result),
+        if links.is_empty() { "manual acceptance by the owner in the app".to_string() } else { links },
+    );
+    if !check.notes.trim().is_empty() {
+        body.push_str(&format!("\n{}\n", check.notes.trim()));
+    }
+    Ok(body)
+}
+
+/// The merge commit of the item's most recently merged PR.
+fn newest_merge(r: &dyn Reader, work_id: &str) -> Result<Option<String>> {
+    let q =
+        crate::store::PrQuery { work_id: Some(work_id.into()), states: vec![PrState::Merged], ..Default::default() };
+    Ok(r.prs(&q)?.into_iter().filter(|p| p.merge_sha.is_some()).max_by_key(|p| p.merged_at).and_then(|p| p.merge_sha))
+}
+
 pub fn verification_problems(body_md: &str) -> Vec<String> {
     let mut problems = Vec::new();
     for name in FIELDS {

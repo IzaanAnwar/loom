@@ -152,16 +152,13 @@ impl Runtime {
     pub(crate) fn open(paths: Paths) -> Result<Self> {
         let cfg = paths.config()?;
         let config_file = paths.picker_file();
-        let mut caller = match paths.caller {
+        // The app is a person's surface: an agent's shell that launched it leaves its variables behind, and they never
+        // make the app's caller an agent. Owner-only acts still take the owner's proof.
+        let caller = match paths.caller {
             Identity::Owner => Caller::default(),
             Identity::Session { id } if !id.trim().is_empty() => Caller { session_id: Some(id), ..Default::default() },
             Identity::Session { .. } => return Err(Error::usage("a desktop session needs an id")),
         };
-        let host = Caller::from_env();
-        if host.has_env_signal() || loom::cli::ancestry::agent_ancestor(&cfg.agent.ancestors) {
-            caller.in_agent = true;
-            caller.agent_session = host.session_id.or(host.agent_session);
-        }
         let app = App::open_embedded(cfg, &paths.database, caller, Box::new(SystemClock))?;
         // A launch pinned to its own files (`--db`, a scratch run) never reaches the user's GitHub sign-in: the
         // keychain entry is the host's, shared by every database.
@@ -708,6 +705,40 @@ mod tests {
         assert_eq!(github::status(&gh).via, "none");
         github::configure_thread(&gh, true);
         assert!(github::repos(&gh).is_err() && !github::keychain_allowed(), "a later setup never undoes the isolation");
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An app opened from an agent's shell inherits the agent's variables and still acts as the person: it reads
+    /// Today as the owner and takes the owner's acts. The check runs in a child test process with those variables set.
+    #[test]
+    fn an_app_launched_from_an_agent_shell_acts_as_the_person() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runtime::tests::opened_with_agent_variables", "--ignored", "--test-threads=1"])
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", "6f1c2d3e-0000-4000-8000-0000000000bb")
+            .env("LOOM_SESSION", "6f1c2d3e-0000-4000-8000-0000000000bb")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "run by an_app_launched_from_an_agent_shell_acts_as_the_person, with an agent's variables set"]
+    fn opened_with_agent_variables() {
+        assert!(Caller::from_env().has_env_signal(), "the parent test sets an agent's variables");
+        let dir = scratch("agent-shell");
+        let paths = Paths::launch(None, Some(dir.join("loom.db").display().to_string())).unwrap();
+        let mut runtime = Runtime::open(paths).unwrap();
+        let today = runtime.dispatch("today.get", "{}").unwrap();
+        assert_eq!((&today["owner"], &today["hidden"]), (&json!(true), &Value::Null), "Today reads as the owner");
+        let made = runtime.dispatch("work.new", r#"{"title": "Owner's item", "type": "chore"}"#).unwrap();
+        assert_eq!(made["title"], "Owner's item", "an owner's act passes");
         drop(runtime);
         let _ = std::fs::remove_dir_all(dir);
     }

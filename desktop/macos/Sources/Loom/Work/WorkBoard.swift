@@ -10,6 +10,7 @@ struct WorkBoard: View {
     let groups: [WorkGroup]
     @State private var size: CGSize = .zero
     @State private var opened: Set<String> = []
+    @FocusState private var focused: Bool
 
     private static let gap: CGFloat = 18
     /// A one-line card and the gap under it, the most a column is sure to hold; never fewer than six.
@@ -22,8 +23,15 @@ struct WorkBoard: View {
     /// How many cards a column shows before Show More: as many as fit under its heading in the window.
     static func fits(height: CGFloat) -> Int { max(6, Int((height - top - bottom - heading) / card)) }
 
+    /// The cards each column shows, left to right: what the arrow keys move over and ⇧-click runs across.
+    private func columns(_ shown: [WorkGroup]) -> [[String]] {
+        let limit = Self.fits(height: size.height)
+        return shown.map { group in (opened.contains(group.id) ? group.items : Array(group.items.prefix(limit))).map(\.id) }
+    }
+
     var body: some View {
         let shown = groups.filter { !$0.items.isEmpty || $0.lane != nil }
+        let columns = columns(shown)
         let room = (size.width - 44 - Self.gap * CGFloat(max(shown.count - 1, 0))) / CGFloat(max(shown.count, 1))
         let column = min(max(Metrics.boardColumn.lowerBound, room), Metrics.boardColumn.upperBound)
         // Both ways always: a board that only scrolled down would be as wide as its columns, so when the panel took
@@ -33,7 +41,8 @@ struct WorkBoard: View {
             // that had room for another line.
             HStack(alignment: .top, spacing: Self.gap) {
                 ForEach(shown) { group in
-                    BoardColumn(model: model, group: group, limit: Self.fits(height: size.height), isOpen: opened.contains(group.id)) {
+                    BoardColumn(model: model, group: group, limit: Self.fits(height: size.height), isOpen: opened.contains(group.id),
+                                order: columns.flatMap { $0 }, showsFocus: focused) {
                         withMotion(Motion.fold) { _ = opened.insert(group.id) }
                     }
                     .frame(width: column)
@@ -48,6 +57,35 @@ struct WorkBoard: View {
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .pageScroll()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(.upArrow) { step(.up, columns) }
+        .onKeyPress(.downArrow) { step(.down, columns) }
+        .onKeyPress(.leftArrow) { step(.left, columns) }
+        .onKeyPress(.rightArrow) { step(.right, columns) }
+        .onKeyPress(.return) {
+            guard let id = model.shell.focus, let item = model.boardItems.first(where: { $0.id == id }) else { return .ignored }
+            model.select(item.selection)
+            return .handled
+        }
+        .onKeyPress(.space) {
+            guard let id = model.shell.focus else { return .ignored }
+            model.shell.picks.toggle(id)
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            if !model.shell.picks.isEmpty { model.shell.picks.clear() } else if model.selection != nil { model.select(nil) } else { return .ignored }
+            return .handled
+        }
+        .onAppear { focused = true }
+        .accessibilityHint("Arrow keys move between cards, Return opens one, Space picks it")
+    }
+
+    private func step(_ direction: BoardKeys.Direction, _ columns: [[String]]) -> KeyPress.Result {
+        guard let next = BoardKeys.move(from: model.shell.focus, direction, columns: columns) else { return .ignored }
+        model.shell.focus = next
+        return .handled
     }
 }
 
@@ -57,6 +95,10 @@ private struct BoardColumn: View {
     /// How many cards it shows folded.
     let limit: Int
     let isOpen: Bool
+    /// Every card the board shows, in order, for ⇧-click.
+    let order: [String]
+    /// The board has the keyboard: the focused card shows its ring.
+    let showsFocus: Bool
     let open: () -> Void
     @State private var isTargeted = false
 
@@ -80,7 +122,8 @@ private struct BoardColumn: View {
             .accessibilityAddTraits(.isHeader)
             ForEach(isOpen ? group.items : Array(group.items.prefix(limit))) { item in
                 WorkCard(model: model, item: item, finished: group.isFinished,
-                         selected: model.selection == item.selection)
+                         selected: model.selection == item.selection, order: order,
+                         focused: showsFocus && model.shell.focus == item.id)
                     .plansDrop(model, on: group.lane, before: item.id)
                     .transition(.opacity.animation(Motion.swap))
             }
@@ -117,6 +160,11 @@ private struct WorkCard: View {
     /// On the Finished grouping: the card says when it finished, not how long it was in its last step.
     let finished: Bool
     let selected: Bool
+    let order: [String]
+    /// The arrow keys are on it.
+    let focused: Bool
+
+    private var picked: Bool { model.shell.picks.contains(item.id) }
 
     /// When it finished, or how long it has been in its step; an open ask says its own age in its chip instead.
     private var time: String {
@@ -125,7 +173,7 @@ private struct WorkCard: View {
     }
 
     var body: some View {
-        Button { model.click(item.selection) } label: {
+        Button { model.click(item, order: order) } label: {
             VStack(alignment: .leading, spacing: 8) {
                 Text(item.short)
                     .foregroundStyle(Ink.label)
@@ -148,10 +196,19 @@ private struct WorkCard: View {
                 .font(TextStyle.callout)
             }
         }
-        .buttonStyle(.card(selected: selected))
-        .accessibilityLabel(item.spoken(finished: finished, showsAgent: true, now: .now))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .buttonStyle(.card(selected: selected || picked))
+        .overlay(alignment: .topTrailing) { if picked { PickMark().padding(6) } }
+        .overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityLabel([picked ? "Picked" : nil, item.spoken(finished: finished, showsAgent: true, now: .now)].compactMap { $0 }
+            .joined(separator: ", "))
+        .accessibilityAddTraits(selected || picked ? .isSelected : [])
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }
+        .accessibilityAction(named: picked ? "Unpick" : "Pick") { model.shell.picks.toggle(item.id) }
         .overlay(alignment: .leading) {
             if let hue = item.exceptionHue {
                 Capsule().fill(hue).frame(width: 3).padding(.vertical, 9).padding(.leading, 3).allowsHitTesting(false)
