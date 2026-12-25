@@ -67,6 +67,7 @@ nonisolated enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     /// Keys whose prefix alone puts them in the wrong place.
     private static let placed: [String: SettingsSection] = [
         "self.github_logins": .autonomy,
+        "self.github_skip_orgs": .autonomy,
         "cockpit.away_after": .sessions,
         "cockpit.hold": .sessions,
         "rules.loom_repo": .github,
@@ -185,7 +186,8 @@ nonisolated struct SettingRowModel: Identifiable, Equatable, Sendable {
     /// Plain titles and descriptions; a key missing here shows loom's own description.
     static let words: [String: (title: String, detail: String)] = [
         "owner.unlock_for": ("One Touch ID unlocks everyday acts for", "Critical acts (grants, full throttle, prod, secrets, money, who merges, deletes) still ask every time. At most 24h; 0 asks every time."),
-        "self.github_logins": ("Your GitHub logins", "Full throttle lets agents merge only in repos under these logins, never an organisation’s. Comma-separated."),
+        "self.github_logins": ("Your GitHub logins", "Full throttle lets agents merge in repos under these logins and the organisations they belong to. Comma-separated."),
+        "self.github_skip_orgs": ("Organisations full throttle never covers", "Organisations of your logins whose repos always wait for you."),
         "decide.critical_only": ("Agents answer routine code questions themselves", "Naming, structure, style, tests and the like take the agent’s recommended option and are listed for you; anything about prod, money, secrets, deletes or access still waits."),
         "merge.agent_repos": ("Repos where agents merge their own ready PRs", "Every other repo’s ready PR waits for you to merge. * means every repo."),
         "merge.local_proof_repos": ("Repos that may merge on loom’s own checks", "When GitHub won’t start CI, loom’s passing local runs of the repo’s checks count instead; a red CI still blocks."),

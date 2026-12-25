@@ -45,6 +45,14 @@ impl Ts {
         Ts::from_unix_ms(self.unix_ms() - d.as_millis() as i64)
     }
 
+    /// The time at `offset_minutes` east of UTC, as people read it: `25 Dec 16:41`.
+    pub fn local_text(self, offset_minutes: i16) -> String {
+        let offset = UtcOffset::from_whole_seconds(i32::from(offset_minutes) * 60).unwrap_or(UtcOffset::UTC);
+        let d = self.0.to_offset(offset);
+        let month = &d.month().to_string()[..3];
+        format!("{} {month} {:02}:{:02}", d.day(), d.hour(), d.minute())
+    }
+
     /// Whole seconds from `earlier` to `self`, never negative.
     pub fn secs_since(self, earlier: Ts) -> i64 {
         ((self.unix_ms() - earlier.unix_ms()) / 1000).max(0)
