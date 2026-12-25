@@ -8,15 +8,29 @@ struct AgentsPlace: View {
     @State private var sessions = PageData(.sessionsList)
     @State private var runs = PageData(.agentsList)
     @State private var paste: PasteLines?
+    @State private var pointerInside = false
+    /// The rows as they stood when the hold began.
+    @State private var shown: AgentRoster?
+
+    /// The pointer is over the list or a dialog is open: no row moves, so a Stop button never slides under a click.
+    private var isHeld: Bool { pointerInside || model.shell.stopping != nil || model.shell.itemSheet != nil }
 
     var body: some View {
         PageFrame(title: "Agents", subtitle: "Running now and the last 7 days") {
             PageBody(data: sessions, title: "the agents") { list in
-                content(AgentRoster(sessions: list.array, runs: runs.value?.array ?? [], live: model.liveSessions))
+                let next = roster(list.array)
+                content(isHeld ? shown.map { next.held(as: $0) } ?? next : next)
             }
         }
         .keepsFresh(sessions, model, every: 10)
         .keepsFresh(runs, model, every: 5, key: "runs")
+        .onChange(of: isHeld) { _, held in
+            shown = held ? sessions.value.map { roster($0.array) } : nil
+        }
+    }
+
+    private func roster(_ list: [JSON]) -> AgentRoster {
+        AgentRoster(sessions: list, runs: runs.value?.array ?? [], live: model.liveSessions)
     }
 
     @ViewBuilder
@@ -37,6 +51,7 @@ struct AgentsPlace: View {
                 AgentLine(model: model, session: session, helpers: roster.helpers(of: session), data: sessions, isRunning: false)
             }
         }
+        .onHover { pointerInside = $0 }
     }
 
     private func restoreBanner(_ cutOff: [JSON]) -> some View {
@@ -61,7 +76,9 @@ struct AgentsPlace: View {
     }
 }
 
-/// The sessions and helpers the Agents page lists: running ones first, each with its helpers.
+/// The sessions and helpers the Agents page lists: running ones first, each with its helpers. Running sessions and
+/// helpers keep the order they started in, so a change of state or activity never moves a row; waiting on the owner
+/// shows as a word on the row.
 struct AgentRoster {
     let running: [JSON]
     let recent: [JSON]
@@ -74,12 +91,45 @@ struct AgentRoster {
     init(sessions: [JSON], runs: [JSON], live: [AgentBoard.LiveSession]) {
         let listed = Set(live.filter { $0.endedAt == nil }.map(\.id))
         let isRunning = { (s: JSON) in s["running"].int != nil || listed.contains(s["session_id"].text) }
-        running = sessions.filter(isRunning)
+        running = Self.byStart(sessions.filter(isRunning), key: "session_id")
         recent = sessions.filter { !isRunning($0) }
         cutOff = sessions.filter { $0["restore"].bool }
-        self.runs = runs.filter { $0["kind"].string != "session" }
+        self.runs = Self.byStart(runs.filter { $0["kind"].string != "session" }, key: "id")
         let rests = Set(live.filter(\.isResting).map(\.id))
         resting = running.filter { rests.contains($0["session_id"].text) }.count
+    }
+
+    private init(running: [JSON], recent: [JSON], cutOff: [JSON], runs: [JSON], resting: Int) {
+        self.running = running
+        self.recent = recent
+        self.cutOff = cutOff
+        self.runs = runs
+        self.resting = resting
+    }
+
+    /// This roster with `shown`'s rows where they stood: a row still listed takes its new state in place, one that
+    /// ended stays until the hold lets go, and a new one joins at the end of its section.
+    func held(as shown: AgentRoster) -> AgentRoster {
+        let running = Self.keep(shown.running, next: self.running, key: "session_id")
+        let above = Set(running.map { $0["session_id"].text })
+        let recent = Self.keep(shown.recent.filter { !above.contains($0["session_id"].text) },
+                               next: self.recent.filter { !above.contains($0["session_id"].text) }, key: "session_id")
+        return AgentRoster(running: running, recent: recent, cutOff: cutOff,
+                           runs: Self.keep(shown.runs, next: runs, key: "id"), resting: resting)
+    }
+
+    /// Oldest first by when each started, then by id: a stable order whatever their state.
+    static func byStart(_ rows: [JSON], key: String) -> [JSON] {
+        rows.sorted { a, b in
+            let (x, y) = (a["started_at"].date ?? .distantFuture, b["started_at"].date ?? .distantFuture)
+            return x != y ? x < y : a[key].text < b[key].text
+        }
+    }
+
+    private static func keep(_ shown: [JSON], next: [JSON], key: String) -> [JSON] {
+        let fresh = Dictionary(next.map { ($0[key].text, $0) }, uniquingKeysWith: { first, _ in first })
+        let had = Set(shown.map { $0[key].text })
+        return shown.map { fresh[$0[key].text] ?? $0 } + next.filter { !had.contains($0[key].text) }
     }
 
     /// A session's helpers, as `agents.list` lists them: live or queued ones, and those lost or cut off unresumed.
@@ -135,7 +185,8 @@ private struct AgentLine: View {
                     if !isRunning { seen }
                 }
                 Spacer(minLength: 8)
-                SessionControls(model: model, id: id, name: name, isRunning: isRunning, isResting: isResting, resume: resume)
+                SessionControls(model: model, id: id, name: name, isRunning: isRunning, isResting: isResting, resume: resume,
+                                doing: session["description"]["text"].string)
             }
             ForEach(helpers, id: \.["id"]) { run in AgentHelperLine(model: model, run: run) }
         }
@@ -192,7 +243,7 @@ struct AgentHelperLine: View {
             if let word = StateWord(state: run["exec_state"].string) { word }
             Spacer(minLength: 8)
             if isLive {
-                Button("Stop…", role: .destructive) { model.askToStop(helper: id, name: title) }
+                Button("Stop…", role: .destructive) { model.askToStop(helper: id, name: title, doing: run["work"]["title"].string) }
                     .buttonStyle(.danger)
                     .help("End this helper: asks you to confirm, then for Touch ID")
                     .accessibilityLabel("Stop \(title)")

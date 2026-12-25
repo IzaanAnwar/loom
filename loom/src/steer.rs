@@ -70,6 +70,17 @@ fn named(x: &Resume) -> String {
     crate::sessions::label(x)
 }
 
+/// What the owner's check says an agent is working on: ` on LOOM-12 "Fix the login" and 2 more`, or nothing.
+fn working_on(items: &[(String, String)]) -> String {
+    let Some((id, title)) = items.first() else { return String::new() };
+    let title: String = title.lines().next().unwrap_or_default().trim().chars().take(60).collect();
+    let more = match items.len() {
+        1 => String::new(),
+        n => format!(" and {} more", n - 1),
+    };
+    format!(" on {id} \u{201c}{title}\u{201d}{more}")
+}
+
 /// Opening, stopping and starting agents is a person's act; an agent's process is refused.
 fn person_only(app: &mut App) -> Result<()> {
     app.read(|_, ctx| match ctx.is_human() {
@@ -155,9 +166,13 @@ pub fn stop_session(app: &mut App, source: Source, spec: &str, m: &Machine) -> R
         ),
         None => None,
     };
+    let on = app.read(|r, _| {
+        let items = ops::describe::items(r, &x.session_id)?;
+        Ok(working_on(&items.into_iter().map(|w| (w.id, w.title)).collect::<Vec<_>>()))
+    })?;
     let words = match &seen {
-        Some(p) => format!("Stop session {name} (process {}): it ends now and its unsaved work is lost", p.pid()),
-        None => format!("Mark session {name} stopped: it shows no process, and loom stops listing it"),
+        Some(p) => format!("Stop session {name}{on} (process {}): it ends now and its unsaved work is lost", p.pid()),
+        None => format!("Mark session {name}{on} stopped: it shows no process, and loom stops listing it"),
     };
     prove_stop(app, source, &words)?;
     let changed =
@@ -204,14 +219,27 @@ pub fn stop_run(app: &mut App, source: Source, id: &str, m: &Machine) -> Result<
     if !stoppable(&run) {
         return Err(Error::refused(format!("run {id} is {} already: nothing to stop", run.exec_state)));
     }
-    let on = run.work_id.as_deref().map(|w| format!(" on {w}")).unwrap_or_default();
+    let (who, on) = app.read(|r, _| {
+        let who = match (&run.session_id, &run.agent_id) {
+            (Some(session), Some(agent)) => {
+                let member = ops::msg::Member { session: session.clone(), agent: Some(agent.clone()) };
+                format!("{} (helper run {id})", ops::msg::handle(r, &member)?)
+            }
+            _ => format!("helper run {id}"),
+        };
+        let item = match run.work_id.as_deref() {
+            Some(w) => vec![(w.to_string(), r.work(w)?.map(|w| w.title).unwrap_or_default())],
+            None => Vec::new(),
+        };
+        Ok((who, working_on(&item)))
+    })?;
     let what = match &before {
         Ok(seen) => {
             format!("it ends {} (process {}), and its unsaved work is lost", procs::program(&seen.row), seen.pid())
         }
         Err(_) => "loom tells its session to stop it, and its unsaved work is lost".to_string(),
     };
-    prove_stop(app, source, &format!("Stop helper run {id}{on}: {what}"))?;
+    prove_stop(app, source, &format!("Stop {who}{on}: {what}"))?;
     let (run, after) = helper_process(app, id, m)?;
     if !stoppable(&run) {
         return Err(Error::refused(format!("run {id} ended while you confirmed: nothing to stop")));
@@ -349,6 +377,16 @@ pub fn start_builder(app: &mut App, id: &str, t: Terminal) -> Result<Started> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stop_check_names_the_first_item_on_one_line() {
+        let item = |id: &str, title: &str| (id.to_string(), title.to_string());
+        assert_eq!(working_on(&[]), "");
+        assert_eq!(working_on(&[item("L-1", "Fix the cart")]), " on L-1 \u{201c}Fix the cart\u{201d}");
+        let two = working_on(&[item("L-1", "Fix the cart\nsecond line"), item("L-2", "x")]);
+        assert_eq!(two, " on L-1 \u{201c}Fix the cart\u{201d} and 1 more");
+        assert_eq!(working_on(&[item("L-1", &"a".repeat(200))]).chars().filter(|c| *c == 'a').count(), 60);
+    }
 
     #[test]
     fn a_builder_line_quotes_the_title_and_starts_with_the_work_line() {

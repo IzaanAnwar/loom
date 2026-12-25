@@ -760,7 +760,22 @@ fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
     assert_eq!(tracked("ag-1"), Some(old.to_string()), "a process under the runtime");
     // A pid another live run holds is never recorded for this one.
     start("ag-4", old);
-    assert_ne!(tracked("ag-4"), Some(old.to_string()), "ag-1's process");
+    let procs = {
+        let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+        db.read(|r| {
+            r.events(&loom::store::EventQuery { kinds: vec![ty::SESSION_PROCESS.into()], ..Default::default() })
+        })
+        .unwrap()
+        .iter()
+        .map(|e| e.data.to_string())
+        .collect::<Vec<_>>()
+    };
+    assert_ne!(
+        tracked("ag-4"),
+        Some(old.to_string()),
+        "ag-1's process {old}, other {other}, runtime {now}: {procs:?} {}",
+        b.json(&["run", "list"], &[]).1
+    );
     for child in &mut exiting {
         child.kill().unwrap();
         child.wait().unwrap();

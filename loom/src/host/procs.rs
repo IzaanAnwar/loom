@@ -52,6 +52,11 @@ pub fn program(row: &Row) -> &str {
     }
 }
 
+/// Whether two starts read from the process table are one process's: within its rounding of each other.
+pub fn same_start(a: Ts, b: Ts) -> bool {
+    a.plus(ROUNDING) >= b && b.plus(ROUNDING) >= a
+}
+
 /// A process's start on record: at `at`, or up to `early` before it when the record was written once the program
 /// was up (Claude Code's registry).
 #[derive(Clone, Copy, Debug, PartialEq)]

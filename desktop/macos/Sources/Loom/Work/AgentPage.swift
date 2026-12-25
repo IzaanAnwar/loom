@@ -101,7 +101,8 @@ struct AgentPage: View {
                 Spacer(minLength: 8)
                 SessionControls(model: model, id: id, name: who.name, isRunning: who.stoppedAt == nil && !who.isRecord,
                                 isResting: session?.isResting == true,
-                                resume: who.stoppedAt != nil || who.isRecord ? .ready : .none)
+                                resume: who.stoppedAt != nil || who.isRecord ? .ready : .none,
+                                doing: who.workShort ?? items.first?.short)
                 Menu {
                     Button("Rename…") { renaming = true }
                     Button("Copy Session ID") { Pasteboard.copy(id) }
@@ -128,7 +129,9 @@ struct AgentPage: View {
                 ItemSection(model: model, title: who.stoppedAt == nil ? "Working on" : "Was working on", items: items, none: "",
                             showsAgent: false)
             }
-            let mine = (helpers.value?.array ?? []).filter { $0["session_id"].string == id && $0["kind"].string != "session" }
+            // In the order they started, so a change of state never moves a Stop button.
+            let mine = AgentRoster.byStart((helpers.value?.array ?? []).filter { $0["session_id"].string == id && $0["kind"].string != "session" },
+                                           key: "id")
             if !mine.isEmpty {
                 SectionLabel("Helpers", count: mine.count)
                 ForEach(mine, id: \.["id"]) { run in AgentHelperLine(model: model, run: run).padding(.leading, -20) }

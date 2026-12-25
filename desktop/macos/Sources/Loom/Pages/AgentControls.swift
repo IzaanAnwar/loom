@@ -7,13 +7,16 @@ nonisolated struct StopRequest: Identifiable, Equatable, Sendable {
     let kind: Kind
     let id: String
     let name: String
+    /// What it is working on, as its row says.
+    var doing: String?
 
     var title: String { "Stop \(name)?" }
 
     var message: String {
+        let on = doing.map { "\(name) is working on: \($0)\n\n" } ?? ""
         switch kind {
-        case .session: "Its process ends now, and anything it hasn’t saved is lost. loom asks for Touch ID or your password first."
-        case .helper: "The helper ends now, and anything it hasn’t saved is lost. loom asks for Touch ID or your password first."
+        case .session: return on + "Its process ends now, and anything it hasn’t saved is lost. loom asks for Touch ID or your password first, naming the process it stops."
+        case .helper: return on + "The helper ends now, and anything it hasn’t saved is lost. loom asks for Touch ID or your password first, naming the process it stops."
         }
     }
 }
@@ -26,12 +29,12 @@ extension StopRequest {
 
 extension TodayModel {
     /// Asks the owner to confirm stopping a session; the window shows the question.
-    func askToStop(session id: String, name: String) {
-        shell.stopping = StopRequest(kind: .session, id: id, name: name)
+    func askToStop(session id: String, name: String, doing: String? = nil) {
+        shell.stopping = StopRequest(kind: .session, id: id, name: name, doing: doing)
     }
 
-    func askToStop(helper run: String, name: String) {
-        shell.stopping = StopRequest(kind: .helper, id: run, name: name)
+    func askToStop(helper run: String, name: String, doing: String? = nil) {
+        shell.stopping = StopRequest(kind: .helper, id: run, name: name, doing: doing)
     }
 
     /// Continues a session's conversation in a new terminal tab. When no tab opens, the window says why and offers
@@ -135,6 +138,8 @@ struct SessionControls: View {
     let isRunning: Bool
     let isResting: Bool
     var resume = ResumeOffer.none
+    /// What it is working on, for the Stop question.
+    var doing: String?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -148,7 +153,7 @@ struct SessionControls: View {
                         await model.perform(.rest(session: id, name: name))
                     }
                 }
-                Button("Stop…", role: .destructive) { model.askToStop(session: id, name: name) }
+                Button("Stop…", role: .destructive) { model.askToStop(session: id, name: name, doing: doing) }
                     .buttonStyle(.danger)
                     .help("End its process: asks you to confirm, then for Touch ID")
                     .accessibilityLabel("Stop \(name)")

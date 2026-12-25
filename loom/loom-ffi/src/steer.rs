@@ -703,8 +703,8 @@ pub(crate) mod tests {
         assert!(state.is_live(), "the run goes on: {state:?}");
     }
 
-    /// The owner's check for stopping a helper names the process it ends (program and pid), or says its session is
-    /// told when it has none loom can stop.
+    /// The owner's check for stopping a helper names the helper, what it is working on and the process it ends
+    /// (program and pid), or says its session is told when it has none loom can stop.
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn the_check_for_stopping_a_helper_names_its_process() {
@@ -720,7 +720,10 @@ pub(crate) mod tests {
         app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
         let shows =
             Shows { rows: Some(vec![claude(4242, kai_start()), claude(5001, run.started_at)]), ..kai_running() };
-        loom::owner::testing::fake(|words| words.contains("it ends claude (process 5001)"));
+        loom::owner::testing::fake(|words| {
+            words.contains("(helper run ")
+                && words.contains("\u{201c}Fix the cart\u{201d}: it ends claude (process 5001)")
+        });
         let fake = Fake::steady(shows.clone());
         fake.run(|m| run_stop(&mut app, &run.id, m)).unwrap();
         assert_eq!(fake.signalled(), [5001]);
@@ -772,7 +775,7 @@ pub(crate) mod tests {
         assert!(fake.run(|m| run_stop(&mut app, &run, m)).is_err());
         assert!(fake.signalled().is_empty(), "a declined check signals nothing");
         assert_eq!(seq(&mut app), before, "and records nothing");
-        loom::owner::testing::fake(|words| words.starts_with("Stop session Kai (process 4242)"));
+        loom::owner::testing::fake(|words| words.starts_with("Stop session Kai") && words.contains("(process 4242)"));
         let fake = Fake::steady(kai_running());
         fake.run(|m| session_stop(&mut app, SID, m)).unwrap();
         assert_eq!(fake.signalled(), [4242]);
