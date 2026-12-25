@@ -122,6 +122,17 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
     look::settle(tx, &loom, &pr, &work, &r, merger == Merger::Agent && others_pass && (!throttled || look_left))
 }
 
+/// What `settle` reads of the clones for `pr`, read without writing: run before a write transaction under a
+/// `gh::cmd::git_memo`, it leaves `settle` no git to run while it holds the write lock.
+pub fn warm(r: &dyn Reader, cfg: &crate::config::Config, pr: &Pr, now: crate::clock::Ts) -> Result<()> {
+    if pr.work_id.is_none() || pr.author_id.as_deref() != Some(cfg.me.id.as_str()) {
+        return Ok(());
+    }
+    let merger = who::line_merger(r, cfg, pr, now)?;
+    let throttled = super::super::throttle::covers(r, cfg, pr, now)?;
+    readiness(r, cfg, pr, merger, false, throttled).map(|_| ())
+}
+
 fn ready_line(pr: &Pr, r: &Readiness) -> DecisionAsk {
     let title = pr.title.as_deref().unwrap_or_default();
     let how = match r.owner_look {

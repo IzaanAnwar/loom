@@ -28,13 +28,27 @@ const MARK_LEN: usize = 240;
 /// A hook's budget: its runtime gives up on it after 10 s, so even its open-time writes wait less.
 const HOOK_BUDGET: Duration = Duration::from_secs(5);
 
-/// The wait budget: `BUDGET` (`HOOK_BUDGET` in a hook), or `LOOM_BUSY_BUDGET_MS` in a test build.
+/// The budget of a command whose failure stops a merge or loses what it records: it outwaits a long sync.
+const PATIENT_BUDGET: Duration = Duration::from_secs(120);
+/// The commands `loom pr merge` runs, and evidence that would otherwise be lost.
+const PATIENT: [&str; 3] = ["loom gate check", "loom evidence add", "loom sync gh"];
+
+/// The wait budget: `BUDGET` (`HOOK_BUDGET` in a hook, `PATIENT_BUDGET` for a `PATIENT` command), or
+/// `LOOM_BUSY_BUDGET_MS` in a test build.
 pub fn budget() -> Duration {
     #[cfg(feature = "test-fault")]
     if let Some(ms) = std::env::var("LOOM_BUSY_BUDGET_MS").ok().and_then(|v| v.parse().ok()) {
         return Duration::from_millis(ms);
     }
-    if command().starts_with("loom hook") { HOOK_BUDGET } else { BUDGET }
+    budget_for(command())
+}
+
+fn budget_for(command: &str) -> Duration {
+    match command {
+        c if c.starts_with("loom hook") => HOOK_BUDGET,
+        c if PATIENT.contains(&c) => PATIENT_BUDGET,
+        _ => BUDGET,
+    }
 }
 
 /// Another connection holds the lock. `SQLITE_LOCKED` is a conflict within one connection, which waiting won't end.
@@ -218,6 +232,17 @@ pub fn log_slow(db: &Path, held: Duration, op: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A merge's own commands and evidence wait out a long sync; hooks wait less; the rest the usual 30 s.
+    #[test]
+    fn a_merges_commands_wait_longer_than_others() {
+        assert_eq!(budget_for("loom gate check"), PATIENT_BUDGET);
+        assert_eq!(budget_for("loom evidence add"), PATIENT_BUDGET);
+        assert_eq!(budget_for("loom sync gh"), PATIENT_BUDGET);
+        assert_eq!(budget_for("loom hook pre-bash"), HOOK_BUDGET);
+        assert_eq!(budget_for("loom inbox"), BUDGET);
+        assert!(PATIENT_BUDGET > Duration::from_secs(60), "longer than the longest sync hold seen");
+    }
 
     /// Pauses double from 10 ms to a 250 ms cap, each a random share between half and all of its step.
     #[test]
