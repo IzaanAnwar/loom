@@ -220,7 +220,7 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             if let why { args["why"] = .string(why) }
             Task {
                 do {
-                    let value: JSON = try await client.call(.capacitySet, arguments: .object(args))
+                    let value: JSON = try await client.call(.capacitySet, arguments: JSON.object(args))
                     answer(call.id, .value(value))
                     model.readAgain()
                 } catch {
