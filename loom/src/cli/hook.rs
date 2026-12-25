@@ -12,7 +12,7 @@ mod policy;
 pub mod poll;
 mod push;
 mod rules;
-mod shell;
+pub(crate) mod shell;
 mod system;
 pub mod text;
 mod tools;
@@ -241,6 +241,51 @@ pub fn shell_matches(command: &[String], pattern: &str) -> bool {
 pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
     let line = command.iter().map(|w| shell::quote(w)).collect::<Vec<_>>().join(" ");
     shell::expand(&line).into_iter().map(|s| s.words).collect()
+}
+
+/// One simple command of an argv as `lock run heavy` reads it: the program's file name (`.exe` dropped, empty
+/// for a bare assignment) and its arguments, read past `env`, assignments, `time`, `nice` and `timeout`; the variables
+/// it assigns (leading `NAME=`, `env NAME=`, `export NAME=`) and the ones it takes away (`env -u`, `unset`); whether it
+/// clears the environment (`env -i`); and whether it is a shell or `eval` whose script loom read, its commands listed
+/// after it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ran {
+    pub program: String,
+    pub args: Vec<String>,
+    pub assigned: Vec<(String, Option<String>)>,
+    pub unset: Vec<String>,
+    pub clears_env: bool,
+    pub script_read: bool,
+    /// A wrapper runs it in another folder or many times over (`env -C`, `xargs`).
+    pub moves: bool,
+}
+
+/// Every simple command `command` runs, itself and those of the scripts it hands to `sh -c` or `eval`.
+pub fn ran(command: &[String]) -> Vec<Ran> {
+    shell_simples(command)
+        .iter()
+        .map(|words| {
+            let p = shell::prefix(words);
+            let (program, args) = match p.program.split_first() {
+                Some((head, rest)) => (shell::basename(head), rest.to_vec()),
+                None => ("", Vec::new()),
+            };
+            let program = program.strip_suffix(".exe").unwrap_or(program).to_string();
+            let mut assigned: Vec<(String, Option<String>)> =
+                p.assigned.iter().map(|(n, v)| (n.to_string(), v.map(str::to_string))).collect();
+            let mut unset: Vec<String> = p.unset.iter().map(|n| n.to_string()).collect();
+            match program.as_str() {
+                "export" | "declare" | "typeset" | "readonly" | "local" => {
+                    let words = args.iter().filter_map(|a| a.split_once('='));
+                    assigned.extend(words.map(|(n, v)| (n.to_string(), Some(v.to_string()))));
+                }
+                "unset" => unset.extend(args.iter().filter(|a| !a.starts_with('-')).cloned()),
+                _ => {}
+            }
+            let script_read = shell::inner_script(words).is_some();
+            Ran { program, args, assigned, unset, clears_env: p.clears_env, script_read, moves: p.moves }
+        })
+        .collect()
 }
 
 fn silent() -> Out {
@@ -922,6 +967,12 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
         at: None,
         reserved: false,
     };
+    // The machine's room is measured before the write, never inside it: a start is let through against it.
+    if spawn.kind == RunKind::Builder
+        && let Err(e) = crate::cli::core::heavy::measure_room(app)
+    {
+        crate::errln!("loom: could not measure the machine for builders: {e}");
+    }
     let admitted = app.write(Source::Hook, |tx, ctx| {
         // The item its `Work:` line names, as its id now (an id `loom work rekey` moved names its item).
         let work_id = match &spawn.work_id {
@@ -1065,6 +1116,18 @@ fn topic_text(work: Option<&str>, headline: &str) -> String {
     }
 }
 
+/// The advice to run a loom built from source, when worktrees share a Cargo folder (`scheduler.target_root` is set):
+/// `cargo run` builds this worktree's own sources, while the shared folder's binary is whichever worktree built last.
+fn source_loom_advice(reason: String, shared: bool) -> String {
+    if !shared {
+        return reason;
+    }
+    reason.replace("./target/debug/loom ...", "cargo run --bin loom -- ...").replace(
+        "`loom doctor` shows",
+        "Never run a binary from the shared Cargo folder: another worktree may have built it last. `loom doctor` shows",
+    )
+}
+
 fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let Some(written) = input.tool_input.get("command").and_then(Value::as_str) else { return Ok(silent()) };
     let command = match input.session_id.as_deref() {
@@ -1075,7 +1138,10 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let paths = data_paths(app);
     let cwd = input.cwd.clone().unwrap_or_else(|| "/".to_string());
     let authors = std::cell::RefCell::new(PrAuthors { app, cwd: input.cwd.as_deref() });
-    if let Some(reason) = policy::deny(&cfg, command, &authors, &paths, &cwd) {
+    if let Some(mut reason) = policy::deny(&cfg, command, &authors, &paths, &cwd) {
+        let setting = app.read(|r, ctx| crate::domain::ops::settings::get(r, ctx.cfg, "scheduler.target_root"))?;
+        let shared = matches!(crate::cli::core::shared_target::root(&setting), Ok(Some(_)));
+        reason = source_loom_advice(reason, shared);
         return Ok(guard_block(app, input, reason));
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
@@ -2190,6 +2256,27 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With worktrees sharing a Cargo folder, the advice builds loom from the caller's own sources and never names a
+    /// binary in the shared folder, which another worktree may have built last.
+    #[test]
+    fn a_shared_folder_makes_the_advice_build_loom_from_its_own_sources() {
+        struct Nobody;
+        impl policy::Authors for Nobody {
+            fn is_mine(&self, _: &shell::PrRef) -> Option<(bool, String)> {
+                None
+            }
+        }
+        let paths = paths::Paths::new("/Users/me/.local/share/acme", "/Users/me")
+            .with_installed(&["/Users/me/.local/bin/loom"]);
+        let cfg = Config::parse(crate::config::TEST_CONFIG, "test").unwrap();
+        let reason = policy::deny(&cfg, "LOOM_DB=/x/loom.db loom status", &Nobody, &paths, "/").unwrap();
+        assert!(reason.contains("./target/debug/loom ..."), "{reason}");
+        assert_eq!(source_loom_advice(reason.clone(), false), reason, "a worktree's own folder: unchanged");
+        let shared = source_loom_advice(reason, true);
+        assert!(shared.contains("cargo run --bin loom -- ...") && !shared.contains("target/debug/loom"), "{shared}");
+        assert!(shared.contains("Never run a binary from the shared Cargo folder"), "{shared}");
+    }
 
     /// A stop whose message claims nothing reads no transcript; a hand-back read from it, or a settle, does.
     #[test]
