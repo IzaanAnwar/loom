@@ -172,4 +172,97 @@ struct PageShotsTests {
         ])
         try shoot(WorkView(model: model), "850-work-plan", width: 1000, height: 820)
     }
+
+    /// A card with some fields of the picture's own.
+    private static func card(_ base: JSON, _ extra: [String: JSON]) -> JSON {
+        .object(base.object.merging(extra) { _, picture in picture })
+    }
+
+    private static func liveSessions() throws -> [AgentBoard.LiveSession] {
+        try decode([
+            ["id": "6f1c2d3e", "name": "Kai", "state": "working", "minutes": 12, "line": "Writing the expiry email",
+             "work": ["id": "ITEM-131", "title": "Expiry email 14 days ahead", "short": "Expiry email", "stage": "in_review"]],
+            ["id": "7a2b3c4d", "name": "Moss", "state": "quiet", "minutes": 95, "line": "Waiting on CI", "resting": true],
+        ])
+    }
+
+    @Test func agentsPlace() throws {
+        let model = try Self.model()
+        model.liveSessions = try Self.liveSessions()
+        Self.answer(model, PageRead(.sessionsList), [
+            ["session_id": "6f1c2d3e", "name": "Kai", "running": 4242, "runtime": "claude", "account": "work",
+             "cwd": "/Users/sam/code/acme-app", "command": "claude --resume 6f1c2d3e", "last_seen_at": Self.iso(1),
+             "description": ["text": "Building the certificate expiry email and its QA"]],
+            ["session_id": "7a2b3c4d", "name": "Moss", "running": 5150, "runtime": "claude", "cwd": "/Users/sam/code/acme-api",
+             "command": "claude --resume 7a2b3c4d", "last_seen_at": Self.iso(95), "description": ["text": "Reviewing the invoice export"]],
+            ["session_id": "8c9d0e1f", "name": "Aki", "runtime": "claude", "cwd": "/Users/sam/code/acme-app",
+             "command": "claude --resume 8c9d0e1f", "last_seen_at": Self.iso(600), "restore": true,
+             "description": ["text": "Was planning the dashboard banner"]],
+            ["session_id": "9d0e1f2a", "name": "Rin", "runtime": "claude", "cwd": "/Users/sam/code/acme-old",
+             "last_seen_at": Self.iso(1400), "why": "left on purpose (stopped)",
+             "missing": "its folder /Users/sam/code/acme-old is gone", "description": ["text": "Tidied the old billing code"]],
+        ])
+        Self.answer(model, PageRead(.agentsList), [
+            ["id": "01RUNA", "session_id": "6f1c2d3e", "kind": "builder", "name": "Kai/builder-1", "exec_state": "running",
+             "work": ["id": "ITEM-131", "title": "Expiry email 14 days ahead"]],
+            ["id": "01RUNB", "session_id": "6f1c2d3e", "kind": "reviewer", "name": "Kai/reviewer-1", "exec_state": "lost",
+             "work": ["id": "ITEM-130", "title": "Certificate expiry alerts"]],
+        ])
+        try shoot(AgentsPlace(model: model), "1010-agents", width: 1000, height: 760)
+        try shoot(AgentsPlace(model: model), "1010-agents-dark", width: 1000, height: 760, dark: true)
+    }
+
+    @Test func agentPageControls() throws {
+        let model = try Self.model()
+        model.liveSessions = try Self.liveSessions()
+        Self.answer(model, PageRead(.sessionGet, AgentPage.args("6f1c2d3e")), ["session": ["id": "6f1c2d3e", "name": "Kai"], "messages": []])
+        Self.answer(model, PageRead(.agentsList), [
+            ["id": "01RUNA", "session_id": "6f1c2d3e", "kind": "builder", "name": "Kai/builder-1", "exec_state": "running",
+             "work": ["id": "ITEM-131", "title": "Expiry email 14 days ahead"]],
+        ])
+        try shoot(AgentPage(model: model, id: "6f1c2d3e"), "1010-agent-page", width: 900, height: 600)
+        try shoot(AgentPage(model: model, id: "6f1c2d3e"), "1010-agent-page-dark", width: 900, height: 600, dark: true)
+    }
+
+    @Test func itemLevers() throws {
+        let model = try Self.model()
+        model.liveSessions = try Self.liveSessions()
+        let item = try #require(model.agentItems.first { $0.id == "ITEM-130" })
+        let view = ItemLevers(model: model, item: item).padding(20)
+        try shoot(view, "1010-item-levers", width: 480, height: 120)
+        try shoot(view, "1010-item-levers-dark", width: 480, height: 120, dark: true)
+        let give = ItemSheetView(model: model, sheet: .give(item))
+        try shoot(give, "1010-give-to", width: 460, height: 300)
+        let qa = ItemSheetView(model: model, sheet: .qa(item))
+        try shoot(qa, "1010-qa-check", width: 460, height: 560)
+        try shoot(qa, "1010-qa-check-dark", width: 460, height: 560, dark: true)
+        let cancel = ItemSheetView(model: model, sheet: .cancel(["ITEM-130"]))
+        try shoot(cancel, "1010-cancel", width: 460, height: 220)
+        let offer = CommandOffer(title: "Resume Kai in a terminal", why: "Terminal isn’t allowed to be controlled by loom",
+                                 command: "cd /Users/sam/code/acme-app && claude --resume 6f1c2d3e", button: "Copy Resume Command")
+        try shoot(ItemSheetView(model: model, sheet: .command(offer)), "1010-copy-command", width: 460, height: 240)
+    }
+
+    @Test func workPicks() throws {
+        let model = try Self.model()
+        model.shell.grouping = .plan
+        model.shell.layout = .board
+        model.shell.picks.toggle("ITEM-130")
+        model.shell.picks.toggle("ITEM-140")
+        model.shell.focus = "ITEM-132"
+        try shoot(WorkView(model: model), "1010-work-picks", width: 1100, height: 640)
+        try shoot(WorkView(model: model), "1010-work-picks-dark", width: 1100, height: 640, dark: true)
+        let stale = try Self.model()
+        stale.agents = try Self.decode([
+            Self.card(Self.card("ITEM-90", "Retry failed webhook deliveries", stage: "building", horizon: "now", short: "Webhook retries"),
+                      ["stale": true, "stage_since": Self.iso(20000), "place": "not_moving"]),
+            Self.card(Self.card("ITEM-91", "Audit log export", stage: "building", horizon: "now", short: "Audit export"),
+                      ["stale": true, "stage_since": Self.iso(15000), "place": "not_moving"]),
+        ])
+        stale.shell.grouping = .status
+        stale.shell.layout = .list
+        stale.shell.staleOnly = true
+        try shoot(WorkView(model: stale), "1010-work-stale", width: 1000, height: 420)
+        try shoot(NewLocalItemView(model: stale), "1010-new-item", width: 460, height: 460)
+    }
 }

@@ -358,6 +358,8 @@ impl Shown {
 fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let me = system::agent_process();
+    // When the process started, so a later stop can tell it from another given its pid.
+    let started = me.as_ref().and_then(|(pid, _)| crate::host::procs::started(u32::try_from(*pid).ok()?));
     let host = system::hostname();
     let gone = app.read(|r, _| gone_sessions(r, sid, &host))?;
     let how = input.source.as_deref().unwrap_or("startup");
@@ -384,10 +386,14 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             tx.set_session_account(sid, &account)?;
         }
         let (data, key) = match &me {
-            Some((pid, comm)) => (
-                json!({"pid": pid, "comm": comm, "host": host, "runtime": runtime.process, "account": account}),
-                pid.to_string(),
-            ),
+            Some((pid, comm)) => {
+                let mut data =
+                    json!({"pid": pid, "comm": comm, "host": host, "runtime": runtime.process, "account": account});
+                if let Some(at) = started {
+                    data["started_at"] = json!(at.unix_ms());
+                }
+                (data, pid.to_string())
+            }
             None => (
                 json!({"host": host, "runtime": runtime.process, "account": account}),
                 format!("{}:{account}", runtime.process),

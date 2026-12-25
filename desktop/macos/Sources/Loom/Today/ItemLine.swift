@@ -41,18 +41,27 @@ struct ItemLine: View {
     var narrow = false
     var note: WorkSince.Note?
     var notesColumn = false
+    /// On Work: the items in the order shown, so ⌘-click and ⇧-click pick lines; nil where lines aren't picked.
+    var order: [String]?
+
+    private var picked: Bool { order != nil && model.shell.picks.contains(item.id) }
 
     var body: some View {
-        Button { model.click(item.selection) } label: {
+        Button {
+            if let order { model.click(item, order: order) } else { model.click(item.selection) }
+        } label: {
             WorkRow(model: model, item: item, renaming: renaming, finished: finished, showsAgent: showsAgent,
-                    narrow: narrow, note: note, notesColumn: notesColumn, selected: selected)
+                    narrow: narrow, note: note, notesColumn: notesColumn, selected: selected || picked)
                 .padding(.horizontal, 12)
                 .frame(height: 38)
                 .contentShape(Rectangle())
+                .overlay(alignment: .leading) { if picked { PickMark() } }
         }
-        .buttonStyle(.row(selected: selected))
-        .accessibilityLabel([item.spoken(finished: finished, showsAgent: showsAgent, now: .now), note?.line].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .buttonStyle(.row(selected: selected || picked))
+        .accessibilityLabel([picked ? "Picked" : nil, item.spoken(finished: finished, showsAgent: showsAgent, now: .now), note?.line]
+            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(selected || picked ? .isSelected : [])
+        .accessibilityAction(named: picked ? "Unpick" : "Pick") { model.shell.picks.toggle(item.id) }
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }
         .contextMenu { ItemMenu(model: model, item: item) }
     }
