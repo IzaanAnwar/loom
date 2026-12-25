@@ -2,13 +2,14 @@ import Foundation
 
 /// The Settings window's sections, in the order its sidebar lists them.
 nonisolated enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
-    case general, autonomy, machine, sessions, team, github, agents, advanced
+    case general, notifications, autonomy, machine, sessions, team, github, agents, advanced
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .general: "General"
+        case .notifications: "Notifications"
         case .autonomy: "Autonomy"
         case .machine: "Capacity and Machine"
         case .sessions: "Accounts and Sessions"
@@ -22,6 +23,7 @@ nonisolated enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
+        case .notifications: "bell.badge"
         case .autonomy: "bolt"
         case .machine: "cpu"
         case .sessions: "person.crop.circle"
@@ -36,6 +38,7 @@ nonisolated enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     var lead: String {
         switch self {
         case .general: "How loom looks on this Mac."
+        case .notifications: "How loom reaches you when you aren’t looking: notifications, the Dock and the menu bar."
         case .autonomy: "What agents may do without asking you, and what always waits for you."
         case .machine: "How much this Mac builds at once, and the limits that protect it."
         case .sessions: "How loom proves it is you, and how sessions reach you and each other."
@@ -245,6 +248,9 @@ nonisolated struct SettingsPlace: Identifiable, Equatable, Sendable {
     static let all: [SettingsPlace] = [
         SettingsPlace(title: "Appearance", words: "light dark mode theme look", section: .general),
         SettingsPlace(title: "Accent colour", words: "color tint highlight", section: .general),
+        SettingsPlace(title: "Notifications", words: "alerts notify banner security prod gate focus stuck agents", section: .notifications),
+        SettingsPlace(title: "Dock badge", words: "dock icon count badge needs you", section: .notifications),
+        SettingsPlace(title: "Show loom in the menu bar", words: "menu bar status item extra icon", section: .notifications),
         SettingsPlace(title: "Full throttle", words: "merge deploy qa without asking autonomy touch id hours", section: .autonomy),
         SettingsPlace(title: "Laws", words: "standing answers asks rules revoke", section: .autonomy),
         SettingsPlace(title: "Agents’ full access", words: "grant access owner checks", section: .autonomy),
