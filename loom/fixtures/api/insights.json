@@ -140,12 +140,14 @@
     "gate_s": 120.0,
     "queue_s": 600.0,
     "busy_s": 2.5,
+    "turned_away": 1,
     "days": [
       {
         "day": "2026-11-04T00:00:00.000Z",
         "gate_s": 120.0,
         "queue_s": 600.0,
-        "busy_s": 2.5
+        "busy_s": 2.5,
+        "turned_away": 1
       }
     ]
   }

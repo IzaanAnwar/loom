@@ -432,9 +432,9 @@ pub fn ack_shown(tx: &mut dyn Tx, ctx: &Ctx, b: &Briefing, shown: impl Fn(&msg::
 }
 
 /// Every brief says how heavy tests run, so no session waits on the machine for what CI does.
-pub const CI_FIRST: &str = "Tests are CI-first: run targeted checks locally; `loom lock run heavy` starts at once \
-                            or exits 6 (the machine can't take it now): then push and let CI test it. Only a run CI \
-                            can't do waits, with `--local`.";
+pub const CI_FIRST: &str = "Run targeted checks locally. In a repo with CI, `loom lock run heavy` starts or exits 6 \
+                            within 30 s (the machine can't take it now): then push and let CI test it. A run CI can't \
+                            do, or one in a repo without CI, waits its turn (`--local`).";
 
 /// Newest first; the rest are one `loom rule list` away.
 const RULES_SHOWN: usize = 15;

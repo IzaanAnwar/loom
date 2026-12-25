@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 /// Inside a target folder: one `<profile>\t<unit>\t<worktree>` line per unit a heavy run built.
 const LEDGER: &str = ".loom-units";
@@ -653,14 +653,29 @@ pub fn over_cap(targets: &[PathBuf], cap: u64) -> Vec<Over> {
     out
 }
 
-/// Removes `over`'s units, at most until `enough` bytes are freed, each profile only while its Cargo locks are free;
-/// per folder, the units removed and the bytes. The caller leaves out the folders `held` names.
-pub fn trim(over: &[Over], enough: u64) -> Vec<(PathBuf, Vec<String>, u64)> {
+/// Every unit in `targets`, least recently used first, third-party crates' too: what a run short of disk may free
+/// once nothing else could be, since a build rebuilds any of them.
+pub fn oldest_first(targets: &[PathBuf]) -> Vec<Over> {
+    let mut all: Vec<(SystemTime, Over)> = Vec::new();
+    for target in targets {
+        for u in units(target) {
+            let paths = unit_paths(target, &u);
+            let size = paths.iter().map(|p| bytes(p)).sum();
+            all.push((last_used(&paths), Over { target: target.clone(), unit: u, paths, bytes: size }));
+        }
+    }
+    all.sort_by_key(|(used, _)| *used);
+    all.into_iter().map(|(_, o)| o).collect()
+}
+
+/// Removes `over`'s units, at most until `enough` bytes are freed or `by` passes, each profile only while its Cargo
+/// locks are free; per folder, the units removed and the bytes. The caller leaves out the folders `held` names.
+pub fn trim(over: &[Over], enough: u64, by: Option<Instant>) -> Vec<(PathBuf, Vec<String>, u64)> {
     let mut locks: BTreeMap<PathBuf, Option<Vec<File>>> = BTreeMap::new();
     let mut done: BTreeMap<PathBuf, (Vec<String>, u64)> = BTreeMap::new();
     let mut freed = 0u64;
     for o in over {
-        if freed >= enough {
+        if freed >= enough || by.is_some_and(|b| Instant::now() >= b) {
             break;
         }
         let profile = o.target.join(&o.unit.profile);

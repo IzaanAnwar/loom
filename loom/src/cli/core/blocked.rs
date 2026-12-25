@@ -1,5 +1,7 @@
-//! Time loom itself held work back: a heavy run waiting for the machine (`gate`), for a slot (`queue`), and any command
-//! retrying a busy database (`busy`). Each is recorded as `loom.blocked` once it ends, so Insights shows it per day.
+//! Time loom itself held work back: a run waiting for the machine (`gate`), for a slot (`queue`), and any command
+//! retrying a busy database (`busy`), and each run loom turned away (`turned_away`). Each is recorded as
+//! `loom.blocked` once it ends, a wait stopped by a signal included, so Insights shows it per day. A loom killed
+//! outright (SIGKILL) records nothing.
 
 use std::time::{Duration, Instant};
 
@@ -37,10 +39,14 @@ impl Blocked {
         self.queue += since(m);
     }
 
-    /// Records each cause that held the run back for at least a second; best effort.
-    pub fn record(&self, app: &mut App, command: &str) {
+    /// Records each cause that held the run back for at least a second, and a run `turned_away` (sent to CI or
+    /// refused) whatever its wait; best effort.
+    pub fn record(&self, app: &mut App, command: &str, turned_away: bool) {
         record(app, GATE, self.gate, command);
         record(app, QUEUE, self.queue, command);
+        if turned_away {
+            emit(app, TURNED_AWAY, self.gate + self.queue, command);
+        }
     }
 }
 
@@ -52,20 +58,32 @@ fn since(m: Mark) -> Duration {
 pub const GATE: &str = "gate";
 pub const QUEUE: &str = "queue";
 pub const BUSY: &str = "busy";
+pub const TURNED_AWAY: &str = "turned_away";
 
 /// Records that `cause` held `command` back for `held`, when that is at least a second.
 pub fn record(app: &mut App, cause: &str, held: Duration, command: &str) {
-    if held < WORTH_RECORDING {
-        return;
+    if held >= WORTH_RECORDING {
+        emit(app, cause, held, command);
     }
+}
+
+/// One try at the write, never a wait: a busy database drops the record rather than hold the command up.
+fn emit(app: &mut App, cause: &str, held: Duration, command: &str) {
     let data = serde_json::json!({
         "ms": held.as_millis() as u64,
         "command": crate::domain::mask::mask_command(command),
     });
-    let done = app.write(Source::Cli, |tx, ctx| {
-        let ev = ctx.event(crate::domain::event::ty::LOOM_BLOCKED).subject(cause).data(data);
-        crate::domain::ops::emit(tx, ctx, ev).map(|_| ())
+    let before = app.db.deadline();
+    let done = app.db.set_deadline(Instant::now()).and_then(|()| {
+        app.write(Source::Cli, |tx, ctx| {
+            let ev = ctx.event(crate::domain::event::ty::LOOM_BLOCKED).subject(cause).data(data);
+            crate::domain::ops::emit(tx, ctx, ev).map(|_| ())
+        })
     });
+    let _ = match before {
+        Some(at) => app.db.set_deadline(at),
+        None => app.db.clear_deadline(),
+    };
     if let Err(e) = done {
         crate::errln!("loom: could not record the time loom held this back: {}", e.message);
     }

@@ -37,11 +37,11 @@ pub enum LockCmd {
         #[arg(long, default_value = "30m")]
         ttl: String,
         /// Give up waiting after this long (exit 3); default waits forever for the lease, and `[guard] wait` for
-        /// the machine before a `--local` heavy run.
+        /// the machine before a heavy run that waits. A heavy run that goes to CI never waits, so it ignores this.
         #[arg(long)]
         wait: Option<String>,
-        /// The heavy run must be local (CI can't run it): it waits for the machine and the queue. Without it, a
-        /// heavy run the machine can't start now exits 6 at once, so you push and let CI test it.
+        /// The heavy run must be local (CI can't run it): it waits for the machine and the queue. Without it, in a
+        /// repo with CI, a heavy run that can't start now exits 6 within 30 s, so you push and let CI test it.
         #[arg(long)]
         local: bool,
         /// Release-blocking work: goes ahead of the queue (also when this session holds a release lease or its item
@@ -276,17 +276,57 @@ fn use_ci(why: &str, details: serde_json::Value) -> Error {
     Error::new(
         ErrorCode::UseCi,
         format!(
-            "the machine can't take this now ({why}): push and let CI test it. A run that must be local waits for the \
-             machine with `loom lock run heavy --local`"
+            "this heavy run did not start: {why}. Push and let CI test it, and run only quick targeted checks here; a \
+             run CI can't do waits its turn with `loom lock run heavy --local`"
         ),
     )
     .with_details(details)
 }
 
+/// How long a heavy run that goes to CI may take to be admitted or answered, freeing disk and database retries
+/// included.
+const ATTEMPT: Duration = Duration::from_secs(30);
+
+/// Whether the repo loom runs in has CI to test what is pushed: a GitHub workflow or another CI service's file at its
+/// root. Without one a heavy run has nowhere else to go, so it waits.
+fn repo_has_ci() -> bool {
+    let Ok(here) = std::env::current_dir() else { return false };
+    let Some(root) = here.ancestors().find(|d| d.join(".git").exists()) else { return false };
+    let workflows = std::fs::read_dir(root.join(".github/workflows")).into_iter().flatten().flatten();
+    let yaml = |e: &std::fs::DirEntry| e.path().extension().is_some_and(|x| x == "yml" || x == "yaml");
+    let others = [".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".buildkite"];
+    workflows.into_iter().any(|e| yaml(&e)) || others.iter().any(|f| root.join(f).exists())
+}
+
+/// The signal that asked loom to stop while a run waits (after `forward_signals`), else None. Left pending, so a
+/// command already started still gets it.
+fn stop_asked() -> Option<i32> {
+    Some(PENDING_SIGNAL.load(Ordering::SeqCst)).filter(|s| *s != 0)
+}
+
+/// Sleeps `d`, waking early when loom is asked to stop.
+fn nap(d: Duration) {
+    let end = Instant::now() + d;
+    while stop_asked().is_none() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+}
+
+/// A wait ended by a signal: the run never started.
+fn stopped(sig: i32) -> Error {
+    Error::new(ErrorCode::Refused, format!("stopped by signal {sig} while waiting; the command did not run"))
+        .with_details(serde_json::json!({"signal": sig}))
+}
+
 /// Runs `cmd` (shown as `text`) once `domain` admits it, holding the lease while it runs; its exit code. A heavy run
-/// says where it builds (`build`), so the machine admits it by its kind's measured cost. A heavy run that isn't
-/// `local` never waits: when it can't start now it gets `use_ci`. A run waiting for a slot holds no other lock. The
-/// time it was held back is recorded (`blocked`), whatever the outcome.
+/// says where it builds (`build`), so the machine admits it by its kind's measured cost. In a repo with CI, a heavy
+/// run that isn't `local` never waits: when it can't start within `ATTEMPT` it gets `use_ci`. A run waiting for a slot
+/// holds no other lock. The time it was held back is recorded (`blocked`), whatever the outcome, a run turned away or
+/// stopped by a signal while it waits included.
 pub(crate) fn hold(
     app: &mut App,
     domain: &str,
@@ -296,8 +336,17 @@ pub(crate) fn hold(
     build: Option<super::heavy::Build>,
 ) -> Result<i32> {
     let mut blocked = super::blocked::Blocked::default();
-    let code = hold_held_back(app, domain, how, text, cmd, build, &mut blocked);
-    blocked.record(app, text);
+    // Caught from here, so a waiter that is stopped records its wait and leaves its queues.
+    forward_signals();
+    let code = match hold_held_back(app, domain, how, text, cmd, build, &mut blocked) {
+        Err(e) if e.details["signal"].is_i64() => {
+            crate::errln!("loom: {}", e.message);
+            Ok(128 + e.details["signal"].as_i64().unwrap_or(0) as i32)
+        }
+        other => other,
+    };
+    let turned_away = code.as_ref().is_err_and(|e| matches!(e.code, ErrorCode::UseCi | ErrorCode::Timeout));
+    blocked.record(app, text, turned_away);
     code
 }
 
@@ -315,6 +364,7 @@ fn hold_held_back(
     let host = hostname();
     let claim = Claim { domain, ttl, pid, host: &host, command: text };
     let started = Instant::now();
+    let deadline = started + ATTEMPT;
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
     let build = if domain == HEAVY { build } else { None };
     if let Some(b) = build.as_ref().filter(|b| b.nested()) {
@@ -340,14 +390,22 @@ fn hold_held_back(
     let price = super::heavy::Price { repo: repo.clone(), shared: shared.clone() };
     let mut said = None;
     let mut target_hold;
-    // Only a heavy run goes to CI; a lease of any other domain waits as asked.
-    let to_ci = build.is_some() && !local;
+    // Only a heavy run in a repo with CI goes there; a lease of any other domain waits as asked.
+    let to_ci = build.is_some() && !local && repo_has_ci();
+    if to_ci {
+        if wait.is_some() {
+            crate::errln!("loom: --wait applies to a run that waits (`--local`); this one is answered within 30 s");
+        }
+        // No write of the attempt, busy retries included, goes past it.
+        app.db.set_deadline(deadline)?;
+    }
     'admitted: loop {
         target_hold = None;
         if let Some(b) = &build {
             let left = if to_ci { Some(Duration::ZERO) } else { wait.map(|w| w.saturating_sub(started.elapsed())) };
             let gate = blocked.start();
-            let waited = wait_for_machine(app, left, pid, &host, &price, text, b, priority);
+            let by = to_ci.then_some(deadline);
+            let waited = wait_for_machine(app, left, by, pid, &host, &price, text, b, priority);
             blocked.gate_since(gate);
             let _ = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::stop_waiting(tx, pid, &host));
             target_hold = match waited {
@@ -365,13 +423,22 @@ fn hold_held_back(
         let mut gave_back_target = false;
         let queue = blocked.start();
         loop {
+            if let Some(sig) = stop_asked() {
+                let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                blocked.queue_since(queue);
+                return Err(stopped(sig));
+            }
             let polled = app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority));
             let Some(turn) = busy_poll(polled, &mut said_busy)? else {
+                if to_ci && Instant::now() >= deadline {
+                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                    return Err(crate::store::busy::statement_busy());
+                }
                 if wait.is_some_and(|w| started.elapsed() >= w) {
                     let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
                     return Err(Error::new(ErrorCode::Timeout, format!("{domain}'s queue stayed busy")));
                 }
-                std::thread::sleep(POLL);
+                nap(POLL);
                 continue;
             };
             let turn = match turn {
@@ -389,7 +456,7 @@ fn hold_held_back(
                     if wait.is_some_and(|w| started.elapsed() >= w) {
                         return Err(give_up_on_cleanup(app, domain, pid, &host, pruner));
                     }
-                    std::thread::sleep(POLL);
+                    nap(POLL);
                     continue;
                 }
                 Turn::Lock(turn) => turn,
@@ -449,7 +516,7 @@ fn hold_held_back(
                         note_held(app, domain, &format!("refused: {why}"), text);
                         return Err(Error::new(ErrorCode::Timeout, why));
                     }
-                    std::thread::sleep(POLL);
+                    nap(POLL);
                 }
             }
         }
@@ -492,6 +559,10 @@ fn hold_held_back(
         );
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
     }
+    // Admitted: the run's own writes (its lease, its record) wait for the database as any command's do.
+    if to_ci {
+        app.db.clear_deadline()?;
+    }
     let mut shim = None;
     if let (Some(hold), Some(b)) = (target_hold.as_ref().filter(|h| h.owned()), build.as_ref()) {
         // In a shared folder each Cargo call is handed the folder as it starts (`cargo_shim`), or, with no shim
@@ -525,7 +596,6 @@ fn hold_held_back(
             crate::sys::inherit_fd(&mut cmd, fd);
         }
     }
-    forward_signals();
     crate::sys::own_group(&mut cmd);
     let since = crate::clock::file_now();
     let child = cmd.spawn();
@@ -736,11 +806,13 @@ const WAITING_EVERY: Duration = Duration::from_secs(20);
 /// measures again. A run waiting here holds no slot and no target, so it never jams the queue for runs that could
 /// start (the target is tried, never waited on, only once the machine has room), and it is recorded with what holds
 /// it, a busy target included, for `loom coord` and `loom capacity`. Exit 3 once `wait` (default `[guard] wait`) runs
-/// out. Returns the run's share of its target folder.
+/// out; a run that may not wait (`wait` zero) is answered at once, freeing and database retries over by `by`. Returns
+/// the run's share of its target folder.
 #[allow(clippy::too_many_arguments)]
 fn wait_for_machine(
     app: &mut App,
     wait: Option<Duration>,
+    by: Option<Instant>,
     pid: i64,
     host: &str,
     price: &super::heavy::Price,
@@ -766,28 +838,28 @@ fn wait_for_machine(
     };
     let mut said_busy = false;
     let mut noted = false;
+    let end = by.unwrap_or_else(|| started + limit);
     loop {
+        if let Some(sig) = stop_asked() {
+            leave(app);
+            return Err(stopped(sig));
+        }
         let measured = app
             .read(|r, ctx| price.cost(r, ctx.now))
             .and_then(|c| super::heavy::verdict(app, &c, pid).map(|(_, v)| (v, c)));
         let Some((mut v, cost)) = busy_poll(measured, &mut said_busy)? else {
-            let patience = if limit.is_zero() { BUSY_GRACE } else { limit };
-            let left = patience.saturating_sub(started.elapsed());
+            let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 leave(app);
-                return Err(Error::new(ErrorCode::Timeout, "loom's database stayed busy while this run waited"));
+                return Err(crate::store::busy::statement_busy());
             }
-            std::thread::sleep(GUARD_POLL.min(left));
+            nap(GUARD_POLL.min(left));
             continue;
         };
         let cost = &cost;
-        let short = |v: &crate::domain::health::Verdict| v.checks.iter().find(|c| c.name == "disk" && !c.ok).cloned();
-        if let Some(disk) = short(&v).filter(|_| reclaim_due(reclaimed, Instant::now())) {
-            let floor = disk.limit * (1u64 << 30) as f64;
-            let left = disk.value.unwrap_or(0.0) * (1u64 << 30) as f64;
-            let enough = (floor - left).max(0.0) as u64;
+        if let Some(enough) = disk_short_by(&v).filter(|_| reclaim_due(reclaimed, Instant::now())) {
             // Only a walk that ran waits its turn again; beside a heavy run nothing is scanned, so it asks again soon.
-            if let Some(freed) = super::clean::before_heavy(app, enough.max(1)) {
+            if let Some(freed) = super::clean::before_heavy(app, enough.max(1), by) {
                 reclaimed = Some(Instant::now());
                 if freed > 0 {
                     v = super::heavy::verdict(app, cost, pid)?.1;
@@ -873,12 +945,16 @@ fn wait_for_machine(
             leave(app);
             return Err(cannot_start(app, &v, target_busy, disk_short, pid, command));
         }
-        std::thread::sleep(GUARD_POLL.min(left));
+        nap(GUARD_POLL.min(left));
     }
 }
 
-/// How long a run that may not wait still retries a busy database before it gives up.
-const BUSY_GRACE: Duration = Duration::from_secs(30);
+/// The bytes to free so that every failing disk check passes, if one fails: the most any of them lacks.
+fn disk_short_by(v: &crate::domain::health::Verdict) -> Option<u64> {
+    let gb = (1u64 << 30) as f64;
+    let lacks = v.checks.iter().filter(|c| c.name == "disk" && !c.ok).map(|c| (c.limit - c.value.unwrap_or(0.0)) * gb);
+    lacks.fold(None, |most: Option<f64>, l| Some(most.map_or(l, |m| m.max(l)))).map(|b| b.max(0.0) as u64)
+}
 
 /// The refusal of a heavy run the machine or its target folder still holds back (exit 3), with what would let it in.
 fn cannot_start(

@@ -260,19 +260,22 @@ private struct InsightsLocal: View {
     }
 }
 
-/// Time loom itself held work back: heavy runs waiting for the machine or a slot, and retries of a busy database. The
-/// target is near zero, so a day with any shows as a bar.
+/// Time loom itself held work back: runs waiting for the machine or a slot, retries of a busy database, and runs it
+/// turned away. The target is near zero, so a day with any shows as a bar. What loom can't record is named.
 private struct BlockedByLoom: View {
     let blocked: JSON
 
     private static let causes = [("gate_s", "Waiting for the machine"), ("queue_s", "Waiting for a slot"), ("busy_s", "Busy database")]
+    private static let uncounted = "Not counted: a loom killed outright (SIGKILL), and a record a busy database dropped."
 
     var body: some View {
         let total = Self.causes.map { blocked[$0.0].double ?? 0 }.reduce(0, +)
+        let away = Int(blocked["turned_away"].double ?? 0)
         let days = blocked["days"].array
-        ChartCard(title: "Time loom held work back", note: total == 0
-                  ? "None in these days: no run waited on loom's guards."
-                  : "\(heldFor(total)) in all. Heavy runs that can't start go to CI at once, so this should stay near zero.") {
+        let said = total == 0 && away == 0
+            ? "None recorded in these days."
+            : "\(heldFor(total)) in all\(away > 0 ? ", \(away) run\(away == 1 ? "" : "s") turned away" : ""). Heavy runs that can't start are answered within 30 s, so this should stay near zero."
+        ChartCard(title: "Time loom held work back", note: "\(said) \(Self.uncounted)") {
             if !days.isEmpty {
                 DayBars(points: days.flatMap { day -> [WeekPoint] in
                     guard let date = day["day"].date else { return [] }
@@ -281,7 +284,7 @@ private struct BlockedByLoom: View {
             }
             StatLine(stats: Self.causes.map { key, name in
                 .init(value: heldFor(blocked[key].double ?? 0), label: name.lowercased(), isBad: (blocked[key].double ?? 0) >= 600)
-            })
+            } + [.init(value: "\(away)", label: "runs turned away", help: "Sent to CI or refused by loom's guards")])
             .padding(.top, 8)
         }
     }

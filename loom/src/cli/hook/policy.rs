@@ -507,8 +507,9 @@ fn pr_write(cmd: &[String]) -> Option<(String, PrRef, bool)> {
 }
 
 /// Heavy runs are CI-first: what the hook adds when it wraps one.
-pub const CI_FIRST: &str = " When the machine can't take it now, loom answers at once (exit 6): push and let CI test \
-                            it. Only a run CI can't do waits, with `--local`.";
+pub const CI_FIRST: &str = " In a repo with CI, a run the machine can't take now is answered within 30 s (exit 6): \
+                            push and let CI test it. A run CI can't do, or one in a repo without CI, waits its turn \
+                            (`--local`).";
 
 /// Why `simple`, one of the commands `line` runs, is refused. A run that needs a domain's lock is shown the whole
 /// line as it was written, wrapped so it runs under the lock: `loom lock run <domain> -- sh -c '<line>'`.

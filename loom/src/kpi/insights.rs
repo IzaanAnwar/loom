@@ -54,12 +54,15 @@ pub struct BlockedDay {
 }
 
 /// Seconds held back by each cause: waiting for the machine (`gate_s`), for a heavy slot (`queue_s`), and retrying a
-/// busy database (`busy_s`).
+/// busy database (`busy_s`); and the runs loom turned away, sent to CI or refused (`turned_away`). A wait stopped by a
+/// signal counts; a loom killed outright (SIGKILL) records nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BlockedTime {
     pub gate_s: f64,
     pub queue_s: f64,
     pub busy_s: f64,
+    #[serde(default)]
+    pub turned_away: u32,
 }
 
 impl BlockedTime {
@@ -68,6 +71,8 @@ impl BlockedTime {
             "gate" => self.gate_s += secs,
             "queue" => self.queue_s += secs,
             "busy" => self.busy_s += secs,
+            // Its wait is in `gate` and `queue` already.
+            "turned_away" => self.turned_away += 1,
             _ => {}
         }
     }
@@ -524,16 +529,20 @@ mod tests {
             held(3, "queue", 600_000, "2026-12-25T02:00:00.000Z"),
             held(4, "busy", 2_500, "2026-12-25T03:00:00.000Z"),
             held(5, "gate", 50_000, "2026-12-10T03:00:00.000Z"),
+            held(6, "turned_away", 400, "2026-12-25T04:00:00.000Z"),
         ];
         let now: Ts = "2026-12-25T12:00:00Z".parse().unwrap();
         let b = blocked(&events, now.minus(Duration::from_secs(7 * 86_400)), now);
-        assert_eq!(b.total, BlockedTime { gate_s: 120.0, queue_s: 600.0, busy_s: 2.5 });
+        assert_eq!(b.total, BlockedTime { gate_s: 120.0, queue_s: 600.0, busy_s: 2.5, turned_away: 1 });
         let days: Vec<(String, BlockedTime)> = b.days.iter().map(|d| (d.day.to_string(), d.time)).collect();
         assert_eq!(
             days,
             [
-                ("2026-12-24T00:00:00.000Z".to_string(), BlockedTime { gate_s: 90.0, queue_s: 0.0, busy_s: 0.0 }),
-                ("2026-12-25T00:00:00.000Z".to_string(), BlockedTime { gate_s: 30.0, queue_s: 600.0, busy_s: 2.5 }),
+                ("2026-12-24T00:00:00.000Z".to_string(), BlockedTime { gate_s: 90.0, ..Default::default() }),
+                (
+                    "2026-12-25T00:00:00.000Z".to_string(),
+                    BlockedTime { gate_s: 30.0, queue_s: 600.0, busy_s: 2.5, turned_away: 1 }
+                ),
             ]
         );
     }
