@@ -42,7 +42,7 @@ extension TodayModel {
         // Only Work shows one repo at a time.
         let picksRepo = page == .work && !shell.spaces.isEmpty
         // A second sheet would queue behind the one up and show later, so actions that open one wait.
-        let sheetUp = create || healthSheet != nil
+        let sheetUp = create || healthSheet != nil || previewedHit != nil
         var list: [AppAction] = [
             AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n", isEnabled: canShare && !sheetUp) { [self] in
                 if !Self.sheetIsOpen { create = true }

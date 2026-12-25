@@ -143,7 +143,7 @@ struct AskCard: View {
                 primary("Send Answer", symbol: nil, help: help, isPlain: picked == nil) { if let picked { await answer(ask.options[picked]) } }
                     .off(picked == nil ? "Pick an answer first" : nil)
                 // With nothing picked yet (none is recommended), ⌘↩ sends the first option.
-                if isFirst, picked == nil, let first = ask.options.first {
+                if isFirst, picked == nil, !model.search, let first = ask.options.first {
                     Button("Send \(first)") { Task { await answer(first) } }
                         .keyboardShortcut(.return, modifiers: .command)
                         .opacity(0)
@@ -207,7 +207,8 @@ struct AskCard: View {
     @ViewBuilder
     private func primary(_ title: String, symbol: String?, help: String, isPlain: Bool = false,
                          action: @escaping () async -> Void) -> some View {
-        // The first ask answers with ⌘↩, and its button says so once there is something to send.
+        // The keyed ask answers with ⌘↩, and its button says so once there is something to send. Search takes ⌘↩
+        // while it is open, so the ask lets it go.
         let hint = isFirst && !isPlain
         let button = ActionButton(help: help, action: action) {
             HStack(spacing: 6) {
@@ -216,7 +217,7 @@ struct AskCard: View {
             }
         }
         .buttonStyle(isPlain ? .secondary : .primary)
-        if isFirst { button.keyboardShortcut(.return, modifiers: .command) } else { button }
+        button.keyboardShortcut(isFirst && !model.search ? KeyboardShortcut(.return, modifiers: .command) : nil)
     }
 
     private var askerStopped: Bool {

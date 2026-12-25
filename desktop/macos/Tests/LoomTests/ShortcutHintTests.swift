@@ -29,7 +29,7 @@ struct ShortcutHintTests {
     /// The hints the app's words carry: a key in brackets at the end of a string, and the palette's key row.
     static func hints() throws -> [Hint] {
         let bracketed = /\(((?:[⌃⌥⇧⌘]+[^)"\\ ]+)|Esc|↩)(?: and [⌃⌥⇧⌘]+[^)"\\ ]+)?\)/
-        let paletteKeys = /\("(↑↓|↩|esc)", "[A-Z][a-z]+"\)/
+        let paletteKeys = /\("(↑↓|↩|⌘↩|⇥|esc)", "[A-Z][a-z]+"\)/
         var out: [Hint] = []
         for (name, text) in try files() {
             for line in text.split(separator: "\n") where !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
@@ -77,6 +77,11 @@ struct ShortcutHintTests {
             [".onSubmit", ".defaultAction", "onKeyPress(.return", "keyList(", "open: "].contains(where: text.contains)
         case "↑↓":
             ["onKeyPress(.downArrow", "keyList("].contains(where: text.contains)
+        case "⇥":
+            text.contains("onKeyPress(keys: [.tab")
+        // A field that reads ⌘ off its own Return press.
+        case "⌘↩":
+            text.contains("onKeyPress(keys: [.return]") && text.contains("modifiers.contains(.command)")
         default: false
         }
     }
@@ -86,6 +91,7 @@ struct ShortcutHintTests {
         #expect(hints.contains("⌘K in WorkspaceView.swift"))
         #expect(hints.contains("Esc in ItemDetail.swift"))
         #expect(hints.contains("esc in Palette.swift"))
+        #expect(hints.contains("⌘↩ in Palette.swift"))
         #expect(hints.contains("⌃⌘S in WorkspaceView.swift"))
     }
 
@@ -94,7 +100,8 @@ struct ShortcutHintTests {
         let files = Dictionary(try Self.files().map { ($0.name, $0.text) }) { first, _ in first }
         for hint in try Self.hints() {
             if hint.keys.contains(where: { "⌃⌥⇧⌘".contains($0) }) {
-                #expect(bound.contains(hint.keys), "\(hint) names a shortcut nothing binds")
+                let ok = bound.contains(hint.keys) || Self.binds(hint.keys, in: files[hint.file] ?? "")
+                #expect(ok, "\(hint) names a shortcut nothing binds")
             } else {
                 #expect(Self.binds(hint.keys, in: files[hint.file] ?? ""), "\(hint) names a key that file never handles")
             }

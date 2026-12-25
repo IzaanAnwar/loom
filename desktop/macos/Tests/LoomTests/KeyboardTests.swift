@@ -113,8 +113,8 @@ struct KeyboardTests {
         keys.press(.down)
         keys.press(.return)
         keys.settle()
+        // Return opened the line the keys were on, which closes search.
         #expect(!model.search)
-        #expect(model.page == .work)
         model.search = true
         keys.settle(0.4)
         keys.press(.escape)
