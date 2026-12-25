@@ -3,6 +3,12 @@ import SwiftUI
 import Testing
 @testable import Loom
 
+/// A picked value the view under test watches, as it watches the app's own models.
+@MainActor @Observable private final class Pick<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+}
+
 /// The keys a user presses on each list, palette and panel, sent as real key events to the views in a window.
 @MainActor @Suite(.serialized)
 struct KeyboardTests {
@@ -34,7 +40,7 @@ struct KeyboardTests {
     }
 
     /// ↓ and ↑ walk the sidebar's places once it has the keyboard, and the page follows.
-    @Test func sidebarArrowsWalkThePlaces() {
+    @Test func sidebarArrowsWalkThePlaces() async {
         let model = TodayModel()
         let keys = KeyHost(SidebarView(model: model), width: 240)
         keys.window.makeFirstResponder(keys.host)
@@ -42,13 +48,13 @@ struct KeyboardTests {
         keys.click(x: 60, y: 67)
         #expect(model.page == .today)
         keys.press(.down)
-        keys.settle()
+        await keys.settleQueue()
         #expect(model.page == .work)
         keys.press(.down)
-        keys.settle()
+        await keys.settleQueue()
         #expect(model.page == .room)
         keys.press(.up)
-        keys.settle()
+        await keys.settleQueue()
         #expect(model.page == .work)
         keys.close()
     }
@@ -85,8 +91,7 @@ struct KeyboardTests {
 
     /// An ask's options: a click gives them the keyboard, ↓ and ↑ move the pick and hold at the ends.
     @Test func askOptionsArrowsPick() {
-        final class Pick { var value: Int? }
-        let pick = Pick()
+        let pick = Pick<Int?>(nil)
         let binding = Binding(get: { pick.value }, set: { pick.value = $0 })
         let keys = KeyHost(AskOptions(options: ["One", "Two", "Three"], descriptions: [], picked: binding), width: 500)
         keys.window.makeFirstResponder(keys.host)
@@ -140,18 +145,17 @@ struct KeyboardTests {
     }
 
     /// A segmented control: → and ← move the thumb.
-    @Test func segmentsArrows() {
-        final class Pick { var value = "a" }
-        let pick = Pick()
+    @Test func segmentsArrows() async {
+        let pick = Pick("a")
         let binding = Binding(get: { pick.value }, set: { pick.value = $0 })
         let keys = KeyHost(Segments(selection: binding, options: [("a", "A"), ("b", "B"), ("c", "C")]), width: 300, height: 60)
         keys.window.makeFirstResponder(keys.host)
         keys.click(x: 14, y: 14)
         keys.press(.right)
-        keys.settle()
+        await keys.settleQueue()
         #expect(pick.value == "b")
         keys.press(.left)
-        keys.settle()
+        await keys.settleQueue()
         #expect(pick.value == "a")
         keys.close()
     }

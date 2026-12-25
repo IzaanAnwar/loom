@@ -74,7 +74,7 @@ struct ShortcutHintTests {
         case "Esc", "esc":
             ["closesOnEscape(", "closesSheetOnEscape(", ".onExitCommand", "onKeyPress(.escape", ".cancelAction"].contains(where: text.contains)
         case "↩":
-            [".onSubmit", ".defaultAction", "onKeyPress(.return", "keyList(", "open: "].contains(where: text.contains)
+            [".onSubmit", ".defaultAction", "onKeyPress(.return", "onKeyPress(keys: [.return]", "keyList(", "open: "].contains(where: text.contains)
         case "↑↓":
             ["onKeyPress(.downArrow", "keyList("].contains(where: text.contains)
         case "⇥":

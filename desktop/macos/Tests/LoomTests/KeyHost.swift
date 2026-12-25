@@ -31,7 +31,7 @@ final class RecordingWindow: NSWindow {
     var tookEscape: Bool { cancels > 0 || escapes > 0 || minimises > 0 }
 }
 
-/// A SwiftUI view in a window that is never put on screen, driven by real key events through the window, as a user's
+/// A SwiftUI view in a window nobody sees, driven by real key events through the window, as a user's
 /// keys would arrive.
 @MainActor
 final class KeyHost {
@@ -87,6 +87,9 @@ final class KeyHost {
         window.isReleasedWhenClosed = false
         window.contentView = host
         self.host = host
+        // SwiftUI takes clicks only in a window that is ordered in; this one stays clear, far off every screen.
+        window.alphaValue = 0
+        window.orderBack(nil)
         settle()
     }
 
@@ -95,6 +98,12 @@ final class KeyHost {
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
         host.layoutSubtreeIfNeeded()
+    }
+
+    /// Lets work queued on the main queue run too (`afterThisFrame`): a run loop turned inside a test never drains it.
+    func settleQueue() async {
+        try? await Task.sleep(for: .milliseconds(100))
+        settle(0.1)
     }
 
     /// A key press as the window gets it from AppKit.
