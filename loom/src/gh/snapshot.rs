@@ -162,6 +162,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, facts: CiFacts) -> Sn
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
         head_tree: commit.and_then(|c| c.tree.as_ref()).map(|t| t.oid.clone()),
+        base_sha: n.base_ref_oid.clone(),
         more_checks: rollup.is_some_and(|r| r.truncated()),
         ci_hold,
         ci_slow_check,

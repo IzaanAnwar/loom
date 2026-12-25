@@ -968,16 +968,22 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
 
     let mut cfg = env.cfg.clone();
     cfg.gh.clones = Some(root.to_string_lossy().into_owned());
-    let pr = |head: &str| Pr {
-        state: PrState::Open,
-        merge_sha: None,
-        merged_at: None,
-        head_sha: Some(head.into()),
-        base: Some("release".into()),
-        ..merged_pr("ITEM-1", env.now())
+    // The base tip is GitHub's, as a sync reads it.
+    let pr = |head: &str, base: &str| {
+        let mut pr = Pr {
+            state: PrState::Open,
+            merge_sha: None,
+            merged_at: None,
+            head_sha: Some(head.into()),
+            base: Some("release".into()),
+            ..merged_pr("ITEM-1", env.now())
+        };
+        pr.detail.base_sha = Some(base.into());
+        pr
     };
+    let base = git(&work, &["rev-parse", "release"]);
     // The first look fetches the PR's head once.
-    assert!(loom::gh::heads::PrClone::open(&cfg.gh, &pr(&reviewed)).is_some_and(|c| c.carries(&reviewed)));
+    assert!(loom::gh::heads::PrClone::open(&cfg.gh, &pr(&reviewed, &base)).is_some_and(|c| c.carries(&reviewed)));
     // Twice more the base moves and the PR merges it in ("update branch"): each new head is fetched and carries.
     for n in 0..2 {
         git(&work, &["checkout", "-q", "release"]);
@@ -985,11 +991,12 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
         git(&work, &["add", "."]);
         commit(&work, "base moves");
         git(&work, &["push", "-q", "origin", "release"]);
+        let base = git(&work, &["rev-parse", "release"]);
         git(&work, &["checkout", "-q", "item-1-x"]);
         git(&work, &["merge", "-q", "--no-edit", "release"]);
         let head = git(&work, &["rev-parse", "HEAD"]);
         git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/9/head"]);
-        let c = loom::gh::heads::PrClone::open(&cfg.gh, &pr(&head));
+        let c = loom::gh::heads::PrClone::open(&cfg.gh, &pr(&head, &base));
         assert!(c.is_some_and(|c| c.carries(&reviewed)), "merge head {n} carries the review on {reviewed}");
     }
 }

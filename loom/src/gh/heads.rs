@@ -1,14 +1,43 @@
 //! A PR's commits in its local clone (`[gh] clones`), read with git the way `release` reads tags: which commits are
 //! the PR's own, whether a review of an older head still holds on a head that only merged its base in, and where
 //! the PR's own history starts. Every answer is no when the clone lacks what it needs.
+//!
+//! The clone is not trusted, only its commits: the PR's head, its base and its merge are the commits GitHub names,
+//! never a ref of the clone's own, and git reads them without the clone's replace refs, grafts, commit-graph file or
+//! hooks, the parts that can make a commit seem to have other parents or run code. A commit's id is its content, so
+//! a clone that is wrong or doctored can only lack what a review needs, and then the review doesn't carry.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::GhConfig;
-use super::release::git;
+use super::cmd::{GitIo, git_with};
 use crate::domain::model::{Pr, PrState};
+use crate::error::{Error, Result};
+
+/// git's own options for every read of a clone: no replace refs, no commit-graph file, no hooks.
+const UNTRUSTED: &[&str] = &[
+    "--no-replace-objects",
+    "-c",
+    "core.commitGraph=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+];
+
+/// git in a PR's clone, as `UNTRUSTED` reads it, with no grafts file and none of loom's own repository variables.
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let all: Vec<&str> = UNTRUSTED.iter().chain(args).copied().collect();
+    let io = GitIo { env: vec![("GIT_GRAFT_FILE", "/dev/null".into())], isolated: true, ..GitIo::default() };
+    let out = git_with(dir, &all, &io).map_err(|e| Error::internal(format!("cannot run git: {e}")))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::internal(format!("git {} in {}: {}", args.join(" "), dir.display(), why.trim())));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
 
 /// How many merges from the base a walk back from the head steps over before it gives up.
 const MAX_BASE_MERGES: usize = 50;
@@ -17,7 +46,8 @@ pub struct PrClone {
     dir: PathBuf,
     number: i64,
     head: String,
-    /// What the PR merged into: the base before the merge commit for a merged PR, else the remote base branch.
+    /// What the PR merged into: the base before the merge commit for a merged PR, else the base branch's tip as
+    /// GitHub last showed it.
     base: String,
     base_branch: String,
     open: bool,
@@ -86,7 +116,8 @@ impl PrClone {
     }
 
     fn ready(&self) -> bool {
-        has(&self.dir, &self.head) && git(&self.dir, &["rev-parse", "--verify", "--quiet", &self.base]).is_ok()
+        has(&self.dir, &self.head)
+            && git(&self.dir, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", self.base)]).is_ok()
     }
 
     fn locate(cfg: &GhConfig, pr: &Pr) -> Option<PrClone> {
@@ -96,7 +127,8 @@ impl PrClone {
         let base_branch = pr.base.clone()?;
         let open = matches!(pr.state, PrState::Open | PrState::Draft);
         let base = match (&pr.merge_sha, open) {
-            (_, true) => format!("refs/remotes/origin/{base_branch}"),
+            // GitHub's base tip, not the clone's `origin/<base>`, which anyone who can write the clone can move.
+            (_, true) => pr.detail.base_sha.clone()?,
             (Some(m), false) => format!("{m}^1"),
             (None, false) => return None,
         };
@@ -107,13 +139,22 @@ impl PrClone {
     /// with the base branch for an open PR so a merge of it is recognised.
     fn fetch_once(&self) {
         static FETCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-        if !network_allowed() || has(&self.dir, &self.head) {
+        if !network_allowed() || (has(&self.dir, &self.head) && !self.open) {
+            return;
+        }
+        if self.open && has(&self.dir, &self.head) && has(&self.dir, &self.base) {
             return;
         }
         // Once per head, not once per PR: in a long-lived `loom serve` the PR's next head (each "update
         // branch" merge of the base) was never fetched, so the review and fails_without_fix evidence stopped carrying.
-        let key = format!("{}\0{}\0{}", self.dir.display(), self.number, self.head);
+        let key = format!("{}\0{}\0{}\0{}", self.dir.display(), self.number, self.head, self.base);
         if !FETCHED.lock().is_ok_and(|mut f| f.insert(key)) {
+            return;
+        }
+        // A fetch reads the clone's own config for how to reach its origin: one that names a program for git to run
+        // there is not followed. The commits come by their ids, so where they come from changes no answer.
+        let runs = r"^(core\.sshcommand|core\.gitproxy|remote\.origin\.uploadpack)$";
+        if git(&self.dir, &["config", "--local", "--get-regexp", runs]).is_ok() {
             return;
         }
         let pull = format!("refs/pull/{}/head", self.number);
@@ -122,6 +163,7 @@ impl PrClone {
         if self.open {
             args.push(&base);
         }
+        // Hooks stay off here too: a fetch runs the clone's reference-transaction hook.
         let _ = git(&self.dir, &args);
     }
 

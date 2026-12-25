@@ -212,6 +212,21 @@ pub fn graphql_answer(o: Output) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    /// A read behind git's own options is still a read the memo keeps, keyed on its options and environment too.
+    #[test]
+    fn a_read_behind_gits_options_is_memoized_by_all_it_ran_with() {
+        let read = ["--no-replace-objects", "-c", "core.commitGraph=false", "rev-parse", "HEAD"];
+        assert_eq!(command(&read), Some("rev-parse"));
+        assert_eq!(command(&["-c", "rev-parse=x", "fetch"]), Some("fetch"));
+        let dir = std::path::Path::new("/c");
+        let plain = memo_key(dir, &read, &GitIo::default()).expect("a read");
+        let io = GitIo { env: vec![("GIT_GRAFT_FILE", "/dev/null".into())], isolated: true, ..GitIo::default() };
+        let hardened = memo_key(dir, &read, &io).expect("a read with an environment of its own");
+        assert_ne!(plain, hardened, "a different environment is a different answer");
+        assert!(memo_key(dir, &["fetch", "origin"], &io).is_none());
+        assert!(memo_key(dir, &read, &GitIo { max_out: 10, ..GitIo::default() }).is_none());
+    }
+
     #[test]
     fn gh_error_bodies_read_as_github_answered() {
         let out = |stdout: &str, stderr: &str| Output { stdout: stdout.into(), stderr: stderr.into(), success: false };
@@ -330,7 +345,9 @@ pub fn git_with(dir: &std::path::Path, args: &[&str], io: &GitIo) -> std::io::Re
 /// not one: without revisions it reads the working tree.)
 const READS: &[&str] = &["cat-file", "merge-base", "rev-parse", "rev-list", "ls-tree", "cherry", "merge-tree"];
 
-type MemoKey = (std::path::PathBuf, Vec<String>);
+/// The folder, the arguments, the environment set and whether loom's own repository variables were left out: two
+/// calls alike in all four get the same answer.
+type MemoKey = (std::path::PathBuf, Vec<String>, Vec<(String, std::ffi::OsString)>, bool);
 
 thread_local! {
     static MEMO: std::cell::RefCell<Option<std::collections::HashMap<MemoKey, std::process::Output>>> =
@@ -349,9 +366,26 @@ pub fn git_runs_here() -> u64 {
 }
 
 fn memo_key(dir: &std::path::Path, args: &[&str], io: &GitIo) -> Option<MemoKey> {
-    let plain = io.env.is_empty() && io.stdin.is_none() && !io.isolated && io.max_out == u64::MAX;
-    (plain && args.first().is_some_and(|a| READS.contains(a)))
-        .then(|| (dir.to_path_buf(), args.iter().map(|a| a.to_string()).collect()))
+    let plain = io.stdin.is_none() && io.max_out == u64::MAX;
+    (plain && command(args).is_some_and(|a| READS.contains(&a))).then(|| {
+        let env = io.env.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        (dir.to_path_buf(), args.iter().map(|a| a.to_string()).collect(), env, io.isolated)
+    })
+}
+
+/// The git command in `args`, after git's own options (`-c key=value`, `--no-replace-objects`).
+fn command<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match *a {
+            "-c" => {
+                it.next();
+            }
+            a if a.starts_with('-') => {}
+            a => return Some(a),
+        }
+    }
+    None
 }
 
 /// While held, this thread's git reads are answered once and the answer reused: a sync reads the clones once before

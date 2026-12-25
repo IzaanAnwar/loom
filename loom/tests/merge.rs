@@ -85,6 +85,8 @@ struct Pull<'a> {
     strict: Option<bool>,
     /// When the PR was last reopened or marked ready; empty: never.
     restarted: &'a str,
+    /// The base branch's tip as GitHub shows it.
+    base: &'a str,
 }
 
 impl Pull<'static> {
@@ -107,6 +109,7 @@ impl Pull<'static> {
         author: "owner-login",
         strict: None,
         restarted: "",
+        base: BASE_OID,
     };
 }
 
@@ -160,7 +163,7 @@ fn sync(env: &mut Env, work: &str, p: Pull) -> loom::gh::SyncReport {
     let pr_id = if p.pr_id.is_empty() { format!("PR_{number}") } else { p.pr_id.to_string() };
     let node = json!({
         "repository": {"nameWithOwner": "acme/acme-app", "databaseId": APP_ID},
-        "id": pr_id, "baseRefOid": BASE_OID,
+        "id": pr_id, "baseRefOid": p.base,
         "number": number, "title": "feat: invoices", "url": p.url, "state": p.state, "isDraft": false,
         "createdAt": p.opened_at, "mergedAt": if merged { json!(at) } else { json!(null) },
         "closedAt": if p.state == "OPEN" { json!(null) } else { json!(at) }, "body": "",
@@ -1536,14 +1539,14 @@ fn a_merge_on_local_proof_needs_a_review_of_exactly_its_head() {
     let w = env.work("Invoices");
     agents_merge(&mut env, "app");
     local_proof_allowed(&mut env, "app");
-    let (reviewed, merged_base) = pr_clone_with_base_merged(&mut env);
-    sync(&mut env, &w, Pull { head: &reviewed, ..Pull::default() });
+    let (reviewed, merged_base, base) = pr_clone_with_base_merged(&mut env);
+    sync(&mut env, &w, Pull { head: &reviewed, base: &base, ..Pull::default() });
     evidence(&mut env, &w, &reviewed, &[]);
-    sync(&mut env, &w, Pull { head: &merged_base, ..Pull::default() });
+    sync(&mut env, &w, Pull { head: &merged_base, base: &base, ..Pull::default() });
     let c = check_as(&mut env, &session("s1"), PR);
     assert!(c.ok, "green CI: the review carries over a head that only merged the base in: {c:?}");
 
-    sync(&mut env, &w, Pull { head: &merged_base, ..REFUSED });
+    sync(&mut env, &w, Pull { head: &merged_base, base: &base, ..REFUSED });
     ran(&mut env, TREE, "loom", TEST, 0);
     let c = check_as(&mut env, &session("s1"), PR);
     let want = format!("head is now {}: a merge on local proof needs a review of exactly its head", &merged_base[..7]);
@@ -1553,8 +1556,8 @@ fn a_merge_on_local_proof_needs_a_review_of_exactly_its_head() {
 }
 
 /// A clone of the app repo where `PR`'s reviewed head is followed by a head that only merges `main` in, both
-/// fetched as the PR's head: (reviewed, merged).
-fn pr_clone_with_base_merged(env: &mut Env) -> (String, String) {
+/// fetched as the PR's head: (reviewed, merged, `main`'s tip as GitHub shows it).
+fn pr_clone_with_base_merged(env: &mut Env) -> (String, String, String) {
     let git = |dir: &std::path::Path, args: &[&str]| -> String {
         let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -1587,7 +1590,66 @@ fn pr_clone_with_base_merged(env: &mut Env) -> (String, String) {
     let merged = git(&work, &["rev-parse", "HEAD"]);
     git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/560/head"]);
     env.cfg.gh.clones = Some(root.to_string_lossy().into_owned());
-    (reviewed, merged)
+    let base = git(&work, &["rev-parse", "main"]);
+    (reviewed, merged, base)
+}
+
+/// A clone can only lack what a review needs, never make one carry: a head with a commit of its own after the review
+/// doesn't carry it, whether the clone's `origin/main` was moved over that commit, a replace ref shows the head as a
+/// clean base merge, or `[gh.clone_dirs]` (which an agent may set) points at another such clone. The honest clone still
+/// carries the review over a head that only merged the base in.
+#[test]
+fn a_doctored_clone_cannot_make_a_review_carry() {
+    let mut env = Env::new("merge-doctored-clone");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    agents_merge(&mut env, "app");
+    let (reviewed, merged, base) = pr_clone_with_base_merged(&mut env);
+    let git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let (work, clone) = (env.dir.join("work"), env.dir.join("clones").join("acme-app"));
+    sync(&mut env, &w, Pull { head: &reviewed, base: &base, ..Pull::default() });
+    evidence(&mut env, &w, &reviewed, &[]);
+
+    // The new head: a commit no one reviewed, then main merged in.
+    git(&work, &["checkout", "-q", "-b", "sneaky", &reviewed]);
+    std::fs::write(work.join("unreviewed.txt"), "new work").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "unreviewed"]);
+    git(&work, &["merge", "-q", "--no-edit", "main"]);
+    let sneaky = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["push", "-q", "origin", &format!("{merged}:refs/heads/clean-merge")]);
+    git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/560/head"]);
+    let refused = |env: &mut Env, how: &str| {
+        sync(env, &w, Pull { head: &sneaky, base: &base, ..Pull::default() });
+        let c = check_as(env, &session("s1"), PR);
+        assert!(!c.ok && missing(&c).contains("review"), "{how}: {}", missing(&c));
+    };
+    refused(&mut env, "the honest clone");
+
+    git(&clone, &["update-ref", "refs/remotes/origin/main", &sneaky]);
+    refused(&mut env, "origin/main moved over the unreviewed commit");
+    git(&clone, &["fetch", "-q", "origin", "+main:refs/remotes/origin/main", "refs/heads/clean-merge"]);
+
+    git(&clone, &["replace", &sneaky, &merged]);
+    refused(&mut env, "a replace ref showing the head as a clean base merge");
+    git(&clone, &["replace", "-d", &sneaky]);
+
+    let other = env.dir.join("elsewhere").join("acme-app");
+    git(&env.dir, &["clone", "-q", clone.to_str().unwrap(), other.to_str().unwrap()]);
+    let bare = env.dir.join("origin.git");
+    git(&other, &["fetch", "-q", bare.to_str().unwrap(), "+refs/pull/560/head:refs/sneaky"]);
+    git(&other, &["update-ref", "refs/remotes/origin/main", &sneaky]);
+    env.cfg.gh.clone_dirs.insert("acme-app".into(), other.to_string_lossy().into_owned());
+    refused(&mut env, "clone_dirs pointing at a doctored clone");
+    env.cfg.gh.clone_dirs.clear();
+
+    sync(&mut env, &w, Pull { head: &merged, base: &base, ..Pull::default() });
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(c.ok, "the honest clone carries the review over a head that only merged the base in: {}", missing(&c));
 }
 
 /// A clone outside `[gh] clones`, found from a session's worktree of it, keeps the review across a clean base merge;
@@ -1598,7 +1660,7 @@ fn a_clone_found_outside_the_clones_folder_keeps_the_review_across_a_base_merge(
     env.start_session("s1");
     let w = env.work("Invoices");
     agents_merge(&mut env, "app");
-    let (reviewed, merged_base) = pr_clone_with_base_merged(&mut env);
+    let (reviewed, merged_base, base) = pr_clone_with_base_merged(&mut env);
     let git = |dir: &std::path::Path, args: &[&str]| {
         let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -1612,9 +1674,9 @@ fn a_clone_found_outside_the_clones_folder_keeps_the_review_across_a_base_merge(
     git(&checkout, &["config", "remote.origin.url", github]);
     git(&checkout, &["config", &format!("url.{}.insteadOf", bare.display()), github]);
 
-    sync(&mut env, &w, Pull { head: &reviewed, ..Pull::default() });
+    sync(&mut env, &w, Pull { head: &reviewed, base: &base, ..Pull::default() });
     evidence(&mut env, &w, &reviewed, &[]);
-    sync(&mut env, &w, Pull { head: &merged_base, ..Pull::default() });
+    sync(&mut env, &w, Pull { head: &merged_base, base: &base, ..Pull::default() });
     assert!(!check_as(&mut env, &session("s1"), PR).ok, "with no clone the base merge can't be told from new work");
 
     let worktree = env.dir.join("personal").join("acme-app-invoices");
@@ -1629,7 +1691,7 @@ fn a_clone_found_outside_the_clones_folder_keeps_the_review_across_a_base_merge(
     env.db.write(|tx| loom::gh::clones::keep(tx, &look)).unwrap();
     env.cfg.gh.found_clones = env.db.read(loom::gh::clones::remembered).unwrap();
 
-    sync(&mut env, &w, Pull { head: &merged_base, ..Pull::default() });
+    sync(&mut env, &w, Pull { head: &merged_base, base: &base, ..Pull::default() });
     let c = check_as(&mut env, &session("s1"), PR);
     assert!(c.ok, "the review carries over a head that only merged the base in: {}", missing(&c));
     let missing = loom::gh::clones::missing(&env.cfg.gh);
