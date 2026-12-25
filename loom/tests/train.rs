@@ -1005,6 +1005,24 @@ fn council_only(env: &mut Env, ids: &[&str]) {
     env.cfg.council.check.retain(|c| ids.contains(&c.id.as_str()));
 }
 
+/// When GitHub's commits can't be read, a QA verification refused over a merged PR with no QA deploy says why, since
+/// the PR may only carry changes deployed through another: not just "no passing QA deploy yet".
+#[test]
+fn a_qa_refusal_says_why_githubs_commits_went_unread() {
+    let mut env = Env::new("train-qa-unread");
+    env.cfg.gh.git_remote = Some(env.dir.join("nowhere.git").to_string_lossy().into_owned());
+    let w = env.work("Visitor intent");
+    let (head, merge) = ("c".repeat(40), "d".repeat(40));
+    let mut carrier = merged_pr(&mut env, APP, 507, Some(&w), &head, &merge, &["a.ts"]);
+    carrier.branch = Some("patch-release-v0.3.34".into());
+    carrier.base = Some("patch-release".into());
+    env.as_(&gh(), |tx, _| tx.upsert_pr(&carrier));
+    let refused = evidence(&mut env, &session("s1"), &w, EvidenceKind::QaVerified, &merge, &qa_body(&merge), &[]);
+    let msg = refused.unwrap_err().message;
+    assert!(msg.contains("couldn't read GitHub's commits") && msg.contains("app#507"), "{msg}");
+    assert!(!msg.contains("no passing QA deploy yet"), "{msg}");
+}
+
 /// "update branch" merges the base into a reviewed PR; it stays ready (the same patch).
 #[test]
 fn a_pr_stays_ready_over_an_update_branch_merge() {

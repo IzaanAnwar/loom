@@ -1674,6 +1674,34 @@ fn why_github_couldnt_be_read_is_in_the_refusal() {
     assert!(!c.ok && why.contains("couldn't read GitHub's commits") && why.contains("test remote"), "{why}");
 }
 
+/// With no git only the system's owner can change (the only place loom looks holds this user's own `git`), the gate
+/// asks GitHub nothing, the review doesn't carry, and the refusal says why and what to install. The untrusted git
+/// never runs.
+#[cfg(unix)]
+#[test]
+fn without_a_trusted_git_a_review_does_not_carry_and_the_refusal_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut env = Env::new("merge-no-trusted-git");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    agents_merge(&mut env, "app");
+    let (reviewed, merged, base) = pr_clone_with_base_merged(&mut env);
+    let ran = env.dir.join("fake-git-ran");
+    let fake = env.dir.join("bin").join("git");
+    std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+    std::fs::write(&fake, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", ran.display())).unwrap();
+    std::fs::set_permissions(&fake, PermissionsExt::from_mode(0o755)).unwrap();
+    loom::gh::heads::test_git_places(Some(vec![fake]));
+    sync(&mut env, &w, Pull { head: &reviewed, base: &base, ..Pull::default() });
+    evidence(&mut env, &w, &reviewed, &[]);
+    sync(&mut env, &w, Pull { head: &merged, base: &base, ..Pull::default() });
+    let c = check_as(&mut env, &session("s1"), PR);
+    loom::gh::heads::test_git_places(None);
+    let why = missing(&c);
+    assert!(!c.ok && why.contains("no git that only the system's owner can change") && why.contains("install"), "{why}");
+    assert!(!ran.exists(), "the untrusted git ran: {:?}", std::fs::read_to_string(&ran));
+}
+
 /// git in `dir`, its output; panics when it fails.
 fn run_git(dir: &std::path::Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();

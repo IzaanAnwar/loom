@@ -90,8 +90,15 @@ fn a_wait_refresh_runs_no_git_under_the_write_lock() {
     let remote = env.dir.join("clones").join("acme-app");
     env.cfg.gh.git_remote = Some(remote.to_string_lossy().into_owned());
     let probes = std::path::PathBuf::from(format!("{}.probes", remote.display()));
+    let base = git(&remote, &["rev-parse", "main"]);
     let work = env.work("Invoices");
-    refresh(&mut env, &response(vec![node(7, &work, &first)]), 7);
+    // The PR's base commit in full, as GitHub gives it: only a question of full ids is asked of GitHub.
+    let on_base = |head: &str| {
+        let mut n = node(7, &work, head);
+        n["baseRefOid"] = json!(base);
+        response(vec![n])
+    };
+    refresh(&mut env, &on_base(&first), 7);
     // A review of the PR's first head: once the PR moves on, the merge check asks whether the new head carries it.
     let review = EvidenceAdd {
         work_id: work.clone(),
@@ -104,7 +111,7 @@ fn a_wait_refresh_runs_no_git_under_the_write_lock() {
         flags: Vec::new(),
     };
     env.as_(&human(), |tx, ctx| ops::evidence::add(tx, ctx, &review));
-    let resp = response(vec![node(7, &work, &head)]);
+    let resp = on_base(&head);
     let before = cmd::git_runs_here();
     refresh(&mut env, &resp, 7);
     assert_eq!(cmd::git_runs_here(), before, "the write ran git under the lock");

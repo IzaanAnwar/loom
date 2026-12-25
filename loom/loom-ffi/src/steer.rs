@@ -244,11 +244,12 @@ fn qa_check(app: &mut App, a: QaArgs) -> Result<Value> {
             return Err(Error::usage(format!("say {field}")));
         }
     }
-    owner_write(app, |tx, ctx| {
+    let input = app.read(|r, ctx| {
+        require_owner(ctx)?;
         let by = ctx.cfg.me.name.clone().unwrap_or_else(|| ctx.actor.id.clone());
-        let body_md = ops::evidence::owner_check(&*tx, &a, &by)?;
-        let input = EvidenceAdd {
-            work_id: need_work(&*tx, &a.id)?.id,
+        let body_md = ops::evidence::owner_check(r, &a, &by)?;
+        Ok(EvidenceAdd {
+            work_id: need_work(r, &a.id)?.id,
             kind: EvidenceKind::QaVerified,
             proof_n: None,
             revision: None,
@@ -256,9 +257,9 @@ fn qa_check(app: &mut App, a: QaArgs) -> Result<Value> {
             body_md,
             ok: a.ok,
             flags: vec![],
-        };
-        value(ops::evidence::add(tx, ctx, &input)?)
-    })
+        })
+    })?;
+    value(app.record_evidence(Source::Ui, &input, None, require_owner)?)
 }
 
 #[cfg(test)]
@@ -860,6 +861,82 @@ pub(crate) mod tests {
         let after = call(&mut app, Operation::WorkDoneCheck, json!({"id": id})).unwrap();
         assert_eq!(after["ready"], false);
         assert!(after["missing"].as_str().unwrap().contains("done already"), "{after}");
+    }
+
+    /// The owner's QA check reads what it asks of GitHub's commits before its write, as `loom evidence add` does:
+    /// a merged PR that only carries another PR's merge (patch-release taking release's) is known as one the first
+    /// time, so its missing QA deploy doesn't refuse the check.
+    #[test]
+    fn the_qa_check_reads_githubs_commits_first_for_a_carrier_pr() {
+        let path = database("qa-carrier");
+        let dir = path.parent().unwrap().to_path_buf();
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (origin, work) = (dir.join("origin.git"), dir.join("work"));
+        let git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let w = work.to_str().unwrap();
+        git(&["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(&["init", "-q", "-b", "release", w]);
+        std::fs::write(work.join("a.ts"), "one\n").unwrap();
+        git(&["-C", w, "add", "."]);
+        git(&["-C", w, "commit", "-q", "-m", "base"]);
+        git(&["-C", w, "checkout", "-q", "-b", "patch-release"]);
+        std::fs::write(work.join("p.ts"), "fix\n").unwrap();
+        git(&["-C", w, "add", "."]);
+        git(&["-C", w, "commit", "-q", "-m", "a patch-release fix"]);
+        git(&["-C", w, "checkout", "-q", "release"]);
+        git(&["-C", w, "checkout", "-q", "-b", "item-x"]);
+        std::fs::write(work.join("a.ts"), "two\n").unwrap();
+        git(&["-C", w, "commit", "-q", "-am", "the change"]);
+        let own = git(&["-C", w, "rev-parse", "HEAD"]);
+        git(&["-C", w, "checkout", "-q", "release"]);
+        git(&["-C", w, "merge", "-q", "--no-ff", "--no-edit", "item-x"]);
+        let on_release = git(&["-C", w, "rev-parse", "HEAD"]);
+        git(&["-C", w, "checkout", "-q", "patch-release"]);
+        git(&["-C", w, "merge", "-q", "--no-ff", "--no-edit", "release"]);
+        let landed = git(&["-C", w, "rev-parse", "HEAD"]);
+        git(&["-C", w, "push", "-q", "--all", origin.to_str().unwrap()]);
+
+        let config = "[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"acme-app\"\n[deploy.repos]\napp = [\"Build and Deploy\"]\n";
+        let mut cfg = Config::layered(config, "test config").unwrap();
+        cfg.search.transcripts.clear();
+        cfg.search.docs.clear();
+        cfg.search.accounts = Some(String::new());
+        cfg.gh.git_remote = Some(origin.to_string_lossy().into_owned());
+        let mut app = App::open_embedded(cfg, &path, Caller::default(), Box::new(SystemClock)).unwrap();
+        let id = item(&mut app, "Visitor intent");
+        let pr = |n: i64, work: Option<&str>, branch: &str, base: &str, head: &str, merge: &str| -> loom::domain::model::Pr {
+            serde_json::from_value(json!({
+                "url": format!("https://github.com/acme/acme-app/pull/{n}"), "repo": "acme/acme-app", "number": n,
+                "author_id": null, "branch": branch, "base": base, "work_id": work, "title": null, "state": "merged",
+                "review": "none", "awaiting": "none", "review_rounds": 0, "ci": "success", "checks": [],
+                "head_sha": head, "merge_sha": merge, "opened_at": null, "merged_at": "2026-11-03T10:00:00.000Z",
+                "synced_at": "2026-11-03T10:00:00.000Z", "detail": {"files": ["a.ts"], "changed_files": 1}
+            }))
+            .unwrap()
+        };
+        // The item's change merged into release by another PR; this item's only PR carries it into patch-release.
+        let (change, carrier) = (
+            pr(506, None, "item-x", "release", &own, &on_release),
+            pr(507, Some(&id), "patch-release-v0.3.34", "patch-release", &on_release, &landed),
+        );
+        app.write(Source::Cli, |tx, _| {
+            tx.upsert_pr(&change)?;
+            tx.upsert_pr(&carrier)
+        })
+        .unwrap();
+        let qa = json!({"id": id, "ok": true, "revision": landed, "environment": "qa.example.com",
+                        "checks": "Opened the landing page", "result": "It shows the banner"});
+        let evidence = call(&mut app, Operation::EvidenceQa, qa).unwrap();
+        assert_eq!(evidence["kind"], "qa_verified", "{evidence}");
     }
 
     /// A new item takes the sheet's fields; an empty title is refused.

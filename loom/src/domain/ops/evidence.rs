@@ -17,7 +17,7 @@ const E2E_FIELDS: [&str; 6] = ["Revision", "PR", "Image", "Specs", "Result", "Ru
 /// The merged PRs on `work_id` that must reach QA (`needs_qa_deploy`) and whose merge commit has no passing
 /// qa_deploy evidence: QA can't be verified on a revision that never reached QA. A PR a release took to prod, whose
 /// prod checks passed, is past QA.
-fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>> {
+fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<Undeployed>> {
     let evidence = r.evidence(work_id)?;
     let mut out = Vec::new();
     let q = crate::store::PrQuery {
@@ -27,15 +27,56 @@ fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> 
     };
     for pr in r.prs(&q)? {
         let Some(sha) = pr.merge_sha.as_deref() else { continue };
-        if needs_qa_deploy(ctx.cfg, &pr) && !has_qa_deploy(&evidence, sha) && !super::proof::carrier(r, ctx.cfg, &pr)? {
-            out.push(pr);
+        if !needs_qa_deploy(ctx.cfg, &pr) || has_qa_deploy(&evidence, sha) {
+            continue;
+        }
+        match super::proof::carrier_known(r, ctx.cfg, &pr)? {
+            Some(true) => {}
+            known => out.push((pr, known.is_none())),
         }
     }
     if !out.is_empty() {
         let past = crate::domain::project::past_qa(r, ctx.cfg, &need_work(r, work_id)?)?;
-        out.retain(|pr| !past.contains(&pr.url));
+        out.retain(|(pr, _)| !past.contains(&pr.url));
     }
-    Ok(out.iter().map(|pr| format!("{}#{}", pr.repo.rsplit('/').next().unwrap_or(&pr.repo), pr.number)).collect())
+    let why = |pr: &Pr| crate::gh::heads::PrCommits::of(r, ctx.cfg, pr).and_then(|c| c.why_own_tip_unknown());
+    Ok(out
+        .into_iter()
+        .map(|(pr, unknown)| Undeployed {
+            label: format!("{}#{}", pr.repo.rsplit('/').next().unwrap_or(&pr.repo), pr.number),
+            unread: if unknown { why(&pr) } else { None },
+        })
+        .collect())
+}
+
+/// A merged PR with no passing QA deploy; `unread` says why GitHub's commits couldn't be read when they would have
+/// told whether it only carries changes merged (and deployed) elsewhere.
+struct Undeployed {
+    label: String,
+    unread: Option<String>,
+}
+
+/// Why qa_verified evidence was refused for `undeployed`: GitHub's commits unread, else no QA deploy.
+fn undeployed_refusal(undeployed: &[Undeployed]) -> Error {
+    let labels: Vec<&str> = undeployed.iter().map(|u| u.label.as_str()).collect();
+    let unread: Vec<String> =
+        undeployed.iter().filter_map(|u| u.unread.as_ref().map(|why| format!("{}: {why}", u.label))).collect();
+    let msg = if unread.is_empty() {
+        format!(
+            "qa_verified evidence was not stored: no passing QA deploy yet for {} (loom records it from the deploy \
+             workflow on the merge commit; run `loom sync gh` once it has passed)",
+            labels.join(", ")
+        )
+    } else {
+        format!(
+            "qa_verified evidence was not stored: loom couldn't read GitHub's commits to tell whether {} only carries \
+             changes deployed through another PR ({}), and it has no passing QA deploy of its own; try again once \
+             GitHub can be read",
+            labels.join(", "),
+            unread.join("; ")
+        )
+    };
+    Error::refused(msg).with_details(json!({"undeployed": labels, "unread": unread}))
 }
 
 /// Whether a merged `pr` must reach QA before QA verified: its repo deploys to QA (`[deploy.repos]`) and it
@@ -202,12 +243,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         if input.ok {
             let undeployed = undeployed_merges(tx, ctx, &input.work_id)?;
             if !undeployed.is_empty() {
-                let msg = format!(
-                    "qa_verified evidence was not stored: no passing QA deploy yet for {} (loom records it from the deploy workflow on the \
-                     merge commit; run `loom sync gh` once it has passed)",
-                    undeployed.join(", ")
-                );
-                return Err(Error::refused(msg).with_details(json!({"undeployed": undeployed})));
+                return Err(undeployed_refusal(&undeployed));
             }
         }
     }

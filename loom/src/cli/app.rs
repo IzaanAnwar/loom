@@ -264,6 +264,32 @@ impl App {
         self.db.read(|r| crate::domain::item_key::ItemKeys::load(cfg, r))
     }
 
+    /// Records `input` as evidence (over `supersedes` when given) the one way every caller does: a read first of what
+    /// the write will ask of GitHub's commits (`evidence::warm`), its answers saved, then the write, which fetches
+    /// nothing under the lock and finds them. `allowed` runs in the write first (the app's owner check).
+    pub fn record_evidence(
+        &mut self,
+        source: Source,
+        input: &crate::domain::input::EvidenceAdd,
+        supersedes: Option<&str>,
+        allowed: impl FnOnce(&Ctx) -> Result<()>,
+    ) -> Result<crate::domain::model::Evidence> {
+        self.read(|r, ctx| {
+            ops::evidence::warm(r, ctx, input);
+            Ok(())
+        })?;
+        if crate::gh::heads::unsaved() {
+            self.write(source, |tx, _| crate::gh::heads::save(tx))?;
+        }
+        self.write(source, |tx, ctx| {
+            allowed(ctx)?;
+            match supersedes {
+                Some(old) => ops::evidence::supersede(tx, ctx, old, input),
+                None => ops::evidence::add(tx, ctx, input),
+            }
+        })
+    }
+
     pub fn read<T>(&mut self, f: impl FnOnce(&dyn Reader, &Ctx) -> Result<T>) -> Result<T> {
         let App { db, cfg, caller, clock, .. } = self;
         db.read(|r| {

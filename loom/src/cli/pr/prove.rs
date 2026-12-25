@@ -24,6 +24,9 @@ const LEASE: Duration = Duration::from_secs(30 * 60);
 
 /// Runs `pr`'s checks on its head commit, waiting at most `wait` for each heavy slot.
 pub fn prove(app: &mut App, url: &str, wait: Option<Duration>) -> Result<Out> {
+    if crate::gh::heads::trusted_git_here().is_none() {
+        return Err(Error::refused(format!("loom pr prove can't check the commit out: {}", crate::gh::heads::no_trusted_git())));
+    }
     if app.read(|r, _| r.pr(url))?.is_none() {
         crate::cli::sync::sync_pr(app, url)?;
     }
@@ -416,14 +419,14 @@ const NO_HOOKS: &str = "/dev/null";
 #[cfg(windows)]
 const NO_HOOKS: &str = "NUL";
 
-/// The git `pr prove` runs: the one the merge gate trusts (a system or Homebrew folder, `gh::heads`), else the one
-/// PATH finds when none is there.
+/// The git `pr prove` runs: the one the merge gate trusts (`gh::heads`). `prove` refuses first when there is none;
+/// past that, a path that runs nothing, never the one PATH finds.
 fn git_program() -> PathBuf {
-    crate::gh::heads::trusted_git_here().unwrap_or_else(|| PathBuf::from("git"))
+    crate::gh::heads::trusted_git_here().unwrap_or_else(|| PathBuf::from("/nonexistent/loom-has-no-trusted-git"))
 }
 
-/// git in `dir` as loom runs it here: no hook (the user's global `core.hooksPath` included), no fsmonitor daemon, and
-/// none of the variables that would point it at another repo.
+/// git in `dir` as loom runs it here: no hook (the user's global `core.hooksPath` included), no fsmonitor daemon, no
+/// replace refs, and none of the variables that would point it at another repo.
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut c = Command::new(git_program());
     c.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).args(["-c", "core.fsmonitor=false"]);
@@ -431,6 +434,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     for name in GIT_REPO_ENV {
         c.env_remove(name);
     }
+    c.env("GIT_NO_REPLACE_OBJECTS", "1");
     run_git(c, args)
 }
 
@@ -452,6 +456,7 @@ fn checkout_cmd(dir: &Path, args: &[&str]) -> Command {
         c.env_remove(name);
     }
     c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_ATTR_NOSYSTEM", "1");
+    c.env("GIT_NO_REPLACE_OBJECTS", "1");
     c
 }
 
@@ -487,13 +492,18 @@ fn own_objects(repo: &Path, dir: &Path, commit: &str) -> Result<()> {
     let mut check = checkout_cmd(dir, &["cat-file", "--batch-check=%(objectname)"]);
     check.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut checking = check.spawn().map_err(spawn)?;
-    if let Some(mut stdin) = checking.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(format!("{}\n", ids.join("\n")).as_bytes());
-    }
+    // Written from its own thread while the answers are read here, so neither pipe fills and blocks git.
+    let asked = checking.stdin.take().map(|mut stdin| {
+        let ids = format!("{}\n", ids.join("\n"));
+        std::thread::spawn(move || {
+            use std::io::Write;
+            stdin.write_all(ids.as_bytes())
+        })
+    });
     let out = checking.wait_with_output().map_err(spawn)?;
+    let asked = asked.is_some_and(|w| w.join().is_ok_and(|w| w.is_ok()));
     let missing = String::from_utf8_lossy(&out.stdout).lines().find(|l| l.ends_with(" missing")).map(str::to_string);
-    match (indexed && packed && written, missing) {
+    match (indexed && packed && written && asked, missing) {
         (true, None) if out.status.success() => Ok(()),
         (_, m) => Err(Error::refused(format!(
             "an object of {} in {} is missing or doesn't match its id{}: fetching the commit again may fix it, or \
