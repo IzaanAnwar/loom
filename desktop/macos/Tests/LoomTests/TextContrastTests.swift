@@ -83,4 +83,25 @@ import Testing
             #expect(ratio >= 4.5, "ask chip on \(name) in \(look): \(ratio)")
         }
     }
+
+    /// The menu bar panel's words on its window ink: the "Show all" link at rest and hovered, a row's facts, the amber
+    /// of security, prod and a low disk, and a button's label on its fill at rest and pressed.
+    @Test(arguments: Look.allCases) func menuBarPanel(look: Look) {
+        let window = Self.pick(Swatch.window, look)
+        let label: UInt32 = look == .light ? 0x1B1B1D : 0xEDEDF0
+        let fill = Self.over(look == .light ? 0x000000 : 0xFFFFFF, look == .light ? 0.05 : 0.065, window)
+        let pairs: [(String, UInt32, UInt32)] = [
+            ("link at rest", Self.pick(Swatch.secondary, look), window),
+            ("link hovered", label, window),
+            ("row facts", Self.pick(Swatch.tertiary, look), window),
+            ("security, prod, low disk", Self.pick(Swatch.ask, look), window),
+            ("button at rest", label, fill),
+            ("button pressed", label, Self.selected(window, look)),
+        ]
+        for (name, ink, surface) in pairs {
+            let ratio = Self.contrast(ink, surface)
+            print("panel-contrast \(look) \(name): \(String(format: "%.2f", ratio))")
+            #expect(ratio >= 4.5, "\(name) in \(look): \(ratio)")
+        }
+    }
 }

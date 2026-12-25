@@ -127,6 +127,7 @@ struct SettingsView: View {
     private func content(_ data: SettingsData) -> some View {
         switch pane {
         case .general: GeneralPane()
+        case .notifications: NotificationSettings()
         case .autonomy: AutonomyPane(data: data)
         case .machine: MachinePane(data: data)
         case .github:
