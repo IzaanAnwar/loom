@@ -259,25 +259,54 @@ pub fn snippet(text: &str, terms: &[String], phrases: &[Vec<String>]) -> (String
     (out, marks)
 }
 
-/// Levenshtein distance, stopping early past `max`.
+/// Edit distance with two neighbours swapped counted as one edit (`deplyo`, `deploy`), stopping early past `max`.
 pub fn distance(a: &str, b: &str, max: usize) -> Option<usize> {
+    if a.is_ascii() && b.is_ascii() {
+        return osa(a.as_bytes(), b.as_bytes(), max);
+    }
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
+    osa(&a, &b, max)
+}
+
+/// `distance` over any symbols; its three rows live on the stack for a word under 32 symbols, as a typo check runs
+/// it over every candidate word.
+fn osa<T: PartialEq>(a: &[T], b: &[T], max: usize) -> Option<usize> {
     if a.len().abs_diff(b.len()) > max {
         return None;
     }
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() {
-            cur[j + 1] = (prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1);
+    const STACK: usize = 32;
+    let w = b.len() + 1;
+    let mut stack = [0usize; 3 * STACK];
+    let mut heap;
+    let rows: &mut [usize] = if w <= STACK {
+        &mut stack[..3 * w]
+    } else {
+        heap = vec![0; 3 * w];
+        &mut heap
+    };
+    // The row before last, the last and the current one, rotated.
+    let (mut bo, mut po, mut co) = (0, w, 2 * w);
+    for j in 0..w {
+        rows[po + j] = j;
+    }
+    for i in 0..a.len() {
+        rows[co] = i + 1;
+        let mut low = rows[co];
+        for j in 0..b.len() {
+            let mut d = (rows[po + j] + usize::from(a[i] != b[j])).min(rows[po + j + 1] + 1).min(rows[co + j] + 1);
+            if i > 0 && j > 0 && a[i] == b[j - 1] && a[i - 1] == b[j] {
+                d = d.min(rows[bo + j - 1] + 1);
+            }
+            rows[co + j + 1] = d;
+            low = low.min(d);
         }
-        if cur.iter().min().copied().unwrap_or(0) > max {
+        if low > max {
             return None;
         }
-        prev = cur;
+        (bo, po, co) = (po, co, bo);
     }
-    prev.last().copied().filter(|&d| d <= max)
+    Some(rows[po + b.len()]).filter(|&d| d <= max)
 }
 
 /// The first `cap` bytes of `text` at a char boundary.
@@ -351,5 +380,7 @@ mod tests {
         assert_eq!(distance("phsing", "phishing", 2), Some(2));
         assert_eq!(distance("secuity", "security", 2), Some(1));
         assert_eq!(distance("abc", "xyzuvw", 2), None);
+        assert_eq!(distance("deplyo", "deploy", 2), Some(1), "a swapped pair is one edit");
+        assert_eq!(distance("ab", "ba", 1), Some(1));
     }
 }

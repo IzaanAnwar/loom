@@ -1,6 +1,5 @@
-//! `loom search`: the index `loom serve` keeps, read on a read-only connection of its own. Agents get no finished-item
-//! damping and never their own session's turns; owner words and agents' answers come back as snippets, marked as
-//! data.
+//! `loom search`: the index brought up to loom's event log, then read on a read-only connection; agents never see
+//! their own session's turns, and owner words and agents' answers come back as snippets marked as data.
 
 use std::path::PathBuf;
 
@@ -11,7 +10,7 @@ use crate::cli::app::{App, Out};
 use crate::domain::model::Source;
 use crate::error::{Error, Result};
 use crate::search::engine::{self, Request, Results};
-use crate::search::index::{DENY, Indexer};
+use crate::search::index::Indexer;
 use crate::search::{eval, query};
 use crate::store::search::SearchDb;
 
@@ -43,13 +42,13 @@ pub struct SearchArgs {
 pub enum SearchCmd {
     /// Deletes a doc (by its id or what it opens) from the index and keeps it out (owner only).
     Forget { target: String },
-    /// Empties the index and builds it again here (`loom serve` keeps it current after that).
+    /// Empties the index and builds it again here (the keeper, the app or `loom serve`, keeps it current after that).
     Reindex,
-    /// Ranks an eval file's expected keys against this index (read-only) and checks the targets. The meaning leg
-    /// needs `loom serve` (query vectors over search.sock).
+    /// Ranks an eval file's expected keys against this index (read-only) and checks the targets; the meaning leg
+    /// needs a keeper (the loom app or `loom serve`) on search.sock.
     Eval {
         file: PathBuf,
-        /// Measure a boost switched off: `no-entity`, `no-finished`, `no-kind`, `no-depth`.
+        /// Measure a boost switched off: `no-entity`, `no-finished`, `no-kind`, `no-depth`, `no-title`.
         #[arg(long)]
         boost: Vec<String>,
         /// Words only, to compare against the hybrid.
@@ -117,13 +116,19 @@ fn search(app: &mut App, a: SearchArgs) -> Result<Out> {
         session: app.caller.session_id.clone().or_else(|| app.caller.agent_session.clone()),
         now: Some(now),
         embed: Some(crate::search::sock::embed_for(app.db.path())),
+        // Looks at the installed files only; this process never loads the model.
+        semantic: Some(crate::search::sock::status_for(app.db.path())),
         ..Default::default()
     };
+    crate::search::fresh::catch_up_quietly(app.db.path(), &app.cfg);
     let db = read_only(app)?;
     let res = engine::search(&db, &app.cfg, &req)?;
     let text = render(&res, a.explain);
     Out::new(&res, text)
 }
+
+/// Conversations and docs read longer ago than this are said to be behind.
+const FILES_STALE_S: i64 = 120;
 
 fn render(r: &Results, explain: bool) -> String {
     let mut out = Vec::new();
@@ -157,18 +162,23 @@ fn render(r: &Results, explain: bool) -> String {
     }
     if r.results.is_empty() {
         out.push(format!("No matches for {:?}.", r.query));
-        if let Some(s) = &r.suggestion {
-            out.push(format!("Did you mean: {s}"));
-        }
         if let Some(c) = &r.relax {
             out.push(format!("Remove {}:{} for more.", c.kind, c.label));
         }
     }
-    let lag = r
-        .index
-        .lag_s
-        .map(|s| format!("indexed {s}s ago"))
-        .unwrap_or_else(|| "never indexed (start `loom serve` or run `loom search reindex`)".into());
+    if let Some(s) = &r.suggestion {
+        out.push(format!("Did you mean: {s}"));
+    }
+    let lag = match (r.index.lag_s, r.index.behind) {
+        (None, _) => "never indexed (open the app, start `loom serve` or run `loom search reindex`)".into(),
+        (Some(_), 0) => "up to date".to_string(),
+        (Some(s), n) => format!("{n} changes not indexed yet, the oldest {s}s ago"),
+    };
+    let lag = match r.index.files_lag_s {
+        Some(s) if s > FILES_STALE_S => format!("{lag}; conversations and docs read {s}s ago"),
+        None if r.index.lag_s.is_some() => format!("{lag}; conversations and docs not read (open the app)"),
+        _ => lag,
+    };
     out.push(format!(
         "({} of {} · {} docs, {} of {} chunks embedded · {lag} · {})",
         r.results.len(),
@@ -187,7 +197,7 @@ fn setup(app: &mut App, from: Option<&std::path::Path>) -> Result<Out> {
     let done = crate::search::embed::setup::run(&dir, from)?;
     let lines: Vec<String> = done.iter().map(|i| format!("{} {}", i.how, i.name)).collect();
     let text = format!(
-        "{}\ninstalled in {}; loom serve loads it on the next search and embeds the index in the background",
+        "{}\ninstalled in {}; the loom app (or `loom serve`) loads it and embeds the index in the background",
         lines.join("\n"),
         dir.display()
     );
@@ -211,23 +221,22 @@ fn forget(app: &mut App, target: &str) -> Result<Out> {
     let words = format!("forget {target} from loom's search index");
     let refusal = "`loom search forget` is the owner's";
     app.write(Source::Cli, |_, ctx| ctx.as_owner_for(crate::owner::Act::Delete, &words, refusal).map(|_| ()))?;
-    let mut db = SearchDb::open(app.db.path(), false)?;
-    let keys = db.keys_for(target)?;
-    let removed = db.remove(&keys)?;
-    let mut deny: Vec<String> = db.meta(DENY)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    for k in keys.iter().map(String::as_str).chain([target]) {
-        if !deny.iter().any(|d| d == k) {
-            deny.push(k.to_string());
-        }
-    }
-    db.set_meta(DENY, &serde_json::to_string(&deny)?)?;
-    Out::new(
-        &json!({ "removed": removed, "denied": deny.len() }),
-        format!("forgot {removed} doc(s); kept out from now on"),
-    )
+    let f = crate::search::index::forget(app.db.path(), target)?;
+    let scrubbed = f.scrub == crate::store::search::Scrub::Done;
+    let line = if scrubbed {
+        format!("forgot {} doc(s); kept out from now on", f.removed)
+    } else {
+        format!(
+            "forgot {} doc(s): removed from search and kept out; its bytes are scrubbed once open readers close",
+            f.removed
+        )
+    };
+    Out::new(&json!({ "removed": f.removed, "denied": f.denied, "scrubbed": scrubbed }), line)
 }
 
 fn reindex(app: &mut App) -> Result<Out> {
+    let _turn = crate::search::fresh::Writer::take(app.db.path(), std::time::Duration::from_secs(30))?
+        .ok_or_else(|| Error::refused("another process is writing the search index; try again in a moment"))?;
     let mut db = SearchDb::open(app.db.path(), false)?;
     db.clear()?;
     let mut ix = Indexer::new(db, &app.cfg)?;
