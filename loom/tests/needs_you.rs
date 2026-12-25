@@ -794,7 +794,7 @@ fn asks_the_owner_would_type_are_refused_and_scripts_become_run_buttons() {
     };
     let paste = "Please paste this in the chat: ! /tmp/docs-switch.sh switch";
     refused(ask_with(&mut env, DecisionKind::Decision, paste, Default::default()), "never types");
-    let cmd = "Merge it: `loom pr merge app#301`";
+    let cmd = "Then push it: `git push origin main`";
     refused(ask_with(&mut env, DecisionKind::Decision, cmd, Default::default()), "never types");
     refused(ask_with(&mut env, DecisionKind::Command, "Rotate the key", Default::default()), "never types");
     let at = "May I switch it after the check at 10:00?";

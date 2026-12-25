@@ -285,7 +285,6 @@ const REPLACED: &[(&str, &str)] = &[
     ("town.receipts", TOWN_APP),
     ("town.plaque", TOWN_APP),
     ("town.laws", TOWN_APP),
-    ("town.law.make", TOWN_APP),
     ("town.law.revoke", TOWN_APP),
     ("town.yard", TOWN_APP),
 ];

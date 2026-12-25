@@ -40,7 +40,7 @@ pub struct BulkItem {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub what: String,
 }
 

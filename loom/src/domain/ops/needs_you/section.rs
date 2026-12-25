@@ -34,7 +34,7 @@ pub struct Sections {
 
 pub(super) fn of(kind: RowKind) -> Section {
     match kind {
-        RowKind::Merge => Section::Approve,
+        RowKind::Merge | RowKind::Gate | RowKind::Look => Section::Approve,
         RowKind::Task | RowKind::Command => Section::Do,
         _ => Section::Decide,
     }

@@ -2,10 +2,11 @@
 //! so these are refused at `decide ask`, and the asker gives a button instead (`--run`, `--apply`). An ask that names
 //! a time of day goes stale when that time passes, so it carries `--until`.
 
-/// The programs whose names start a command the owner would run.
-const PROGRAMS: [&str; 20] = [
-    "loom", "sh", "bash", "zsh", "cd", "git", "gh", "az", "aws", "gcloud", "kubectl", "cargo", "npm", "pnpm", "make",
-    "python", "python3", "curl", "ssh", "sudo",
+/// The programs whose names start a command the owner would run. A `loom …` command in an ask is the agents' (its
+/// card moves it out of the owner's words), so it is not here.
+const PROGRAMS: [&str; 19] = [
+    "sh", "bash", "zsh", "cd", "git", "gh", "az", "aws", "gcloud", "kubectl", "cargo", "npm", "pnpm", "make", "python",
+    "python3", "curl", "ssh", "sudo",
 ];
 
 /// Why `text` asks the owner to type something, or None when it asks for a click.
@@ -93,7 +94,7 @@ mod tests {
     fn commands_and_pasted_scripts_are_typing() {
         let typed = [
             "Please paste this in the chat: ! /Users/me/.wip/docs-cloudflare.sh switch",
-            "Merge it: `loom pr merge gitops#301`",
+            "Push it yourself: `git push origin main`",
             "Run `./deploy.sh prod` when ready",
             "In Cloud Shell:\n$ az login",
         ];

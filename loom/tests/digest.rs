@@ -175,7 +175,9 @@ fn release(env: &mut Env, work: &str, tag: &str) {
         prs: vec![],
         work_ids: vec![work.into()],
     };
-    let range = loom::gh::release::Range { commits: 1, ..Default::default() };
+    // The release names its item by the branch it merged from, as a real range does.
+    let branch = format!("{}-fix", work.to_lowercase());
+    let range = loom::gh::release::Range { commits: 1, branches: vec![branch], ..Default::default() };
     env.as_(&human(), |tx, ctx| loom::gh::release::record(tx, ctx, vec![shipped], &[range]));
 }
 
