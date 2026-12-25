@@ -90,7 +90,7 @@ export const api = {
   digest: () => call<Digest>('GET', '/api/digest'),
   burnUp: (id: string) => call<BurnUp>('GET', `/api/plans/${enc(id)}/burnup`),
   flow: (weeks = 12) => call<FlowView>('GET', `/api/flow?weeks=${weeks}`),
-  setCapacity: (body: { builders?: number; heavy?: number; pool?: { name: string } & CapacityPool; remove_pool?: string; why?: string }) =>
+  setCapacity: (body: { builders?: number; clear_builders?: boolean; heavy?: number; pool?: { name: string } & CapacityPool; remove_pool?: string; why?: string }) =>
     call<CapacityView>('POST', '/api/capacity', body),
   setReview: (repo: string, body_md: string, why: string) => call<ReviewProfile>('PUT', `/api/review/${enc(repo)}`, { body_md, why }),
   syncNow: () => fetch('/api/sync', { method: 'POST' }).then((r) => {

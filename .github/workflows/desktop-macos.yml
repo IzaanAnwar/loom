@@ -17,9 +17,12 @@ concurrency:
 jobs:
   app:
     name: Loom.app (macOS)
-    # The macOS 26 image with Xcode 26; jobs on the macos-26 and xcode-27 labels never got a runner here.
-    runs-on: macos-latest
-    timeout-minutes: 45
+    # Apple-silicon hosted runners are scarce (jobs sat unassigned and were dropped), so the build runs on
+    # the Intel image with its newest Xcode 26. The app is only compiled here, never run.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable

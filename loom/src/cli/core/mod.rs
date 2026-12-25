@@ -1,5 +1,6 @@
 //! WI-1's commands.
 
+pub mod cargo_shim;
 pub mod clean;
 pub mod config;
 pub mod coord;
@@ -12,6 +13,7 @@ pub mod finding;
 pub mod flake;
 pub mod gate;
 pub mod grant;
+pub mod heavy;
 pub mod inbox;
 pub mod lanes;
 pub mod lock;
@@ -29,6 +31,7 @@ pub mod rule;
 pub mod run;
 pub mod session;
 pub mod setup;
+pub mod shared_target;
 pub mod status;
 pub mod text;
 pub mod throttle;
