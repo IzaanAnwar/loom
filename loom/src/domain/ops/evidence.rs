@@ -87,8 +87,32 @@ pub fn share_qa_deploys(tx: &mut dyn Tx, ctx: &Ctx, pr: &Pr, to: &str) -> Result
     Ok(out.into_iter().map(|(_, r)| r).collect())
 }
 
+/// What a passing review lacks that the merge gate requires of its body: while the first-principles rule is on for
+/// its repo, a "First principles" section of its own words. Checked when it is recorded, so a review is refused then,
+/// not at the merge.
+pub fn review_lacks(
+    r: &dyn Reader,
+    cfg: &crate::config::Config,
+    work: &Work,
+    input: &EvidenceAdd,
+) -> Result<Vec<String>> {
+    use super::principles::{FIRST_PRINCIPLES, QUESTION, on, review_answers};
+    if input.kind != EvidenceKind::Review || !input.ok {
+        return Ok(Vec::new());
+    }
+    let pr = input.reference.as_deref().filter(|u| u.contains("/pull/")).map(|u| r.pr(u)).transpose()?.flatten();
+    let repo = pr.map(|p| p.repo).or_else(|| work.repo.clone());
+    if !on(r, cfg, FIRST_PRINCIPLES, repo.as_deref())? || review_answers(&input.body_md) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![format!(
+        "a \"First principles\" section (a `## First principles` heading or a `First principles:` line) that asks of the \
+         change \"{QUESTION}\" and says what it settled for, in at least 12 words of its own"
+    )])
+}
+
 pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> {
-    need_work(tx, &input.work_id)?;
+    let work = need_work(tx, &input.work_id)?;
     if let Some(n) = input.proof_n
         && !tx.proofs(&input.work_id)?.iter().any(|p| p.n == n)
     {
@@ -112,16 +136,25 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         }
         revision = revision.or_else(|| revision_of(&input.body_md));
     }
-    if input.kind == EvidenceKind::Review && revision.is_none() {
-        let annotated = annotated_heads(input.reference.as_deref());
-        if annotated.is_empty() && input.ok {
-            return Err(Error::usage(
-                "a review names the head it read: --revision <sha>, or --ref <pr>@<sha> (each PR of several: \
-                 `app#519@<sha> domains#847@<sha>`); loom never assumes the PR's current head",
-            ));
+    if input.kind == EvidenceKind::Review {
+        // Every part a review lacks is said now, at once, not one at a time at the merge.
+        let mut lacks = Vec::new();
+        if revision.is_none() {
+            let annotated = annotated_heads(input.reference.as_deref());
+            if annotated.is_empty() && input.ok {
+                lacks.push(
+                    "the head it read: --revision <sha>, or --ref <pr>@<sha> (each PR of several: \
+                     `app#519@<sha> domains#847@<sha>`); loom never assumes the PR's current head"
+                        .to_string(),
+                );
+            }
+            if let [(_, sha)] = annotated.as_slice() {
+                revision = Some(sha.clone());
+            }
         }
-        if let [(_, sha)] = annotated.as_slice() {
-            revision = Some(sha.clone());
+        lacks.extend(review_lacks(&*tx, ctx.cfg, &work, input)?);
+        if !lacks.is_empty() {
+            return Err(Error::usage(format!("the review is not recorded. It needs {}", lacks.join("; and "))));
         }
     }
     if input.kind == EvidenceKind::QaVerified {

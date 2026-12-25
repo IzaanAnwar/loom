@@ -1847,14 +1847,26 @@ fn review_evidence(app: &mut App, input: &Input, agent: &str, run: &str) {
     let handback = transcript.as_deref().and_then(system::last_handback);
     let Some(report) = handback.or_else(|| input.last_assistant_message.clone()) else { return };
     let done = app.write(Source::Hook, |tx, ctx| {
-        let Some(run) = tx.run(run)? else { return Ok(Vec::new()) };
-        ops::review_report::record(tx, ctx, &run, &report)
+        let Some(run) = tx.run(run)? else { return Ok(Default::default()) };
+        let recorded = ops::review_report::record(tx, ctx, &run, &report)?;
+        // The parent hears of a refused pass now, while the reviewer can still be asked to add what it lacks.
+        if !recorded.refused.is_empty() && first_notice(tx, agent, &report)? {
+            let sid = run.session_id.clone().unwrap_or_default();
+            let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.clone(), agent: Some(agent.into()) })?;
+            let text = format!("loom: {handle}'s review: {}.", recorded.refused.join(". "));
+            ops::msg::send(tx, ctx, &sid, &text)?;
+        }
+        Ok(recorded)
     });
     match done {
-        Ok(ids) if !ids.is_empty() => {
-            crate::errln!("loom: recorded the reviewer's verdicts as review evidence {}", ids.join(", "))
+        Ok(r) => {
+            if !r.ids.is_empty() {
+                crate::errln!("loom: recorded the reviewer's verdicts as review evidence {}", r.ids.join(", "));
+            }
+            for why in &r.refused {
+                crate::errln!("loom: {why}");
+            }
         }
-        Ok(_) => {}
         Err(e) => crate::errln!("loom hook: review evidence from the report: {}", e.message),
     }
 }

@@ -17,9 +17,6 @@ use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::Tx;
 
-/// The most of a report kept as the evidence's body.
-const MAX_BODY: usize = 6000;
-
 const PASS: [&str; 6] = ["pass", "passed", "approve", "approved", "ready", "clean"];
 const FAIL: [&str; 8] = ["fail", "failed", "blocked", "block", "changes", "reject", "rejected", "blocking"];
 
@@ -95,11 +92,21 @@ pub fn parse(report: &str) -> Vec<Verdict> {
         .collect()
 }
 
+/// What a report's verdicts came to: the evidence recorded, and each passing verdict refused for what its review
+/// lacks, in loom's words.
+#[derive(Debug, Default)]
+pub struct Recorded {
+    pub ids: Vec<String>,
+    pub refused: Vec<String>,
+}
+
 /// Records each verdict in `report` for the reviewer run `run`, once: nothing for another kind of run, or for a PR
-/// loom doesn't know or whose head is not the sha reviewed. The ids of the evidence recorded.
-pub fn record(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, report: &str) -> Result<Vec<String>> {
+/// loom doesn't know or whose head is not the sha reviewed. The whole report is the evidence's body. A pass whose
+/// report lacks a part the merge gate requires is refused here, not recorded to fail at the merge.
+pub fn record(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, report: &str) -> Result<Recorded> {
+    let mut out = Recorded::default();
     if run.kind != RunKind::Reviewer {
-        return Ok(Vec::new());
+        return Ok(out);
     }
     let reviewer = Ctx {
         actor: actor_for(&*tx, &run.actor_id)?,
@@ -109,8 +116,7 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, report: &str) -> Result<Vec
         on_behalf_of: None,
         ..ctx.clone()
     };
-    let body: String = report.trim().chars().take(MAX_BODY).collect();
-    let mut out = Vec::new();
+    let body = report.trim();
     for v in parse(report) {
         let Some(pr) = head_pr(&*tx, ctx.cfg, &v)? else { continue };
         let Some(work) = pr.work_id.clone().or_else(|| run.work_id.clone()) else { continue };
@@ -118,7 +124,6 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, report: &str) -> Result<Vec
         if tx.meta(&key)?.is_some() {
             continue;
         }
-        tx.set_meta(&key, "recorded")?;
         let input = EvidenceAdd {
             work_id: work,
             kind: EvidenceKind::Review,
@@ -129,7 +134,14 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, report: &str) -> Result<Vec
             ok: v.ok,
             flags: Vec::new(),
         };
-        out.push(super::evidence::add(tx, &reviewer, &input)?.id);
+        let lacks = super::evidence::review_lacks(&*tx, ctx.cfg, &super::need_work(&*tx, &input.work_id)?, &input)?;
+        if !lacks.is_empty() {
+            let lacks = lacks.join("; and ");
+            out.refused.push(format!("the pass on {}@{} is not recorded: it lacks {lacks}", v.pr, v.sha));
+            continue;
+        }
+        tx.set_meta(&key, "recorded")?;
+        out.ids.push(super::evidence::add(tx, &reviewer, &input)?.id);
     }
     Ok(out)
 }
