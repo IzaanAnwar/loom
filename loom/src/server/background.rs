@@ -77,6 +77,8 @@ async fn requested(db: &DbHandle) -> bool {
 }
 
 async fn sync_once(db: &DbHandle) -> Result<(), String> {
+    // Only a help: a sync without a clone still reads GitHub.
+    let _ = db.call(|app| app.find_clones()).await;
     let planned = db.read(|r, ctx| Ok((pipeline::plan(r, ctx.cfg, ctx.now)?, ctx.now))).await;
     let (plan, at) = match planned {
         Ok(p) => p,

@@ -261,18 +261,61 @@ struct SettingsResults: View {
     }
 }
 
-/// The repos loom follows, as configured, whether or not GitHub is signed in.
+/// The repos loom follows, as configured, whether or not GitHub is signed in, each with the clone loom reads it in.
 struct FollowedRepos: View {
     let model: TodayModel
+    @State private var message: String?
 
     var body: some View {
-        SettingsGroup(title: "Repos loom follows", note: "From [gh.repos] in loom.toml. Repos you pick above are added there.") {
+        SettingsGroup(title: "Repos loom follows",
+                      note: "From [gh.repos] in loom.toml. Repos you pick above are added there. loom finds each repo’s clone in the folders your sessions work in; Change… picks it yourself.") {
             if model.shell.spaces.isEmpty {
                 SettingsLine(title: "No repos yet", detail: "Connect GitHub above and pick the repos loom should follow.") { EmptyView() }
             }
             ForEach(model.shell.spaces) { space in
-                SettingsLine(title: space.repo, detail: space.key == space.name ? nil : "Called \(space.key) in loom") { EmptyView() }
+                SettingsLine(title: space.repo, detail: Self.detail(space)) {
+                    ActionButton("Change…", help: "Choose the folder of this repo’s clone") { await change(space) }
+                        .buttonStyle(.secondary)
+                        .accessibilityLabel("Change the clone of \(space.repo)")
+                }
+            }
+            if let message {
+                SettingsLine(title: "loom kept the clone as it was", detail: message) { EmptyView() }
             }
         }
     }
+
+    /// "Called app in loom. Clone: ~/src/app, found by loom", or that it has none yet.
+    static func detail(_ space: Space) -> String {
+        var parts: [String] = []
+        if space.key != space.name { parts.append("Called \(space.key) in loom") }
+        switch (space.clone, space.cloneFound ?? false) {
+        case let (dir?, true): parts.append("Clone: \(dir), found by loom")
+        case let (dir?, false): parts.append("Clone: \(dir)")
+        case (nil, _): parts.append("No clone yet: loom finds one once a session works in it")
+        }
+        return parts.joined(separator: ". ")
+    }
+
+    private func change(_ space: Space) async {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the folder of your clone of \(space.repo)"
+        if let dir = space.clone { panel.directoryURL = URL(fileURLWithPath: dir) }
+        guard panel.runModal() == .OK, let url = panel.url, let client = model.client else { return }
+        do {
+            let _: Space = try await client.call(.githubCloneSet, arguments: CloneSet(key: space.key, dir: url.path))
+            message = nil
+            await model.loadSpaces()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+}
+
+private nonisolated struct CloneSet: Encodable, Sendable {
+    let key: String
+    let dir: String
 }

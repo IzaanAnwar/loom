@@ -73,6 +73,8 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
         }
     }
     let pr = pr.map(|spec| app.cfg.gh.pr_url(&spec)).transpose()?;
+    // Only a help: a sync without a clone still reads GitHub.
+    let _ = app.find_clones();
     let report = match &pr {
         Some(url) => sync_pr(app, url)?,
         None => {
