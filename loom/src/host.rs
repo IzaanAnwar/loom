@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::health::Facts;
 
+pub mod idle;
 pub mod usage;
 
 pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {

@@ -467,7 +467,7 @@ pub(crate) fn ask_native(r: &dyn Reader) -> Result<bool> {
     loom::owner::proof_on(r)
 }
 
-fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model::Decision> {
+pub(crate) fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model::Decision> {
     let (decision, gate, ask) = app.read(|r, ctx| {
         require_owner(ctx)?;
         let decision = need_decision(r, &args.id)?;

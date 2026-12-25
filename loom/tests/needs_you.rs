@@ -641,3 +641,35 @@ fn the_merge_button_pins_the_head_it_showed() {
     let m = row(&now, "app#560");
     assert!(m.actions.is_empty() && m.progress.as_deref() == Some("merging…"), "{m:?}");
 }
+
+/// The town's door answers only a ready plain ask with one of its own buttons: the core refuses a plan, a merge, a
+/// done gate, a held row, an answer that is not a button and an id that waits on nothing, whatever the page sends.
+#[test]
+fn the_door_answers_only_a_plain_ready_ask() {
+    let mut env = Env::new("needs-door");
+    env.start_session("s1");
+    let w = env.work("Expiry alerts");
+    let plain = ask(&mut env, "Pick the export file name", "the export job can be named", None, None);
+    let merge = ready(&mut env, &Pull::new(560, &w));
+    let done = ask(&mut env, "Close the export", "the item closes", Some(&w), Some(GateFor::Done));
+    let held = ask(&mut env, "Rename the bucket", "the bucket moves", None, None);
+    env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &held, true, Some("finance is choosing")));
+    let plan: loom::domain::input::PlanFile = toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap();
+    let proposed = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &w, &plan)).id;
+    let now = list(&mut env);
+    assert_eq!(row(&now, "app#560").kind, RowKind::Merge, "{merge}");
+    assert!(row(&now, &proposed).plan, "a proposed plan is marked, so the door only opens it");
+    assert!(!row(&now, &plain).plan);
+    needs_you::answerable_in_place(&now, &plain, "Approve").expect("a plain ask with one of its buttons");
+    for (id, answer, why) in [
+        (proposed.as_str(), "Approve", "a plan is approved with its items on Today"),
+        ("app#560", "Merge", "a merge"),
+        (done.as_str(), "Approve", "a done gate"),
+        (held.as_str(), "Approve", "a held row"),
+        (plain.as_str(), "Ship it", "not one of its buttons"),
+        ("D-999", "Approve", "nothing waits under that id"),
+    ] {
+        let refused = needs_you::answerable_in_place(&now, id, answer);
+        assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("open it on Today")), "{why}: {refused:?}");
+    }
+}

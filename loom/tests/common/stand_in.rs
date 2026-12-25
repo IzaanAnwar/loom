@@ -26,13 +26,15 @@ pub fn root(dir: &Path) -> PathBuf {
     root
 }
 
-/// Writes the fake `tool`: it logs its arguments and HOME, runs `extra` (shell), and answers the probes loom makes.
+/// Writes the fake `tool`: it logs its arguments and HOME, runs `extra` (shell), and answers the probes loom makes:
+/// the go build cache is `$HOME/go-build` and the pnpm store `$HOME/pnpm-store`.
 #[cfg(unix)]
 pub fn fake(root: &Path, tool: &str, extra: &str) {
     let log = root.join("tools.log");
     let script = format!(
         "#!/bin/sh\necho \"{tool} $* HOME=$HOME\" >> '{}'\n{extra}\ncase \"$1\" in\n  env) echo \"$HOME/go-build\" ;;\n  \
-         --version) echo 9.0.0 ;;\n  info) echo 27.0 ;;\nesac\nexit 0\n",
+         --version) echo 9.0.0 ;;\n  info) echo 27.0 ;;\n  store) [ \"$2\" = path ] && echo \"$HOME/pnpm-store\" ;;\n\
+         esac\nexit 0\n",
         log.display()
     );
     let path = root.join("bin").join(tool);
