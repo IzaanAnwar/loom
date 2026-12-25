@@ -48,6 +48,7 @@ operations! {
     GithubDisconnect => "github.disconnect",
     GithubRepos => "github.repos",
     GithubReposPick => "github.repos.pick",
+    GithubCloneSet => "github.clone.set",
     // The web board's pages, native: Now and Decisions.
     TownSnapshot => "town.snapshot",
     TownNext => "town.next",
@@ -62,6 +63,7 @@ operations! {
     TownLawMake => "town.law.make",
     TownLawRevoke => "town.law.revoke",
     TownYard => "town.yard",
+    TownAnswer => "town.answer",
     NowGet => "now.get",
     HomeGet => "home.get",
     CardsList => "cards.list",
@@ -161,6 +163,12 @@ operations! {
     SettingsGet => "settings.get",
     SettingsList => "settings.list",
     CapacitySet => "capacity.set",
+    // This Mac's health: the strip, freeing disk, and stopping loom's leftover processes.
+    HealthGet => "health.get",
+    CleanPreview => "clean.preview",
+    CleanApply => "clean.apply",
+    IdleList => "idle.list",
+    IdleStop => "idle.stop",
     // Sessions: resume one in a terminal, or restore every one cut off.
     SessionsList => "sessions.list",
     SessionResume => "session.resume",
@@ -251,6 +259,20 @@ pub struct Space {
     /// `owner/name`, or the entry as configured when it names no owner and `[gh] owner` is unset.
     pub repo: String,
     pub name: String,
+    /// The local clone loom reads the repo's commits in, when it has one.
+    #[serde(default)]
+    pub clone: Option<String>,
+    /// Whether loom found that clone by itself, rather than from `[gh] clones` or `clone_dirs`.
+    #[serde(default)]
+    pub clone_found: bool,
+}
+
+/// `github.clone.set`: the checkout `dir` becomes repo `key`'s clone, as `[gh.clone_dirs]` in loom.toml.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloneSetArgs {
+    pub key: String,
+    pub dir: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

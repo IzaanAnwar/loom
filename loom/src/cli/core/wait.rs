@@ -206,6 +206,8 @@ impl std::fmt::Display for Span {
 fn refresh(app: &mut App, pr: &str, budget: Option<Duration>) -> Result<gh::sync::PrFetch> {
     let (timeout, have) = app.read(|r, ctx| Ok((gh::cmd::timeout(r, ctx.cfg), gh::required::Required::load(r)?)))?;
     let timeout = budget.map_or(timeout, |b| b.min(timeout));
+    // Only a help: a refresh without a clone still reads GitHub.
+    let _ = app.find_clones();
     let fetched = gh::sync::fetch_pr(&app.cfg, pr, &have, timeout, app.clock.now())?;
     app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))?;
     Ok(fetched)

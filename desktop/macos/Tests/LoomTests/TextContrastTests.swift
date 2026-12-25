@@ -55,6 +55,27 @@ import Testing
         }
     }
 
+    /// The health strip's words on each of its washes over the window (near: the ask's, over: the bad one's) and
+    /// on a chip's card: quiet words, values and the level colours all read at 4.5:1. The washes are the ones
+    /// `Ink.askFill` and `Ink.badFill` draw.
+    @Test(arguments: Look.allCases) func healthStrip(look: Look) {
+        let window = Self.pick(Swatch.window, look)
+        let alpha = { (pair: (light: Double, dark: Double)) in look == .light ? pair.light : pair.dark }
+        let washes = [
+            ("near", Self.over(Self.pick(Swatch.askTint, look), alpha(Swatch.askFillAlpha), window)),
+            ("over", Self.over(Self.pick(Swatch.bad, look), alpha(Swatch.badFillAlpha), window)),
+            ("chip", Self.pick(Swatch.card, look)),
+            ("window", window),
+        ]
+        let words = [("tertiary", Swatch.tertiary), ("secondary", Swatch.secondary), ("ask", Swatch.ask), ("bad", Swatch.bad)]
+        for (wash, surface) in washes {
+            for (name, ink) in words {
+                let ratio = Self.contrast(Self.pick(ink, look), surface)
+                #expect(ratio >= 4.5, "\(name) on the \(wash) strip in \(look): \(ratio)")
+            }
+        }
+    }
+
     @Test(arguments: Look.allCases) func askChip(look: Look) {
         let alpha = look == .light ? Swatch.askFillAlpha.light : Swatch.askFillAlpha.dark
         for (name, base) in [("window", Self.pick(Swatch.window, look)), ("card", Self.pick(Swatch.card, look)), ("sidebar", Self.pick(Swatch.sidebar, look))] {

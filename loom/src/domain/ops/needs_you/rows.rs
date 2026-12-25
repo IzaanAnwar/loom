@@ -314,6 +314,7 @@ fn decision_row(
         pr_url,
         opened_at: Some(d.opened_at),
         asked_by_session: d.asked_by_session.clone(),
+        plan: crate::domain::ops::proposal::stored(r, &d.id)?.is_some(),
     })
 }
 
@@ -474,5 +475,6 @@ fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr, missing: Vec<
         pr_url: Some(pr.url.clone()),
         opened_at: pr.opened_at,
         asked_by_session: None,
+        plan: false,
     })
 }

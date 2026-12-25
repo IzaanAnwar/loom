@@ -66,7 +66,7 @@ nonisolated enum Ink {
     static let okFill = Color(Swatch.ok, lightAlpha: 0.1, darkAlpha: 0.12)
     /// Failed, and nothing else.
     static let bad = Color(Swatch.bad)
-    static let badFill = Color(Swatch.bad, lightAlpha: 0.08, darkAlpha: 0.12)
+    static let badFill = Color(Swatch.bad, lightAlpha: Swatch.badFillAlpha.light, darkAlpha: Swatch.badFillAlpha.dark)
     /// In review.
     static let merged = Color(Swatch.merged)
     static let mergedFill = Color(Swatch.merged, lightAlpha: 0.1, darkAlpha: 0.14)
@@ -93,6 +93,8 @@ nonisolated enum Swatch {
     static let hoverAlpha = 0.045
     static let ok: Pair = (0x23845A, 0x5CC491)
     static let bad: Pair = (0xC2332B, 0xF07B73)
+    /// The wash behind a problem: the red, thin.
+    static let badFillAlpha: (light: Double, dark: Double) = (0.08, 0.12)
     static let merged: Pair = (0x7A50C7, 0xB397EE)
     static let working: Pair = (0x1E7F8F, 0x5AC8D8)
     /// The system accent as macOS ships it, which rings a selected card.

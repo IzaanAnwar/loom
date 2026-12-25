@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use loom::cli::app::App;
 use loom::contract::{
-    DeskHoldArgs, Operation, TownLawArgs, TownLawMakeArgs, TownLetterArgs, TownNextArgs, TownPinArgs, TownResidentArgs,
-    TownRouteArgs, TownSayArgs,
+    DecisionAnswerArgs, DeskHoldArgs, Operation, TownAnswerArgs, TownLawArgs, TownLawMakeArgs, TownLetterArgs,
+    TownNextArgs, TownPinArgs, TownResidentArgs, TownRouteArgs, TownSayArgs,
 };
 use loom::domain::health::Facts;
 use loom::domain::model::Source;
@@ -150,6 +150,16 @@ impl Place {
                 empty(args)?;
                 let plots = app.read(|r, ctx| town::yard::plots(r, ctx))?;
                 value(plots.into_values().collect::<Vec<_>>())
+            }
+            TownAnswer => {
+                let a: TownAnswerArgs = arguments(args)?;
+                // the core, not the page, decides what the door may answer; anything else opens on Today
+                app.read(|r, ctx| {
+                    require_owner(ctx)?;
+                    let list = ops::needs_you::list(r, ctx.cfg, ctx.now)?;
+                    ops::needs_you::answerable_in_place(&list, &a.id, &a.answer)
+                })?;
+                value(crate::runtime::answer(app, DecisionAnswerArgs { id: a.id, answer: a.answer })?)
             }
             _ => Err(loom::error::Error::internal("not a town operation")),
         }
