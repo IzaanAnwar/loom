@@ -1,6 +1,6 @@
 // The town as loom last told it: residents, districts, roadblocks and the headline numbers, updated op by op
 // from `town.next`. Pure data, no three.js; the scene is computed from it (`spec.ts`).
-import { arrange, lotsIn } from './place';
+import { arrange, lotsIn, type Spot } from './place';
 import type { BlockView, Cue, DistrictView, HallView, LetterView, Lot, Patch, PlaqueView, PlotView, ResidentView, Summary, TownCursor, TownDelta, TownSnapshot } from './types';
 
 export interface Applied {
@@ -166,6 +166,9 @@ export class TownModel {
 
   /** Packs the streets (`place.ts`): each district gets its spot and one lot per home, the homes in loom's
    *  west-to-east order. */
+  /** Where each street stood last time, so it keeps its place. */
+  private spots = new Map<string, Spot>();
+
   private arrange() {
     const homes = new Map<string, ResidentView[]>();
     for (const r of this.residents.values()) {
@@ -178,11 +181,12 @@ export class TownModel {
       list.push(r);
       homes.set(r.district, list);
     }
-    const spots = arrange([...this.coreDistricts.values()].filter((d) => this.districts.has(d.id)), (id) => homes.get(id)?.length ?? 0);
+    const spots = arrange([...this.coreDistricts.values()].filter((d) => this.districts.has(d.id)), (id) => homes.get(id)?.length ?? 0, this.spots);
+    this.spots = spots;
     for (const d of this.districts.values()) {
       const spot = spots.get(d.id);
       if (!spot) continue;
-      Object.assign(d, spot);
+      Object.assign(d, { x: spot.x, z: spot.z, lots: spot.lots });
       const list = (homes.get(d.id) ?? []).sort((a, b) => this.coreLots.get(a.id)!.x - this.coreLots.get(b.id)!.x || a.id.localeCompare(b.id));
       lotsIn(d).forEach((l, i) => (list[i].lot = { ...l, pinned: this.coreLots.get(list[i].id)!.pinned }));
     }

@@ -12,7 +12,8 @@ import { walkSecs } from './poses';
 import { LOT_W, PAD_D, islandCentreZ, layoutOf, lotsOf, nearestLot, padSize, towerAt, type TownLayout } from './layout';
 import { LOOKS, type LookHomes, type LookInstance, type LookName, type LookPeople, type LookWeather, type LookWorld } from './look';
 import type { TownModel } from './model';
-import { PickGrid, type Pickable } from './pick';
+import type { DistrictView } from './types';
+import { PickGrid, standingAt, type Pickable } from './pick';
 import { autoTier, Pipeline, TIERS, type TierName } from './pipeline';
 import { diff, FAR_M, specOf, type Lod, type SceneSpec } from './spec';
 
@@ -87,6 +88,12 @@ const NEAR_FLY_M = 16;
 /** A press that moves this far is a drag, not a click. */
 const DRAG_PX = 5;
 /** Past this distance the bar says Town; under the other, a home the camera is over. */
+/** The town's usual angle: from the south, a little east; and the turns a long street or a narrow canvas may use. */
+const FRONT_AZ = 0.3;
+const TURNS = [-0.3, 0.6, -0.6, 0.9, -0.9, 1.2, -1.2];
+const STREET_POLAR = 0.95,
+  CITY_POLAR = 0.86,
+  MAX_DIST_M = 420;
 const WHERE_TOWN_M = 150,
   WHERE_HOME_M = 46;
 /** A walker stays this long at the other's place to talk, then goes back. */
@@ -181,7 +188,7 @@ export class TownStage {
     this.controls.minPolarAngle = 0.3;
     this.controls.maxPolarAngle = 1.25;
     this.controls.minDistance = 6;
-    this.controls.maxDistance = 420;
+    this.controls.maxDistance = MAX_DIST_M;
     // like a map or a block game: drag moves over the ground, right drag (or Option drag) turns, scroll zooms to the
     // pointer; a pinch zooms and two fingers turn
     this.controls.screenSpacePanning = false;
@@ -195,7 +202,10 @@ export class TownStage {
       this.cameraMoved = true;
       this.wake();
     });
-    this.controls.addEventListener('start', () => (this.fly = null));
+    this.controls.addEventListener('start', () => {
+      this.fly = null;
+      this.chosen = null;
+    });
     this.controls.addEventListener('end', () => this.settled());
     this.bindPointer();
     this.bindLife();
@@ -403,9 +413,13 @@ export class TownStage {
     return out;
   }
 
-  /** What is under the pointer, if anything. */
+  /** What is under the pointer, if anything: a resident's body or a house where the pointer meets it, standing up
+   *  from the ground, else what the ground there belongs to. */
   pickAt(clientX: number, clientY: number): Target | null {
-    const hit = this.ground(clientX, clientY);
+    const ray = this.rayAt(clientX, clientY);
+    const stood = this.spec && standingAt(ray, this.spec);
+    if (stood) return { kind: 'resident', id: stood };
+    const hit = ray.intersectPlane(PLANE, new THREE.Vector3());
     if (hit && !this.grid && this.spec) this.grid = new PickGrid(this.pickables(this.spec));
     const p = hit && this.grid?.at(hit.x, hit.z);
     if (!p) return null;
@@ -413,28 +427,67 @@ export class TownStage {
     return { kind, id } as Target;
   }
 
-  private ground(clientX: number, clientY: number): THREE.Vector3 | null {
+  private rayAt(clientX: number, clientY: number): THREE.Ray {
     const r = this.renderer.domElement.getBoundingClientRect();
     const ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), this.camera);
-    return ray.ray.intersectPlane(PLANE, new THREE.Vector3());
+    return ray.ray;
+  }
+
+  private ground(clientX: number, clientY: number): THREE.Vector3 | null {
+    return this.rayAt(clientX, clientY).intersectPlane(PLANE, new THREE.Vector3());
   }
 
   private bindPointer() {
     const el = this.renderer.domElement;
     // Option drag turns the town: the controls read the button map when the drag starts, so it is set first
     window.addEventListener('pointerdown', this.onOptionDrag, true);
-    // a drag that starts on a label moves the camera like one on the ground; a click on it still picks it
+    // a drag that starts on a label moves the camera like one on the ground; a click on it still picks it. The
+    // moves are read on the window, so a quick flick that leaves the tag still pans
     let onLabel: PointerEvent | null = null;
-    this.labels.domElement.addEventListener('pointerdown', (e) => (onLabel = e.isPrimary ? e : null));
-    this.labels.domElement.addEventListener('pointermove', (e) => {
-      if (!onLabel || !e.buttons || this.lent) return;
+    const labelMove = (e: PointerEvent) => {
+      if (!onLabel || !e.buttons || this.lent) return labelDone();
       if (Math.hypot(e.clientX - onLabel.clientX, e.clientY - onLabel.clientY) < DRAG_PX) return;
       const from = onLabel;
-      onLabel = null;
+      labelDone();
       el.dispatchEvent(new PointerEvent('pointerdown', from));
+    };
+    const labelDone = () => {
+      onLabel = null;
+      window.removeEventListener('pointermove', labelMove, true);
+      window.removeEventListener('pointerup', labelDone, true);
+    };
+    this.labels.domElement.addEventListener('pointerdown', (e) => {
+      if (!e.isPrimary) return;
+      onLabel = e;
+      window.addEventListener('pointermove', labelMove, true);
+      window.addEventListener('pointerup', labelDone, true);
     });
-    this.labels.domElement.addEventListener('pointerup', () => (onLabel = null));
+    // the wheel over a label zooms like it does over the ground
+    this.labels.domElement.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        el.dispatchEvent(new WheelEvent('wheel', e));
+      },
+      { passive: false },
+    );
+    // a trackpad pinch: WebKit sends gesture events for it, with the scale since the pinch began
+    let pinched = 1;
+    const inTown = (e: Event) => e.target instanceof Node && !!el.parentElement?.contains(e.target);
+    window.addEventListener('gesturestart', (e) => {
+      if (!inTown(e)) return;
+      e.preventDefault();
+      pinched = 1;
+    });
+    window.addEventListener('gesturechange', (e) => {
+      const scale = (e as unknown as { scale?: number }).scale;
+      if (!inTown(e) || this.lent || !scale) return;
+      e.preventDefault();
+      this.zoomBy(pinched / scale);
+      pinched = scale;
+    });
+    window.addEventListener('gestureend', (e) => inTown(e) && this.settled());
     el.addEventListener('dblclick', (e) => {
       if (this.lent || this.carry) return;
       const g = this.ground(e.clientX, e.clientY);
@@ -442,27 +495,34 @@ export class TownStage {
     });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     let down: { x: number; y: number; target: Target | null } | null = null;
+    // a plain left press on a session's home, up close, may become a carry once it moves DRAG_PX; a click still picks
+    let held: { id: string; district: string; lot: number; pointer: number } | null = null;
     el.addEventListener('pointerdown', (e) => {
       if (this.lent) return;
       down = { x: e.clientX, y: e.clientY, target: this.pickAt(e.clientX, e.clientY) };
+      held = null;
       const t = down.target;
-      // a session's home can be carried to another lot of its street, up close (wherever the camera got there)
-      if (t?.kind === 'resident' && this.where().kind !== 'city') {
+      const plain = e.button === 0 && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+      if (plain && t?.kind === 'resident' && this.where().kind !== 'city') {
         const r = this.model?.residents.get(t.id);
-        if (r?.kind === 'session' && r.lot) {
-          const d = this.model!.districts.get(r.district);
-          if (d) {
-            this.carry = { id: r.id, district: d.id, lot: nearestLot(lotsOf(d), r.lot.x, r.lot.z) };
-            this.controls.enabled = false;
-            el.setPointerCapture(e.pointerId);
-            this.placeGhost();
-            this.opts.onCarry(true);
-          }
+        const d = r?.kind === 'session' && r.lot ? this.model!.districts.get(r.district) : undefined;
+        if (r?.lot && d) {
+          held = { id: r.id, district: d.id, lot: nearestLot(lotsOf(d), r.lot.x, r.lot.z), pointer: e.pointerId };
+          // the press belongs to the home, not to a pan of the ground
+          this.controls.enabled = false;
         }
       }
     });
     el.addEventListener('pointermove', (e) => {
       if (this.lent) return;
+      if (held && down && e.buttons & 1 && Math.hypot(e.clientX - down.x, e.clientY - down.y) >= DRAG_PX) {
+        const { pointer, ...c } = held;
+        held = null;
+        this.carry = c;
+        el.setPointerCapture(pointer);
+        this.placeGhost();
+        this.opts.onCarry(true);
+      }
       if (!this.carry) return this.hoverSoon(e.clientX, e.clientY);
       if (!this.model) return;
       const g = this.ground(e.clientX, e.clientY);
@@ -477,11 +537,19 @@ export class TownStage {
     });
     el.addEventListener('pointerup', (e) => {
       if (this.lent) return;
+      if (held) {
+        held = null;
+        this.controls.enabled = true;
+      }
       if (this.carry) return this.endCarry(true);
-      if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5 && down.target) this.opts.onPick(down.target);
+      if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < DRAG_PX && down.target) this.opts.onPick(down.target);
       down = null;
     });
-    el.addEventListener('pointercancel', () => this.cancelCarry());
+    el.addEventListener('pointercancel', () => {
+      held = null;
+      this.controls.enabled = true;
+      this.cancelCarry();
+    });
     el.addEventListener('pointerleave', () => this.hoverOn(null));
     window.addEventListener('blur', this.onBlur);
     // the context can be lost (the GPU process restarts): the world is built again, not re-uploaded, because the
@@ -507,6 +575,7 @@ export class TownStage {
       if (this.held.has(key)) return;
       this.held.add(key);
       this.fly = null;
+      this.chosen = null;
       this.attend();
     } else if (this.held.delete(key) && !this.held.size) this.settled();
     this.wake();
@@ -550,6 +619,18 @@ export class TownStage {
     this.keepInBounds();
   }
 
+  /** Moves the camera nearer (below 1) or farther (above 1) from what it looks at, within the zoom limits. */
+  zoomBy(f: number) {
+    const off = this.camera.position.clone().sub(this.controls.target);
+    const len = THREE.MathUtils.clamp(off.length() * f, this.controls.minDistance, this.controls.maxDistance);
+    this.camera.position.copy(this.controls.target).add(off.setLength(len));
+    this.fly = null;
+    this.chosen = null;
+    this.camera.lookAt(this.controls.target);
+    this.attend();
+    this.wake();
+  }
+
   /** Keeps the point the camera looks at over the island; the camera moves with it. */
   private keepInBounds() {
     const lay = this.layout;
@@ -566,6 +647,7 @@ export class TownStage {
 
   /** Flies to a point on the ground, a little closer: a double click. */
   flyTo(at: THREE.Vector3) {
+    this.chosen = null;
     const off = new THREE.Spherical().setFromVector3(this.camera.position.clone().sub(this.controls.target));
     const dist = Math.max(NEAR_FLY_M, off.radius * DOUBLE_ZOOM);
     const target = at.clone().setY(0);
@@ -603,6 +685,7 @@ export class TownStage {
   private readonly onBlur = () => {
     this.focused = false;
     this.cancelCarry();
+    if (!this.lent) this.controls.enabled = true;
     this.releaseKeys();
   };
 
@@ -684,6 +767,7 @@ export class TownStage {
   /** Flies the camera to `view` (jumps under reduced motion or when `now`). */
   go(view: View, now = false) {
     this.view = view;
+    this.chosen = view;
     const [target, dist, polar, az] = this.frame(view);
     const off = new THREE.Vector3().setFromSphericalCoords(dist, polar, az);
     if (now || this.opts.reduced) {
@@ -735,17 +819,66 @@ export class TownStage {
    *  the town. It follows the camera, however it got there. */
   where(): View {
     const m = this.model;
+    if (!m) return { kind: 'city' };
+    // what the owner chose last is where the camera is, until the owner moves it
+    const c = this.chosen;
+    if (c && (c.kind === 'city' || c.kind === 'place' || (c.kind === 'district' ? m.districts.has(c.id) : m.residents.has(c.id)))) return c;
     const t = this.controls.target,
       dist = this.camDistance;
-    if (!m || dist > WHERE_TOWN_M) return { kind: 'city' };
     if (dist < WHERE_HOME_M)
       for (const r of m.residents.values())
         if (r.kind === 'session' && r.lot && Math.abs(r.lot.x - t.x) < LOT_W / 2 && Math.abs(r.lot.z + 1 - t.z) < PAD_D / 2) return { kind: 'home', id: r.id };
     for (const d of m.districts.values()) {
       const { w, d: dp } = padSize(d);
-      if (Math.abs(d.x - t.x) < w / 2 + 2 && Math.abs(d.z - t.z) < dp / 2 + 2) return { kind: 'district', id: d.id };
+      // a street is in view up to a little past the distance its own view backs off to, which a long street on a
+      // narrow window makes far more than a short one
+      if (Math.abs(d.x - t.x) < w / 2 + 2 && Math.abs(d.z - t.z) < dp / 2 + 2 && dist <= Math.max(WHERE_TOWN_M, this.streetFit(d)[1] * 1.25))
+        return { kind: 'district', id: d.id };
     }
     return { kind: 'city' };
+  }
+
+  /** The view the owner chose last (a level, a street, a home); cleared once the owner moves the camera. */
+  private chosen: View | null = null;
+
+  /** Each street's framing at the canvas's size now: kept until the size, the card or the street changes. */
+  private fits = new Map<string, [THREE.Vector3, number, number, number]>();
+  private fitsKey = '';
+
+  /** The whole street in view: its homes, its stalls, and its tower to the top of the crane. A long street on a
+   *  narrow canvas is seen at an angle, along its length, when that brings it much nearer than seen from the front. */
+  private streetFit(d: DistrictView): [THREE.Vector3, number, number, number] {
+    const key = `${this.host.clientWidth}x${this.host.clientHeight}|${this.inset}`;
+    if (key !== this.fitsKey) {
+      this.fits.clear();
+      this.fitsKey = key;
+    }
+    const { w } = padSize(d);
+    const t = towerAt(d);
+    const top = 1.875 + d.shipped * 0.625 + (d.review ? 6.5 : 0.5);
+    const own = `${d.id}|${d.x}|${d.z}|${w}|${top}`;
+    const kept = this.fits.get(own);
+    if (kept) return kept;
+    const box = [
+      [d.x - w / 2, 0, d.z - 7.5], [d.x + w / 2, 0, d.z - 7.5], [d.x - w / 2, 0, d.z + 7], [d.x + w / 2, 0, d.z + 7],
+      [t.x - 3, top, t.z - 3], [t.x + 3, top, t.z + 3],
+    ].map(([x, y, z]) => new THREE.Vector3(x, y, z));
+    const at = new THREE.Vector3(d.x, Math.min(top, 12) / 3, d.z - 0.5);
+    const [dist, az] = this.bestFit(at, box, STREET_POLAR);
+    const fit: [THREE.Vector3, number, number, number] = [at, dist, STREET_POLAR, az];
+    this.fits.set(own, fit);
+    return fit;
+  }
+
+  /** The nearest framing of `points` from the town's usual angle, or from a turn that brings them a fifth nearer. */
+  private bestFit(at: THREE.Vector3, points: THREE.Vector3[], polar: number): [number, number] {
+    const front = this.fitDistance(at, points, polar, FRONT_AZ);
+    let best: [number, number] = [front, FRONT_AZ];
+    for (const az of TURNS) {
+      const dist = this.fitDistance(at, points, polar, az);
+      if (dist < front * 0.8 && dist < best[0]) best = [dist, az];
+    }
+    return best;
   }
 
   /** The opening ease is over: its frame intervals pick the tier. */
@@ -804,20 +937,11 @@ export class TownStage {
 
   private frame(view: View): [THREE.Vector3, number, number, number] {
     const lay = this.layout!;
-    const aspect = Math.max(0.5, (this.host.clientWidth || 800) / (this.host.clientHeight || 600));
     if (view.kind === 'district') {
       const d = this.model?.districts.get(view.id);
       if (d) {
-        // the whole street in view: its homes, its stalls, and its tower to the top of the crane
-        const { w } = padSize(d);
-        const t = towerAt(d);
-        const top = 1.875 + d.shipped * 0.625 + (d.review ? 6.5 : 0.5);
-        const box = [
-          [d.x - w / 2, 0, d.z - 7.5], [d.x + w / 2, 0, d.z - 7.5], [d.x - w / 2, 0, d.z + 7], [d.x + w / 2, 0, d.z + 7],
-          [t.x - 3, top, t.z - 3], [t.x + 3, top, t.z + 3],
-        ].map(([x, y, z]) => new THREE.Vector3(x, y, z));
-        const at = new THREE.Vector3(d.x, Math.min(top, 12) / 3, d.z - 0.5);
-        return [at, this.fitDistance(at, box, 0.95, 0.3), 0.95, 0.3];
+        const [at, dist, polar, az] = this.streetFit(d);
+        return [at.clone(), dist, polar, az];
       }
     }
     if (view.kind === 'home') {
@@ -831,9 +955,14 @@ export class TownStage {
       // memory lane runs across the island: it is seen whole from further back
       return [new THREE.Vector3(at.x, 1.0, at.z), view.id === 'memory' ? 70 : 44, 1.0, 0.3];
     }
-    // the designer's city view fits a 126 x 94 m island at 196 m; a bigger town backs off in step
-    const grow = Math.max(lay.halfW / 63, lay.halfD / 47, 1.6 / aspect);
-    return [new THREE.Vector3(0, -2, islandCentreZ(lay) - 1), 196 * grow, 0.86, 0.3];
+    // the whole island in view, from the town's usual angle or turned when a narrow canvas makes that much nearer;
+    // the zoom limit backs off with it, so the owner can always see all of it
+    const cz = islandCentreZ(lay);
+    const at = new THREE.Vector3(0, -2, cz - 1);
+    const corners = [-1, 1].flatMap((sx) => [-1, 1].map((sz) => new THREE.Vector3(sx * (lay.halfW - 8), 0, cz + sz * (lay.halfD - 8))));
+    const [dist, az] = this.bestFit(at, corners, CITY_POLAR);
+    this.controls.maxDistance = Math.max(MAX_DIST_M, dist * 1.25);
+    return [at, Math.max(dist, 120), CITY_POLAR, az];
   }
 
   /** The nearest distance from which every point shows, looking at `at` from `polar` and `az`. */
@@ -850,7 +979,7 @@ export class TownStage {
       });
     };
     let lo = this.controls.minDistance,
-      hi = this.controls.maxDistance;
+      hi = this.camera.far / 2;
     for (let i = 0; i < 18; i++) {
       const mid = (lo + hi) / 2;
       if (fits(mid)) hi = mid;
@@ -898,7 +1027,16 @@ export class TownStage {
     const db = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     this.look?.resize(db.x, db.y, this.camera.fov);
     this.invalidate();
+    // the canvas changed size (the dock opened, the window moved): the view the owner chose is framed again for it
+    const size = `${w}x${h}`;
+    if (size !== this.size) {
+      const was = this.size;
+      this.size = size;
+      if (was && this.chosen && this.layout && !this.fly) this.go(this.chosen, true);
+    }
   }
+
+  private size = '';
 
   /** Pixels a card covers, on the right (positive) or the left (negative): the town's centre moves into what
    *  is left, so a view frames what it names beside the card, not under it. */

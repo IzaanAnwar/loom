@@ -2,7 +2,7 @@
 // and the accessible tree that doubles as the list view (the whole page without WebGL). It reads the town with a
 // snapshot, then one `town.next` at a time; it stops reading and drawing while hidden.
 import { h } from '../dom';
-import { cardFor, type CardState } from './card';
+import { cardFor, residentFacts, sessionOf, type CardState, type ResidentFacts } from './card';
 import { clockLine, isNightHour, skyMark } from './clock';
 import type { Target } from './labels';
 import { TownModel } from './model';
@@ -45,6 +45,8 @@ export interface TownPageOptions {
   releaseAfterMs?: number;
   /** The app shows conversations in a dock beside the town: a click on a resident opens its conversation there. */
   dock?: boolean;
+  /** Beside the dock: the picked resident's facts for the dock's head, or null when none is picked. */
+  picked?: (facts: ResidentFacts | null) => void;
 }
 
 export interface StageHooks {
@@ -484,8 +486,14 @@ export class TownPage {
       return;
     }
     this.wantFocus = null;
+    const cur = this.pick?.kind === 'resident' ? m.residents.get(this.pick.id) : undefined;
+    // the dock echoes what the owner picked: a helper's conversation is its lead's, so the helper stays picked
+    if (cur && sessionOf(cur) === session) {
+      this.stage?.go({ kind: 'home', id: cur.id });
+      return;
+    }
     const r = [...m.residents.values()].find((x) => x.kind === 'session' && sessionOf(x) === session);
-    if (r && !(this.pick?.kind === 'resident' && this.pick.id === r.id)) this.select({ kind: 'resident', id: r.id }, true, 'app');
+    if (r) this.select({ kind: 'resident', id: r.id }, true, 'app');
   }
 
   private wantFocus: string | null = null;
@@ -501,7 +509,10 @@ export class TownPage {
     const active = document.activeElement;
     const typing = active instanceof HTMLTextAreaElement && this.parts.panel.contains(active) ? active : null;
     const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
-    const card = m && this.pick ? cardFor(m, this.pick, {
+    // beside the app's dock a resident's facts sit at the dock's head: one panel, and the town keeps its width
+    const docked = !!this.opts.dock && this.pick?.kind === 'resident';
+    this.tellPicked(docked && m && this.pick ? residentFacts(m, this.pick.id, this.now().getTime()) : null);
+    const card = m && this.pick && !docked ? cardFor(m, this.pick, {
       pick: (t) => this.select(t, true),
       talk: (r) => void this.openLetter(r),
       draft: (text) => {
@@ -523,12 +534,30 @@ export class TownPage {
     if (typing && fresh) fresh.replaceWith(typing);
     this.parts.panel.replaceChildren(...(card ? [card] : []));
     this.parts.panel.classList.toggle('open', !!card);
-    // beside the app's dock a resident's card sits on the left, so the conversation and the card both show
-    this.parts.panel.classList.toggle('left', !!this.opts.dock && this.pick?.kind === 'resident');
     if (typing && caret && card?.contains(typing)) {
       typing.focus({ preventScroll: true });
       typing.setSelectionRange(caret[0], caret[1]);
     }
+  }
+
+  private lastPicked = 'null';
+
+  /** Tells the app the picked resident's facts, only when they changed. */
+  private tellPicked(facts: ResidentFacts | null) {
+    const text = JSON.stringify(facts);
+    if (text === this.lastPicked) return;
+    this.lastPicked = text;
+    this.opts.picked?.(facts);
+  }
+
+  /** The dock's head asks for something of the town: pick a helper or the lead, step inside, or let loom place a
+   *  home again. */
+  act(kind: 'pick' | 'inside' | 'unpin', resident: string) {
+    const r = this.model?.residents.get(resident);
+    if (!r) return;
+    if (kind === 'pick') this.select({ kind: 'resident', id: r.id }, true);
+    else if (kind === 'inside') this.enter(r);
+    else void this.unpin(r);
   }
 
   /** What a card shows when it opens: the hall's laws and the yard are read from loom then, never kept up to date
@@ -650,7 +679,7 @@ export class TownPage {
   /** Where the card for `t` covers the town: the right, or the left beside the app's dock. */
   private insetFor(t: Target | null): number {
     if (!t) return 0;
-    return this.opts.dock && t.kind === 'resident' ? -CARD_COVERS : CARD_COVERS;
+    return this.opts.dock && t.kind === 'resident' ? 0 : CARD_COVERS;
   }
 
   private closeCard() {
@@ -809,7 +838,12 @@ export class TownPage {
     let at = 0;
     const draw = () => {
       const q = input.value.trim().toLowerCase();
-      shown = (q ? all.filter((x) => x.label.toLowerCase().includes(q) || x.sub.toLowerCase().includes(q)) : all).slice(0, ROWS);
+      // a name that starts with what was typed first, then one that has it, then a row whose detail has it
+      const rank = (x: (typeof all)[number]) => {
+        const label = x.label.toLowerCase();
+        return label.startsWith(q) ? 0 : label.includes(q) ? 1 : x.sub.toLowerCase().includes(q) ? 2 : 3;
+      };
+      shown = (q ? all.map((x, i) => ({ x, i, r: rank(x) })).filter((y) => y.r < 3).sort((a, b) => a.r - b.r || a.i - b.i).map((y) => y.x) : all).slice(0, ROWS);
       at = Math.min(at, Math.max(0, shown.length - 1));
       out.replaceChildren(
         ...shown.map((x, i) =>
@@ -844,8 +878,11 @@ export class TownPage {
         // Tab completes the field to the marked row; Shift-Tab steps back
         if (e.shiftKey) mark((at - 1 + shown.length) % Math.max(1, shown.length));
         else if (shown[at] && input.value !== shown[at].label) {
-          input.value = shown[at].label;
+          const chosen = shown[at];
+          input.value = chosen.label;
           draw();
+          // the completed row stays the marked one, wherever the new list puts it
+          mark(Math.max(0, shown.indexOf(chosen)));
         } else mark((at + 1) % Math.max(1, shown.length));
       } else if (e.key === 'Escape' || (e.key === 'k' && (e.metaKey || e.ctrlKey))) this.closeCommand();
       else return;
@@ -876,7 +913,8 @@ export class TownPage {
         h('ul', {},
           row(['drag'], 'move over the town'),
           row(['⌥ drag', 'right drag'], 'turn'),
-          row(['scroll', 'pinch'], 'zoom to the pointer'),
+          row(['scroll'], 'zoom to the pointer'),
+          row(['pinch'], 'zoom'),
           row(['double-click'], 'fly there'),
           row(['W', 'A', 'S', 'D'], 'or the arrows: move'),
           row(['Q', 'E'], 'turn'),
@@ -885,7 +923,7 @@ export class TownPage {
         ),
         h('b', {}, 'Doing things'),
         h('ul', {},
-          row(['click'], this.opts.dock ? 'a resident: their conversation, beside the town' : 'anyone: their card'),
+          row(['click'], this.opts.dock ? 'a resident: their conversation and what they do, beside the town' : 'anyone: their card'),
           row(['drag a home'], 'move it to another lot of its street'),
           row(['⌘K', '/'], 'find a resident, street or place; settings'),
           row(['↑', '↓'], 'in a card or list: step through it'),
@@ -955,6 +993,8 @@ export class TownPage {
       this.escape(e.target);
       return;
     }
+    // with ⌘ down macOS sends no key-up for the other keys, so a held camera key would run on forever
+    if (e.metaKey || e.key === 'Meta') this.stage?.releaseKeys();
     if (typing || this.tree.movingNow || this.leaveInside) return;
     if (e.key === '/' || (e.key === 'k' && (e.metaKey || e.ctrlKey))) {
       e.preventDefault();
@@ -1027,8 +1067,4 @@ export class TownPage {
   }
 }
 
-/** The session a resident's conversation lives in: its own, or its lead's for a helper. Ids are `s_<session>`. */
-export function sessionOf(r: ResidentView): string {
-  const id = r.kind === 'session' ? r.id : r.parent ?? r.id;
-  return id.startsWith('s_') ? id.slice(2) : id;
-}
+export { sessionOf } from './card';

@@ -5,8 +5,8 @@ import Foundation
 
 /// What the page may ask: loom's own operations for the town and the office; `open`, which asks the app to show
 /// a session's conversation; `town.prefs.set`, which asks the app to keep the owner's town settings;
-/// `town.clear`, a roadblock's clear the app carries out under its own rules; and `town.escape`, an Esc the page
-/// left to the app.
+/// `town.clear`, a roadblock's clear the app carries out under its own rules; `town.escape`, an Esc the page
+/// left to the app; and `town.picked`, the picked resident's facts for the dock's head.
 nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case snapshot = "room.snapshot"
     case events = "room.events"
@@ -34,6 +34,8 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case answer = "town.answer"
     /// An Esc the page had nothing to close for: the app closes what it has open, never the window.
     case escape = "town.escape"
+    /// The resident the town shows picked, for the dock's head; no arguments when none is.
+    case picked = "town.picked"
 
     /// The owner's writes: the page reads the room again after one.
     var writes: Bool { [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold, .say, .lawMake, .lawRevoke, .answer].contains(self) }
@@ -61,7 +63,7 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
         case .yard: .townYard
         case .needs: .needsYouGet
         case .answer: .townAnswer
-        case .open, .prefs, .reopen, .clear, .escape: nil
+        case .open, .prefs, .reopen, .clear, .escape, .picked: nil
         }
     }
 
@@ -152,6 +154,75 @@ nonisolated enum OfficeClear: Equatable, Sendable {
         default:
             return .failure(Refused(why: "the town can't clear with \(op)"))
         }
+    }
+}
+
+/// The resident the town shows picked, as the dock's head shows it: the facts of the card the town leaves out beside
+/// the dock, so a resident has one panel.
+nonisolated struct TownPick: Equatable, Sendable {
+    nonisolated struct Helper: Equatable, Sendable, Identifiable {
+        let id: String
+        let name: String
+        let role: String
+        let state: String
+    }
+
+    let resident: String
+    /// The session whose conversation is the resident's: a helper's is its lead's.
+    let session: String
+    let name: String
+    /// "Session in loom, busy since 10:02" or "Reviewer, helper of Kai".
+    let about: String
+    /// loom's word for its state: busy, idle, resting, waiting, limited, dark or parked.
+    let state: String
+    /// What it does now, with how long ago that began.
+    let now: String
+    let work: String?
+    let needs: Int
+    let lead: Helper?
+    let helpers: [Helper]
+    let pinned: Bool
+
+    static let helpersMax = 64
+    static let keys: Set<String> = ["resident", "session", "name", "about", "state", "now", "work", "needs", "lead", "helpers", "pinned"]
+
+    /// The facts `town.picked` sent: none for no arguments (nothing picked), else every field checked.
+    static func read(_ args: [String: JSON]) -> Result<TownPick?, OfficeClear.Refused> {
+        if args.isEmpty { return .success(nil) }
+        func refused(_ why: String) -> Result<TownPick?, OfficeClear.Refused> { .failure(.init(why: why)) }
+        if let extra = Set(args.keys).subtracting(keys).sorted().first { return refused("unknown argument \(extra)") }
+        func text(_ value: JSON?, max: Int = OfficeBridge.handleMax) -> String? {
+            guard case .string(let s)? = value, !s.isEmpty, s.count <= max else { return nil }
+            return s
+        }
+        func person(_ value: JSON) -> Helper? {
+            guard case .object(let f) = value, Set(f.keys).isSubset(of: ["id", "name", "role", "state"]),
+                  let id = text(f["id"]), let name = text(f["name"], max: OfficeBridge.nameMax) else { return nil }
+            return Helper(id: id, name: name, role: text(f["role"], max: OfficeBridge.nameMax) ?? "", state: text(f["state"], max: OfficeBridge.nameMax) ?? "")
+        }
+        guard let resident = text(args["resident"]), let session = text(args["session"]), let name = text(args["name"], max: OfficeBridge.nameMax),
+              let about = text(args["about"], max: OfficeBridge.textMax), let state = text(args["state"], max: OfficeBridge.nameMax),
+              let now = text(args["now"], max: OfficeBridge.textMax)
+        else { return refused("a picked resident has its resident, session, name, about, state and now") }
+        var work: String?
+        if let given = args["work"] {
+            guard let w = text(given, max: OfficeBridge.textMax) else { return refused("work is text") }
+            work = w
+        }
+        guard case .number(let n) = args["needs"] ?? .number(0), n.rounded() == n, (0...9999).contains(n) else { return refused("needs is a count") }
+        var lead: Helper?
+        if let given = args["lead"] {
+            guard let p = person(given) else { return refused("lead is {id, name}") }
+            lead = p
+        }
+        guard case .array(let list) = args["helpers"] ?? .array([]), list.count <= helpersMax else {
+            return refused("helpers is a list of at most \(helpersMax)")
+        }
+        let helpers = list.compactMap(person)
+        guard helpers.count == list.count else { return refused("each helper is {id, name, role, state}") }
+        guard case .bool(let pinned) = args["pinned"] ?? .bool(false) else { return refused("pinned is true or false") }
+        return .success(TownPick(resident: resident, session: session, name: name, about: about, state: state, now: now, work: work, needs: Int(n),
+                                 lead: lead, helpers: helpers, pinned: pinned))
     }
 }
 
@@ -302,6 +373,11 @@ nonisolated enum OfficeBridge {
         case .lawRevoke:
             try only(["law"])
             return OfficeCall(id: id, op: op, args: ["law": try text("law", max: nameMax, "a law id is needed")])
+        case .picked:
+            switch TownPick.read(args) {
+            case .success: return OfficeCall(id: id, op: op, args: .object(args))
+            case .failure(let refused): throw refuse(refused.why)
+            }
         case .clear:
             try only(["op", "args"])
             guard case .string(let named)? = args["op"] else { throw refuse("a clear names its operation") }

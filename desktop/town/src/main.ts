@@ -15,7 +15,7 @@ import { bridgeTransport } from './transport';
 
 interface AppWindow {
   /** Room's dock shows a session's conversation: the town picks its resident. */
-  loomTown?: { focus(session: string): void };
+  loomTown?: { focus(session: string): void; act(kind: string, resident: string): void };
   loomOffice?: {
     look(night: boolean, reduced: boolean): void;
     /** The app's minute tick: the local hour and the power state. */
@@ -41,6 +41,7 @@ try {
     transport: townTransport(bridge.call, (id) => bridge.open(id), bridge.subscribe),
     dock,
     escape: () => bridge.escape(),
+    picked: (facts) => bridge.picked(facts),
     night,
     reduced,
     prefs: prefsOf(q),
@@ -61,7 +62,12 @@ try {
       };
     },
   });
-  (window as unknown as AppWindow).loomTown = { focus: (session) => page.focus(String(session)) };
+  (window as unknown as AppWindow).loomTown = {
+    focus: (session) => page.focus(String(session)),
+    act: (kind, resident) => {
+      if (kind === 'pick' || kind === 'inside' || kind === 'unpin') page.act(kind, String(resident));
+    },
+  };
   // the app follows the window's appearance and reduce-motion setting
   (window as unknown as AppWindow).loomOffice = {
     look: (n, r) => {

@@ -26,7 +26,7 @@ const old = q.get('old') === '1';
 // a view without WebGL: every context request fails, as on a GPU the browser refuses
 if (q.get('nogl') === '1') HTMLCanvasElement.prototype.getContext = () => null;
 const target = document.getElementById('room')!;
-const w = window as unknown as { officePage?: OfficePage; townPage?: TownPage; opened?: string; reopened?: number; escaped?: number; clockHour?: number };
+const w = window as unknown as { officePage?: OfficePage; townPage?: TownPage; opened?: string; reopened?: number; escaped?: number; picked?: unknown; clockHour?: number };
 
 if (q.get('page') === 'office') {
   officeHarness(q, target);
@@ -53,6 +53,7 @@ if (q.get('page') === 'office') {
     dock: q.get('dock') === '1',
     // an Esc the town left to the app
     escape: () => (w.escaped = (w.escaped ?? 0) + 1),
+    picked: (facts) => (w.picked = facts),
     night,
     reduced,
     capture: true,

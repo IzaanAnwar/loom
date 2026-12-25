@@ -44,7 +44,7 @@ interface BridgeWindow {
  *  `window.loomRoom.reply`; the app calls `window.loomRoom.wake()` when the store changed. */
 export type BridgeCall = <T>(op: string, args: Record<string, unknown>) => Promise<T>;
 
-export function bridgeTransport(win: Window = window): RoomTransport & { open(session: string): void; escape(): void; call: BridgeCall } {
+export function bridgeTransport(win: Window = window): RoomTransport & { open(session: string): void; escape(): void; picked(facts: unknown): void; call: BridgeCall } {
   const w = win as unknown as BridgeWindow;
   const handler = w.webkit?.messageHandlers?.room;
   if (!handler) throw new Error('the room bridge is not available');
@@ -84,5 +84,7 @@ export function bridgeTransport(win: Window = window): RoomTransport & { open(se
     open: (session) => handler.postMessage({ id: 0, op: 'room.open', args: { session } }),
     // an Esc the page had nothing to close for: the app closes its own panel; no answer
     escape: () => handler.postMessage({ id: 0, op: 'town.escape', args: {} }),
+    // the picked resident's facts for the dock's head; none when nothing is picked; no answer
+    picked: (facts) => handler.postMessage({ id: 0, op: 'town.picked', args: facts ?? {} }),
   };
 }

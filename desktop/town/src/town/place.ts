@@ -1,7 +1,8 @@
 // Where each street stands on screen: loom places districts on a ring and homes by the room map, which keeps
 // routing distances but leaves most of the island empty. The town draws them packed instead: each street as wide
-// as its homes plus its tower, the busiest nearest the plaza, a quiet repo a tower alone at the edge. Homes keep
-// loom's west-to-east order. Pure: the model applies it after every change.
+// as its homes plus its tower, the busiest nearest the plaza, a quiet repo a tower alone at the edge, each keeping
+// its place as sessions come and go. Homes keep loom's west-to-east order. Pure: the model applies it after every
+// change.
 import type { DistrictView, Lot } from './types';
 
 export const LOT_W = 10.5;
@@ -25,6 +26,11 @@ export interface Spot {
   x: number;
   z: number;
   lots: number;
+  /** Which of the four rows it stands on. */
+  row: number;
+  /** The width it is given on its row: its own, and room for a home or two more, so a session starting or ending
+   *  moves no other street. */
+  room: number;
 }
 
 /** A street with nobody home is its tower on a small lawn, wide enough for its name and who worked there last. */
@@ -33,21 +39,44 @@ export const QUIET_W = 24;
 /** A street's width: its lots and its tower. */
 export const streetW = (lots: number) => (lots ? lots * LOT_W + TOWER_W + 2 : QUIET_W);
 
-/** Each district's spot: the ones with most homes first, then the ones with most shipped, each on the row whose
- *  far end is nearest the middle, so the town stays as narrow as it can. */
-export function arrange(districts: DistrictView[], homes: (id: string) => number): Map<string, Spot> {
-  const order = [...districts].sort((a, b) => homes(b.id) - homes(a.id) || b.shipped + b.review - (a.shipped + a.review) || a.id.localeCompare(b.id));
-  const ends = STARTS.map((s) => s.from);
-  const out = new Map<string, Spot>();
-  for (const d of order) {
-    const lots = homes(d.id);
-    const w = streetW(lots);
-    let k = 0;
-    for (let i = 1; i < STARTS.length; i++) if (ends[i] + w < ends[k] + w - 0.01) k = i;
-    const row = STARTS[k];
-    out.set(d.id, { x: row.side * (ends[k] + w / 2), z: row.z, lots });
-    ends[k] += w + GAP;
+/** The room a street is given: what it had while it still fits with at most two lots to spare, else its width and
+ *  one lot more. A quiet street's lawn already fits a first home. */
+function roomFor(w: number, had?: number): number {
+  if (had !== undefined && had >= w && had <= w + 2 * LOT_W) return had;
+  return w === QUIET_W ? w : w + LOT_W;
+}
+
+/** Each district's spot. A street keeps its row and its place along it from `prev`; a new one goes on the row
+ *  whose far end is nearest the middle, the ones with most homes first, then the ones with most shipped, so the
+ *  town starts as narrow as it can. Along a row each street starts at its inner end and grows outward into its
+ *  room. */
+export function arrange(districts: DistrictView[], homes: (id: string) => number, prev?: ReadonlyMap<string, Spot>): Map<string, Spot> {
+  const busiest = (a: DistrictView, b: DistrictView) => homes(b.id) - homes(a.id) || b.shipped + b.review - (a.shipped + a.review) || a.id.localeCompare(b.id);
+  const rows: { id: string; w: number; room: number }[][] = STARTS.map(() => []);
+  const kept = districts.filter((d) => prev?.has(d.id)).sort((a, b) => Math.abs(prev!.get(a.id)!.x) - Math.abs(prev!.get(b.id)!.x) || a.id.localeCompare(b.id));
+  for (const d of kept) {
+    const w = streetW(homes(d.id));
+    const had = prev!.get(d.id)!;
+    rows[had.row].push({ id: d.id, w, room: roomFor(w, had.room) });
   }
+  const ends = rows.map((r, k) => r.reduce((end, s) => end + s.room + GAP, STARTS[k].from));
+  for (const d of districts.filter((x) => !prev?.has(x.id)).sort(busiest)) {
+    const w = streetW(homes(d.id));
+    const room = roomFor(w);
+    let k = 0;
+    for (let i = 1; i < STARTS.length; i++) if (ends[i] < ends[k] - 0.01) k = i;
+    rows[k].push({ id: d.id, w, room });
+    ends[k] += room + GAP;
+  }
+  const out = new Map<string, Spot>();
+  rows.forEach((row, k) => {
+    const { side, z, from } = STARTS[k];
+    let end = from;
+    for (const s of row) {
+      out.set(s.id, { x: side * (end + s.w / 2), z, lots: homes(s.id), row: k, room: s.room });
+      end += s.room + GAP;
+    }
+  });
   return out;
 }
 

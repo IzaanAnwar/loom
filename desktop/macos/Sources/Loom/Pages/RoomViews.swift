@@ -233,12 +233,13 @@ struct RoomSessionChat: View {
     @State private var data: PageData
     /// Its messages as the list shows them, made again only when an answer arrives.
     @State private var lines: [MessageLine]
-    @State private var draft = ""
+    @State private var draft: String
 
     init(model: TodayModel, id: String, name: String) {
         self.model = model
         self.id = id
         self.name = name
+        _draft = State(initialValue: ReplyDrafts["session:\(id)"])
         let data = PageData(.sessionGet, args: ["id": .string(id)], answered: model)
         _data = State(initialValue: data)
         _lines = State(initialValue: Self.lines(data.value))
@@ -271,6 +272,7 @@ struct RoomSessionChat: View {
         }
         .keepsFresh(data, model, every: 4)
         .onChange(of: data.revision) { lines = Self.lines(data.value) }
+        .onChange(of: draft) { ReplyDrafts["session:\(id)"] = draft }
     }
 }
 

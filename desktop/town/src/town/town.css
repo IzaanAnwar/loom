@@ -238,11 +238,6 @@
   transform: translateX(400px);
   transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.town .panel.left {
-  right: auto;
-  left: 16px;
-  transform: translateX(-400px);
-}
 .town .panel.open {
   transform: none;
 }
@@ -545,11 +540,20 @@
   background: rgba(255, 255, 255, 0.08);
 }
 .town .tag .need {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   background: #f08a2e;
   color: #fff;
   font: 800 10.5px var(--font);
   border-radius: 999px;
-  padding: 1px 6px;
+  padding: 1px 6px 1px 4px;
+}
+.town .tag .need .ic,
+.town .tag .need .ic svg {
+  display: block;
+  width: 11px;
+  height: 11px;
 }
 .town .bang {
   pointer-events: auto;

@@ -120,7 +120,7 @@ describe('level of detail', () => {
 
   it('from the sky the whole town is windows', () => {
     const m = new TownModel(bigTown(200));
-    const spec = specOf(m, view(0, 400, 200));
+    const spec = specOf(m, view(0, 600, 300));
     expect([...spec.residents.values()].every((n) => n.lod === 0)).toBe(true);
     expect(spec.homes.size).toBe(32);
   });
@@ -139,9 +139,14 @@ describe('the scene from the model', () => {
     expect(spec.homes.get('home:s-ren')?.panes).toEqual(['dark']);
   });
 
-  it('who has questions stays at its desk with a hand up; the dark stand nowhere', () => {
+  it('who has questions and has stopped waits with a hand up; one still at work keeps working; the dark stand nowhere', () => {
     const spec = specOf(town(), view(0, 200, 100));
-    const kai = spec.residents.get('res:s-kai')!;
+    // Kai is busy with 7 questions open: it types, and its tag and window carry the hand
+    expect(spec.residents.get('res:s-kai')!.pose).toBe('type');
+    expect(spec.homes.get('home:s-kai')?.bang).toBe(true);
+    const stopped = town();
+    stopped.residents.get('s-kai')!.status = 'idle';
+    const kai = specOf(stopped, view(0, 200, 100)).residents.get('res:s-kai')!;
     expect(kai.pose).toBe('raise');
     expect({ x: kai.x, z: kai.z }).toEqual(porchAt(town().residents.get('s-kai')!.lot!));
     expect(spec.residents.get('res:s-sora')?.pose).toBe('type');

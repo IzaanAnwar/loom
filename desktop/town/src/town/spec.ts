@@ -11,7 +11,7 @@ export type Lod = 0 | 1 | 2;
 /** Camera distances, in metres, where a resident changes tier, and the band that keeps it from flickering. The
  *  town's own view stays inside FAR_M, so everyone shows at their desk from the first look. */
 export const NEAR_M = 25;
-export const FAR_M = 360;
+export const FAR_M = 520;
 export const BAND = 0.15;
 /** At most this many full characters at once. */
 export const MAX_FULL = 24;
@@ -113,8 +113,9 @@ export function specOf(model: TownModel, view: ViewState): SceneSpec {
       items: helpers.map((h) => h.work ?? ''),
       panes: [paneOf(s), ...helpers.map(paneOf)], bang: (s.needs_you ?? 0) > 0, flag: (s.letters ?? 0) > 0,
     });
-    // a question for the owner: the session stays at its desk with a hand up; the owner's door counts them all
-    const waits = (s.needs_you ?? 0) > 0 && s.status !== 'dark';
+    // a question for the owner: a session still at work keeps working, its tag and window carrying the hand; one
+    // that has stopped for it waits with its hand up. The owner's door counts them all
+    const waits = (s.needs_you ?? 0) > 0 && s.status !== 'dark' && s.status !== 'busy';
     const pose: Pose = waits ? 'raise' : s.block ? 'blocked' : poseByStatus[s.status];
     residents.set(`res:${s.id}`, node(s, 'session', porchAt(s.lot!), 0, pose, hueOf(s.district), view));
     let cups = 0;
@@ -122,7 +123,7 @@ export function specOf(model: TownModel, view: ViewState): SceneSpec {
       // an idle helper has a coffee in the corner of its home; one at work sits at its stall
       const idle = !h.block && (h.status === 'idle' || h.status === 'waiting') && !(h.needs_you ?? 0);
       const at = idle ? coffeeAt(s.lot!, cups++) : { ...seatAt(s.lot!, h.seat ?? 0), yaw: 0 };
-      const pose: Pose = (h.needs_you ?? 0) > 0 ? 'raise' : h.block ? 'blocked' : idle ? 'coffee' : poseByStatus[h.status];
+      const pose: Pose = (h.needs_you ?? 0) > 0 && h.status !== 'busy' ? 'raise' : h.block ? 'blocked' : idle ? 'coffee' : poseByStatus[h.status];
       residents.set(`res:${h.id}`, node(h, 'helper', at, at.yaw, pose, hueOf(s.district), view));
     }
   }

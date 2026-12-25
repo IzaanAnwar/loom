@@ -17,6 +17,10 @@ struct RoomPage: View {
     @State private var list = RoomDirectory()
     /// The session the town shows picked, so a conversation opened from the list lights its resident.
     @State private var inTown: String?
+    /// The resident the town shows picked: its facts head the dock, so it has one panel, not a card and a dock.
+    @State private var townPick: TownPick?
+    /// What the dock's head last asked of the town.
+    @State private var townAsk: TownAsk?
     /// Whether the conversation dock shows; remembered.
     @AppStorage(Preference.roomDockShown.rawValue) private var dockShown = true
     /// Whether the conversation list is pinned open beside the conversation; remembered.
@@ -40,11 +44,14 @@ struct RoomPage: View {
 
     private var page: some View {
         ItemHost(model: model) {
-            HStack(spacing: 0) {
-                RoomOffice(model: model, focus: inTown) { session in open(.session(session)) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if dockShown {
-                    dock.transition(.move(edge: .trailing).combined(with: .opacity))
+            GeometryReader { space in
+                let fit = Self.dockFit(space.size.width, listPinned: listPinned)
+                HStack(spacing: 0) {
+                    RoomOffice(model: model, focus: inTown, ask: townAsk, picked: { townPick = $0 }) { session in open(.session(session)) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if dockShown {
+                        dock(fit).transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
                 }
             }
         }
@@ -63,48 +70,85 @@ struct RoomPage: View {
     }
 
     /// The conversation dock: the pinned list, then the conversation with its reply box.
-    private var dock: some View {
+    private func dock(_ fit: DockFit) -> some View {
         HStack(spacing: 0) {
-            if listPinned {
+            if fit.list {
                 RoomList(model: model, list: list, target: picked, follow: follow, pick: pick)
                     .listPane()
             }
             VStack(spacing: 0) {
-                dockBar
+                dockBar(list: fit.list, listFits: fit.listFits)
                 conversation
                     .id(target)
                     .transition(.pageEnter)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(width: Self.dockWidth)
+            .frame(width: fit.width)
         }
         .background(Ink.window)
         .overlay(alignment: .leading) { Rectangle().fill(Ink.line).frame(width: 1) }
     }
 
-    /// The dock's head: the list toggle, what the conversation is, and the close button.
-    private var dockBar: some View {
-        HStack(spacing: 8) {
-            IconButton(listPinned ? "sidebar.left" : "list.bullet", help: listPinned ? "Hide the conversation list" : "Show every conversation") {
-                withMotion(Motion.panel) { listPinned.toggle() }
+    /// The dock's head: the list toggle, what the conversation is, and the close button; with a resident picked in
+    /// the town, what it does, its helpers and what can be done with it, which the town no longer shows on a card.
+    private func dockBar(list showsList: Bool, listFits: Bool) -> some View {
+        let pick = shownPick
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                IconButton(showsList ? "sidebar.left" : "list.bullet",
+                           help: showsList ? "Hide the conversation list" : listFits ? "Show every conversation" : "Widen the window to pin the conversation list") {
+                    withMotion(Motion.panel) { listPinned = !showsList }
+                }
+                .accessibilityLabel(showsList ? "Hide Conversation List" : "Show Conversation List")
+                .disabled(!showsList && !listFits)
+                if let pick { HealthDot(Self.state(pick.state)) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(pick?.name ?? name(of: picked))
+                        .font(TextStyle.headline)
+                        .foregroundStyle(Ink.label)
+                        .lineLimit(1)
+                    if let pick {
+                        Text(pick.about).font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if !showsList, list.unread > 0 {
+                    Text("\(list.unread) unread").font(TextStyle.detail).foregroundStyle(Ink.tertiary).monospacedDigit()
+                }
+                IconButton("xmark", help: "Close the conversation; the town stays") {
+                    withMotion(Motion.panel) { dockShown = false }
+                }
+                .accessibilityLabel("Close Conversation")
             }
-            .accessibilityLabel(listPinned ? "Hide Conversation List" : "Show Conversation List")
-            Text(name(of: picked))
-                .font(TextStyle.headline)
-                .foregroundStyle(Ink.label)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-            if !listPinned, list.unread > 0 {
-                Text("\(list.unread) unread").font(TextStyle.detail).foregroundStyle(Ink.tertiary).monospacedDigit()
+            .frame(minHeight: 40)
+            if let pick {
+                ResidentHead(pick: pick, act: askTown)
+                    .padding(.leading, 34)
+                    .padding(.bottom, 10)
             }
-            IconButton("xmark", help: "Close the conversation; the town stays") {
-                withMotion(Motion.panel) { dockShown = false }
-            }
-            .accessibilityLabel("Close Conversation")
         }
         .padding(.horizontal, 12)
-        .frame(height: 40)
         .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
+    }
+
+    /// The town's pick, while the dock shows its conversation: a helper's is its lead's.
+    private var shownPick: TownPick? {
+        guard let pick = townPick, case .session(let id) = target, pick.session == id else { return nil }
+        return pick
+    }
+
+    private func askTown(_ kind: TownAsk.Kind, _ resident: String) {
+        townAsk = TownAsk(seq: (townAsk?.seq ?? 0) + 1, kind: kind, resident: resident)
+    }
+
+    /// The town's words for a resident's state, as the app's marks draw them.
+    static func state(_ word: String) -> SessionState {
+        switch word {
+        case "busy", "idle": .working
+        case "waiting", "limited": .waits
+        case "resting", "parked": .quiet
+        default: .gone
+        }
     }
 
     /// The dock's button while it is closed: what waits unread.
@@ -112,6 +156,25 @@ struct RoomPage: View {
 
     /// Wide enough for a thread to read in full beside the town.
     private static let dockWidth: CGFloat = 440
+    private static let dockNarrowest: CGFloat = 300
+    /// What the town keeps beside the dock before the dock narrows: enough to see a street and pick in it.
+    private static let townLeast: CGFloat = 460
+
+    /// The dock's width in `width`, and whether the pinned list fits beside it: on a narrow window the dock gives
+    /// way first, down to its narrowest, and the list stays pinned only while the town keeps its least.
+    static func dockFit(_ width: CGFloat, listPinned: Bool) -> DockFit {
+        let dock = min(dockWidth, max(dockNarrowest, width - townLeast))
+        let fits = width - dock - Metrics.listPane >= townLeast
+        return DockFit(width: dock, list: listPinned && fits, listFits: fits)
+    }
+
+    struct DockFit: Equatable {
+        let width: CGFloat
+        /// The pinned list shows beside the conversation.
+        let list: Bool
+        /// The window is wide enough for the list beside the dock and the town.
+        let listFits: Bool
+    }
 
     /// Made again only when one of its answers changes.
     private func directory() -> RoomDirectory { RoomDirectory(model: model, who: who.value, channels: channels.value, waiting: waiting.value) }
@@ -121,7 +184,7 @@ struct RoomPage: View {
     private func pick(_ next: RoomTarget) {
         guard next != picked else { return }
         picked = next
-        if case .session(let id) = next { inTown = id }
+        inTown = Self.session(of: next)
         Task { @MainActor in
             if let args = RoomConversation.streamArgs(next) {
                 await PageData.readAhead(model, .roomStream, args: args)
@@ -131,6 +194,13 @@ struct RoomPage: View {
             guard picked == next else { return }
             withMotion(Motion.page) { target = next }
         }
+    }
+
+    /// The session a conversation is with; none for a channel or a list, so picking a session again after one still
+    /// takes the town to it.
+    static func session(of target: RoomTarget) -> String? {
+        if case .session(let id) = target { return id }
+        return nil
     }
 
     /// The keyboard and links move at once, list and conversation together.
@@ -143,7 +213,7 @@ struct RoomPage: View {
     /// A conversation opened from the town or a link: the dock shows it, and the town lights its resident.
     private func open(_ next: RoomTarget) {
         show(next)
-        if case .session(let id) = next { inTown = id }
+        inTown = Self.session(of: next)
         if !dockShown { withMotion(Motion.panel) { dockShown = true } }
     }
 
@@ -188,6 +258,72 @@ struct RoomPage: View {
     }
 }
 
+/// The head of the dock for a resident picked in the town: what it does now, what waits on the owner, its lead or its
+/// helpers (each picks that resident in the town), and stepping inside or letting loom place its home.
+private struct ResidentHead: View {
+    let pick: TownPick
+    let act: (TownAsk.Kind, String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("**Now:** \(pick.now)").font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
+                if let work = pick.work {
+                    Text("on \(work)").font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
+                }
+            }
+            if pick.needs > 0 {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.raised.fill").foregroundStyle(Ink.ask)
+                    Text(pick.needs == 1 ? "1 question waits on you" : "\(pick.needs) questions wait on you")
+                        .font(TextStyle.label)
+                        .foregroundStyle(Ink.ask)
+                }
+            }
+            if let lead = pick.lead {
+                Button("Helper of \(lead.name)") { act(.pick, lead.id) }
+                    .buttonStyle(.quietLink)
+                    .font(TextStyle.label)
+                    .help("Show \(lead.name) in the town")
+            }
+            if !pick.helpers.isEmpty {
+                Text("Helpers · \(pick.helpers.count)").font(TextStyle.eyebrow).foregroundStyle(Ink.tertiary)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 4) {
+                        ForEach(pick.helpers) { helper in
+                            Button { act(.pick, helper.id) } label: {
+                                HStack(spacing: 4) {
+                                    HealthDot(RoomPage.state(helper.state), size: 6)
+                                    Text(helper.name).font(TextStyle.label).foregroundStyle(Ink.label)
+                                    Text(helper.role).font(TextStyle.detail).foregroundStyle(Ink.tertiary)
+                                }
+                                .padding(.horizontal, 8)
+                                .frame(height: 24)
+                                .background(Ink.fill, in: Capsule())
+                            }
+                            .buttonStyle(.plain(scale: 0.97))
+                            .help("Show \(helper.name) in the town")
+                            .accessibilityLabel("\(helper.name), \(helper.role), \(helper.state)")
+                        }
+                    }
+                }
+                .scrollIndicators(.never)
+            }
+            HStack(spacing: 6) {
+                Button("Step Inside", systemImage: "door.left.hand.open") { act(.inside, pick.resident) }
+                    .buttonStyle(.secondary)
+                    .help("See \(pick.name)’s home from inside")
+                if pick.pinned {
+                    Button("Let loom Place It") { act(.unpin, pick.resident) }
+                        .buttonStyle(.aside)
+                        .help("You moved this home; loom places it again")
+                }
+            }
+            .controlSize(.small)
+        }
+    }
+}
+
 /// What the conversation shows, by id alone, so a new name or count never loses the pick.
 enum RoomTarget: Hashable {
     case catchUp
@@ -199,6 +335,17 @@ enum RoomTarget: Hashable {
     case secrets
     /// Every session of this Mac, quiet ones too.
     case sessions
+}
+
+/// What the owner typed to each conversation and has not sent, while the app runs: Esc, Hide or another resident's
+/// conversation never loses it.
+enum ReplyDrafts {
+    private static var text: [String: String] = [:]
+
+    static subscript(_ key: String) -> String {
+        get { text[key] ?? "" }
+        set { text[key] = newValue.isEmpty ? nil : newValue }
+    }
 }
 
 extension TodayModel {

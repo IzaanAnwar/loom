@@ -52,6 +52,57 @@ const STATUS: Record<string, string> = { busy: 'Busy', idle: 'Idle', resting: 'R
 const vendor = (rt?: string) => (rt === 'codex' ? 'Codex' : rt === 'claude' ? 'Claude' : rt ?? '');
 const initials = (n: string) => n.slice(0, 2);
 
+/** The session a resident's conversation lives in: its own, or its lead's for a helper. Ids are `s_<session>`. */
+export function sessionOf(r: ResidentView): string {
+  const id = r.kind === 'session' ? r.id : r.parent ?? r.id;
+  return id.startsWith('s_') ? id.slice(2) : id;
+}
+
+/** A resident's card as plain facts, for the app's dock to show at its head: beside the dock the town draws no card
+ *  of its own, so the resident has one panel. */
+export interface ResidentFacts {
+  resident: string;
+  /** The session whose conversation is the resident's: a helper's is its lead's. */
+  session: string;
+  name: string;
+  /** "Session in loom" or "reviewer, helper of Kai", with how long it has been in its state. */
+  about: string;
+  /** loom's word for its state: busy, idle, resting, waiting, limited, dark or parked. */
+  state: string;
+  /** What it does now, in loom's words, with how long ago that began. */
+  now: string;
+  /** The item it is on, by its title. */
+  work?: string;
+  needs: number;
+  lead?: { id: string; name: string };
+  helpers: { id: string; name: string; role: string; state: string }[];
+  pinned: boolean;
+}
+
+export function residentFacts(model: TownModel, id: string, now: number): ResidentFacts | null {
+  const r = model.residents.get(id);
+  if (!r) return null;
+  const d = model.districts.get(r.district);
+  const lead = r.parent ? model.residents.get(r.parent) : undefined;
+  const role = ROLE[r.role ?? ''] ?? r.role ?? 'helper';
+  const since = r.since ? `, ${(STATUS[r.status] ?? r.status).toLowerCase()} since ${when(r.since, new Date(now))}` : '';
+  const about = r.kind === 'session' ? `Session in ${d?.name ?? r.district}${since}` : `${role[0].toUpperCase()}${role.slice(1)}, helper of ${lead?.name ?? 'a session'}${since}`;
+  const doing = r.action ?? STATUS[r.status] ?? r.status;
+  return {
+    resident: r.id,
+    session: sessionOf(r),
+    name: r.name,
+    about,
+    state: r.status,
+    now: r.action && r.action_at ? `${doing} · ${ago(r.action_at, now)}` : doing,
+    ...(r.work ? { work: r.work } : {}),
+    needs: r.needs_you ?? 0,
+    ...(lead ? { lead: { id: lead.id, name: lead.name } } : {}),
+    helpers: (r.kind === 'session' ? model.helpersOf(r.id) : []).map((x) => ({ id: x.id, name: x.name, role: ROLE[x.role ?? ''] ?? x.role ?? 'helper', state: x.status })),
+    pinned: !!r.lot?.pinned,
+  };
+}
+
 /** A card's head: a resident's initials on its district's colour, or a place's or roadblock's icon. */
 function head(name: string, hue: string, sub: (Node | string)[], badge?: string, glyph?: string) {
   const av = h('div', { class: `av${glyph ? ' glyph' : ''}`, style: `background:${hue}`, 'aria-hidden': 'true' }, glyph ? icon(glyph) : initials(name));

@@ -50,4 +50,28 @@ import Testing
         #expect(RoomSessions.counts(RoomSessions.standings([busy, idle], live: [try Self.live("waits", ended: true)]))
                 == "1 working, 1 stopped")
     }
+
+    @Test func theDockLeavesTheTownRoomOnANarrowWindow() {
+        // a wide window: the full dock, and the pinned list beside it
+        #expect(RoomPage.dockFit(1300, listPinned: true) == .init(width: 440, list: true, listFits: true))
+        // the smallest window with the sidebar open: the dock narrows to its narrowest and the list stays folded
+        let small = RoomPage.dockFit(820 - 236, listPinned: true)
+        #expect(small.width == 300 && !small.list && !small.listFits)
+        // the town keeps its least whenever the dock can give way
+        #expect(RoomPage.dockFit(820, listPinned: false).width == 360)
+    }
+
+    @Test func onlyASessionsConversationLightsATownResident() {
+        // Kai, then Everyone, then Kai: the town's focus goes to none between, so the second Kai flies there again
+        #expect(RoomPage.session(of: .session("kai")) == "kai")
+        #expect(RoomPage.session(of: .channel("all")) == nil)
+        #expect(RoomPage.session(of: .sessions) == nil)
+    }
+
+    @Test func aResidentsStateDrawsAsTheAppsMarks() {
+        #expect(RoomPage.state("busy") == .working)
+        #expect(RoomPage.state("waiting") == .waits)
+        #expect(RoomPage.state("parked") == .quiet)
+        #expect(RoomPage.state("dark") == .gone)
+    }
 }

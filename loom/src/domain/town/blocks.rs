@@ -13,7 +13,7 @@ use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::health::Facts;
 use crate::domain::model::{DecisionState, ExecState, GateFor, Pr, PrState};
-use crate::domain::ops::local_proof::{CiStart, ci_start};
+use crate::domain::ops::local_proof::{CiStart, ci_start, ran_steps, refused_to_start};
 use crate::domain::ops::msg::Member;
 use crate::domain::ops::room::{Room, Waiting};
 use crate::domain::ops::{Ctx, law, lock, queue};
@@ -215,10 +215,13 @@ pub fn derive(
         out.insert(key, d.b);
     }
 
-    // CI GitHub refused to start, per repo, while it still refuses: a job that ran in the repo since the last
-    // refusal means GitHub starts jobs again, and the refused PRs only need their checks re-run.
-    let open = r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() })?;
-    for (repo, stopped) in ci_stopped(&open) {
+    // CI GitHub refused to start, per repo, while it still refuses: a job that ran in the repo since a refusal, on
+    // any PR, merged ones included, means GitHub starts jobs again, and that PR only needs its checks re-run.
+    let prs = r.prs(&PrQuery {
+        states: vec![PrState::Draft, PrState::Open, PrState::Merged, PrState::Closed],
+        ..Default::default()
+    })?;
+    for (repo, stopped) in ci_stopped(&prs) {
         let id = format!("ci:{repo}");
         let numbers: Vec<String> = stopped.prs.iter().map(|n| format!("#{n}")).collect();
         let title = format!("CI stopped in {repo}: GitHub refused to start the jobs of {}", numbers.join(", "));
@@ -387,38 +390,54 @@ struct CiStopped {
     since: Ts,
 }
 
-/// Per repo, the open PRs GitHub refused to start CI on, when no job has run in that repo since the last refusal.
-fn ci_stopped(open: &[Pr]) -> BTreeMap<String, CiStopped> {
+/// Per repo, the open PRs GitHub refused to start CI on after the newest job that really ran in that repo, on any of
+/// `prs` (open, merged or closed). A refusal loom has no time for can't be placed against the jobs, so it counts for
+/// nothing: no rain when loom can't tell.
+fn ci_stopped(prs: &[Pr]) -> BTreeMap<String, CiStopped> {
     let at = |c: &Value, key: &str| c.get(key).and_then(Value::as_str).and_then(|t| t.parse::<Ts>().ok());
-    let refusal = |c: &Value| c.get("not_started").and_then(Value::as_str).is_some();
-    // the newest job that ran, and the newest refusal, per repo
+    // the newest job that really ran, per repo
     let mut ran: BTreeMap<String, Ts> = BTreeMap::new();
-    let mut out: BTreeMap<String, (CiStopped, Ts)> = BTreeMap::new();
-    for pr in open {
+    for pr in prs {
         let repo = crate::gh::GhConfig::repo_name(&pr.repo).to_string();
-        let checks: Vec<&Value> = pr.checks.as_array().into_iter().flatten().collect();
-        if let Some(t) = checks.iter().filter(|c| !refusal(c)).filter_map(|c| at(c, "started_at")).max() {
-            let e = ran.entry(repo.clone()).or_insert(t);
+        let newest = pr
+            .checks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| ran_steps(c))
+            .filter_map(|c| at(c, "started_at"))
+            .max();
+        if let Some(t) = newest {
+            let e = ran.entry(repo).or_insert(t);
             *e = (*e).max(t);
         }
-        if !matches!(ci_start(pr), CiStart::Refused(_)) {
+    }
+    let mut out: BTreeMap<String, CiStopped> = BTreeMap::new();
+    for pr in prs
+        .iter()
+        .filter(|p| matches!(p.state, PrState::Open | PrState::Draft) && matches!(ci_start(p), CiStart::Refused(_)))
+    {
+        let repo = crate::gh::GhConfig::repo_name(&pr.repo).to_string();
+        let checks = pr.checks.as_array().into_iter().flatten();
+        let Some(when) = checks
+            .filter(|c| refused_to_start(c))
+            .filter_map(|c| at(c, "completed_at").or_else(|| at(c, "started_at")))
+            .max()
+        else {
+            continue;
+        };
+        if ran.get(&repo).is_some_and(|t| *t >= when) {
             continue;
         }
-        let when = checks.iter().filter(|c| refusal(c)).filter_map(|c| at(c, "completed_at").or_else(|| at(c, "started_at"))).max();
-        let when = when.unwrap_or(pr.synced_at);
-        let (s, last) = out.entry(repo).or_insert_with(|| (CiStopped { prs: Vec::new(), work: BTreeSet::new(), since: when }, when));
+        let s = out.entry(repo).or_insert_with(|| CiStopped { prs: Vec::new(), work: BTreeSet::new(), since: when });
         s.prs.push(pr.number);
         s.work.extend(pr.work_id.clone());
         s.since = s.since.min(when);
-        *last = (*last).max(when);
     }
-    out.into_iter()
-        .filter(|(repo, (_, last))| ran.get(repo).is_none_or(|t| t <= last))
-        .map(|(repo, (mut s, _))| {
-            s.prs.sort();
-            (repo, s)
-        })
-        .collect()
+    for s in out.values_mut() {
+        s.prs.sort();
+    }
+    out
 }
 
 #[cfg(test)]
@@ -459,7 +478,10 @@ mod tests {
 
     #[test]
     fn ci_rains_only_while_github_still_refuses_and_names_the_prs() {
-        let old = [pr("o/loom", 9, json!([refused("2026-12-17T03:42:00.000Z")])), pr("o/loom", 38, json!([refused("2026-12-23T10:59:00.000Z")]))];
+        let old = [
+            pr("o/loom", 9, json!([refused("2026-12-17T03:42:00.000Z")])),
+            pr("o/loom", 38, json!([refused("2026-12-23T10:59:00.000Z")])),
+        ];
         let stopped = ci_stopped(&old);
         assert_eq!(stopped["loom"].prs, vec![9, 38]);
         assert_eq!(stopped["loom"].since, "2026-12-17T03:42:00.000Z".parse::<Ts>().unwrap());
@@ -472,10 +494,26 @@ mod tests {
             now.push(p);
             assert!(ci_stopped(&now).is_empty(), "{conclusion}");
         }
-        // a job that ran before the newest refusal does not clear it
+        // a job that ran between two refusals: only the PR refused after it is still stopped, from its refusal
         let mut later = old.to_vec();
         later.push(pr("o/loom", 30, json!([ran("2026-12-20T00:00:00.000Z", "success")])));
-        assert_eq!(ci_stopped(&later)["loom"].prs, vec![9, 38]);
+        let stopped = ci_stopped(&later);
+        assert_eq!(stopped["loom"].prs, vec![38]);
+        assert_eq!(stopped["loom"].since, "2026-12-23T10:59:00.000Z".parse::<Ts>().unwrap());
+        // the newer PRs merged: their jobs still say GitHub starts jobs again
+        let mut merged = pr("o/loom", 67, json!([ran("2026-12-25T09:05:00.000Z", "success")]));
+        merged.state = PrState::Merged;
+        let mut now = old.to_vec();
+        now.push(merged);
+        assert!(ci_stopped(&now).is_empty());
+        // a refused job has a start time too: it is no sign that jobs run again
+        let mut both = old.to_vec();
+        both.push(pr("o/loom", 70, json!([refused("2026-12-25T09:05:00.000Z")])));
+        assert_eq!(ci_stopped(&both)["loom"].prs, vec![9, 38, 70]);
+        // a refusal with no time can't be placed against the jobs: no rain
+        let untimed = json!([{"app": "github-actions", "name": "build", "conclusion": "failure", "state": "failure", "steps": 0,
+            "not_started": "The job was not started because recent account payments have failed."}]);
+        assert!(ci_stopped(&[pr("o/loom", 71, untimed)]).is_empty());
     }
 
     #[test]

@@ -35,6 +35,7 @@ const ICON: Record<string, string> = {
   disk: '<svg viewBox="0 0 20 20"><path d="M5 3h10v14H5zM5 7h10" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
   cloud: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4.5 12h7a3 3 0 0 0 .3-6 4 4 0 0 0-7.6 1A2.5 2.5 0 0 0 4.5 12z"/></svg>',
   moon: '<svg viewBox="0 0 20 20"><path d="M14 13.5A6 6 0 0 1 8.5 4a6.5 6.5 0 1 0 5.5 9.5z" fill="currentColor"/></svg>',
+  hand: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5.5 8V3.2a1 1 0 0 1 2 0V7M7.5 7V2.2a1 1 0 0 1 2 0V7M9.5 7V3a1 1 0 0 1 2 0v5.5M11.5 6.5a1 1 0 0 1 2 0V10a5 5 0 0 1-5 5h-.6a4.5 4.5 0 0 1-3.6-1.8L2.4 10.6a1 1 0 0 1 1.5-1.3L5.5 11V8"/></svg>',
   block: '<svg viewBox="0 0 20 20"><path d="M10 2l8 15H2z M10 8v4M10 14v1" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
 };
 
@@ -125,7 +126,7 @@ export class Labels {
           n.kind === 'session' ? h('i', { class: `dot ${r.status}` }) : '',
           h('b', {}, r.name),
           n.kind === 'session' && vendor(r.runtime) ? h('span', { class: 'v' }, vendor(r.runtime)) : '',
-          need ? h('span', { class: 'need' }, String(need)) : ''),
+          need ? h('span', { class: 'need' }, icon('hand'), String(need)) : ''),
       );
     }
     // a dark house: its terminal closed with no end hook, the session intact
