@@ -148,13 +148,14 @@ private struct RetireSheet: View {
     let model: TodayModel
     let close: () -> Void
     @State private var why = ""
+    @FocusState private var focused: Bool
 
     var body: some View {
         let proposed = rule["status"].string == "proposed"
         VStack(alignment: .leading, spacing: 14) {
             Text(proposed ? "Reject this rule" : "Retire this rule").font(TextStyle.title).foregroundStyle(Ink.label)
             Text(rule["text"].text).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField("Why", text: $why, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
+            TextField("Why", text: $why, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder).focused($focused)
             Text(proposed ? "It never takes effect; the session that proposed it reads why." : "Sessions stop following it; it stays in the record.")
                 .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
             HStack(spacing: 8) {
@@ -170,6 +171,7 @@ private struct RetireSheet: View {
         }
         .padding(20)
         .frame(width: Metrics.sheet)
+        .onAppear { focused = true }
     }
 }
 
@@ -244,6 +246,7 @@ private struct MistakeNote: View {
     @State private var note = ""
     @State private var detectedBy = ""
     @State private var fix = ""
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -252,7 +255,7 @@ private struct MistakeNote: View {
                 Text(text).font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(6).textSelection(.enabled)
             }
             Form {
-                TextField("What happened", text: $note, axis: .vertical).lineLimit(2...6)
+                TextField("What happened", text: $note, axis: .vertical).lineLimit(2...6).focused($focused)
                 Picker("Found by", selection: $detectedBy) {
                     Text("Leave as it is").tag("")
                     ForEach(["owner", "reviewer", "ci", "hook", "self"], id: \.self) { Text($0 == "ci" ? "CI" : $0.sentence).tag($0) }
@@ -273,7 +276,10 @@ private struct MistakeNote: View {
         }
         .padding(20)
         .frame(width: Metrics.sheet)
-        .onAppear { detectedBy = mistake["detected_by"].string ?? "" }
+        .onAppear {
+            detectedBy = mistake["detected_by"].string ?? ""
+            focused = true
+        }
     }
 }
 

@@ -49,9 +49,13 @@ extension TodayModel {
                 Task { await refresh(); await loadSpaces() }
             },
             AppAction(id: "health.clean", menu: .file, title: "Free Up Space…", symbol: "externaldrive", key: "f",
-                      modifiers: [.command, .option], isEnabled: client != nil) { [self] in healthSheet = .clean },
+                      modifiers: [.command, .option], isEnabled: client != nil && !sheetUp) { [self] in
+                if !Self.sheetIsOpen { healthSheet = .clean }
+            },
             AppAction(id: "health.idle", menu: .file, title: "Stop Idle Processes…", symbol: "stop.circle", key: "e",
-                      modifiers: [.command, .option], isEnabled: client != nil) { [self] in healthSheet = .idle },
+                      modifiers: [.command, .option], isEnabled: client != nil && !sheetUp) { [self] in
+                if !Self.sheetIsOpen { healthSheet = .idle }
+            },
 
             AppAction(id: "search", menu: .view, title: "Search or Run a Command…", symbol: "magnifyingglass", key: "k") { [self] in
                 search = true
@@ -198,4 +202,12 @@ struct LoomCommands: Commands {
             }
         }
     }
+}
+
+extension TodayModel {
+    /// A second sheet would queue behind the one up and show later, so actions that open one wait while one is up.
+    var sheetUp: Bool { create || healthSheet != nil || previewedHit != nil }
+
+    /// Whether any window shows a sheet now, the ones pages open themselves too.
+    static var sheetIsOpen: Bool { NSApplication.shared.windows.contains { $0.attachedSheet != nil } }
 }

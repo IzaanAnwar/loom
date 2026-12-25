@@ -701,11 +701,23 @@ impl Bin {
         self.facts_disk(free, 50)
     }
 
+    /// A git checkout under the test's folder, with a CI workflow or without one.
+    fn repo(&self, name: &str, ci: bool) -> PathBuf {
+        let dir = self.dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        if ci {
+            std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+            std::fs::write(dir.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+        }
+        std::fs::canonicalize(dir).unwrap()
+    }
+
     /// Records one finished heavy run, so later runs have a measured cost and may run beside each other.
     fn measured(&self) {
         let ok = self.facts(60.0);
         let out = self
-            .cmd(&["lock", "run", "heavy", "--fresh", "--", "true"], &[("LOOM_HOST_FACTS", &ok)])
+            .cmd(&["lock", "run", "heavy", "--local", "--fresh", "--", "true"], &[("LOOM_HOST_FACTS", &ok)])
             .current_dir(&self.dir)
             .output()
             .unwrap();
@@ -977,8 +989,10 @@ fn hooks_enforce_the_builder_limit_where_agents_start_and_record_kinds() {
 fn a_heavy_run_waits_for_the_machine_and_health_says_why() {
     let b = Bin::new("coord-guard", 3);
     let low = b.facts(10.0);
-    let out =
-        b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low)]).output().unwrap();
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low)])
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{err}");
     assert!(err.contains("free memory 10% (needs 15%)"), "{err}");
@@ -986,7 +1000,7 @@ fn a_heavy_run_waits_for_the_machine_and_health_says_why() {
     assert_eq!(locks, json!([]), "the lease goes back when it gives up");
 
     let ok = b.facts(60.0);
-    let out = b.cmd(&["lock", "run", "heavy", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
+    let out = b.cmd(&["lock", "run", "heavy", "--local", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
 
     let (code, h, _) = b.json(&["health"], &[("LOOM_HOST_FACTS", &low)]);
@@ -1017,12 +1031,12 @@ fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
     let release = b.dir.join("release");
     let hold = format!("i=0; until [ -f '{}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done", release.display());
     let first = b
-        .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "6s", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
         .current_dir(&b.dir)
         .start();
     until_held(&b, 1);
     let out = b
-        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1031,12 +1045,14 @@ fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
     assert_eq!(held(&b), 1, "the second lease goes back when the guard holds it");
 
     let second = b
-        .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "6s", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
         .current_dir(&b.dir)
         .start();
     until_held(&b, 2);
-    let out =
-        b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &ok)])
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "a third waits: {err}");
     assert!(err.contains("waiting for heavy"), "{err}");
@@ -1419,7 +1435,7 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
     write_facts(&facts, 40.0, 6.5, 50);
     let f = facts.display().to_string();
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let mut first = b.cmd(&["lock", "run", "heavy", "--", "sleep", "6"], &[("LOOM_HOST_FACTS", &f)]).start();
+    let mut first = b.cmd(&["lock", "run", "heavy", "--local", "--", "sleep", "6"], &[("LOOM_HOST_FACTS", &f)]).start();
     until("the first lease", 5, || held(&b) == 1);
     let out = b.cmd(&["health"], &[("LOOM_HOST_FACTS", &f)]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
@@ -1428,7 +1444,7 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
         "health says it in words: {text}"
     );
     let second = b
-        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
         .start();
     std::thread::sleep(std::time::Duration::from_millis(2500));
@@ -1483,8 +1499,10 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     let facts = b.dir.join("facts.json");
     write_facts(&facts, 60.0, 1.0, 5);
     let f = facts.display().to_string();
-    let out =
-        b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &f)]).output().unwrap();
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("the build did not fit; Freed"), "cleaned first: {err}");
     assert!(!orphan.exists(), "the orphaned build folder went");
@@ -1496,7 +1514,7 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     std::fs::create_dir_all(&orphan).unwrap();
     age(&orphan);
     let run = b
-        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
         .start();
     until("the clean", 10, || !orphan.exists());
@@ -1519,7 +1537,7 @@ fn a_tests_cleanup_never_reaches_the_real_machine() {
     let b = Bin::new("coord-clean-stand-in", 3);
     let low_disk = b.facts_disk(60.0, 5);
     let out = b
-        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1648,7 +1666,7 @@ fn caches_wait_for_a_heavy_run_from_another_database() {
     stand_in::set_processes(&b.dir, "4000 1 /usr/local/bin/loom lock run heavy -- cargo test\n4001 4000 cargo test\n");
     let low_disk = b.facts_disk(60.0, 5);
     let out = b
-        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
         .output()
         .unwrap();
     assert_eq!(stand_in::cleanup_log(&b.dir), "", "{}", String::from_utf8_lossy(&out.stderr));
@@ -1818,7 +1836,8 @@ fn orphaned_build_folders_go_before_a_heavy_run_only_on_the_stand_in() {
     std::fs::write(orphan.join(".loom-worktrees"), format!("{}\n", gone.display())).unwrap();
     let low_disk = b.facts_disk(60.0, 5);
     let heavy_run = |on_stand_in: bool| {
-        let mut c = b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)]);
+        let mut c = b
+            .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)]);
         if !on_stand_in {
             c.env_remove("LOOM_TEST_CLEANUP_LOG");
         }
@@ -2110,11 +2129,11 @@ fn review_two_waiting_heavy_runs_do_not_block_each_other() {
     let f = facts.display().to_string();
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
     let one = b
-        .cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
         .start();
     let two = b
-        .cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
         .start();
     std::thread::sleep(std::time::Duration::from_millis(800));
@@ -2168,11 +2187,12 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
         c
     };
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let mut first = run(&one, &shared, &["lock", "run", "heavy", "--", &cargo, "8"]).start();
+    let mut first = run(&one, &shared, &["lock", "run", "heavy", "--local", "--", &cargo, "8"]).start();
     until("the first run's slot", 5, || held(&b) == 1);
 
-    let waiter =
-        run(&two, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", &cargo, "0"]).stderr(Stdio::piped()).start();
+    let waiter = run(&two, &shared, &["lock", "run", "heavy", "--local", "--wait", "2s", "--", &cargo, "0"])
+        .stderr(Stdio::piped())
+        .start();
     until("the waiter in coord", 5, || {
         let coord = b.json(&["coord"], &[]).1;
         coord["machine_waits"].as_array().is_some_and(|w| {
@@ -2186,7 +2206,8 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
     assert_eq!(out.status.code(), Some(3), "another worktree in the same target waits though a slot is free: {err}");
     assert!(err.contains(&format!("in use by a heavy run of {}", one.display())), "it names the worktree: {err}");
 
-    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", &go, "test"]).output().unwrap();
+    let out =
+        run(&two, &shared, &["lock", "run", "heavy", "--local", "--wait", "1s", "--", &go, "test"]).output().unwrap();
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -2195,15 +2216,17 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
     );
     // Cargo inside a shell line still takes turns.
     let script = format!("RUST_BACKTRACE=1 {cargo} 0");
-    let out =
-        run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", "sh", "-c", &script]).output().unwrap();
+    let out = run(&two, &shared, &["lock", "run", "heavy", "--local", "--wait", "1s", "--", "sh", "-c", &script])
+        .output()
+        .unwrap();
     assert_eq!(
         out.status.code(),
         Some(3),
         "Cargo behind `sh -c` waits its turn: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let out = run(&one, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", &cargo, "0"]).output().unwrap();
+    let out =
+        run(&one, &shared, &["lock", "run", "heavy", "--local", "--wait", "1s", "--", &cargo, "0"]).output().unwrap();
     assert_eq!(
         out.status.code(),
         Some(3),
@@ -2212,11 +2235,13 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
     );
 
     let other = b.dir.join("other-target").display().to_string();
-    let out = run(&two, &other, &["lock", "run", "heavy", "--wait", "1s", "--", &cargo, "0"]).output().unwrap();
+    let out =
+        run(&two, &other, &["lock", "run", "heavy", "--local", "--wait", "1s", "--", &cargo, "0"]).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "another folder starts: {}", String::from_utf8_lossy(&out.stderr));
 
     assert!(first.wait().unwrap().success());
-    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", &cargo, "0"]).output().unwrap();
+    let out =
+        run(&two, &shared, &["lock", "run", "heavy", "--local", "--wait", "2s", "--", &cargo, "0"]).output().unwrap();
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -2225,8 +2250,9 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
     );
     // A heavy run nested in the holder's command builds inside its hold instead of waiting for itself.
     let nested = format!("{} lock run heavy --wait 1s -- {cargo} 0", env!("CARGO_BIN_EXE_loom"));
-    let out =
-        run(&one, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", "sh", "-c", &nested]).output().unwrap();
+    let out = run(&one, &shared, &["lock", "run", "heavy", "--local", "--wait", "2s", "--", "sh", "-c", &nested])
+        .output()
+        .unwrap();
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -2263,7 +2289,7 @@ fn waiters_for_a_target_folder_go_in_order() {
             env.push(("LOOM_FAULT_PAUSE_QUEUED", pause_env.as_str()));
         }
         let child = b
-            .cmd(&["lock", "run", "heavy", "--wait", "60s", "--", &cargo, name], &env)
+            .cmd(&["lock", "run", "heavy", "--local", "--wait", "60s", "--", &cargo, name], &env)
             .current_dir(&dir)
             .stderr(Stdio::piped())
             .start();
@@ -2329,19 +2355,250 @@ fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
     let (ok, low_disk) = (b.facts(60.0), b.facts_disk(60.0, 5));
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
     let waiter = b
-        .cmd(&["lock", "run", "heavy", "--wait", "3s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "3s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
         .stderr(Stdio::piped())
         .start();
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(held(&b), 0, "a run waiting on disk holds no lease");
-    let out =
-        b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &ok)])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let out = waiter.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(3), "the waiter still times out on disk");
     // It says what holds the disk and what can be freed, not only the numbers.
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("Free disk first (") && err.contains("`loom clean` lists the rest"), "{err}");
+}
+
+/// A heavy run that needn't be local never waits: when the machine or the slots can't take it now it answers at
+/// once with exit 6, to push and let CI test it. Only a `--local` run waits.
+#[cfg(unix)] // Unix commands in the fixture
+#[test]
+fn a_heavy_run_the_machine_cannot_take_goes_to_ci_at_once() {
+    let b = Bin::new("coord-ci-first", 3);
+    b.measured();
+    let (ok, low) = (b.facts(60.0), b.facts(10.0));
+    let ci = b.repo("with-ci", true);
+    let started = std::time::Instant::now();
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "5s", "--", "true"], &[("LOOM_HOST_FACTS", &low)])
+        .current_dir(&ci)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "answered at once, not after its wait: {err}");
+    assert!(err.contains("this heavy run did not start: free memory 10% (needs 15%)"), "{err}");
+    assert!(err.contains("Push and let CI test it"), "{err}");
+    assert!(err.contains("If this repo's CI doesn't run these tests, add --local"), "{err}");
+    assert!(err.contains("--wait applies to a run that waits"), "--wait is said to be ignored: {err}");
+    assert!(!err.contains("waiting for the machine"), "it never waits: {err}");
+    assert_eq!(b.json(&["lock", "list"], &[]).1, json!([]), "it holds nothing");
+
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low)])
+        .current_dir(&ci)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "a run that must be local waits: {err}");
+    assert!(err.contains("waiting for the machine"), "{err}");
+
+    // With no CI to push to, a heavy run has nowhere else to go: it waits as a local one does.
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low)])
+        .current_dir(b.repo("without-ci", false))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "a repo without CI waits: {err}");
+    assert!(err.contains("waiting for the machine") && !err.contains("let CI test"), "{err}");
+
+    let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
+    assert_eq!(code, 0);
+    let release = b.dir.join("release");
+    let hold = format!("i=0; until [ -f '{}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done", release.display());
+    let mut holder = b
+        .cmd(&["lock", "run", "heavy", "--local", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
+        .current_dir(&b.dir)
+        .start();
+    until("the holder's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+    let started = std::time::Instant::now();
+    let out =
+        b.cmd(&["lock", "run", "heavy", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).current_dir(&ci).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "every slot taken: to CI: {err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "{err}");
+    assert!(err.contains("every heavy slot is taken"), "{err}");
+    std::fs::write(&release, "").unwrap();
+    assert!(holder.wait().unwrap().success());
+}
+
+/// A run waiting in the queue for a heavy slot holds no other lock: its target folder is free for another run
+/// meanwhile, and it takes the folder again once the slot is its.
+#[cfg(unix)] // Unix commands in the fixture
+#[test]
+fn a_run_queued_for_a_slot_holds_no_target_folder() {
+    let b = Bin::new("coord-queue-no-target", 3);
+    b.measured();
+    let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
+    assert_eq!(code, 0, "one heavy slot, so the second run queues");
+    let ok = b.facts(60.0);
+    let repo = |name: &str| {
+        let dir = b.dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        std::fs::canonicalize(dir).unwrap()
+    };
+    let (one, two) = (repo("wt-one"), repo("wt-two"));
+    let (first_target, second_target) =
+        (b.dir.join("target-one").display().to_string(), b.dir.join("target-two").display().to_string());
+    let run = |dir: &PathBuf, target: &str, args: &[&str]| {
+        let mut c = b.cmd(args, &[("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", target)]);
+        c.current_dir(dir);
+        c
+    };
+    let release = b.dir.join("release");
+    let hold = format!("i=0; until [ -f '{}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done", release.display());
+    let mut holder = run(&one, &first_target, &["lock", "run", "heavy", "--local", "--", "sh", "-c", &hold]).start();
+    until("the holder's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+    let queued = run(&two, &second_target, &["lock", "run", "heavy", "--local", "--wait", "30s", "--", "true"])
+        .stderr(Stdio::piped())
+        .start();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let out =
+        run(&two, &second_target, &["lock", "run", "heavy", "--local", "--wait", "2s", "--", "true"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(!err.contains("in use by a heavy run"), "the queued run kept its target folder: {err}");
+    assert!(err.contains("heavy is still held by pid"), "this one got the folder and waited for the slot: {err}");
+    std::fs::write(&release, "").unwrap();
+    assert!(holder.wait().unwrap().success());
+    let out = queued.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "it starts once the slot is its: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A heavy run that goes to CI is answered within its attempt's bound, however long the database stays busy: it never
+/// retries a busy database past it, and its records at the end take one try.
+#[cfg(unix)] // Unix commands in the fixture
+#[test]
+fn a_run_that_goes_to_ci_is_answered_within_its_bound_on_a_busy_database() {
+    let b = Bin::new("coord-ci-bound", 3);
+    b.measured();
+    let ok = b.facts(60.0);
+    let ci = b.repo("with-ci", true);
+    let lock = loom::store::fault::hold_write_lock(&b.dir.join("data/loom.db")).unwrap();
+    let started = std::time::Instant::now();
+    let mut run = b
+        .cmd(
+            &["lock", "run", "heavy", "--", "true"],
+            // Any write outside the bound would wait out this budget, well past the test's limit.
+            &[("LOOM_HOST_FACTS", &ok), ("LOOM_FAULT_ATTEMPT_MS", "2000"), ("LOOM_BUSY_BUDGET_MS", "20000")],
+        )
+        .current_dir(&ci)
+        .stderr(Stdio::piped())
+        .start();
+    let bound = std::time::Duration::from_secs(10);
+    while run.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < bound, "still waiting on the busy database after {bound:?}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let out = run.wait_with_output().unwrap();
+    drop(lock);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(matches!(out.status.code(), Some(3 | 75)), "a busy database, not the machine: {err}");
+    assert!(!err.contains("let CI test"), "a busy database never sends a run to CI: {err}");
+}
+
+/// Without `--wait`, a run waiting for a slot still has one bound, `[guard] wait`: at it the run leaves the queue and
+/// exits 6, saying what it waited for.
+#[cfg(unix)] // Unix commands in the fixture
+#[test]
+fn a_queue_wait_without_wait_ends_at_the_guards_bound() {
+    let b = Bin::new("coord-queue-bound", 3);
+    let toml = b.dir.join("loom.toml");
+    let cfg = std::fs::read_to_string(&toml).unwrap().replace("wait = \"20m\"", "wait = \"2s\"");
+    std::fs::write(&toml, cfg).unwrap();
+    b.measured();
+    let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
+    assert_eq!(code, 0, "one heavy slot, so the second run queues");
+    let ok = b.facts(60.0);
+    let release = b.dir.join("release");
+    let hold = format!("i=0; until [ -f '{}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done", release.display());
+    let mut holder = b
+        .cmd(&["lock", "run", "heavy", "--local", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
+        .current_dir(&b.dir)
+        .start();
+    until("the holder's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+    let started = std::time::Instant::now();
+    let mut waiter = b
+        .cmd(&["lock", "run", "heavy", "--local", "--", "true"], &[("LOOM_HOST_FACTS", &ok)])
+        .current_dir(&b.dir)
+        .stderr(Stdio::piped())
+        .start();
+    while waiter.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(15), "the wait has no bound");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let out = waiter.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "{err}");
+    assert!(err.contains("this heavy run did not start: it waited "), "{err}");
+    assert!(err.contains("s for heavy is still held by pid"), "what it waited for: {err}");
+    assert!(err.contains("until `[guard] wait` (2s) ran out"), "the bound that ended it: {err}");
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    assert!(loom::store::Store::read(&mut db, |r| r.lock_waits("heavy")).unwrap().is_empty(), "it left the queue");
+    std::fs::write(&release, "").unwrap();
+    assert!(holder.wait().unwrap().success());
+}
+
+/// A run stopped while it waits for a slot leaves the queue at once, and its wait is still counted in Insights.
+#[cfg(unix)] // Unix commands and process signals in the fixture
+#[test]
+fn a_waiter_stopped_by_a_signal_is_counted() {
+    use loom::store::Store;
+    let b = Bin::new("coord-stopped-waiter", 3);
+    b.measured();
+    let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
+    assert_eq!(code, 0, "one heavy slot, so the second run queues");
+    let ok = b.facts(60.0);
+    let release = b.dir.join("release");
+    let hold = format!("i=0; until [ -f '{}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done", release.display());
+    let mut holder = b
+        .cmd(&["lock", "run", "heavy", "--local", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
+        .current_dir(&b.dir)
+        .start();
+    until("the holder's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+    let mut waiter = b
+        .cmd(&["lock", "run", "heavy", "--local", "--", "true"], &[("LOOM_HOST_FACTS", &ok)])
+        .current_dir(&b.dir)
+        .stderr(Stdio::piped())
+        .start();
+    let db = b.dir.join("data/loom.db");
+    let queued = || loom::store::Db::open(&db).unwrap().read(|r| r.lock_waits("heavy")).unwrap();
+    until("the waiter's place in the queue", 5, || !queued().is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // SAFETY: kill(2) on our own unreaped child.
+    unsafe { libc::kill(waiter.id() as libc::pid_t, libc::SIGTERM) };
+    let stopped = std::time::Instant::now();
+    while waiter.try_wait().unwrap().is_none() {
+        assert!(stopped.elapsed() < std::time::Duration::from_secs(3), "the waiter stops at once");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = waiter.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(128 + libc::SIGTERM), "{err}");
+    assert!(queued().is_empty(), "it left the queue");
+    let held = loom::store::Db::open(&db)
+        .unwrap()
+        .read(|r| r.events(&loom::store::EventQuery { kinds: vec!["loom.blocked".into()], ..Default::default() }))
+        .unwrap();
+    let waited = held.iter().find(|e| e.subject.as_deref() == Some("queue")).map(|e| e.data["ms"].as_u64());
+    assert!(waited.flatten().is_some_and(|ms| ms >= 1000), "its wait is recorded: {held:?}");
+    std::fs::write(&release, "").unwrap();
+    assert!(holder.wait().unwrap().success());
 }
 
 /// The machine can fill up while a run waits in the queue: on getting its slot it checks again, gives the slot back
@@ -2357,12 +2614,12 @@ fn a_run_rechecks_the_machine_when_its_slot_comes_up() {
     write_facts(&facts, 60.0, 1.0, 40);
     let f = facts.display().to_string();
     let first = b
-        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "sleep", "2"], &[("LOOM_HOST_FACTS", &f)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "20s", "--", "sleep", "2"], &[("LOOM_HOST_FACTS", &f)])
         .current_dir(&b.dir)
         .start();
     until("the first run's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
     let second = b
-        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .current_dir(&b.dir)
         .stderr(Stdio::piped())
         .start();
@@ -3055,13 +3312,16 @@ fn a_shared_target_set_inside_the_command_takes_turns() {
     let given = format!("CARGO_TARGET_DIR={shared}");
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
     let mut first = b
-        .cmd(&["lock", "run", "heavy", "--", "env", &given, &cargo, "8"], &[("LOOM_HOST_FACTS", ok.as_str())])
+        .cmd(
+            &["lock", "run", "heavy", "--local", "--", "env", &given, &cargo, "8"],
+            &[("LOOM_HOST_FACTS", ok.as_str())],
+        )
         .current_dir(&one)
         .start();
     until("the first run's slot", 5, || held(&b) == 1);
     let out = b
         .cmd(
-            &["lock", "run", "heavy", "--wait", "2s", "--", "env", &given, &cargo, "0"],
+            &["lock", "run", "heavy", "--local", "--wait", "2s", "--", "env", &given, &cargo, "0"],
             &[("LOOM_HOST_FACTS", ok.as_str())],
         )
         .current_dir(&two)
@@ -3092,10 +3352,10 @@ fn a_test_runner_that_runs_the_targets_binary_takes_turns() {
     let shared = b.dir.join("shared-target").display().to_string();
     let env = [("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", shared.as_str())];
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let mut first = b.cmd(&["lock", "run", "heavy", "--", &cargo, "8"], &env).current_dir(&one).start();
+    let mut first = b.cmd(&["lock", "run", "heavy", "--local", "--", &cargo, "8"], &env).current_dir(&one).start();
     until("the first run's slot", 5, || held(&b) == 1);
     let out = b
-        .cmd(&["lock", "run", "heavy", "--wait", "2s", "--", &playwright, "test"], &env)
+        .cmd(&["lock", "run", "heavy", "--local", "--wait", "2s", "--", &playwright, "test"], &env)
         .current_dir(&two)
         .output()
         .unwrap();
@@ -3135,8 +3395,11 @@ fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
         if let Some(g) = given {
             env.push(("CARGO_TARGET_DIR", g));
         }
-        let out =
-            b.cmd(&["lock", "run", "heavy", "--fresh", "--", "cargo", "test"], &env).current_dir(dir).output().unwrap();
+        let out = b
+            .cmd(&["lock", "run", "heavy", "--local", "--fresh", "--", "cargo", "test"], &env)
+            .current_dir(dir)
+            .output()
+            .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
         std::fs::read_to_string(dir.join("seen")).unwrap().trim().to_string()
     };
@@ -3181,8 +3444,11 @@ fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
     outside.lock().unwrap();
     let _ = std::fs::remove_file(wt.join("seen"));
     let env = [("LOOM_HOST_FACTS", ok.as_str()), ("PATH", path.as_str())];
-    let out =
-        b.cmd(&["lock", "run", "heavy", "--fresh", "--", "cargo", "test"], &env).current_dir(&wt).output().unwrap();
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--local", "--fresh", "--", "cargo", "test"], &env)
+        .current_dir(&wt)
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{err}");
     assert!(err.contains("a Cargo build outside loom holds"), "{err}");
@@ -3243,7 +3509,7 @@ fn twin_worktrees_each_run_their_own_build() {
     let (a_dir, b_dir) = (a.display().to_string(), wt_b.display().to_string());
     let env = [("LOOM_HOST_FACTS", ok.as_str()), ("A", a_dir.as_str()), ("B", b_dir.as_str())];
     let run = |wt: &std::path::Path, what: &str, command: &[&str]| {
-        let mut args = vec!["lock", "run", "heavy", "--fresh", "--"];
+        let mut args = vec!["lock", "run", "heavy", "--local", "--fresh", "--"];
         args.extend(command);
         let out = b.cmd(&args, &env).current_dir(wt).output().unwrap();
         let (o, e) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -3264,7 +3530,10 @@ fn twin_worktrees_each_run_their_own_build() {
     let which = Command::new("sh").args(["-c", "command -v cargo"]).output().unwrap();
     let real = String::from_utf8_lossy(&which.stdout).trim().to_string();
     put(&a, "src/lib.rs", "pub const BUILT_FROM: &str = env!(\"CARGO_MANIFEST_DIR\");\n// touched\n");
-    let out = b.cmd(&["lock", "run", "heavy", "--fresh", "--", &real, "build", "-q"], &env).current_dir(&a).output();
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--local", "--fresh", "--", &real, "build", "-q"], &env)
+        .current_dir(&a)
+        .output();
     assert!(out.unwrap().status.success());
     let folders = std::fs::read_dir(b.dir.join("builds")).unwrap().flatten().map(|e| e.path());
     let folder = folders.into_iter().find(|p| p.join(".loom-target").exists()).unwrap();
@@ -3297,7 +3566,7 @@ fn a_second_worktrees_cargo_call_waits_for_none_and_is_refused_while_the_first_r
     let (a, o, e) = (main.display().to_string(), other.display().to_string(), elsewhere.display().to_string());
     let env = [("LOOM_HOST_FACTS", ok.as_str()), ("PATH", path.as_str()), ("A", a.as_str()), ("B", o.as_str())];
     let run = |line: &str| {
-        b.cmd(&["lock", "run", "heavy", "--", "sh", "-c", line], &env).current_dir(&main).output().unwrap()
+        b.cmd(&["lock", "run", "heavy", "--local", "--", "sh", "-c", line], &env).current_dir(&main).output().unwrap()
     };
     let both = "(HOLD=\"$A/release\" cargo build &); i=0; \
                 until [ -f \"$A/ran-build\" ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done; \
@@ -3332,7 +3601,8 @@ fn a_nested_run_whose_descriptor_was_closed_still_runs_inside_its_holder() {
         "fd=${{LOOM_TARGET_HELD%% *}}; eval \"exec $fd>&-\"; {loom} lock run heavy --wait 5s -- true; echo inner=$?"
     );
     let env = [("LOOM_HOST_FACTS", ok.as_str())];
-    let out = b.cmd(&["lock", "run", "heavy", "--", "sh", "-c", &line], &env).current_dir(&main).output().unwrap();
+    let out =
+        b.cmd(&["lock", "run", "heavy", "--local", "--", "sh", "-c", &line], &env).current_dir(&main).output().unwrap();
     let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(so.contains("inner=0"), "{so}\n{se}");
     assert!(se.contains("runs inside the heavy run that holds"), "{se}");

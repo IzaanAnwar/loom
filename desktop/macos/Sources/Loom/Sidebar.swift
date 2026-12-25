@@ -26,12 +26,36 @@ struct SidebarView: View {
                 .motion(Motion.fold, value: model.liveSessions.map(\.id))
             }
             .scrollIndicators(.never)
+            .keyList(rows, current: current, label: "Places and agents", holdsKeys: Bindable(model.shell).keysInSidebar,
+                     forward: enterPage, pick: go, open: { _ in enterPage() })
             .pinnedHeader { SidebarHead() }
             SidebarFoot(model: model)
         }
         .background(Ink.side)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sidebar")
+    }
+
+    /// The rows the arrow keys step through, in order: the places, then the agents.
+    private var rows: [String] {
+        Destination.places.map { "page:\($0.rawValue)" } + model.liveSessions.map { "agent:\($0.id)" }
+    }
+
+    private var current: String? {
+        model.shell.heading ?? (model.page == .agent ? model.shownAgent.map { "agent:\($0)" } : "page:\(model.page.rawValue)")
+    }
+
+    /// Return or →: the keyboard moves into the page the sidebar opened.
+    private func enterPage() {
+        model.shell.pageKeys += 1
+    }
+
+    private func go(_ row: String) {
+        if row.hasPrefix("agent:") {
+            model.go(toAgent: String(row.dropFirst("agent:".count)))
+        } else if let place = Destination(rawValue: String(row.dropFirst("page:".count))) {
+            model.go(to: place)
+        }
     }
 }
 

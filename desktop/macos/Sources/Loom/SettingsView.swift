@@ -71,6 +71,8 @@ struct SettingsView: View {
             .focused($sidebarFocused)
             .focusEffectDisabled()
             .onMoveCommand { direction in move(direction) }
+            // A click on a section gives the sidebar the keyboard, so the arrows work from there.
+            .simultaneousGesture(TapGesture().onEnded { sidebarFocused = true })
         }
         .padding(.top, 12)
         .frame(width: 220)

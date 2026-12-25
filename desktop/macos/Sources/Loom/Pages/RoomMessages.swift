@@ -114,6 +114,7 @@ struct RoomConversation: View {
             }
         }
         .clipped()
+        .closesOnEscape(thread != nil) { open(nil) }
         .onGeometryChange(for: Bool.self) { $0.size.width < 1100 } action: { isNarrow = $0 }
         .environment(\.roomThreadWork, work)
         .onExitCommand { if thread != nil { open(nil) } }
@@ -254,13 +255,14 @@ struct RoomConversation: View {
                 if let work {
                     ItemContext(model: model, work: work) { Image(systemName: "number").font(Glyph.fact).foregroundStyle(Ink.tertiary) }
                 }
+                // A quiet count, not a bar: the notes are loom's own bookkeeping, shown only when asked for.
                 if hidden > 0 || notes {
-                    Button(notes ? "Hide Status Notes" : "Show \(plural(hidden, "Status Note")) Between Sessions") {
+                    Button(notes ? "Hide status notes" : "\(hidden.formatted()) status notes hidden") {
                         notes.toggle()
                     }
                     .buttonStyle(.quietLink)
-                    .font(TextStyle.label)
-                    .frame(maxWidth: .infinity)
+                    .help(notes ? "Hide loom’s status notes between sessions" : "Show loom’s status notes between sessions")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             .padding(.bottom, 8)
