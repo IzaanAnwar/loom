@@ -35,6 +35,9 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/macos/.build/rust
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The commit and its parents, so the run can see which files the change touched.
+          fetch-depth: 2
       - name: Rust target from LOOM_ARCH
         run: |
           case "$LOOM_ARCH" in
@@ -94,3 +97,26 @@ jobs:
           name: loom-cli-macos-arm64
           path: ${{ env.OUT }}/loom-cli-macos-arm64.tar.gz
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+      # Did the change touch the app or the bindings it is built on? A run by hand always counts.
+      - name: Files the change touched
+        id: touched
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git rev-parse -q --verify HEAD^1 >/dev/null \
+            || git diff --name-only HEAD^1 HEAD | grep -qE '^(desktop/macos|loom/loom-ffi)/'; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          fi
+      # The runner's macOS is older than the app's, so the Swift tests can't run here, but they must compile: for the
+      # app's CPU, with its Rust archive and build folder. Testable imports make Swift compile the app's modules again,
+      # so only a change to the app or its bindings pays for it.
+      - name: Compile the app's tests
+        if: steps.touched.outputs.app == 'true'
+        working-directory: desktop/macos
+        run: |
+          rust_out="$CARGO_TARGET_DIR/release"
+          triple=()
+          if [[ "$LOOM_ARCH" != "$(uname -m)" ]]; then
+            rust_out="$CARGO_TARGET_DIR/$RUST_TARGET/release"
+            triple=(--triple "$LOOM_ARCH-apple-macosx$MACOSX_DEPLOYMENT_TARGET")
+          fi
+          LOOM_RUST_ARCHIVE="$rust_out/libloom_ffi.a" \
+            swift build -c release --build-tests -Xswiftc -enable-testing ${triple[@]+"${triple[@]}"}
