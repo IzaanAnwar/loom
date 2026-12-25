@@ -421,7 +421,7 @@ pub fn clean_only(app: &mut App, only: &[String]) -> Result<Report> {
 
 fn clean_with(app: &mut App, apply: bool, worktrees_too: bool, only: Option<&[String]>) -> Result<Report> {
     let mut items = app.read(|r, ctx| plan_with(r, ctx, worktrees_too))?;
-    let scans = cargo::scan_all(app, None)?;
+    let scans = cargo::scan_all(app)?;
     cargo::record(app, &scans)?;
     items.extend(unit_items(&scans));
     let cap = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.shared_keep_gb"))?;
@@ -446,7 +446,7 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool, only: Option<&[St
     } else if items.iter().any(|i| i.kind == UNITS) {
         let ids: std::collections::BTreeSet<String> =
             items.iter().filter(|i| i.kind == UNITS).map(|i| i.id.clone()).collect();
-        let freed = cargo::reclaim(app, u64::MAX, only.map(|_| &ids), None)?;
+        let freed = cargo::reclaim(app, u64::MAX, only.map(|_| &ids))?;
         crate::errln!("loom clean: freed {} build units ({})", freed.units.len(), size_words(freed.bytes));
         for item in items.iter_mut().filter(|i| i.kind == UNITS) {
             item.freed_bytes = Some(freed.by_item.get(&item.id).copied().unwrap_or(0));
@@ -643,12 +643,11 @@ pub fn tell_room(app: &mut App, r: &Report) {
 }
 
 /// Before a heavy run that does not fit, while no heavy run goes and nobody else cleans: orphaned build folders,
-/// provably unused build units and shared folders' least recently used outputs past `clean.shared_keep_gb` go, then,
-/// still short, the least recently used units of any crate in loom's recorded Cargo folders (`cargo::Press`), at most
-/// until `enough` bytes are free or `by` passes, and the room hears it. Worktrees and shared caches never go here.
-/// With a heavy run going nothing could be freed, so nothing is scanned either (None). The bytes freed, so the caller
-/// measures again.
-pub fn before_heavy(app: &mut App, enough: u64, by: Option<std::time::Instant>) -> Option<u64> {
+/// provably unused build units and shared folders' least recently used outputs past `clean.shared_keep_gb` go, at
+/// most until `enough` bytes are free, and the room hears it. Worktrees and shared caches never go here. With a heavy
+/// run going nothing could be freed, so nothing is scanned either (None). The bytes freed, so the caller measures
+/// again.
+pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
     match cargo::quiet(app) {
         Ok(true) => {}
         Ok(false) => return None,
@@ -672,12 +671,12 @@ pub fn before_heavy(app: &mut App, enough: u64, by: Option<std::time::Instant>) 
         remove(item, &app.cfg);
     }
     let mut freed: u64 = items.iter().filter(|i| counts(i)).map(|i| i.bytes).sum();
-    match cargo::reclaim(app, enough.saturating_sub(freed), None, Some(cargo::Press { by })) {
+    match cargo::reclaim(app, enough.saturating_sub(freed), None) {
         Ok(f) => {
             freed += f.bytes;
             if f.bytes > 0 {
                 let what = format!("{} build units", f.units.len());
-                items.push(Item::new(UNITS, what, f.bytes, "unused, past the shared cap or least recently used"));
+                items.push(Item::new(UNITS, what, f.bytes, "unused or past the shared cap"));
             }
         }
         Err(e) => crate::errln!("loom: could not reclaim build units: {e}"),

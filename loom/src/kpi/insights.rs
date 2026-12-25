@@ -55,7 +55,7 @@ pub struct BlockedDay {
 
 /// Seconds held back by each cause: waiting for the machine (`gate_s`), for a heavy slot (`queue_s`), and retrying a
 /// busy database (`busy_s`); and the runs loom turned away, sent to CI or refused (`turned_away`). A wait stopped by a
-/// signal counts; a loom killed outright (SIGKILL) records nothing.
+/// signal counts; builder starts loom queued and a loom killed outright (SIGKILL) are not counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BlockedTime {
     pub gate_s: f64,

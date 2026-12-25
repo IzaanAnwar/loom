@@ -538,11 +538,6 @@ pub fn queued(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<(LockWait, us
     Ok(out)
 }
 
-/// The waiters in `domain`'s queue that still ask.
-pub fn waiting(r: &dyn Reader, domain: &str, now: crate::clock::Ts) -> Result<Vec<LockWait>> {
-    Ok(r.lock_waits(domain)?.into_iter().filter(|w| w.seen_at >= now.minus(WAIT_STALE)).collect())
-}
-
 /// The scheduler's queue as `loom coord` and the board show it.
 pub fn queue(r: &dyn Reader, domain: &str) -> Result<Vec<LockWait>> {
     r.lock_waits(domain)

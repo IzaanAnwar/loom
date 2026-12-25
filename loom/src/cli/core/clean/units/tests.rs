@@ -352,7 +352,7 @@ fn a_shared_folder_keeps_its_newest_workspace_outputs_up_to_the_cap() {
     let one: u64 = new.iter().map(|f| bytes(f)).sum::<u64>() + bytes(&t.0.join("debug/.fingerprint").join(NEW));
     let folders = [t.0.clone()];
     assert_eq!(over_cap(&folders, one).iter().map(|o| o.unit.id.as_str()).collect::<Vec<_>>(), vec![OLD]);
-    let trimmed = trim(&over_cap(&folders, one), u64::MAX, None);
+    let trimmed = trim(&over_cap(&folders, one), u64::MAX);
     let (removed, freed) = (&trimmed[0].1, trimmed[0].2);
     assert_eq!(removed, &vec![format!("debug/{OLD}")]);
     assert!(freed >= 3000 && !old[0].exists(), "the older output goes");
@@ -381,7 +381,7 @@ fn a_held_folder_is_not_trimmed() {
     cargo.lock().unwrap();
     assert!(held(&t.0, &BTreeSet::new(), false).is_some_and(|w| w.contains("Cargo build")));
     note_crates(&t.0, &["loom".into()]).unwrap();
-    assert!(trim(&over_cap(&[t.0.clone()], 0), u64::MAX, None).is_empty(), "and the trim itself takes Cargo's lock");
+    assert!(trim(&over_cap(&[t.0.clone()], 0), u64::MAX).is_empty(), "and the trim itself takes Cargo's lock");
 }
 
 /// The cap is one total across every shared folder: a second folder's newer outputs push the first folder's older

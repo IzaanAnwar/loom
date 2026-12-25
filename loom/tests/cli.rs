@@ -604,6 +604,52 @@ fn sh_check(script: &str) -> String {
     format!("{{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {script:?}] }}")
 }
 
+/// A `pr prove` stopped by a signal is no verdict: stopped while it waits for the machine, or while its check runs,
+/// it records nothing, and the earlier pass stands.
+#[cfg(unix)]
+#[test]
+fn a_stopped_prove_keeps_the_earlier_pass() {
+    let p = Proving::new("cli-prove-stopped");
+    let (started, quick) = (p.cli.dir.join("check.started"), p.cli.dir.join("quick"));
+    let script = format!("[ -f {} ] && exit 0; touch {} && sleep 20", quick.display(), started.display());
+    p.grant(&[sh_check(&script)]);
+    std::fs::write(&quick, "").unwrap();
+    let out = p.prove().output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::remove_file(&quick).unwrap();
+    let stop = |mut run: common::started::Started, what: &str| {
+        // SAFETY: kill(2) on our own unreaped child.
+        unsafe { libc::kill(run.id() as libc::pid_t, libc::SIGTERM) };
+        let at = Instant::now();
+        while run.try_wait().unwrap().is_none() {
+            assert!(at.elapsed() < Duration::from_secs(5), "{what}: it stops at once");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let out = run.wait_with_output().unwrap();
+        assert_ne!(out.status.code(), Some(0), "{what}");
+    };
+    let before = p.runs();
+    assert_eq!(before.iter().map(|r| r.data["exit"].as_i64()).collect::<Vec<_>>(), [Some(0)], "the earlier pass");
+    // Waiting for the machine: free memory under the floor.
+    let low = p.cli.dir.join("low-facts.json");
+    let f = json!({"free_memory_pct": 5.0, "swap_used_bytes": 0, "disk_free_bytes": 100u64 << 30, "load_1m": 1.0});
+    std::fs::write(&low, f.to_string()).unwrap();
+    let waiting = p.prove().env("LOOM_HOST_FACTS", &low).stderr(Stdio::piped()).start();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!started.exists(), "the check never started");
+    stop(waiting, "stopped while it waits");
+    assert_eq!(p.runs().len(), before.len(), "nothing recorded for a check that never ran");
+    // Stopped while the check runs.
+    let running = p.prove().stderr(Stdio::piped()).start();
+    let at = Instant::now();
+    while !started.exists() {
+        assert!(at.elapsed() < Duration::from_secs(10), "the check starts");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop(running, "stopped while its check runs");
+    assert_eq!(p.runs().len(), before.len(), "a check a signal stopped is no failure");
+}
+
 /// REVIEW-R2: the verdict's semantics, case by case (what counts as a change and what doesn't).
 #[cfg(unix)]
 #[test]

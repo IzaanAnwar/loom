@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -184,7 +184,13 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 b
             });
             let how = Hold { ttl, wait, release, local };
-            let code = hold(app, &domain, how, &command.join(" "), cmd, build)?;
+            let code = match hold(app, &domain, how, &command.join(" "), cmd, build) {
+                Err(e) if let Some(sig) = stopped_by(&e) => {
+                    crate::errln!("loom: {}", e.message);
+                    128 + sig
+                }
+                other => other?,
+            };
             if code == 0
                 && let Some(k) = key
             {
@@ -283,8 +289,8 @@ fn use_ci(why: &str, details: serde_json::Value) -> Error {
     .with_details(details)
 }
 
-/// How long a heavy run that goes to CI may take to be admitted or answered, freeing disk and database retries
-/// included.
+/// How long a heavy run that goes to CI may take to be admitted or answered, database retries included; it frees
+/// nothing.
 const ATTEMPT: Duration = Duration::from_secs(30);
 
 /// `ATTEMPT`, or a test's `LOOM_FAULT_ATTEMPT_MS`.
@@ -296,15 +302,62 @@ fn attempt() -> Duration {
     ATTEMPT
 }
 
-/// Whether the repo loom runs in has CI to test what is pushed: a GitHub workflow or another CI service's file at its
-/// root. Without one a heavy run has nowhere else to go, so it waits.
-fn repo_has_ci() -> bool {
-    let Ok(here) = std::env::current_dir() else { return false };
+/// A heavy run whose whole wait ran out with no `--wait` given: exit 6, saying what it waited for.
+fn waited_out(waited_for: &str, waited: Duration, ci: bool, details: serde_json::Value) -> Error {
+    let next = if ci { "Push and let CI test it, or run it again later" } else { "Run it again later" };
+    Error::new(
+        ErrorCode::UseCi,
+        format!(
+            "this heavy run did not start: it waited {}s (`[guard] wait`) for {waited_for}. {next}",
+            waited.as_secs()
+        ),
+    )
+    .with_details(details)
+}
+
+/// Whether the repo at `here` has CI to test a pushed branch: a GitHub workflow run on push or pull request
+/// (`runs_for_branches`), or another CI service's file at the checkout's root. Without one a heavy run has nowhere
+/// else to go, so it waits.
+fn repo_has_ci(here: &Path) -> bool {
     let Some(root) = here.ancestors().find(|d| d.join(".git").exists()) else { return false };
     let workflows = std::fs::read_dir(root.join(".github/workflows")).into_iter().flatten().flatten();
-    let yaml = |e: &std::fs::DirEntry| e.path().extension().is_some_and(|x| x == "yml" || x == "yaml");
+    let yaml = |p: &Path| p.extension().is_some_and(|x| x == "yml" || x == "yaml");
+    let for_branches = |p: &Path| yaml(p) && std::fs::read_to_string(p).is_ok_and(|t| runs_for_branches(&t));
     let others = [".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".buildkite"];
-    workflows.into_iter().any(|e| yaml(&e)) || others.iter().any(|f| root.join(f).exists())
+    workflows.into_iter().any(|e| for_branches(&e.path())) || others.iter().any(|f| root.join(f).exists())
+}
+
+/// Whether a GitHub workflow's `on` runs it for a branch: `pull_request` (or `pull_request_target`), or `push` not
+/// limited to tags (a `tags` filter with no `branches` one). Read line by line, enough for the usual forms: `on: push`,
+/// `on: [push, pull_request]`, and the block form with each event's filters below it.
+fn runs_for_branches(yaml: &str) -> bool {
+    let lines: Vec<&str> = yaml.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let unquote = |s: &str| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+    let key = |l: &str| unquote(l.trim().trim_start_matches("- ").split(':').next().unwrap_or_default());
+    let value = |l: &str| l.split_once(':').map_or(String::new(), |(_, v)| v.trim().to_string());
+    let branchy = |event: &str| event == "push" || event.starts_with("pull_request");
+    let Some(at) = lines.iter().position(|l| indent(l) == 0 && matches!(key(l).as_str(), "on" | "true")) else {
+        return false;
+    };
+    let inline = value(lines[at]);
+    if !inline.is_empty() {
+        return inline.trim_matches(|c| c == '[' || c == ']').split(',').any(|e| branchy(&unquote(e)));
+    }
+    let block: Vec<&str> = lines[at + 1..].iter().take_while(|l| indent(l) > 0).copied().collect();
+    let Some(level) = block.first().map(|l| indent(l)) else { return false };
+    block.iter().enumerate().filter(|(_, l)| indent(l) == level).any(|(i, l)| {
+        let event = key(l);
+        if event.starts_with("pull_request") {
+            return true;
+        }
+        if event != "push" {
+            return false;
+        }
+        let filters: Vec<String> = block[i + 1..].iter().take_while(|c| indent(c) > level).map(|c| key(c)).collect();
+        let named = |f: &str| filters.iter().any(|k| k.starts_with(f)) || value(l).contains(f);
+        named("branches") || !named("tags")
+    })
 }
 
 /// The signal that asked loom to stop while a run waits (after `forward_signals`), else None. Left pending, so a
@@ -331,6 +384,17 @@ fn stopped(sig: i32) -> Error {
         .with_details(serde_json::json!({"signal": sig}))
 }
 
+/// The signal that ended a wait, when `hold` says so; `lock run` exits 128 plus it.
+pub(crate) fn stopped_by(e: &Error) -> Option<i32> {
+    e.details["signal"].as_i64().map(|s| s as i32)
+}
+
+/// Whether loom got SIGHUP, SIGINT or SIGTERM at any time (after `forward_signals`): a check stopped while it ran is no
+/// verdict on the commit.
+pub(crate) fn was_stopped() -> bool {
+    STOP_SEEN.load(Ordering::SeqCst)
+}
+
 /// Runs `cmd` (shown as `text`) once `domain` admits it, holding the lease while it runs; its exit code. A heavy run
 /// says where it builds (`build`), so the machine admits it by its kind's measured cost. In a repo with CI, a heavy
 /// run that isn't `local` never waits: when it can't start within `ATTEMPT` it gets `use_ci`. A run waiting for a slot
@@ -345,13 +409,7 @@ pub(crate) fn hold(
     build: Option<super::heavy::Build>,
 ) -> Result<i32> {
     let mut blocked = super::blocked::Blocked::default();
-    let code = match hold_held_back(app, domain, how, text, cmd, build, &mut blocked) {
-        Err(e) if e.details["signal"].is_i64() => {
-            crate::errln!("loom: {}", e.message);
-            Ok(128 + e.details["signal"].as_i64().unwrap_or(0) as i32)
-        }
-        other => other,
-    };
+    let code = hold_held_back(app, domain, how, text, cmd, build, &mut blocked);
     let turned_away = code.as_ref().is_err_and(|e| matches!(e.code, ErrorCode::UseCi | ErrorCode::Timeout));
     blocked.record(app, text, turned_away);
     code
@@ -401,7 +459,21 @@ fn hold_held_back(
     let mut said = None;
     let mut target_hold;
     // Only a heavy run in a repo with CI goes there; a lease of any other domain waits as asked.
-    let to_ci = build.is_some() && !local && repo_has_ci();
+    let ci = build.is_some() && std::env::current_dir().is_ok_and(|d| repo_has_ci(&d));
+    let to_ci = ci && !local;
+    // One bound on the whole wait, the machine and the slot queue together, never restarted when a slot goes back:
+    // `--wait`, else `[guard] wait` for a heavy run; a lease of any other domain waits for `--wait` or for ever.
+    let bound = wait.or_else(|| build.is_some().then(|| crate::server::machine::guard_wait(&app.cfg.guard)));
+    let end = bound.map(|b| started + b);
+    let out_of_time = || end.is_some_and(|e| Instant::now() >= e);
+    // Past the guard's bound (no `--wait`), a heavy run exits 6 with what it waited for; past `--wait`, exit 3.
+    let gave_up = |e: Error| match bound {
+        Some(b) if wait.is_none() && e.code == ErrorCode::Timeout => {
+            let why = e.details["verdict"]["why"].as_str().unwrap_or(&e.message).to_string();
+            waited_out(&why, b, ci, e.details)
+        }
+        _ => e,
+    };
     if to_ci {
         if wait.is_some() {
             crate::errln!("loom: --wait applies to a run that waits (`--local`); this one is answered within 30 s");
@@ -412,7 +484,8 @@ fn hold_held_back(
     'admitted: loop {
         target_hold = None;
         if let Some(b) = &build {
-            let left = if to_ci { Some(Duration::ZERO) } else { wait.map(|w| w.saturating_sub(started.elapsed())) };
+            let left =
+                if to_ci { Some(Duration::ZERO) } else { end.map(|e| e.saturating_duration_since(Instant::now())) };
             let gate = blocked.start();
             let by = to_ci.then_some(deadline);
             let waited = wait_for_machine(app, left, by, pid, &host, &price, text, b, priority);
@@ -424,7 +497,8 @@ fn hold_held_back(
                     let why = e.details["verdict"]["why"].as_str().unwrap_or(&e.message).to_string();
                     return Err(use_ci(&why, e.details));
                 }
-                other => other?,
+                Err(e) => return Err(gave_up(e)),
+                Ok(hold) => hold,
             };
         }
         let mut said_cleanup = false;
@@ -444,9 +518,9 @@ fn hold_held_back(
                     let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
                     return Err(crate::store::busy::statement_busy());
                 }
-                if wait.is_some_and(|w| started.elapsed() >= w) {
+                if out_of_time() {
                     let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
-                    return Err(Error::new(ErrorCode::Timeout, format!("{domain}'s queue stayed busy")));
+                    return Err(gave_up(Error::new(ErrorCode::Timeout, format!("{domain}'s queue stayed busy"))));
                 }
                 nap(POLL);
                 continue;
@@ -463,8 +537,8 @@ fn hold_held_back(
                         crate::errln!("loom: waiting for pid {pruner} to finish pruning stale Cargo artifacts");
                         said_cleanup = true;
                     }
-                    if wait.is_some_and(|w| started.elapsed() >= w) {
-                        return Err(give_up_on_cleanup(app, domain, pid, &host, pruner));
+                    if out_of_time() {
+                        return Err(gave_up(give_up_on_cleanup(app, domain, pid, &host, pruner)));
                     }
                     nap(POLL);
                     continue;
@@ -520,11 +594,11 @@ fn hold_held_back(
                         );
                         said = Some(line);
                     }
-                    if wait.is_some_and(|w| started.elapsed() >= w) {
+                    if out_of_time() {
                         let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
                         let why = format!("{domain} is still held by pid {}", l.pid);
                         note_held(app, domain, &format!("refused: {why}"), text);
-                        return Err(Error::new(ErrorCode::Timeout, why));
+                        return Err(gave_up(Error::new(ErrorCode::Timeout, why)));
                     }
                     nap(POLL);
                 }
@@ -816,8 +890,8 @@ const WAITING_EVERY: Duration = Duration::from_secs(20);
 /// measures again. A run waiting here holds no slot and no target, so it never jams the queue for runs that could
 /// start (the target is tried, never waited on, only once the machine has room), and it is recorded with what holds
 /// it, a busy target included, for `loom coord` and `loom capacity`. Exit 3 once `wait` (default `[guard] wait`) runs
-/// out; a run that may not wait (`wait` zero) is answered at once, freeing and database retries over by `by`. Returns
-/// the run's share of its target folder.
+/// out; a run that may not wait (`wait` zero) frees nothing and is answered at once, its database retries over by
+/// `by`. Returns the run's share of its target folder.
 #[allow(clippy::too_many_arguments)]
 fn wait_for_machine(
     app: &mut App,
@@ -867,9 +941,10 @@ fn wait_for_machine(
             continue;
         };
         let cost = &cost;
-        if let Some(enough) = disk_short_by(&v).filter(|_| reclaim_due(reclaimed, Instant::now())) {
+        // A run that may not wait frees nothing: it checks, answers and exits.
+        if let Some(enough) = disk_short_by(&v).filter(|_| !limit.is_zero() && reclaim_due(reclaimed, Instant::now())) {
             // Only a walk that ran waits its turn again; beside a heavy run nothing is scanned, so it asks again soon.
-            if let Some(freed) = super::clean::before_heavy(app, enough.max(1), by) {
+            if let Some(freed) = super::clean::before_heavy(app, enough.max(1)) {
                 reclaimed = Some(Instant::now());
                 if freed > 0 {
                     v = super::heavy::verdict(app, cost, pid)?.1;
@@ -1119,6 +1194,8 @@ fn renew_until_stopped(
 }
 
 static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
+/// Set by any signal `forward_signals` catches, and never cleared.
+static STOP_SEEN: AtomicBool = AtomicBool::new(false);
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
@@ -1131,6 +1208,7 @@ unsafe extern "C" {
 /// Only records the signal: anything more is not async-signal-safe.
 extern "C" fn remember_signal(sig: i32) {
     PENDING_SIGNAL.store(sig, Ordering::SeqCst);
+    STOP_SEEN.store(true, Ordering::SeqCst);
 }
 
 /// The command has its own process group, so Ctrl-C, TaskStop and a closed terminal reach only loom;
@@ -1455,5 +1533,54 @@ mod disk_tests {
         assert_eq!(super::disk_short_by(&v), Some(7 * gb));
         let fine = Verdict { ok: true, checks: vec![disk(50.0, 4.0)], why: String::new() };
         assert_eq!(super::disk_short_by(&fine), None);
+    }
+}
+
+#[cfg(test)]
+mod ci_tests {
+    use super::{repo_has_ci, runs_for_branches};
+
+    /// A workflow run for a branch's push or pull request is CI; one run only on tags, releases or by hand is not.
+    #[test]
+    fn only_a_workflow_run_for_branches_is_ci() {
+        let branch = [
+            "on: push\n",
+            "on: [push, pull_request]\n",
+            "\"on\": [pull_request]\n",
+            "on:\n  pull_request:\n    branches: [main]\n",
+            "on:\n  push:\n    branches: [main]\n    tags: ['v*']\n",
+            "on:\n  push:\n    paths: ['src/**']\n  workflow_dispatch:\n",
+            "on:\n  - push\n",
+        ];
+        for w in branch {
+            assert!(runs_for_branches(&format!("name: ci\n{w}jobs:\n  a:\n    runs-on: x\n")), "{w}");
+        }
+        let not = [
+            "on:\n  push:\n    tags: ['v*']\n",
+            "on:\n  push:\n    tags-ignore: ['x']\n",
+            "on:\n  release:\n    types: [published]\n",
+            "on: [release, workflow_dispatch]\n",
+            "on:\n  schedule:\n    - cron: '0 0 * * *'\n",
+            "jobs:\n  a:\n    runs-on: x\n",
+        ];
+        for w in not {
+            assert!(!runs_for_branches(&format!("name: release\n{w}jobs:\n  a:\n    runs-on: x\n")), "{w}");
+        }
+    }
+
+    /// A checkout whose only workflow runs on tags has no CI for a pushed branch; add one run on push and it has.
+    #[test]
+    fn a_tag_only_workflow_is_not_ci() {
+        let root = std::env::temp_dir().join(format!("loom-ci-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let release = "on:\n  push:\n    tags: ['v*']\njobs:\n  a:\n    runs-on: x\n";
+        std::fs::write(root.join(".github/workflows/release.yml"), release).unwrap();
+        assert!(!repo_has_ci(&root.join("app")), "a tag-only workflow");
+        std::fs::write(root.join(".github/workflows/ci.yml"), "on: [pull_request]\njobs: {}\n").unwrap();
+        assert!(repo_has_ci(&root.join("app")), "a pull request workflow");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

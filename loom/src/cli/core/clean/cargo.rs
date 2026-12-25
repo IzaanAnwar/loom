@@ -1,11 +1,10 @@
 //! Reclaims loom's own build units (`units`) and trims shared Cargo folders, only while no heavy run goes. The walk
 //! runs under a cleanup lease that heavy admission honors, so no heavy run starts while units go; it runs after the
-//! lease's transaction commits, so no other writer waits on the filesystem. A heavy run still short of disk after that
-//! frees the least recently used units of any crate in the folders it recorded (`Press`).
+//! lease's transaction commits, so no other writer waits on the filesystem.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::units::{self, Owner, Scan};
 use crate::cli::app::App;
@@ -160,13 +159,13 @@ fn stale(target: &Path, root: &Path, now: std::time::SystemTime, installed: &BTr
 
 /// Scans every target folder against one reading of the machine's open files (one `lsof` per scan, not one per
 /// folder). Nothing is scanned when the open files can't be listed: nothing is provably unused then.
-pub(in crate::cli::core) fn scan_all(app: &mut App, by: Option<Instant>) -> crate::error::Result<Vec<TargetScan>> {
+pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<TargetScan>> {
     let targets = app.read(|r, ctx| targets(r, ctx.cfg))?;
     let worktrees: BTreeSet<String> = targets.iter().flat_map(|t| units::ledger(t).into_values().flatten()).collect();
     let states: BTreeMap<String, Owner> = app.read(|r, _| {
         worktrees.iter().map(|w| Ok((w.clone(), owner_state(r, w)?))).collect::<crate::error::Result<_>>()
     })?;
-    let open = match open_files_by(by) {
+    let open = match crate::host::usage::open_files() {
         Ok(open) => open,
         Err(why) => {
             crate::errln!("loom: build folders are not scanned for reclaimable builds: {why}");
@@ -188,20 +187,6 @@ pub(in crate::cli::core) fn scan_all(app: &mut App, by: Option<Instant>) -> crat
             TargetScan { target, scan, shared, stale, used }
         })
         .collect())
-}
-
-/// The machine's open files, listed by `by` (no later than the listing's own deadline).
-fn open_files_by(by: Option<Instant>) -> Result<crate::host::usage::OpenFiles, String> {
-    match by {
-        Some(b) => crate::host::usage::open_files_within(b.saturating_duration_since(Instant::now())),
-        None => crate::host::usage::open_files(),
-    }
-}
-
-/// A heavy run that doesn't fit: once what `clean` would free is gone and the disk is still short, the least recently
-/// used units of any crate go too, and nothing is walked after `by`.
-pub(in crate::cli::core) struct Press {
-    pub by: Option<Instant>,
 }
 
 /// What was freed: bytes and the units, and the bytes per item `clean` listed (`unit_id`, `folder_id`).
@@ -245,20 +230,16 @@ pub(in crate::cli::core) fn folder_id(target: &Path) -> String {
 
 /// Frees provably unused units, the gone and merged worktrees' first, then the shared folders that go whole, then
 /// trims the shared folders to `clean.shared_keep_gb` of workspace outputs in all, until `enough` bytes are free (all
-/// of it with `u64::MAX`), and records the scan for `loom capacity`. With `press`, then the least recently used units
-/// of any crate (`press_units`). Nothing while another process cleans or a heavy run goes. With `only`, just the items
-/// it names (`unit_id`, `folder_id`), and nothing an interrupted removal left.
+/// of it with `u64::MAX`), and records the scan for `loom capacity`. Nothing while another process cleans or a heavy
+/// run goes. With `only`, just the items it names (`unit_id`, `folder_id`), and nothing an interrupted removal left.
 pub(in crate::cli::core) fn reclaim(
     app: &mut App,
     enough: u64,
     only: Option<&BTreeSet<String>>,
-    press: Option<Press>,
 ) -> crate::error::Result<Freed> {
-    let by = press.as_ref().and_then(|p| p.by);
-    let scans = scan_all(app, by)?;
+    let scans = scan_all(app)?;
     let cap = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.shared_keep_gb"))?.saturating_mul(1 << 30);
     let root = app.read(|r, ctx| super::target_root(r, ctx.cfg))?;
-    let waited = if press.is_some() { waited_for(app, &scans)? } else { BTreeSet::new() };
     let walked = under_lease(app, || {
         let mut freed = Freed::default();
         if only.is_none() && !root.as_os_str().is_empty() {
@@ -271,71 +252,15 @@ pub(in crate::cli::core) fn reclaim(
         freed.bytes += rest.bytes;
         freed.units.extend(rest.units);
         freed.by_item = rest.by_item;
-        if let Some(p) = press.as_ref().filter(|_| freed.bytes < enough) {
-            let more = press_units(&scans, enough - freed.bytes, p.by, &waited, &|| open_files_by(p.by));
-            freed.bytes += more.bytes;
-            freed.units.extend(more.units);
-        }
         freed
     })?;
     if walked.is_none() {
         crate::errln!("loom: build units and shared folders are kept: a heavy run or another cleanup is going");
     }
     let freed = walked.unwrap_or_default();
-    // A run in a hurry records the scan it has; the next one sees what went.
-    let after = if freed.bytes > 0 && by.is_none() { scan_all(app, None)? } else { scans };
+    let after = if freed.bytes > 0 { scan_all(app)? } else { scans };
     record(app, &after)?;
     Ok(freed)
-}
-
-/// The scanned folders another process's heavy run waits its turn for.
-fn waited_for(app: &mut App, scans: &[TargetScan]) -> crate::error::Result<BTreeSet<PathBuf>> {
-    let (pid, host) = (std::process::id() as i64, super::super::lock::hostname());
-    app.read(|r, ctx| {
-        let mut out = BTreeSet::new();
-        for t in scans {
-            let queue = crate::domain::ops::lock::target_queue(&t.target.display().to_string());
-            let waiters = crate::domain::ops::lock::waiting(r, &queue, ctx.now)?;
-            if waiters.iter().any(|w| !(w.pid == pid && w.host == host)) {
-                out.insert(t.target.clone());
-            }
-        }
-        Ok(out)
-    })
-}
-
-/// For a heavy run still short of disk: the least recently used units of any crate, oldest first, until `enough` is
-/// free or `by` passes. Only in a folder loom holds as a heavy run would, that no other run waits for (`waited`), no
-/// Cargo build uses and none of whose files is open, read again here at delete time.
-fn press_units(
-    scans: &[TargetScan],
-    enough: u64,
-    by: Option<Instant>,
-    waited: &BTreeSet<PathBuf>,
-    open_now: &dyn Fn() -> Result<crate::host::usage::OpenFiles, String>,
-) -> Freed {
-    let mut freed = Freed::default();
-    let open = match open_now() {
-        Ok(open) => open,
-        Err(why) => {
-            crate::errln!("loom: no more is freed: {why}");
-            return freed;
-        }
-    };
-    let who = format!("loom's cleanup (pid {})", std::process::id());
-    let mut holds = Vec::new();
-    for t in scans.iter().filter(|t| t.target.is_dir() && !waited.contains(&t.target)) {
-        let Some(hold) = super::super::heavy::take_hold(&t.target, &who) else { continue };
-        if units::held(&t.target, &open.under(&t.target), false).is_none() {
-            holds.push(hold);
-        }
-    }
-    let folders: Vec<PathBuf> = holds.iter().map(|h| h.folder().to_path_buf()).collect();
-    for (target, removed, bytes) in units::trim(&units::oldest_first(&folders), enough, by) {
-        freed.take(&target, (removed, bytes));
-    }
-    drop(holds);
-    freed
 }
 
 /// The walk under the cleanup lease. The lease stops new heavy runs, and none was going when it was taken, but a
@@ -407,7 +332,7 @@ fn free_scanned(
     let all: Vec<PathBuf> = scans.iter().filter(|t| t.shared && t.stale.is_none()).map(|t| t.target.clone()).collect();
     let free = |o: &units::Over| holds.iter().any(|h| h.folder() == o.target);
     let over: Vec<units::Over> = units::over_cap(&all, cap).into_iter().filter(free).collect();
-    for (target, removed, bytes) in units::trim(&over, enough.saturating_sub(freed.bytes), None) {
+    for (target, removed, bytes) in units::trim(&over, enough.saturating_sub(freed.bytes)) {
         freed.take_for(folder_id(&target), &target, (removed, bytes));
     }
     drop(holds);
@@ -578,100 +503,6 @@ mod tests {
         assert!(freed.by_item[&unit_id(&target, a)] >= 4096, "{:?}", freed.by_item);
         assert_eq!(freed.bytes, freed.by_item.values().sum::<u64>());
         let _ = std::fs::remove_dir_all(target);
-    }
-
-    /// A unit of crate `name` in `target`'s debug profile: its fingerprint and a `bytes`-long output, last changed
-    /// `age` seconds ago; the output's path.
-    fn unit_aged(target: &Path, name: &str, hash: &str, bytes: usize, age: u64) -> PathBuf {
-        let id = format!("{name}-{hash}");
-        let fp = target.join("debug/.fingerprint").join(&id);
-        std::fs::create_dir_all(&fp).unwrap();
-        std::fs::write(fp.join("lib-x"), "fp").unwrap();
-        std::fs::write(fp.join("invoked.timestamp"), "").unwrap();
-        std::fs::create_dir_all(target.join("debug/deps")).unwrap();
-        let out = target.join("debug/deps").join(format!("lib{id}.rlib"));
-        std::fs::write(&out, vec![0u8; bytes]).unwrap();
-        let at = std::time::SystemTime::now() - Duration::from_secs(age);
-        for p in [&fp, &out] {
-            std::fs::File::open(p).unwrap().set_modified(at).unwrap();
-        }
-        out
-    }
-
-    fn scanned(target: &Path) -> TargetScan {
-        TargetScan { target: target.to_path_buf(), scan: Scan::default(), shared: false, stale: None, used: None }
-    }
-
-    /// A run short of disk frees the least recently used units of any crate, oldest first and only as many as it
-    /// needs, and never in a folder a file of which is open, a heavy run holds, or another run waits for.
-    #[cfg(unix)] // a folder's change time is set through a file handle
-    #[test]
-    fn a_short_run_frees_the_oldest_units_of_free_folders_only() {
-        let base = std::env::temp_dir().join(format!("loom-cargo-press-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let folder = |n: &str| {
-            std::fs::create_dir_all(base.join(n)).unwrap();
-            std::fs::canonicalize(base.join(n)).unwrap()
-        };
-        let (open_one, held, waited_one, free) = (folder("open"), folder("held"), folder("waited"), folder("free"));
-        let opened = unit_aged(&open_one, "serde", "1111111111111111", 4096, 9000);
-        let in_held = unit_aged(&held, "serde", "2222222222222222", 4096, 9000);
-        let in_waited = unit_aged(&waited_one, "serde", "3333333333333333", 4096, 9000);
-        let oldest = unit_aged(&free, "tokio", "4444444444444444", 4096, 7000);
-        let older = unit_aged(&free, "loom", "5555555555555555", 4096, 5000);
-        let newest = unit_aged(&free, "regex", "6666666666666666", 4096, 10);
-        let scans: Vec<TargetScan> = [&open_one, &held, &waited_one, &free].into_iter().map(|t| scanned(t)).collect();
-        let run = super::super::super::heavy::hold_target(&held, "/w/a (pid 1)", true).unwrap().unwrap();
-        let waited = BTreeSet::from([waited_one.clone()]);
-        let open_now = || Ok(crate::host::usage::OpenFiles::of([opened.clone()]));
-        let freed = press_units(&scans, 6000, None, &waited, &open_now);
-        assert!(opened.exists() && in_held.exists() && in_waited.exists(), "open, held and waited folders stay");
-        assert!(!oldest.exists() && !older.exists(), "the two oldest go, third-party or not: {:?}", freed.units);
-        assert!(newest.exists(), "6000 bytes were enough before the newest");
-        assert!(freed.bytes >= 8192, "{}", freed.bytes);
-        drop(run);
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// Freeing for a short run walks only under the cleanup lease: while another process cleans, nothing goes; once
-    /// it is done, the run's recorded folder gives up its oldest units.
-    #[cfg(unix)]
-    #[test]
-    fn a_short_run_frees_only_under_the_cleanup_lease() {
-        use crate::store::Store;
-        let dir = std::env::temp_dir().join(format!("loom-cargo-press-lease-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("target")).unwrap();
-        let target = std::fs::canonicalize(dir.join("target")).unwrap();
-        let old = unit_aged(&target, "tokio", "7777777777777777", 4096, 7000);
-        let cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
-        let now: Ts = "2026-11-25T10:00:00Z".parse().unwrap();
-        let mut app = App {
-            db: crate::store::Db::open(&dir.join("loom.db")).unwrap(),
-            cfg,
-            clock: Box::new(crate::clock::FixedClock::new(now)),
-            caller: crate::cli::app::Caller { check_ancestors: false, ..Default::default() },
-            json: false,
-        };
-        let path = target.display().to_string();
-        app.write(Source::Cli, |tx, _| heavy::note_target(tx, &path)).unwrap();
-        // Another loom process on this host cleans: this test's parent, alive while it runs.
-        let other = Cleanup {
-            pid: i64::from(std::os::unix::process::parent_id()),
-            host: crate::cli::core::lock::hostname(),
-            until: now.plus(CLEANUP_TTL),
-        };
-        let lease_json = serde_json::to_string(&other).unwrap();
-        app.db.write(|tx| tx.set_meta(CLEANUP_KEY, &lease_json)).unwrap();
-        let freed = reclaim(&mut app, 1, None, Some(Press { by: None })).unwrap();
-        assert_eq!(freed.bytes, 0, "another process cleans");
-        assert!(old.exists());
-        app.db.write(|tx| tx.delete_meta(CLEANUP_KEY)).unwrap();
-        let freed = reclaim(&mut app, 1, None, Some(Press { by: None })).unwrap();
-        assert!(freed.bytes >= 4096 && !old.exists(), "the lease is free: the oldest unit goes ({})", freed.bytes);
-        assert!(app.read(|r, _| lease(r)).unwrap().is_none(), "and the lease ends with the walk");
-        drop(app);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The walk runs after the lease's transaction commits, so another writer is not locked out while it reads the

@@ -45,6 +45,10 @@ pub fn prove(app: &mut App, url: &str, wait: Option<Duration>) -> Result<Out> {
     for (check, env) in plan.checks.iter().zip(envs) {
         let export = Export::new(&repo, &plan)?;
         let ran = run_one(app, &pr, &plan, &export, check, env, wait)?;
+        // A check stopped by a signal is no verdict: nothing is recorded for it or the rest, so an earlier pass stands.
+        if crate::cli::core::lock::was_stopped() {
+            return Err(Error::refused("stopped by a signal: this check and the rest are not recorded"));
+        }
         app.write(Source::Cli, |tx, ctx| local_proof::record(tx, ctx, &ran))?;
         runs.push(ran);
     }

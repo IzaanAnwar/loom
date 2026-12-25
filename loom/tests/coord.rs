@@ -2440,6 +2440,46 @@ fn a_run_that_goes_to_ci_is_answered_within_its_bound_on_a_busy_database() {
     assert!(!err.contains("let CI test"), "a busy database never sends a run to CI: {err}");
 }
 
+/// Without `--wait`, a run waiting for a slot still has one bound, `[guard] wait`: at it the run leaves the queue and
+/// exits 6, saying what it waited for.
+#[cfg(unix)] // Unix commands in the fixture
+#[test]
+fn a_queue_wait_without_wait_ends_at_the_guards_bound() {
+    let b = Bin::new("coord-queue-bound", 3);
+    let toml = b.dir.join("loom.toml");
+    let cfg = std::fs::read_to_string(&toml).unwrap().replace("wait = \"20m\"", "wait = \"2s\"");
+    std::fs::write(&toml, cfg).unwrap();
+    b.measured();
+    let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
+    assert_eq!(code, 0, "one heavy slot, so the second run queues");
+    let ok = b.facts(60.0);
+    let release = b.dir.join("release");
+    let hold = format!("i=0; until [ -f '{}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done", release.display());
+    let mut holder = b
+        .cmd(&["lock", "run", "heavy", "--local", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
+        .current_dir(&b.dir)
+        .start();
+    until("the holder's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+    let started = std::time::Instant::now();
+    let mut waiter = b
+        .cmd(&["lock", "run", "heavy", "--local", "--", "true"], &[("LOOM_HOST_FACTS", &ok)])
+        .current_dir(&b.dir)
+        .stderr(Stdio::piped())
+        .start();
+    while waiter.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(15), "the wait has no bound");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let out = waiter.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "{err}");
+    assert!(err.contains("it waited 2s (`[guard] wait`) for heavy is still held by pid"), "{err}");
+    let db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    assert!(loom::store::Store::read(&db, |r| r.lock_waits("heavy")).unwrap().is_empty(), "it left the queue");
+    std::fs::write(&release, "").unwrap();
+    assert!(holder.wait().unwrap().success());
+}
+
 /// A run stopped while it waits for a slot leaves the queue at once, and its wait is still counted in Insights.
 #[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]

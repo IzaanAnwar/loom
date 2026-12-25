@@ -67,15 +67,10 @@ fn sum_rss_by_group(ps: &str) -> BTreeMap<u32, u64> {
 /// loom checking a folder it was started in is not a holder of it. An error when `lsof` gives nothing: without the
 /// list nothing can be proven unused.
 pub fn open_files() -> Result<OpenFiles, String> {
-    open_files_within(LSOF_DEADLINE)
-}
-
-/// `open_files`, given up after `limit` (at most `LSOF_DEADLINE`).
-pub fn open_files_within(limit: std::time::Duration) -> Result<OpenFiles, String> {
     // `-b` and `-w` keep it off calls that can hang on a stale network mount; past the deadline it can't list.
     let mut lsof = std::process::Command::new("lsof");
     lsof.args(["-b", "-w", "-nP", "-Fpfn"]);
-    let text = output_within(lsof, limit.min(LSOF_DEADLINE))?;
+    let text = output_within(lsof, LSOF_DEADLINE)?;
     if text.trim().is_empty() {
         return Err("lsof listed no open files".into());
     }

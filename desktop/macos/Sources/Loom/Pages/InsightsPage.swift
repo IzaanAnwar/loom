@@ -266,7 +266,7 @@ private struct BlockedByLoom: View {
     let blocked: JSON
 
     private static let causes = [("gate_s", "Waiting for the machine"), ("queue_s", "Waiting for a slot"), ("busy_s", "Busy database")]
-    private static let uncounted = "Not counted: a loom killed outright (SIGKILL), and a record a busy database dropped."
+    private static let uncounted = "Not counted: builder starts loom queued, a loom killed outright (SIGKILL), and a record a busy database dropped."
 
     var body: some View {
         let total = Self.causes.map { blocked[$0.0].double ?? 0 }.reduce(0, +)
