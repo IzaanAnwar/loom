@@ -172,12 +172,11 @@ import Testing
     }
 
     @Test func notNowAnswersNothing() async throws {
-        let model = TodayModel(client: RefusingLoom())
-        let attention = Attention(model: model, outlet: RecordingOutlet(), defaults: try Self.defaults())
-        model.snapshot = try Self.board(cards: [Self.ask("D-1", "Release 1", gate: "release")])
+        let (model, core, attention, revealed) = try await Self.approving([Self.ask("D-1", "Release 1", gate: "release")])
         await attention.handle(AlertResponse(choice: .notNow, ask: "D-1", session: nil))
+        #expect(await core.sent.isEmpty)
+        #expect(revealed.count == 0)
         #expect(model.snapshot?.cards.count == 1)
-        #expect(model.failure == nil)
     }
 
     // MARK: Menu bar rows
@@ -194,7 +193,7 @@ import Testing
 
     @Test func eachRowHasOneFittingAnswer() throws {
         let board = try Self.board(cards: [
-            Self.ask("D-1", "Release 1", gate: "release", proof: true),
+            Self.ask("D-1", "Approve the done gate for the billing work", gate: "done", proof: true),
             Self.ask("D-2", "Approve the done gate", gate: "done"),
             Self.ask("D-3", "Ship the docs", options: ["Done"], kind: "task"),
             Self.ask("D-4", "Go ahead with the plan?", options: ["Go ahead"], kind: "decision"),
@@ -209,8 +208,184 @@ import Testing
         #expect(actions["https://github.com/acme/app/pull/0"] == .review(URL(string: "https://github.com/acme/app/pull/0")!))
     }
 
-    @Test func theThrottleSwitchWaitsForLoomsOperations() {
-        #expect((LoomOp(rawValue: "throttle.on") == nil) == (LoomOp(rawValue: "throttle.off") == nil))
+    @Test func securityAndProdRowsOpenToBeReadFirst() throws {
+        let board = try Self.board(cards: [
+            Self.ask("D-1", "Rotate the leaked password now?", options: ["Rotate it now"], kind: "decision"),
+            Self.ask("D-2", "Turn the prod flag on?", options: ["Turn it on"], kind: "decision"),
+            Self.ask("D-3", "Release 3", gate: "release", proof: true),
+        ])
+        for need in Need.all(board) { #expect(PanelNeeds.Action(need) == .open, "\(need.id)") }
+    }
+
+    // MARK: Approving from a notification
+
+    @Test func approvingAPlainGateSendsExactlyItsApproval() async throws {
+        let (model, core, attention, revealed) = try await Self.approving([Self.ask("D-1", "Done gate", gate: "done")])
+        await attention.handle(AlertResponse(choice: .approve, ask: "D-1", session: nil))
+        #expect(await core.sent == [Sent(op: .decisionAnswer, args: ["id": "D-1", "answer": "Approve"])])
+        #expect(revealed.count == 0)
+        #expect(model.wantedAsk == nil)
+    }
+
+    @Test func approvingAGateBehindTouchIDShowsItFirst() async throws {
+        let (model, core, attention, revealed) = try await Self.approving([Self.ask("D-2", "Release 2", gate: "release", proof: true)])
+        await attention.handle(AlertResponse(choice: .approve, ask: "D-2", session: nil))
+        #expect(await core.sent == [Sent(op: .decisionAnswer, args: ["id": "D-2", "answer": "Approve"])])
+        #expect(revealed.count == 1)
+        #expect(model.wantedAsk == "D-2")
+    }
+
+    @Test func approveNeverSendsForAnUnknownAskANonGateOrAPlan() async throws {
+        var plan = Self.ask("D-5", "Plan for ITEM-9", gate: "plan")
+        plan = .object(plan.object.merging(["plan": ["parent": "ITEM-9", "items": []]]) { _, new in new })
+        let (_, core, attention, revealed) = try await Self.approving([
+            Self.ask("D-4", "Which?", options: ["A", "B"], kind: "decision"), plan,
+        ])
+        for id in ["D-3", "D-4", "D-5"] { await attention.handle(AlertResponse(choice: .approve, ask: id, session: nil)) }
+        #expect(await core.sent.isEmpty)
+        #expect(revealed.count == 3)
+    }
+
+    @Test func aRefusedApprovalShowsTheAsk() async throws {
+        let (model, core, attention, revealed) = try await Self.approving([Self.ask("D-6", "Done gate", gate: "done")])
+        await core.refuse()
+        await attention.handle(AlertResponse(choice: .approve, ask: "D-6", session: nil))
+        #expect(revealed.count == 1)
+        #expect(model.wantedAsk == "D-6")
+        #expect(model.failure?.on == "D-6")
+    }
+
+    // MARK: The watch loop
+
+    @Test func keepWatchingStartsOneLoopHoweverOftenAsked() async throws {
+        let core = CountingLoom()
+        let model = TodayModel(client: core)
+        model.isSeen = { false }
+        model.keepWatching()
+        model.keepWatching()
+        model.keepWatching()
+        await Self.settle()
+        model.stopWatching()
+        #expect(await core.starts == 1)
+    }
+
+    @Test func unseenLoomAsksWhatChangedOnlyEveryTwentySeconds() async throws {
+        let core = CountingLoom()
+        let model = TodayModel(client: core)
+        model.isSeen = { false }
+        model.keepWatching()
+        try await Task.sleep(for: .seconds(2.5))
+        model.stopWatching()
+        #expect(await core.polls == 0)
+        let seen = CountingLoom()
+        let watched = TodayModel(client: seen)
+        watched.isSeen = { true }
+        watched.keepWatching()
+        try await Task.sleep(for: .seconds(2.5))
+        watched.stopWatching()
+        #expect(await seen.polls >= 4)
+    }
+
+    // MARK: Notifications through Attention
+
+    @Test func permissionDeniedPostsNothingButRecordsWhatWasOpen() async throws {
+        let model = TodayModel()
+        let outlet = RecordingOutlet()
+        outlet.answer = .denied
+        let defaults = try Self.defaults()
+        defaults.set([String](), forKey: Preference.alertsSeen.rawValue)
+        let attention = Attention(model: model, outlet: outlet, defaults: defaults)
+        attention.start()
+        model.snapshot = try Self.board(cards: [Self.ask("D-1", "Release 1", gate: "release")])
+        await Self.settle()
+        #expect(outlet.posted.isEmpty)
+        #expect(defaults.stringArray(forKey: Preference.alertsSeen.rawValue) == ["ask:D-1"])
+        #expect(attention.permission == .denied)
+    }
+
+    @Test func aFloodPostsThreeThenASummaryThatGoesWithItsAsks() async throws {
+        let model = TodayModel()
+        let outlet = RecordingOutlet()
+        let defaults = try Self.defaults()
+        defaults.set([String](), forKey: Preference.alertsSeen.rawValue)
+        let attention = Attention(model: model, outlet: outlet, defaults: defaults)
+        attention.start()
+        let gates = (1...5).map { Self.ask("D-\($0)", "Release \($0)", gate: "release") }
+        model.snapshot = try Self.board(cards: gates)
+        await Self.settle()
+        #expect(outlet.posted.map(\.key) == ["ask:D-1", "ask:D-2", "ask:D-3"])
+        #expect(outlet.more == [2])
+        model.snapshot = try Self.board(cards: Array(gates.prefix(4)))
+        await Self.settle()
+        #expect(!outlet.withdrawn.contains(Attention.moreKey), "D-4 is still open")
+        model.snapshot = try Self.board(cards: Array(gates.prefix(3)))
+        await Self.settle()
+        #expect(outlet.withdrawn.contains(Attention.moreKey))
+    }
+
+    @Test func aRelaunchTakesAwayNotificationsOfAsksClosedMeanwhile() async throws {
+        let model = TodayModel()
+        let outlet = RecordingOutlet()
+        outlet.inCenter = ["ask:D-old", "ask:D-1", Attention.moreKey]
+        let defaults = try Self.defaults()
+        defaults.set(["ask:D-old", "ask:D-1"], forKey: Preference.alertsSeen.rawValue)
+        let attention = Attention(model: model, outlet: outlet, defaults: defaults)
+        attention.start()
+        model.snapshot = try Self.board(cards: [Self.ask("D-1", "Release 1", gate: "release")])
+        await Self.settle()
+        #expect(outlet.withdrawn == ["ask:D-old"])
+        #expect(outlet.posted.isEmpty)
+    }
+
+    @Test func aStuckAgentCountsFromTenMinutes() throws {
+        let board = try Self.board()
+        #expect(Alerts.make(board, sessions: [try Self.session("s1", state: "waits", minutes: 9)]).isEmpty)
+        #expect(Alerts.make(board, sessions: [try Self.session("s1", state: "waits", minutes: 10)]).map(\.key) == ["session:s1"])
+    }
+
+    @Test func aStuckAgentNotifiesAgainOnItsNextWait() async throws {
+        let model = TodayModel()
+        let outlet = RecordingOutlet()
+        let defaults = try Self.defaults()
+        defaults.set([String](), forKey: Preference.alertsSeen.rawValue)
+        let attention = Attention(model: model, outlet: outlet, defaults: defaults)
+        attention.start()
+        model.snapshot = try Self.board()
+        model.liveSessions = [try Self.session("s1", state: "waits", minutes: 12)]
+        await Self.settle()
+        model.liveSessions = [try Self.session("s1", state: "working", minutes: 1)]
+        await Self.settle()
+        model.liveSessions = [try Self.session("s1", state: "waits", minutes: 11)]
+        await Self.settle()
+        #expect(outlet.posted.map(\.key) == ["session:s1", "session:s1"])
+    }
+
+    @Test func theLedgerIsSavedOnlyWhenItChanges() async throws {
+        let model = TodayModel()
+        let defaults = try #require(CountingDefaults(suiteName: "loom.tests.attention.\(UUID().uuidString)"))
+        defaults.set([String](), forKey: Preference.alertsSeen.rawValue)
+        defaults.writes = 0
+        let attention = Attention(model: model, outlet: RecordingOutlet(), defaults: defaults)
+        attention.start()
+        let gate = Self.ask("D-1", "Release 1", gate: "release")
+        model.snapshot = try Self.board(cards: [gate])
+        await Self.settle()
+        #expect(defaults.writes == 1)
+        for minutes in 1...4 {
+            model.snapshot = try Self.board(cards: [gate], asks: minutes)
+            await Self.settle()
+        }
+        #expect(defaults.writes == 1)
+    }
+
+    private static func approving(_ cards: [JSON]) async throws -> (TodayModel, RecordingLoom, Attention, Counter) {
+        let core = RecordingLoom()
+        let model = TodayModel(client: core)
+        model.snapshot = try board(cards: cards)
+        let attention = Attention(model: model, outlet: RecordingOutlet(), defaults: try defaults())
+        let revealed = Counter()
+        attention.reveal = { revealed.count += 1 }
+        return (model, core, attention, revealed)
     }
 
     private static func defaults() throws -> UserDefaults {
@@ -231,20 +406,66 @@ import Testing
     var more: [Int] = []
     var withdrawn: [String] = []
     var badges: [String?] = []
+    /// What Notification Center holds from an earlier launch.
+    var inCenter: [String] = []
+    var answer = AlertPermission.allowed
 
     func post(_ alert: Alert) { posted.append(alert) }
     func post(more count: Int) { more.append(count) }
     func withdraw(_ keys: [String]) { withdrawn += keys }
+    func delivered() async -> [String] { inCenter }
     func badge(_ label: String?) { badges.append(label) }
-    func permission(ask: Bool) async -> AlertPermission { .allowed }
+    func permission(ask: Bool) async -> AlertPermission { answer }
     func listen(_ handle: @escaping @MainActor (AlertResponse) async -> Void) {}
 }
 
-/// A core that takes nothing.
-actor RefusingLoom: LoomCalls {
+@MainActor final class Counter {
+    var count = 0
+}
+
+/// One call a stand-in core took.
+struct Sent: Equatable, Sendable {
+    let op: LoomOp
+    let args: JSON
+}
+
+/// A core that records each call and answers it, or refuses them all.
+actor RecordingLoom: LoomCalls {
+    private(set) var sent: [Sent] = []
+    private var refusing = false
+
+    func refuse() { refusing = true }
+
+    func call<T: Decodable & Sendable, Args: Encodable & Sendable>(_ op: LoomOp, arguments: Args) throws -> T {
+        if refusing { throw StandInRefusal(op: op) }
+        sent.append(Sent(op: op, args: try JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(arguments))))
+        return try JSONDecoder().decode(T.self, from: JSONEncoder().encode(JSON.object([:])))
+    }
+
+    func poll(after cursor: Int64) throws -> ChangePage { throw StandInRefusal(op: .changesPoll) }
+}
+
+/// A core that counts how often it is asked what changed: the first ask starts a watch loop.
+actor CountingLoom: LoomCalls {
+    private(set) var starts = 0
+    private(set) var polls = 0
+
     func call<T: Decodable & Sendable, Args: Encodable & Sendable>(_ op: LoomOp, arguments: Args) throws -> T {
         throw StandInRefusal(op: op)
     }
 
-    func poll(after cursor: Int64) throws -> ChangePage { throw StandInRefusal(op: .changesPoll) }
+    func poll(after cursor: Int64) throws -> ChangePage {
+        if cursor < 0 { starts += 1 } else { polls += 1 }
+        return try JSONDecoder().decode(ChangePage.self, from: Data(#"{"next_seq": 1, "changed": false, "has_more": false, "has_facts": false}"#.utf8))
+    }
+}
+
+/// Counts the ledger's writes.
+final class CountingDefaults: UserDefaults, @unchecked Sendable {
+    var writes = 0
+
+    override func set(_ value: Any?, forKey key: String) {
+        if key == Preference.alertsSeen.rawValue { writes += 1 }
+        super.set(value, forKey: key)
+    }
 }

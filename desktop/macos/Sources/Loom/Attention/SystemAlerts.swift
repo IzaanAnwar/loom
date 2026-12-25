@@ -33,14 +33,18 @@ final class SystemAlerts: AlertOutlet {
         let content = UNMutableNotificationContent()
         content.title = "\(count) more need you"
         content.body = "Open loom to see them on Needs you."
-        content.threadIdentifier = "more"
+        content.threadIdentifier = Attention.moreKey
         content.categoryIdentifier = Category.open
         content.interruptionLevel = .active
-        center.add(UNNotificationRequest(identifier: "more", content: content, trigger: nil))
+        center.add(UNNotificationRequest(identifier: Attention.moreKey, content: content, trigger: nil))
     }
 
     func withdraw(_ keys: [String]) {
         center.removeDeliveredNotifications(withIdentifiers: keys)
+    }
+
+    func delivered() async -> [String] {
+        await center.deliveredNotifications().map(\.request.identifier)
     }
 
     func badge(_ label: String?) {
@@ -124,6 +128,7 @@ final class NoAlerts: AlertOutlet {
     func post(_ alert: Alert) {}
     func post(more count: Int) {}
     func withdraw(_ keys: [String]) {}
+    func delivered() async -> [String] { [] }
     func badge(_ label: String?) {}
     func permission(ask: Bool) async -> AlertPermission { .unknown }
     func listen(_ handle: @escaping @MainActor (AlertResponse) async -> Void) {}

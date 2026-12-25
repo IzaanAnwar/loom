@@ -370,6 +370,26 @@ final class TodayModel {
         watching = Task { await watch() }
     }
 
+    /// Returns once loom has been read, or after `limit`: a notification's action can launch the app.
+    func firstRead(limit: Duration = .seconds(10)) async {
+        let end = ContinuousClock.now + limit
+        while snapshot == nil, error == nil, ContinuousClock.now < end, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Stops following loom, at quit.
+    func stopWatching() {
+        watching?.cancel()
+        watching = nil
+    }
+
+    /// Whether the owner can see loom: one of its windows on screen, or the menu bar panel open. It sets how often
+    /// loom is asked what changed; a test stands in for it.
+    @ObservationIgnored var isSeen: () -> Bool = { LoomWindows.seen() }
+    /// The menu bar panel is open.
+    @ObservationIgnored var panelShown = false
+
     /// Opens loom’s database and follows it until cancelled. A failure is said and tried again, so a busy
     /// database never leaves the page behind for good.
     func watch() async {
@@ -387,15 +407,21 @@ final class TodayModel {
                 }
                 var waiting = Change.none
                 var read = ContinuousClock.now
+                var asked = ContinuousClock.now
                 while !Task.isCancelled {
-                    try await Task.sleep(for: .milliseconds(350))
+                    // Seen, loom is asked what changed about three times a second; unseen, every 20 s, with a glance
+                    // each second at whether a window has come back.
+                    let seen = isSeen() || panelShown
+                    try await Task.sleep(for: seen ? Self.seenPoll : Self.glance)
+                    guard seen || isSeen() || panelShown || asked + Self.unseenPoll <= .now else { continue }
+                    asked = .now
                     var change: ChangePage
                     repeat {
                         change = try await client.poll(after: cursor)
                         cursor = change.nextSeq
                         waiting = max(waiting, change.hasFacts ? .facts : change.changed ? .liveness : .none)
                     } while change.hasMore
-                    guard let pause = waiting.pause(seen: NSApp.occlusionState.contains(.visible)), read + pause <= .now else { continue }
+                    guard let pause = waiting.pause(seen: isSeen() || panelShown), read + pause <= .now else { continue }
                     let facts = waiting == .facts
                     waiting = .none
                     await refresh(facts: facts)
@@ -409,6 +435,10 @@ final class TodayModel {
             }
         }
     }
+
+    static let seenPoll: Duration = .milliseconds(350)
+    static let unseenPoll: Duration = .seconds(20)
+    private static let glance: Duration = .seconds(1)
 
     /// What changed in loom's database since the last read, and how long after it the next read may start: agents
     /// write many times a second, and reading after each write kept a processor core busy.

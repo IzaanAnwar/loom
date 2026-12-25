@@ -73,7 +73,8 @@ enum Alerts {
         let asks = board.cards.map(Ask.init(card:))
         let found = asks.compactMap(alert(for:)) + sessions.compactMap { agent($0, asks: asks) }
         var keys = Set<String>()
-        return found.filter { keys.insert($0.key).inserted }.sorted { $0.kind.rank < $1.kind.rank }
+        let unique = found.filter { keys.insert($0.key).inserted }
+        return unique.enumerated().sorted { ($0.element.kind.rank, $0.offset) < ($1.element.kind.rank, $1.offset) }.map(\.element)
     }
 
     static func key(ask id: String) -> String { "ask:\(id)" }
@@ -82,10 +83,11 @@ enum Alerts {
     static func alert(for ask: Ask) -> Alert? {
         guard let kind = kind(of: ask) else { return nil }
         let from = ask.asker.map { " from \($0)" } ?? ""
-        let approval: AlertApproval = ask.gate == nil || ask.plan != nil ? .none : ask.needsProof ? .withProof : .direct
+        let approval: AlertApproval = ask.gate == nil || ask.plan != nil || ask.isReadyToMerge ? .none : ask.needsProof ? .withProof : .direct
         return Alert(key: key(ask: ask.id), kind: kind, thread: thread(work: ask.workID, asker: ask.asker, fallback: ask.id),
                      title: ask.headline, subtitle: "\(ask.gate != nil ? ask.kind : kind.label)\(from)",
-                     body: clipped(ask.situation ?? ask.lead), ask: ask.id, session: nil, approval: approval)
+                     body: kind == .security ? "Open loom to read it." : clipped(ask.situation ?? ask.lead),
+                     ask: ask.id, session: nil, approval: approval)
     }
 
     /// An agent stopped with an ask open, or waiting on the owner past `stuckAfterMinutes`.
@@ -94,7 +96,7 @@ enum Alerts {
         guard stopped ? session.askID != nil : session.state == .waits && session.minutes >= stuckAfterMinutes else { return nil }
         let ask = session.askID.flatMap { id in asks.first { $0.id == id } }
         let title = stopped ? "\(session.name) stopped, waiting on you" : "\(session.name) has waited on you for \(age(minutes: session.minutes))"
-        return Alert(key: session.askID.map { key(ask: $0) } ?? "session:\(session.id)", kind: .agent,
+        return Alert(key: session.askID.map { key(ask: $0) } ?? "\(AlertLedger.sessionPrefix)\(session.id)", kind: .agent,
                      thread: thread(work: session.work?.id, asker: session.name, fallback: session.id),
                      title: title, subtitle: session.work?.short ?? AlertKind.agent.label,
                      body: clipped(ask?.headline ?? session.line), ask: session.askID, session: session.id, approval: .none)
@@ -141,6 +143,10 @@ nonisolated struct AlertLedger: Equatable, Sendable {
     /// The most notifications one read posts on its own; the rest go in one "more" notification.
     static let burst = 3
 
+    /// A stuck agent with no ask is known by its session: the key is let go once it stops waiting, so its next wait
+    /// notifies again.
+    static let sessionPrefix = "session:"
+
     private(set) var seen: [String]
     private(set) var primed: Bool
 
@@ -159,6 +165,12 @@ nonisolated struct AlertLedger: Equatable, Sendable {
         defer { primed = true }
         guard primed else { return [] }
         return fresh.filter { !off.contains($0.kind) }
+    }
+
+    /// Lets go of stuck agents' keys that are no longer open, so each new wait notifies. Ask ids never come back, so
+    /// theirs stay.
+    mutating func release(keeping open: Set<String>) {
+        seen.removeAll { $0.hasPrefix(Self.sessionPrefix) && !open.contains($0) }
     }
 
     /// The fresh alerts posted each on its own, and how many more go in one summary.

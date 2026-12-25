@@ -51,38 +51,66 @@ struct MenuBarShotsTests {
         return model
     }
 
-    /// Draws a view in a window never put on screen, after SwiftUI has settled, and writes it as a PNG.
-    private func shoot(_ view: some View, _ name: String, width: CGFloat, dark: Bool) throws {
-        let host = NSHostingView(rootView: view.frame(width: width).fixedSize(horizontal: false, vertical: true).background(Ink.window))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 200), styleMask: [.borderless],
-                              backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    enum Look: String { case light, dark, lightContrast = "light-increase-contrast", darkContrast = "dark-increase-contrast" }
+
+    private static func appearance(_ look: Look) -> NSAppearance? {
+        switch look {
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        case .lightContrast: NSAppearance(named: .accessibilityHighContrastAqua)
+        case .darkContrast: NSAppearance(named: .accessibilityHighContrastDarkAqua)
+        }
+    }
+
+    /// Draws a view in a window never put on screen, after SwiftUI has settled, and writes it as a PNG. The window
+    /// reports itself key, so switches draw as they do in front, on or off, never greyed as inactive.
+    private func shoot(_ view: some View, _ name: String, width: CGFloat, height: CGFloat? = nil, look: Look) throws {
+        let sized = view.frame(width: width).frame(height: height, alignment: .top).fixedSize(horizontal: false, vertical: height == nil)
+        let host = NSHostingView(rootView: sized.background(Ink.window).environment(\.controlActiveState, .key))
+        let window = KeyLookingWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height ?? 200), styleMask: [.borderless],
+                                      backing: .buffered, defer: false)
+        window.appearance = Self.appearance(look)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
-        window.setContentSize(host.fittingSize)
+        if height == nil { window.setContentSize(host.fittingSize) }
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try png.write(to: folder.appending(path: "\(name).png"))
+        try png.write(to: folder.appending(path: "\(name)-\(look.rawValue).png"))
         window.contentView = nil
     }
 
     @Test func menuBarPanel() throws {
         let model = try Self.model()
-        try shoot(MenuBarPanel(model: model), "menu-bar-light", width: MenuBarPanel.width, dark: false)
-        try shoot(MenuBarPanel(model: model), "menu-bar-dark", width: MenuBarPanel.width, dark: true)
         let calm = TodayModel()
         calm.snapshot = try Self.decode([
             "date": "2026-12-25", "owner": true, "decisions": [], "asks": [], "reviews": [], "blocked": [], "today": [],
             "in_progress": [], "done_today": [], "warnings": [], "hidden": .null, "me": ["id": "owner", "name": "Sam"],
             "cards": [], "presence": ["away": true, "away_until": .string(Self.now.addingTimeInterval(3 * 3600).formatted(.iso8601))],
         ])
-        try shoot(MenuBarPanel(model: calm), "menu-bar-empty-light", width: MenuBarPanel.width, dark: false)
-        try shoot(MenuBarPanel(model: calm), "menu-bar-empty-dark", width: MenuBarPanel.width, dark: true)
+        for look in [Look.light, .dark, .lightContrast, .darkContrast] {
+            try shoot(MenuBarPanel(model: model, free: 4_800_000_000, floor: 10), "menu-bar", width: MenuBarPanel.width, look: look)
+            try shoot(MenuBarPanel(model: calm, free: 61_200_000_000, floor: 10), "menu-bar-empty", width: MenuBarPanel.width, look: look)
+        }
+    }
+
+    @Test func menuBarMark() throws {
+        let model = try Self.model()
+        let calm = TodayModel()
+        calm.snapshot = try Self.decode([
+            "date": "2026-12-25", "owner": true, "decisions": [], "asks": [], "reviews": [], "blocked": [], "today": [],
+            "in_progress": [], "done_today": [], "warnings": [], "hidden": .null, "me": ["id": "owner", "name": "Sam"], "cards": [],
+        ])
+        let defaults = try #require(UserDefaults(suiteName: "loom.tests.shots.\(UUID().uuidString)"))
+        for (name, shown) in [("menu-bar-mark-5", model), ("menu-bar-mark-0", calm)] {
+            let attention = Attention(model: shown, outlet: RecordingOutlet(), defaults: defaults)
+            let mark = MenuBarMark(model: shown, attention: attention).font(.system(size: 13)).padding(.horizontal, 10).padding(.vertical, 4)
+            for look in [Look.light, .dark] { try shoot(mark, name, width: 64, height: 24, look: look) }
+        }
     }
 
     @Test func notificationSettings() throws {
@@ -91,8 +119,18 @@ struct MenuBarShotsTests {
         let attention = Attention(model: model, outlet: RecordingOutlet(), defaults: defaults)
         Attention.current = attention
         defer { Attention.current = nil }
-        let pane = SettingsPane(title: "General", lead: "How loom looks on this Mac.") { NotificationSettings() }
-        try shoot(pane, "settings-notifications-light", width: 640, dark: false)
-        try shoot(pane, "settings-notifications-dark", width: 640, dark: true)
+        for look in [Look.light, .dark] {
+            try shoot(NotificationSettings(), "settings-notifications", width: 720, height: 820, look: look)
+        }
+        let denied = RecordingOutlet()
+        denied.answer = .denied
+        Attention.current = Attention(model: model, outlet: denied, defaults: defaults)
+        try shoot(NotificationSettings(), "settings-notifications-denied", width: 720, height: 820, look: .light)
     }
+}
+
+/// A window that draws as the key one without ever being put on screen or taking the keyboard.
+private final class KeyLookingWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
 }

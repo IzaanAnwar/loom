@@ -1,77 +1,126 @@
 import AppKit
 import SwiftUI
 
-/// loom in the menu bar: its mark with the Needs you count.
+/// loom in the menu bar: its mark with the Needs you count, as the Dock badge says it.
 struct MenuBarMark: View {
     let model: TodayModel
     let attention: Attention
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        let count = NeedsYouCount.of(model.snapshot)
+        let count = NeedsYouCount.badge(model.snapshot)
         HStack(spacing: 3) {
-            Image(systemName: count > 0 ? "tray.full.fill" : "tray")
-            if count > 0 { Text("\(count)").monospacedDigit() }
+            Image(systemName: count == nil ? "rectangle.split.3x3" : "rectangle.split.3x3.fill")
+            if let count { Text(count).monospacedDigit() }
         }
-        .accessibilityLabel(count == 0 ? "loom: nothing needs you" : "loom: \(plural(count, "thing")) need\(count == 1 ? "s" : "") you")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(MenuBarMark.spoken(NeedsYouCount.of(model.snapshot)))
         .onAppear { attention.openMain = { openWindow(id: "main") } }
+    }
+
+    static func spoken(_ count: Int) -> String {
+        count == 0 ? "loom: nothing needs you" : "loom: \(plural(count, "thing")) need\(count == 1 ? "s" : "") you"
     }
 }
 
-/// The menu bar's panel: what needs the owner, with each row's answer; full throttle and away; and how the
-/// agents and the disk are doing. It reads only what the app's model has read already.
+/// The menu bar's panel: what needs the owner, each row with its answer; full throttle and away; and how the agents
+/// and the disk are doing. It reads what the app's model has read, plus loom's disk floor and the free space while
+/// it is open.
 struct MenuBarPanel: View {
     let model: TodayModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-    @State private var diskFree: Int64?
+    /// Free disk in bytes, measured off the main thread while the panel is open.
+    @State private var free: Int64?
+    /// loom's disk floor in GB, read once each time the panel opens.
+    @State private var floor: Double?
 
-    static let width: CGFloat = 340
+    init(model: TodayModel, free: Int64? = nil, floor: Double? = nil) {
+        self.model = model
+        _free = State(initialValue: free)
+        _floor = State(initialValue: floor)
+    }
+
+    static let width: CGFloat = 360
+    /// The left edge every row's mark, avatar or glyph, starts at.
+    static let edge: CGFloat = 14
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            needs.padding(14)
-            Rectangle().fill(Ink.line).frame(height: 1)
-            VStack(spacing: 10) {
-                ThrottleLine(model: model)
-                AwayLine(model: model)
+            needs.padding(.vertical, 12)
+            divider
+            VStack(spacing: 6) {
+                FullThrottleSwitch(model: model, compact: true)
+                    .padding(.horizontal, Self.edge - 12)
+                AwayLine(model: model).padding(.horizontal, Self.edge)
             }
-            .padding(14)
-            Rectangle().fill(Ink.line).frame(height: 1)
-            footer.padding(14)
+            .padding(.vertical, 10)
+            if let failure = model.failure, failure.on == nil {
+                PanelFailure(model: model, text: failure.text).padding(.horizontal, Self.edge).padding(.bottom, 10)
+            }
+            divider
+            footer.padding(.horizontal, Self.edge).padding(.vertical, 10)
         }
         .frame(width: Self.width)
         .background(Ink.window)
-        .onAppear { diskFree = DiskSpace.free() }
-        .onChange(of: model.refreshCount) { diskFree = DiskSpace.free() }
+        .onAppear {
+            model.panelShown = true
+            model.readAgain()
+        }
+        .onDisappear { model.panelShown = false }
+        .task { floor = await DiskSpace.floor(model) ?? floor }
+        .task(id: model.refreshCount) {
+            guard model.panelShown || free == nil else { return }
+            free = await DiskSpace.measure() ?? free
+        }
     }
+
+    private var divider: some View { Rectangle().fill(Ink.line).frame(height: 1) }
 
     @ViewBuilder
     private var needs: some View {
         let board = model.snapshot
         let count = NeedsYouCount.of(board)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(headline(board, count)).font(TextStyle.headline).foregroundStyle(count > 0 ? Ink.label : Ink.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                if count > PanelNeeds.limit {
-                    Button("All \(count)") { open() }
-                        .buttonStyle(.quietLink)
-                        .help("Open Needs you in loom")
-                }
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            header(board, count).padding(.horizontal, Self.edge)
             if let board, board.owner, board.hidden == nil {
-                ForEach(PanelNeeds.top(board), id: \.id) { need in
-                    PanelNeedRow(model: model, need: need) { open(need.id) }
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(PanelNeeds.top(board), id: \.id) { need in
+                        PanelNeedRow(model: model, need: need) { open(need.id) }
+                    }
                 }
+                .padding(.horizontal, Self.edge - PanelNeedRow.inset)
                 if count == 0 {
-                    Text("Agents ask here when they are stuck.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    Text("Agents ask here when they are stuck.").font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                        .padding(.leading, Self.edge + 30)
                 }
             } else if let error = model.error {
-                Text(error).font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(3)
+                Text(error).font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(3).padding(.horizontal, Self.edge)
             } else if board != nil {
-                Text("Your asks show only in the window you open yourself.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                Text("Your asks show only in the window you open yourself.").font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                    .padding(.horizontal, Self.edge)
+            }
+        }
+    }
+
+    private func header(_ board: TodaySnapshot?, _ count: Int) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            if board != nil, count == 0 {
+                Image(systemName: "checkmark.circle.fill").font(Glyph.pane).foregroundStyle(Ink.ok).frame(width: 22)
+                    .accessibilityHidden(true)
+            }
+            Text(headline(board, count)).font(TextStyle.headline).foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if count > PanelNeeds.limit {
+                Button { open() } label: {
+                    HStack(spacing: 3) {
+                        Text("Show all \(count)")
+                        Image(systemName: "chevron.right").font(Glyph.fold).accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(.quietLink)
+                .help("Opens Needs you in loom")
+                .accessibilityLabel("Show all \(count) in loom")
             }
         }
     }
@@ -83,37 +132,51 @@ struct MenuBarPanel: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                let live = model.liveSessions.filter { $0.endedAt == nil && $0.state != .gone }.count
-                Text(live == 0 ? "No agents live" : "\(plural(live, "agent")) live")
-                    .font(TextStyle.callout).foregroundStyle(Ink.secondary)
-                if let diskFree {
-                    let low = diskFree < DiskSpace.low
-                    Text(DiskSpace.words(diskFree) + (low ? ", heavy runs may wait" : ""))
-                        .font(TextStyle.callout)
-                        .foregroundStyle(low ? Ink.ask : Ink.secondary)
-                }
-            }
-            .accessibilityElement(children: .combine)
+            facts
             Spacer(minLength: 8)
-            Button("Settings", systemImage: "gearshape") {
-                openSettings()
-                NSApplication.shared.activate()
+            Menu {
+                Button("Settings…") {
+                    openSettings()
+                    NSApplication.shared.activate()
+                }
+                .keyboardShortcut(",")
+                Divider()
+                Button("Quit loom") { NSApplication.shared.terminate(nil) }
+                    .keyboardShortcut("q")
+            } label: {
+                Label("More", systemImage: "ellipsis.circle")
             }
-            .labelStyle(.iconOnly)
+            .menuStyle(.button)
             .buttonStyle(.icon)
-            .keyboardShortcut(",")
-            .help("loom Settings (⌘,)")
-            Button("Quit loom", systemImage: "power") { NSApplication.shared.terminate(nil) }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.icon)
-                .keyboardShortcut("q")
-                .help("Quit loom (⌘Q)")
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Settings and Quit")
+            .accessibilityLabel("More: Settings and Quit")
             Button("Open loom") { open() }
-                .buttonStyle(.primary)
+                .buttonStyle(PanelButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .help("Open loom’s window (↩)")
         }
+    }
+
+    /// "3 agents live · 4.8 GB free", on one line; the disk in amber under loom's floor.
+    private var facts: some View {
+        let live = model.liveSessions.filter { $0.endedAt == nil && $0.state != .gone }.count
+        let agents = live == 0 ? "No agents live" : "\(plural(live, "agent")) live"
+        let disk = free.map { DiskSpace.Reading(free: $0, floor: floor) }
+        let spokenDisk = disk.map { [$0.words, $0.isLow ? $0.floorWords : nil].compactMap { $0 }.joined(separator: ", ") }
+        return HStack(spacing: 0) {
+            Text(agents).foregroundStyle(Ink.secondary)
+            if let disk {
+                Text(" · ").foregroundStyle(Ink.secondary)
+                Text(disk.words).foregroundStyle(disk.isLow ? Ink.ask : Ink.secondary)
+            }
+        }
+        .font(TextStyle.callout)
+        .lineLimit(1)
+        .help(disk?.floorWords ?? "")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([agents, spokenDisk].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// Brings loom's window forward, at an ask when given.
@@ -134,11 +197,16 @@ enum PanelNeeds {
     }
 
     private static func rank(_ need: Need) -> Int {
-        guard case .ask(let ask) = need.kind, let kind = Alerts.kind(of: ask) else { return AlertKind.allCases.count }
-        return kind.rank
+        kind(need)?.rank ?? AlertKind.allCases.count
     }
 
-    /// A row's one answer in the panel; anything that needs reading first opens loom at it.
+    static func kind(_ need: Need) -> AlertKind? {
+        guard case .ask(let ask) = need.kind else { return nil }
+        return Alerts.kind(of: ask)
+    }
+
+    /// A row's one answer in the panel. Security and prod asks, plans and merges open loom to be read first; a plain
+    /// gate, a chore or a single answer goes from here.
     enum Action: Equatable {
         case approve(proof: Bool)
         case done
@@ -151,7 +219,8 @@ enum PanelNeeds {
             case .review(let review): self = .review(review.url)
             case .question: self = .open
             case .ask(let ask):
-                if ask.plan != nil || ask.isReadyToMerge { self = .open }
+                let stakes = PanelNeeds.kind(need)
+                if stakes == .security || stakes == .prod || ask.plan != nil || ask.isReadyToMerge { self = .open }
                 else if ask.isChore { self = .done }
                 else if ask.gate != nil { self = .approve(proof: ask.needsProof) }
                 else if ask.options.count == 1, let only = ask.options.first { self = .answer(only) }
@@ -171,36 +240,73 @@ enum PanelNeeds {
     }
 }
 
-/// One ask in the panel: who asked, what, how long ago, and its answer.
+/// One ask in the panel: who asked, what, its stakes and age on one line, and its answer; why an answer failed under
+/// it.
 private struct PanelNeedRow: View {
     let model: TodayModel
     let need: Need
     let open: () -> Void
 
+    /// The row's hover fill reaches this far past the panel's edge column.
+    static let inset: CGFloat = 6
+
     var body: some View {
         let action = PanelNeeds.Action(need)
-        HStack(alignment: .center, spacing: 10) {
-            Button(action: open) {
-                HStack(alignment: .top, spacing: 10) {
-                    Avatar(name: need.from ?? "loom", size: 22).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(need.short).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(facts).font(TextStyle.caption).foregroundStyle(stakes == nil ? Ink.tertiary : Ink.ask).lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 8) {
+                Button(action: open) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Avatar(name: need.from ?? "loom", size: 22).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(need.short).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            facts
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                    .padding(.horizontal, Self.inset)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
                 }
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
+                .buttonStyle(.row())
+                .accessibilityLabel("\(spokenFacts): \(need.short)")
+                .accessibilityHint("Opens it in loom")
+                button(action)
+                    .accessibilityLabel("\(spoken(action)): \(need.short)")
+                    .padding(.trailing, Self.inset)
             }
-            .buttonStyle(.row())
-            .accessibilityLabel("\(facts): \(need.short)")
-            .accessibilityHint("Opens it in loom")
-            button(action)
-                .accessibilityLabel("\(spoken(action)): \(need.short)")
+            if let failure = model.failure, failure.on == need.id {
+                PanelFailure(model: model, text: failure.text).padding(.leading, Self.inset + 30).padding(.trailing, Self.inset)
+            }
         }
-        .padding(.leading, -6)
+    }
+
+    /// Security or prod, which take amber; any other gate names itself in grey.
+    private var stakes: (words: String, urgent: Bool)? {
+        guard case .ask(let ask) = need.kind, let kind = Alerts.kind(of: ask) else { return nil }
+        let words = ask.gate != nil ? ask.kind : kind.label
+        return (words, kind == .security || kind == .prod)
+    }
+
+    /// "Release gate · Builder · 40m ago" on one line: the asker's name gives way first.
+    private var facts: some View {
+        HStack(spacing: 0) {
+            if let stakes {
+                Text(stakes.words).foregroundStyle(stakes.urgent ? Ink.ask : Ink.tertiary).layoutPriority(2)
+                Text(" · ").foregroundStyle(Ink.tertiary).layoutPriority(2)
+            }
+            if let from = need.from {
+                Text(from).foregroundStyle(Ink.tertiary).layoutPriority(0)
+                Text(" · ").foregroundStyle(Ink.tertiary).layoutPriority(2)
+            }
+            if let at = need.at { Text(ago(at)).foregroundStyle(Ink.tertiary).layoutPriority(2) }
+        }
+        .font(TextStyle.caption)
+        .lineLimit(1)
+    }
+
+    private var spokenFacts: String {
+        [stakes?.words, need.from, need.at.map { ago($0) }].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func spoken(_ action: PanelNeeds.Action) -> String {
@@ -208,21 +314,9 @@ private struct PanelNeedRow: View {
         return action.title
     }
 
-    /// Security, prod or a gate, in words: it colours the line, and VoiceOver reads it.
-    private var stakes: String? {
-        guard case .ask(let ask) = need.kind, let kind = Alerts.kind(of: ask), kind != .agent else { return nil }
-        return ask.gate != nil ? ask.kind : kind.label
-    }
-
-    private var facts: String {
-        let who = need.from.map { "\($0)" }
-        let when = need.at.map { ago($0) }
-        return [stakes, who, when].compactMap { $0 }.joined(separator: " · ")
-    }
-
     @ViewBuilder
     private func button(_ action: PanelNeeds.Action) -> some View {
-        let busy = model.acting.contains(need.id)
+        let busy = model.acting.contains(need.id) ? "Sending your answer" : nil
         switch action {
         case .approve(let proof):
             ActionButton(help: proof ? "Asks for Touch ID, then approves" : "Sends your approval") {
@@ -230,75 +324,46 @@ private struct PanelNeedRow: View {
             } title: {
                 if proof { Label("Approve", systemImage: "touchid") } else { Text("Approve") }
             }
-            .buttonStyle(.secondary)
-            .off(busy ? "Sending your answer" : nil)
+            .buttonStyle(PanelButtonStyle())
+            .off(busy)
         case .done:
             ActionButton("Done", help: "Tells the session you did it") {
                 await model.act(.decisionDone, ["id": .string(need.id)], done: "Marked done")
             }
-            .buttonStyle(.secondary)
-            .off(busy ? "Sending your answer" : nil)
+            .buttonStyle(PanelButtonStyle())
+            .off(busy)
         case .answer(let option):
-            ActionButton(action.title, help: "Sends this answer to the session") { _ = await model.answer(need.id, option) }
-                .buttonStyle(.secondary)
-                .lineLimit(1)
-                .off(busy ? "Sending your answer" : nil)
+            ActionButton(action.title, help: "Sends “\(action.title)” to the session") { _ = await model.answer(need.id, option) }
+                .buttonStyle(PanelButtonStyle())
+                .off(busy)
         case .review(let url):
             Button("Review") { NSWorkspace.shared.open(url) }
-                .buttonStyle(.secondary)
+                .buttonStyle(PanelButtonStyle())
                 .help("Opens the pull request")
         case .open:
             Button("Open", action: open)
-                .buttonStyle(.secondary)
+                .buttonStyle(PanelButtonStyle())
                 .help("Opens it in loom to read and answer")
         }
     }
 }
 
-/// Full throttle: its state in words, and its switch once loom's core offers the operations to turn it.
-private struct ThrottleLine: View {
+/// Why the last action from the panel failed, where it was pressed, until dismissed.
+private struct PanelFailure: View {
     let model: TodayModel
-    @State private var span = "12h"
-
-    /// The switch shows once loom's core offers these operations; until then the line says the state only.
-    static let turnOn = LoomOp(rawValue: "throttle.on")
-    static let turnOff = LoomOp(rawValue: "throttle.off")
-    private static let spans = [("4h", "4 h"), ("12h", "12 h"), ("24h", "24 h"), ("7d", "Until off")]
+    let text: String
 
     var body: some View {
-        let throttle = model.snapshot?.throttle.flatMap { $0.isNull ? nil : $0 }
-        let isOn = throttle != nil
-        let state = isOn ? throttle?["until"].date.map { "On until \(Clock.when($0))" } ?? "On" : "Off: agents ask first"
-        PanelLine(symbol: isOn ? "bolt.fill" : "bolt", tint: isOn ? Ink.ask : Ink.secondary, title: "Full throttle", state: state) {
-            if let on = Self.turnOn, let off = Self.turnOff {
-                HStack(spacing: 6) {
-                    if !isOn {
-                        Picker("For", selection: $span) {
-                            ForEach(Self.spans, id: \.0) { Text($0.1).tag($0.0) }
-                        }
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .fixedSize()
-                        .help("How long full throttle stays on; “Until off” ends after 7 days at most")
-                        .accessibilityLabel("Full throttle for")
-                    }
-                    Toggle("Full throttle", isOn: Binding(get: { isOn }, set: { turn in
-                        Task {
-                            if turn {
-                                await model.act(on, ["for": .string(span)], done: "Full throttle is on")
-                            } else {
-                                await model.act(off, [:], done: "Full throttle is off: agents ask you again")
-                            }
-                        }
-                    }))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .help(isOn ? "Turn it off: agents ask you again" : "Asks for Touch ID, then agents merge their own ready PRs")
-                    .off(model.acting.contains(on.rawValue) || model.acting.contains(off.rawValue) ? "Saving your change" : nil)
-                }
-            }
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad).accessibilityHidden(true)
+            Text(text).foregroundStyle(Ink.label).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("Dismiss", systemImage: "xmark") { model.failure = nil }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Dismiss")
         }
+        .font(TextStyle.callout)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Failed: \(text)")
     }
 }
 
@@ -308,66 +373,107 @@ private struct AwayLine: View {
 
     var body: some View {
         let presence = Presence(model.snapshot?.presence)
-        PanelLine(symbol: presence.away ? "moon.fill" : "moon", tint: Ink.secondary, title: "Away",
-                  state: presence.away ? presence.words() : "Here: sessions ask you first") {
+        HStack(spacing: 12) {
+            Image(systemName: presence.away ? "moon.fill" : "moon").font(Glyph.pane).foregroundStyle(Ink.secondary)
+                .frame(width: 22).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Away").font(TextStyle.headline).foregroundStyle(Ink.label)
+                Text(presence.away ? presence.words() : "You’re here: sessions ask you first").font(TextStyle.callout)
+                    .foregroundStyle(Ink.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Away")
+            .accessibilityValue(presence.away ? presence.words() : "Off. You’re here: sessions ask you first.")
+            Spacer(minLength: 8)
             if model.snapshot?.owner == true {
                 if presence.away {
                     ActionButton("I’m Back", help: "Sessions ask you again") { await model.perform(.back) }
-                        .buttonStyle(.secondary)
+                        .buttonStyle(PanelButtonStyle())
                 } else {
                     Menu {
-                        ForEach(AwaySpan.allCases) { span in
-                            Button(span.title) { Task { await model.perform(.away(span)) } }
+                        Section("Sessions ask the supervisor first") {
+                            ForEach(AwaySpan.allCases) { span in
+                                Button(span.title) { Task { await model.perform(.away(span)) } }
+                            }
                         }
                     } label: {
-                        Text("Go Away")
+                        Text("Set Away")
                     }
                     .menuStyle(.button)
-                    .buttonStyle(.secondary)
-                    .menuIndicator(.hidden)
+                    .controlSize(.small)
                     .fixedSize()
                     .help("While you are away, sessions ask the supervisor first")
+                    .accessibilityHint("Opens a menu of how long")
                 }
             }
         }
+        .padding(.vertical, 4)
     }
 }
 
-/// A switch's line: a mark, its name over its state in words, and its control on the right.
-private struct PanelLine<Control: View>: View {
-    let symbol: String
-    let tint: Color
-    let title: String
-    let state: String
-    @ViewBuilder var control: () -> Control
+/// The panel's small buttons: one size, so their edges line up down the rows. The prominent one is Open loom.
+struct PanelButtonStyle: ButtonStyle {
+    var prominent = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        PanelButtonBody(prominent: prominent, label: configuration.label, isPressed: configuration.isPressed)
+    }
+}
+
+private struct PanelButtonBody<Content: View>: View {
+    let prominent: Bool
+    let label: Content
+    let isPressed: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol).font(Glyph.pane).foregroundStyle(tint).frame(width: 22).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
-                Text(state).font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(title)
-            .accessibilityValue(state)
-            Spacer(minLength: 8)
-            control()
-        }
+        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        label
+            .font(TextStyle.label)
+            .lineLimit(1)
+            .foregroundStyle(prominent ? AnyShapeStyle(.white) : AnyShapeStyle(isEnabled ? Ink.label : Ink.tertiary))
+            .padding(.horizontal, 10)
+            .frame(minWidth: 76, minHeight: 24)
+            .background(shape.fill(prominent ? AnyShapeStyle(Ink.accent) : AnyShapeStyle(isHovered || isPressed ? Ink.selected : Ink.fill)))
+            .overlay { if prominent && (isHovered || isPressed) { shape.fill(.white.opacity(isPressed ? 0.12 : 0.07)) } }
+            .opacity(isEnabled || !prominent ? 1 : 0.4)
+            .contentShape(shape)
+            .onHover { isHovered = $0 }
+            .fixedSize()
     }
 }
 
-/// Free space on the disk loom's home is on, as macOS counts it for what the owner keeps.
+/// Free space on the disk loom's home is on, against the floor below which loom holds heavy runs back.
 nonisolated enum DiskSpace {
-    /// Under this, heavy runs start to wait for room.
-    static let low: Int64 = 5_000_000_000
+    struct Reading: Equatable, Sendable {
+        let free: Int64
+        /// loom's floor in GB (`guard.min_disk_gb`); nil until loom says it.
+        let floor: Double?
+
+        var gigabytes: Double { Double(free) / 1_000_000_000 }
+        var isLow: Bool { floor.map { gigabytes < $0 } ?? false }
+        /// "4.8 GB free".
+        var words: String { "\(gigabytes.formatted(.number.precision(.fractionLength(1)))) GB free" }
+        var floorWords: String? {
+            floor.map { "Heavy runs wait below \($0.formatted(.number.precision(.fractionLength(0...1)))) GB free" }
+        }
+    }
+
+    /// The free space, measured off the main thread: macOS may count purgeable space first.
+    static func measure() async -> Int64? {
+        await Task.detached(priority: .utility) { free() }.value
+    }
+
+    /// loom's floor from its settings (`settings.get`'s `guard.min_disk_gb`).
+    @MainActor
+    static func floor(_ model: TodayModel) async -> Double? {
+        guard let client = model.client else { return nil }
+        let info: JSON? = try? await client.call(.settingsGet)
+        return info?["guard"]["min_disk_gb"].double
+    }
 
     static func free(at url: URL = URL(filePath: NSHomeDirectory())) -> Int64? {
         try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
-    }
-
-    static func words(_ bytes: Int64) -> String {
-        "\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) free"
     }
 }

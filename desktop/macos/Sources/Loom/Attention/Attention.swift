@@ -6,8 +6,10 @@ import Observation
 protocol AlertOutlet: AnyObject {
     func post(_ alert: Alert)
     func post(more count: Int)
-    /// Takes away delivered notifications whose ask is no longer open.
+    /// Takes away delivered notifications by their keys (`Attention.moreKey` for the summary).
     func withdraw(_ keys: [String])
+    /// The keys of the notifications still in Notification Center, from this launch or an earlier one.
+    func delivered() async -> [String]
     func badge(_ label: String?)
     /// Whether macOS lets loom notify, asking the owner the first time only.
     func permission(ask: Bool) async -> AlertPermission
@@ -40,8 +42,12 @@ final class Attention {
     @ObservationIgnored private var ledger: AlertLedger
     /// The keys open at the last read, so a closed ask's notification can be taken away.
     @ObservationIgnored private var open: Set<String> = []
+    /// Whether Notification Center was squared with what is open, once per launch at the first read.
+    @ObservationIgnored private var reconciled = false
     /// Opens the main window; set by a view that can, since a closed window has none.
-    @ObservationIgnored var openMain: () -> Void = {}
+    @ObservationIgnored var openMain: (() -> Void)?
+    /// Puts loom's window in front; a test stands in for it, so no test takes the owner's focus.
+    @ObservationIgnored var reveal: () -> Void = {}
     private(set) var permission = AlertPermission.unknown
     /// The app's own, for Settings, which opens with no way to be handed it.
     static weak var current: Attention?
@@ -54,6 +60,7 @@ final class Attention {
         let stored = defaults.string(forKey: Preference.alertsOff.rawValue) ?? ""
         off = Set(stored.split(separator: ",").compactMap { AlertKind(rawValue: String($0)) })
         showsBadge = defaults.object(forKey: Preference.dockBadge.rawValue) as? Bool ?? true
+        reveal = { [weak self] in Self.bringForward(self?.openMain) }
     }
 
     /// Starts following the model and answering notifications.
@@ -99,27 +106,60 @@ final class Attention {
         }
     }
 
-    /// One pass over what the model read last: the badge, new notifications, and closed asks' notifications away.
+    /// The asks the last "N more" summary stood for; it goes once none of them is open.
+    private var summarised: [String] {
+        get { defaults.stringArray(forKey: Preference.alertsMore.rawValue) ?? [] }
+        set { defaults.set(newValue.isEmpty ? nil : newValue, forKey: Preference.alertsMore.rawValue) }
+    }
+
+    /// One pass over what the model read last: the badge, closed asks' notifications away, then new ones.
     func update() {
         outlet.badge(showsBadge ? NeedsYouCount.badge(model.snapshot) : nil)
         guard let board = model.snapshot, board.owner, board.hidden == nil else { return }
         let alerts = Alerts.make(board, sessions: model.liveSessions)
         let now = Set(alerts.map(\.key))
-        let closed = open.subtracting(now)
-        open = now
-        if !closed.isEmpty { outlet.withdraw(Array(closed)) }
+        withdrawClosed(now)
+        let before = ledger
+        ledger.release(keeping: now)
         let fresh = ledger.take(alerts, off: off)
-        defaults.set(ledger.seen, forKey: Preference.alertsSeen.rawValue)
+        if ledger != before { defaults.set(ledger.seen, forKey: Preference.alertsSeen.rawValue) }
         guard !fresh.isEmpty else { return }
         Task {
             // macOS asks the owner once, at the first news worth telling, never at launch.
             permission = await outlet.permission(ask: true)
             guard permission == .allowed else { return }
-            let (each, more) = AlertLedger.split(fresh)
-            each.forEach(outlet.post)
-            if more > 0 { outlet.post(more: more) }
+            post(fresh)
         }
     }
+
+    private func post(_ fresh: [Alert]) {
+        let (each, more) = AlertLedger.split(fresh)
+        each.forEach(outlet.post)
+        guard more > 0 else { return }
+        outlet.post(more: more)
+        summarised = fresh.dropFirst(each.count).map(\.key)
+    }
+
+    /// Takes away notifications whose ask closed: those this launch posted, and at the first read those left in
+    /// Notification Center from before, when asks may have closed while loom was not running.
+    private func withdrawClosed(_ now: Set<String>) {
+        var closed = open.subtracting(now)
+        open = now
+        if !summarised.isEmpty, now.isDisjoint(with: summarised) {
+            closed.insert(Self.moreKey)
+            summarised = []
+        }
+        if !closed.isEmpty { outlet.withdraw(Array(closed)) }
+        guard !reconciled else { return }
+        reconciled = true
+        Task {
+            let stale = await outlet.delivered().filter { $0 != Self.moreKey && !open.contains($0) }
+            if !stale.isEmpty { outlet.withdraw(stale) }
+        }
+    }
+
+    /// The "N more need you" summary's key.
+    static let moreKey = "more"
 
     /// Approve sends a plain gate's approval at once; a gate behind Touch ID opens loom at the ask and asks for it
     /// there. Open shows the ask or the agent. Not now leaves it on Needs you.
@@ -130,9 +170,11 @@ final class Attention {
         case .open:
             show(response)
         case .approve:
+            // A notification that launched loom arrives before its first read: wait for it before deciding.
+            await model.firstRead()
             guard let id = response.ask else { return show(response) }
             let ask = model.snapshot?.cards.map(Ask.init(card:)).first { $0.id == id }
-            guard let ask, ask.gate != nil else { return show(response) }
+            guard let ask, ask.gate != nil, ask.plan == nil, !ask.isReadyToMerge else { return show(response) }
             if ask.needsProof { show(response) }
             // A refused answer says why on the ask's card, so he sees it where he can act on it.
             if await !model.answer(id, "Approve") { show(response) }
@@ -145,7 +187,17 @@ final class Attention {
         } else if let session = response.session {
             model.showAgent(session)
         }
-        openMain()
-        NSApplication.shared.activate()
+        reveal()
+    }
+
+    /// loom's window in front: opened by `openMain`, else the way a Dock click reopens it.
+    static func bringForward(_ openMain: (() -> Void)?) {
+        let app = NSApplication.shared
+        if let openMain {
+            openMain()
+        } else if !LoomWindows.seen() {
+            _ = app.delegate?.applicationShouldHandleReopen?(app, hasVisibleWindows: false)
+        }
+        app.activate()
     }
 }
