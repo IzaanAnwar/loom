@@ -431,6 +431,11 @@ pub fn ack_shown(tx: &mut dyn Tx, ctx: &Ctx, b: &Briefing, shown: impl Fn(&msg::
     msg::ack(tx, ctx, &b.session_id, &ids).map(|_| ())
 }
 
+/// Every brief says how heavy tests run, so no session waits on the machine for what CI does.
+pub const CI_FIRST: &str = "Tests are CI-first: run targeted checks locally; `loom lock run heavy` starts at once \
+                            or exits 6 (the machine can't take it now): then push and let CI test it. Only a run CI \
+                            can't do waits, with `--local`.";
+
 /// Newest first; the rest are one `loom rule list` away.
 const RULES_SHOWN: usize = 15;
 
@@ -481,6 +486,7 @@ pub fn parts(b: &Briefing, now: Ts) -> Parts {
     };
     let mut head = vec![format!("loom brief for {who} ({since})")];
     head.extend(b.throttle.clone());
+    head.push(CI_FIRST.into());
     head.extend(b.sync_stalled.clone());
     if !b.rules.is_empty() {
         head.push("The owner's rules (`loom rule list`; follow them, never ask what one answers):".into());

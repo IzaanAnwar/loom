@@ -37,9 +37,13 @@ pub enum LockCmd {
         #[arg(long, default_value = "30m")]
         ttl: String,
         /// Give up waiting after this long (exit 3); default waits forever for the lease, and `[guard] wait` for
-        /// the machine before a heavy run.
+        /// the machine before a `--local` heavy run.
         #[arg(long)]
         wait: Option<String>,
+        /// The heavy run must be local (CI can't run it): it waits for the machine and the queue. Without it, a
+        /// heavy run the machine can't start now exits 6 at once, so you push and let CI test it.
+        #[arg(long)]
+        local: bool,
         /// Release-blocking work: goes ahead of the queue (also when this session holds a release lease or its item
         /// is urgent).
         #[arg(long)]
@@ -76,7 +80,7 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 .collect();
             Out::new(&locks, if text.is_empty() { "No locks held.".to_string() } else { text.join("\n") })
         }
-        LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, command } => {
+        LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, local, command } => {
             let domain = lock::canonical(&app.cfg, &domain)?;
             if domain.starts_with(lock::RELEASE) {
                 yard_release(&domain)?;
@@ -179,7 +183,8 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 b.shared = shared;
                 b
             });
-            let code = hold(app, &domain, ttl, wait, release, &command.join(" "), cmd, build)?;
+            let how = Hold { ttl, wait, release, local };
+            let code = hold(app, &domain, how, &command.join(" "), cmd, build)?;
             if code == 0
                 && let Some(k) = key
             {
@@ -256,19 +261,56 @@ fn docker_down() -> Option<String> {
     }
 }
 
+/// How a run holds its lease: how long the lease lasts, how long it may wait, whether it is release-blocking, and
+/// whether a heavy run must be local (it waits for the machine instead of going to CI).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hold {
+    pub ttl: Duration,
+    pub wait: Option<Duration>,
+    pub release: bool,
+    pub local: bool,
+}
+
+/// The answer to a heavy run that can't start now and needn't be local: exit 6 at once, so its tests go to CI.
+fn use_ci(why: &str, details: serde_json::Value) -> Error {
+    Error::new(
+        ErrorCode::UseCi,
+        format!(
+            "the machine can't take this now ({why}): push and let CI test it. A run that must be local waits for the \
+             machine with `loom lock run heavy --local`"
+        ),
+    )
+    .with_details(details)
+}
+
 /// Runs `cmd` (shown as `text`) once `domain` admits it, holding the lease while it runs; its exit code. A heavy run
-/// says where it builds (`build`), so the machine admits it by its kind's measured cost.
-#[allow(clippy::too_many_arguments)]
+/// says where it builds (`build`), so the machine admits it by its kind's measured cost. A heavy run that isn't
+/// `local` never waits: when it can't start now it gets `use_ci`. A run waiting for a slot holds no other lock. The
+/// time it was held back is recorded (`blocked`), whatever the outcome.
 pub(crate) fn hold(
     app: &mut App,
     domain: &str,
-    ttl: Duration,
-    wait: Option<Duration>,
-    release: bool,
+    how: Hold,
+    text: &str,
+    cmd: Command,
+    build: Option<super::heavy::Build>,
+) -> Result<i32> {
+    let mut blocked = super::blocked::Blocked::default();
+    let code = hold_held_back(app, domain, how, text, cmd, build, &mut blocked);
+    blocked.record(app, text);
+    code
+}
+
+fn hold_held_back(
+    app: &mut App,
+    domain: &str,
+    how: Hold,
     text: &str,
     mut cmd: Command,
     build: Option<super::heavy::Build>,
+    blocked: &mut super::blocked::Blocked,
 ) -> Result<i32> {
+    let Hold { ttl, wait, release, local } = how;
     let pid = std::process::id() as i64;
     let host = hostname();
     let claim = Claim { domain, ttl, pid, host: &host, command: text };
@@ -298,16 +340,30 @@ pub(crate) fn hold(
     let price = super::heavy::Price { repo: repo.clone(), shared: shared.clone() };
     let mut said = None;
     let mut target_hold;
+    // Only a heavy run goes to CI; a lease of any other domain waits as asked.
+    let to_ci = build.is_some() && !local;
     'admitted: loop {
         target_hold = None;
         if let Some(b) = &build {
-            let left = wait.map(|w| w.saturating_sub(started.elapsed()));
+            let left = if to_ci { Some(Duration::ZERO) } else { wait.map(|w| w.saturating_sub(started.elapsed())) };
+            let gate = blocked.start();
             let waited = wait_for_machine(app, left, pid, &host, &price, text, b, priority);
+            blocked.gate_since(gate);
             let _ = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::stop_waiting(tx, pid, &host));
-            target_hold = waited?;
+            target_hold = match waited {
+                // Only the machine or the folder holding it back sends it to CI, never a busy database.
+                Err(e) if to_ci && e.code == ErrorCode::Timeout && !e.details.is_null() => {
+                    let why = e.details["verdict"]["why"].as_str().unwrap_or(&e.message).to_string();
+                    return Err(use_ci(&why, e.details));
+                }
+                other => other?,
+            };
         }
         let mut said_cleanup = false;
         let mut said_busy = false;
+        // A run that waits for a slot holds no target folder meanwhile; it takes the folder again once the slot is its.
+        let mut gave_back_target = false;
+        let queue = blocked.start();
         loop {
             let polled = app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority));
             let Some(turn) = busy_poll(polled, &mut said_busy)? else {
@@ -319,7 +375,13 @@ pub(crate) fn hold(
                 continue;
             };
             let turn = match turn {
+                Turn::Cleanup(pruner) if to_ci => {
+                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                    let why = format!("pid {pruner} is pruning stale Cargo artifacts");
+                    return Err(use_ci(&why, serde_json::json!({"limit": "cleanup"})));
+                }
                 Turn::Cleanup(pruner) => {
+                    gave_back_target |= target_hold.take().is_some();
                     if !said_cleanup {
                         crate::errln!("loom: waiting for pid {pruner} to finish pruning stale Cargo artifacts");
                         said_cleanup = true;
@@ -357,7 +419,14 @@ pub(crate) fn hold(
                     }
                     break;
                 }
+                Err((l, _)) if to_ci => {
+                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                    let why = format!("every {domain} slot is taken, pid {} holds one", l.pid);
+                    note_held(app, domain, &format!("to CI: {why}"), text);
+                    return Err(use_ci(&why, serde_json::json!({"limit": "slots"})));
+                }
                 Err((l, place)) => {
+                    gave_back_target |= target_hold.take().is_some();
                     let line = (place.position, place.of);
                     if said.is_none() {
                         note_held(app, domain, &format!("waiting for {domain}: pid {} holds a slot", l.pid), text);
@@ -384,6 +453,22 @@ pub(crate) fn hold(
                 }
             }
         }
+        blocked.queue_since(queue);
+        // The folder it gave back while queued: taken again now, or, while another run holds it, the slot goes back and
+        // the run waits for the folder holding nothing.
+        if gave_back_target && let Some(b) = &build {
+            match b.take_target() {
+                Ok(hold) => target_hold = hold,
+                Err(no) => {
+                    app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
+                    if let super::heavy::NoHold::Cannot(why) = &no {
+                        return Err(Error::refused(format!("{why}; the command did not run")));
+                    }
+                    crate::errln!("loom: {}; the slot goes back until the folder is free", no.why());
+                    continue 'admitted;
+                }
+            }
+        }
         // The machine can fill up again while a run waits in the queue: a slot is only kept when it can start now. The
         // last check and the reservation of the run's cost are one transaction, so two waiters that both see room can't
         // both take it.
@@ -396,6 +481,10 @@ pub(crate) fn hold(
         };
         if v.ok {
             break 'admitted;
+        }
+        if to_ci {
+            app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
+            return Err(use_ci(&v.why, serde_json::json!({"limit": "machine", "verdict": v})));
         }
         crate::errln!(
             "loom: the machine filled up while this run waited for a slot ({}); the slot goes back until it has room",
@@ -682,7 +771,8 @@ fn wait_for_machine(
             .read(|r, ctx| price.cost(r, ctx.now))
             .and_then(|c| super::heavy::verdict(app, &c, pid).map(|(_, v)| (v, c)));
         let Some((mut v, cost)) = busy_poll(measured, &mut said_busy)? else {
-            let left = limit.saturating_sub(started.elapsed());
+            let patience = if limit.is_zero() { BUSY_GRACE } else { limit };
+            let left = patience.saturating_sub(started.elapsed());
             if left.is_zero() {
                 leave(app);
                 return Err(Error::new(ErrorCode::Timeout, "loom's database stayed busy while this run waited"));
@@ -742,6 +832,11 @@ fn wait_for_machine(
         }
         let target_busy = v.checks.iter().any(|c| c.name == "target");
         let disk_short = v.checks.iter().any(|c| c.name == "disk" && !c.ok);
+        // A run that may not wait is answered at once, without a waiting line or record.
+        if limit.is_zero() {
+            leave(app);
+            return Err(cannot_start(app, &v, target_busy, disk_short, pid, command));
+        }
         if said != v.why {
             crate::errln!("{}", machine_wait_message(&v, limit));
             // What holds the disk and what can be freed: a run the disk holds back never starts below the owner's
@@ -776,26 +871,38 @@ fn wait_for_machine(
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
             leave(app);
-            let what = if target_busy { "target" } else { "machine" };
-            let advice = match (target_busy, disk_short) {
-                (true, _) => "Wait for that run: worktrees sharing a Cargo folder take turns. A worktree that must \
-                              not wait gets a folder of its own: `CARGO_TARGET_DIR=<folder> loom lock run heavy -- …`"
-                    .to_string(),
-                (false, true) => match super::heavy::disk_context(app, pid) {
-                    Ok(context) => format!("Free disk first ({context}), or wait"),
-                    Err(_) => "Free disk first, or wait".to_string(),
-                },
-                (false, false) => "Free memory first, or wait".to_string(),
-            };
-            note_held(app, what, &format!("refused: {}", v.why), command);
-            return Err(Error::new(
-                ErrorCode::Timeout,
-                format!("the {what} is still not free for this run: {}. {advice}", v.why),
-            )
-            .with_details(serde_json::json!({"limit": what, "verdict": v})));
+            return Err(cannot_start(app, &v, target_busy, disk_short, pid, command));
         }
         std::thread::sleep(GUARD_POLL.min(left));
     }
+}
+
+/// How long a run that may not wait still retries a busy database before it gives up.
+const BUSY_GRACE: Duration = Duration::from_secs(30);
+
+/// The refusal of a heavy run the machine or its target folder still holds back (exit 3), with what would let it in.
+fn cannot_start(
+    app: &mut App,
+    v: &crate::domain::health::Verdict,
+    target_busy: bool,
+    disk_short: bool,
+    pid: i64,
+    command: &str,
+) -> Error {
+    let what = if target_busy { "target" } else { "machine" };
+    let advice = match (target_busy, disk_short) {
+        (true, _) => "Wait for that run: worktrees sharing a Cargo folder take turns. A worktree that must not wait \
+                      gets a folder of its own: `CARGO_TARGET_DIR=<folder> loom lock run heavy -- …`"
+            .to_string(),
+        (false, true) => match super::heavy::disk_context(app, pid) {
+            Ok(context) => format!("Free disk first ({context}), or wait"),
+            Err(_) => "Free disk first, or wait".to_string(),
+        },
+        (false, false) => "Free memory first, or wait".to_string(),
+    };
+    note_held(app, what, &format!("refused: {}", v.why), command);
+    Error::new(ErrorCode::Timeout, format!("the {what} is still not free for this run: {}. {advice}", v.why))
+        .with_details(serde_json::json!({"limit": what, "verdict": v}))
 }
 
 /// A test's hold on a queued waiter: while the file `LOOM_FAULT_PAUSE_QUEUED` names is missing, the waiter stays

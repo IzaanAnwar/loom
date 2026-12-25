@@ -2,10 +2,11 @@
 //! and that have no changes and no live owner, build folders of worktrees that are gone, loom's own build units that
 //! are provably unused (`units`), and, while the machine is quiet (`busy`), the Go test cache, the pnpm store's unused
 //! packages and Docker's old build cache. Every external command it runs is stopped after a deadline (`command`). It
-//! prints what it would remove unless `--apply`. Nothing goes by age. When a heavy run does not fit, `lock run heavy`
-//! frees the build units and orphaned build folders loom can prove unused by itself (never a shared cache, never a
-//! worktree), and the room hears what it freed. A worktree is only ever removed by `loom clean --apply`, and never one
-//! with uncommitted, untracked or ignored files (caches aside) or commits that are on no remote and in no merged PR.
+//! prints what it would remove unless `--apply`. When a heavy run does not fit, `lock run heavy` frees by itself what
+//! loom can prove unused: build units, orphaned build folders and the build output of merged worktrees (never a shared
+//! cache, never a worktree), and the room hears what it freed. A worktree is only ever removed by `loom clean
+//! --apply`, and never one with uncommitted, untracked or ignored files (caches aside) or commits that are on no
+//! remote and in no merged PR.
 
 mod busy;
 pub(super) mod cargo;
@@ -421,6 +422,10 @@ pub fn clean_only(app: &mut App, only: &[String]) -> Result<Report> {
 
 fn clean_with(app: &mut App, apply: bool, worktrees_too: bool, only: Option<&[String]>) -> Result<Report> {
     let mut items = app.read(|r, ctx| plan_with(r, ctx, worktrees_too))?;
+    let going: Vec<String> = items.iter().filter(|i| i.kind == "worktree").map(|i| i.what.clone()).collect();
+    let finished = app.read(|r, ctx| finished_builds(r, ctx, &going))?;
+    let new: Vec<Item> = finished.into_iter().filter(|f| !items.iter().any(|i| i.what == f.what)).collect();
+    items.extend(new);
     let scans = cargo::scan_all(app)?;
     cargo::record(app, &scans)?;
     items.extend(unit_items(&scans));
@@ -522,6 +527,87 @@ fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
     }
     items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
     items
+}
+
+/// Build output folders a finished worktree may hold, each with the files that prove what built it (any one will do;
+/// none listed: the name is proof enough). Only ever these names, and only when git ignores them.
+const BUILD_OUTPUT: &[(&str, &[&str])] = &[
+    ("target", &["CACHEDIR.TAG", ".rustc_info.json"]),
+    (".build", &["CACHEDIR.TAG", "workspace-state.json"]),
+    ("node_modules", &[]),
+];
+
+/// How deep under a worktree its build output is looked for (`desktop/macos/.build` is three down).
+const BUILD_OUTPUT_DEPTH: usize = 4;
+
+/// The build output folders under `worktree` (`BUILD_OUTPUT`), never inside one another, never through a link, each
+/// ignored by git there.
+fn build_outputs(worktree: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut dirs = vec![(worktree.to_path_buf(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            match BUILD_OUTPUT.iter().find(|(n, _)| *n == name) {
+                Some((_, marks)) => {
+                    if marks.is_empty() || marks.iter().any(|m| path.join(m).exists()) {
+                        found.push(path);
+                    }
+                }
+                None if name != ".git" && depth + 1 < BUILD_OUTPUT_DEPTH => dirs.push((path, depth + 1)),
+                None => {}
+            }
+        }
+    }
+    found.retain(|p| ignored(worktree, p));
+    found.sort();
+    found
+}
+
+/// Whether git ignores `path` in the checkout at `worktree` and tracks nothing under it: tracked content is never
+/// build output.
+fn ignored(worktree: &Path, path: &Path) -> bool {
+    let rel = path.strip_prefix(worktree).unwrap_or(path).to_string_lossy().into_owned();
+    let ignored = matches!(run(Some(worktree), "git", &["check-ignore", "-q", &rel]), Ran::Done(_));
+    ignored && run(Some(worktree), "git", &["ls-files", "--", &rel]).ok().is_some_and(|out| out.is_empty())
+}
+
+/// Build output nobody needs again: in each worktree under `clean.worktrees` whose branch is done (`branch_done`) and
+/// that no process has a file open in, its own build folders (`build_outputs`) and its folder under
+/// `scheduler.target_root`. `skip` names worktrees that go whole anyway.
+fn finished_builds(r: &dyn Reader, ctx: &ops::Ctx, skip: &[String]) -> Result<Vec<Item>> {
+    let worktrees = expand(&settings::get(r, ctx.cfg, "clean.worktrees")?);
+    let builds = target_root(r, ctx.cfg)?;
+    let mut items = Vec::new();
+    for entry in std::fs::read_dir(&worktrees).into_iter().flatten().flatten() {
+        let dir = entry.path();
+        let is_worktree = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) && dir.join(".git").exists();
+        if !is_worktree || skip.iter().any(|s| Path::new(s) == dir) {
+            continue;
+        }
+        let Some(branch) = run(Some(&dir), "git", &["rev-parse", "--abbrev-ref", "HEAD"]).ok() else { continue };
+        if branch == "HEAD" || !branch_done(r, &branch)? {
+            continue;
+        }
+        // A file open anywhere in the worktree keeps all of it: someone still works there.
+        let mut folders = build_outputs(&dir);
+        if !folders.is_empty() && in_use(&dir).is_some() {
+            folders.clear();
+        }
+        let shared = builds.join(entry.file_name());
+        if builds.is_dir() && builds != worktrees && shared.is_dir() && in_use(&shared).is_none() {
+            folders.push(shared);
+        }
+        for f in folders {
+            let why = format!("{branch} merged: its build output");
+            items.push(Item::new("build", f.display().to_string(), size(&f), why));
+        }
+    }
+    Ok(items)
 }
 
 /// Inside a build folder: the checkouts that built into it, one path a line.
@@ -642,9 +728,11 @@ pub fn tell_room(app: &mut App, r: &Report) {
     }
 }
 
-/// Before a heavy run that does not fit, while no heavy run goes and nobody else cleans: orphaned build folders,
-/// provably unused build units and shared folders' least recently used outputs past `clean.shared_keep_gb` go, at
-/// most until `enough` bytes are free, and the room hears it. Worktrees and shared caches never go here. With a heavy
+/// Before a heavy run that does not fit, while no heavy run goes and nobody else cleans: orphaned build folders, the
+/// build output of worktrees whose branch merged (`finished_builds`: Cargo targets, Swift `.build`, `node_modules`),
+/// provably unused build units, shared folders unused for 14 days and their least recently used outputs past
+/// `clean.shared_keep_gb` go, at most until `enough` bytes are free, and the room hears it. Worktrees and shared
+/// caches never go here. With a heavy
 /// run going nothing could be freed, so nothing is scanned either (None). The bytes freed, so the caller measures
 /// again.
 pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
@@ -667,6 +755,13 @@ pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
         }
     };
     let mut items: Vec<Item> = orphans.into_iter().filter(|i| i.kind == "build").collect();
+    match app.read(|r, ctx| finished_builds(r, ctx, &[])) {
+        Ok(finished) => {
+            let new: Vec<Item> = finished.into_iter().filter(|f| !items.iter().any(|i| i.what == f.what)).collect();
+            items.extend(new);
+        }
+        Err(e) => crate::errln!("loom: could not list merged worktrees' build output: {e}"),
+    }
     for item in &mut items {
         remove(item, &app.cfg);
     }
@@ -737,6 +832,34 @@ mod tests {
         let applied = Report { applied: true, items: vec![done], freed_bytes: 1_100_000_000, up_to_bytes: 0 };
         let text = super::text(&applied);
         assert!(text.contains("(freed 1.1 GB)") && text.ends_with("Freed 1.1 GB."), "{text}");
+    }
+
+    /// A finished worktree's build output is its ignored Cargo, Swift and node folders that say what built them;
+    /// tracked folders, unmarked ones and anything else stay.
+    #[test]
+    fn build_output_is_only_ignored_build_folders_with_their_marks() {
+        let dir = std::env::temp_dir().join(format!("loom-clean-outputs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join(".gitignore"), "target/\n.build/\nnode_modules/\nnotes/\n").unwrap();
+        let file = |rel: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        };
+        file("loom/target/CACHEDIR.TAG");
+        file("desktop/macos/.build/workspace-state.json");
+        file("web/node_modules/.modules.yaml");
+        file("docs/target/CACHEDIR.TAG");
+        file("notes/.build/no-mark.txt");
+        file("src/lib.rs");
+        git(&dir, &["add", "-f", ".gitignore", "docs/target/CACHEDIR.TAG", "src/lib.rs"]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        let found: Vec<String> =
+            build_outputs(&dir).iter().map(|p| p.strip_prefix(&dir).unwrap().display().to_string()).collect();
+        assert_eq!(found, ["desktop/macos/.build", "loom/target", "web/node_modules"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Ignored files such as `.env.local`, untracked files and commits nobody has keep a merged

@@ -43,10 +43,13 @@ fn main() -> ExitCode {
         cli::Command::Hook(_) if !App::db_exists() || legacy_hook() => Ok(cli::app::Out::silent()),
         cmd => App::open(json).and_then(|mut app| {
             let labels = cli::item_labels(&mut app)?;
-            cli::dispatch(&mut app, cmd).map(|out| out.labeled(&labels)).map_err(|mut e| {
+            let out = cli::dispatch(&mut app, cmd).map(|out| out.labeled(&labels)).map_err(|mut e| {
                 e.message = labels.text(&e.message).into_owned();
                 e
-            })
+            });
+            let words = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+            cli::core::blocked::record_busy(&mut app, &words);
+            out
         }),
     };
     cli::core::owner::record_proofs();

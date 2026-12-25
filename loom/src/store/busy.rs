@@ -6,6 +6,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::ErrorCode as SqlCode;
@@ -58,23 +59,38 @@ fn roll() -> u64 {
     h.finish()
 }
 
-/// Runs `f` until it is not busy or `end` passes, pausing between tries. None: still busy at `end`.
+/// Milliseconds this process spent retrying a busy database (`retry`), from its first busy try to its last.
+static WAITED_MS: AtomicU64 = AtomicU64::new(0);
+
+/// How long this process has waited on a busy database so far.
+pub fn waited() -> Duration {
+    Duration::from_millis(WAITED_MS.load(Ordering::Relaxed))
+}
+
+/// Runs `f` until it is not busy or `end` passes, pausing between tries. None: still busy at `end`. The time from
+/// the first busy try on counts in `waited`.
 pub fn retry<T>(end: Instant, mut f: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
     let mut attempt = 0;
-    loop {
+    let mut first_busy: Option<Instant> = None;
+    let out = loop {
         match f() {
-            Ok(v) => return Ok(Some(v)),
+            Ok(v) => break Ok(Some(v)),
             Err(e) if is_busy(&e) => {
+                first_busy.get_or_insert_with(Instant::now);
                 let left = end.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    return Ok(None);
+                    break Ok(None);
                 }
                 std::thread::sleep(pause(attempt, roll()).min(left));
                 attempt = attempt.saturating_add(1);
             }
-            Err(e) => return Err(e),
+            Err(e) => break Err(e),
         }
+    };
+    if let Some(at) = first_busy {
+        WAITED_MS.fetch_add(at.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
+    out
 }
 
 /// The error a write gives once the database stayed busy for `waited` (exit 75, EX_TEMPFAIL).

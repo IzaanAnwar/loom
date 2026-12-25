@@ -306,11 +306,12 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     let pidfile = cli.dir.join("child.pid");
     let marker = cli.dir.join("second.ran");
     let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
-    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
+    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--local", "--", "sh", "-c", &script]).start();
     wait_until("the first lock", Duration::from_secs(10), || heavy_held(&cli) == Some(holder.id() as i64));
 
     let second = format!("touch {}", marker.display());
-    let mut waiter = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &second]).stderr(Stdio::null()).start();
+    let mut waiter =
+        cli.cmd(T0, &["lock", "run", "heavy", "--local", "--", "sh", "-c", &second]).stderr(Stdio::null()).start();
     std::thread::sleep(Duration::from_millis(1000));
     assert!(waiter.try_wait().unwrap().is_none(), "the second run did not wait");
     assert!(!marker.exists());
@@ -331,7 +332,7 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     assert_eq!(reclaimed.len(), 1);
     assert_eq!(reclaimed[0].data["reason"], "holder and its command are gone");
 
-    let code = cli.run(T0, &["lock", "run", "heavy", "--", "sh", "-c", "exit 7"]).status.code();
+    let code = cli.run(T0, &["lock", "run", "heavy", "--local", "--", "sh", "-c", "exit 7"]).status.code();
     assert_eq!(code, Some(7), "the command's exit code passes through");
     assert_eq!(heavy_held(&cli), None);
 }
@@ -848,7 +849,7 @@ fn a_long_lock_run_keeps_its_run_alive() {
     let run = cli.ok(T0, &["run", "start", "--work", &w]);
     let id = run["id"].as_str().unwrap();
     let out = cli
-        .cmd("2026-11-03T10:20:00Z", &["lock", "run", "heavy", "--ttl", "3s", "--", "sleep", "3"])
+        .cmd("2026-11-03T10:20:00Z", &["lock", "run", "heavy", "--local", "--ttl", "3s", "--", "sleep", "3"])
         .env("LOOM_RUN", id)
         .output()
         .unwrap();
@@ -969,7 +970,7 @@ fn a_signal_to_loom_stops_the_command_and_releases_the_lock() {
         let cli = Cli::new(&format!("cli-lock-sig{name}"));
         let pidfile = cli.dir.join("child.pid");
         let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
-        let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
+        let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--local", "--", "sh", "-c", &script]).start();
         wait_until("the lock and the command", Duration::from_secs(10), || {
             heavy_held(&cli) == Some(holder.id() as i64) && pidfile.exists()
         });
@@ -998,7 +999,7 @@ fn a_started_loom_stops_with_its_command_when_dropped() {
     let cli = Cli::new("cli-lock-dropped");
     let pidfile = cli.dir.join("child.pid");
     let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
-    let holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
+    let holder = cli.cmd(T0, &["lock", "run", "heavy", "--local", "--", "sh", "-c", &script]).start();
     let loom = holder.id().to_string();
     let read = || std::fs::read_to_string(&pidfile).unwrap_or_default().trim().to_string();
     wait_until("the command", Duration::from_secs(10), || !read().is_empty());
@@ -1028,10 +1029,11 @@ fn a_long_lease_still_heartbeats_within_lost_after() {
     let w = cli.work("Two-hour lease", "medium");
     let out = with_config(T0, &["--json", "run", "start", "--work", &w]).output().unwrap();
     let id = serde_json::from_slice::<Value>(&out.stdout).unwrap()["id"].as_str().unwrap().to_string();
-    let held = with_config("2026-11-03T10:20:00Z", &["lock", "run", "heavy", "--ttl", "2h", "--", "sleep", "3"])
-        .env("LOOM_RUN", &id)
-        .output()
-        .unwrap();
+    let held =
+        with_config("2026-11-03T10:20:00Z", &["lock", "run", "heavy", "--local", "--ttl", "2h", "--", "sleep", "3"])
+            .env("LOOM_RUN", &id)
+            .output()
+            .unwrap();
     assert!(held.status.success(), "{}", String::from_utf8_lossy(&held.stderr));
     let lost = with_config("2026-11-03T10:20:01Z", &["--json", "run", "list", "--lost"]).output().unwrap();
     let lost: Value = serde_json::from_slice(&lost.stdout).unwrap();
@@ -1796,7 +1798,11 @@ fn a_heavy_maven_run_is_refused_while_docker_is_down() {
         .unwrap();
     std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
-    let out = cli.cmd(T0, &["lock", "run", "heavy", "--", "mvn", "-B", "test"]).env("PATH", &path).output().unwrap();
+    let out = cli
+        .cmd(T0, &["lock", "run", "heavy", "--local", "--", "mvn", "-B", "test"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{err}");
     assert!(err.contains("Docker isn't running (Cannot connect to the Docker daemon"), "{err}");
@@ -1937,7 +1943,7 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
         std::fs::write(cli.facts(), facts.to_string()).unwrap();
         let script = "mkdir -p \"$CARGO_TARGET_DIR/debug/deps\" && touch \"$CARGO_TARGET_DIR/debug/deps/x\"";
         let out = cli
-            .cmd(T0, &["lock", "run", "heavy", "--fresh", "--wait", "1s", "--", "sh", "-c", script])
+            .cmd(T0, &["lock", "run", "heavy", "--local", "--fresh", "--wait", "1s", "--", "sh", "-c", script])
             .current_dir(dir)
             .env("PATH", &path)
             .env("CARGO_TARGET_DIR", builds.join(dir.file_name().unwrap()))
@@ -2101,10 +2107,13 @@ fn a_release_is_never_cut_from_a_yard_branch() {
         "tool_use_id": "t-1", "tool_input": {"command": "true"}, "tool_response": {"stdout": ""},
         "agent_id": "a-1", "agent_type": "builder"});
     hook(later, "post-tool", call);
-    let heavy = as_helper(later, &dir, &["lock", "run", "heavy", "--", "true"]);
+    let heavy = as_helper(later, &dir, &["lock", "run", "heavy", "--local", "--", "true"]);
     assert_eq!(heavy.status.code(), Some(3), "{}", String::from_utf8_lossy(&heavy.stderr));
     assert!(String::from_utf8_lossy(&heavy.stderr).contains("the yard used"), "the budget holds at every heavy run");
-    assert!(as_helper(later, &repo, &["lock", "run", "heavy", "--", "true"]).status.success(), "off the yard it runs");
+    assert!(
+        as_helper(later, &repo, &["lock", "run", "heavy", "--local", "--", "true"]).status.success(),
+        "off the yard it runs"
+    );
 }
 
 /// `loom yard setup` prints the yard's GitHub ruleset to anyone; applying it is the owner's, and applying it twice
@@ -2562,10 +2571,10 @@ fn a_queued_heavy_run_survives_a_busy_database_and_starts() {
     let go = cli.dir.join("go");
     let ran = cli.dir.join("waiter.ran");
     let first = format!("while [ ! -e {} ]; do sleep 0.05; done", go.display());
-    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &first]).spawn().unwrap();
+    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--local", "--", "sh", "-c", &first]).spawn().unwrap();
     wait_until("the first lock", Duration::from_secs(10), || heavy_held(&cli) == Some(holder.id() as i64));
     let mut waiter = cli
-        .cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &format!("touch {}", ran.display())])
+        .cmd(T0, &["lock", "run", "heavy", "--local", "--", "sh", "-c", &format!("touch {}", ran.display())])
         .env("LOOM_BUSY_BUDGET_MS", "200")
         .stderr(Stdio::piped())
         .spawn()
@@ -2604,7 +2613,7 @@ fn lock_run_keeps_the_commands_exit_code_when_the_release_is_busy() {
     let (started, go) = (cli.dir.join("started"), cli.dir.join("go"));
     let script = format!("touch {}; while [ ! -e {} ]; do sleep 0.05; done; exit 7", started.display(), go.display());
     let mut run = cli
-        .cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script])
+        .cmd(T0, &["lock", "run", "heavy", "--local", "--", "sh", "-c", &script])
         .env("LOOM_BUSY_BUDGET_MS", "300")
         .stderr(Stdio::piped())
         .spawn()

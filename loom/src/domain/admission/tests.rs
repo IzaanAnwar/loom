@@ -54,26 +54,33 @@ fn admission_table() {
     let g = guard();
     let rows: Vec<AdmitRow> = vec![
         ("room for the build's peak above the floor", machine(50.0, 1.0, 12.0), vec![], cost(1.5, 3.3), vec![]),
-        // Alone or not, a run never starts below the owner's floor; loom frees disk first.
+        // The owner's floor holds free disk now; a peak only has to clear the hard floor, not the owner's on top.
         (
-            "alone, over the floor now but not after its peak: it waits",
+            "over the owner's floor now, its peak leaves more than the hard floor: it goes",
             machine(50.0, 1.0, 9.0),
             vec![],
             cost(1.5, 3.3),
+            vec![],
+        ),
+        (
+            "alone, its peak would cross the hard floor: it waits",
+            machine(50.0, 1.0, 9.0),
+            vec![],
+            cost(7.5, 3.3),
             vec!["disk"],
         ),
         (
-            "beside another run, the peak must fit above the floor",
+            "beside another run, both peaks must clear the hard floor",
             machine(50.0, 1.0, 10.0),
-            vec![running(1.0, 1.0, 1.0)],
-            cost(1.5, 1.0),
+            vec![running(4.0, 1.0, 1.0)],
+            cost(4.5, 1.0),
             vec!["disk"],
         ),
         (
-            "exactly the floor left after the peaks is fine",
-            machine(50.0, 1.0, 10.5),
-            vec![running(1.0, 1.0, 1.0)],
-            cost(1.5, 1.0),
+            "exactly the hard floor left after the peaks is fine",
+            machine(50.0, 1.0, 10.0),
+            vec![running(3.0, 1.0, 1.0)],
+            cost(5.0, 1.0),
             vec![],
         ),
         (
@@ -101,8 +108,8 @@ fn admission_table() {
         (
             "a running build keeps its whole peak, whatever it wrote",
             machine(50.0, 1.0, 11.0),
-            vec![running(2.0, 1.0, 1.0)],
-            cost(1.5, 1.0),
+            vec![running(5.0, 1.0, 1.0)],
+            cost(4.5, 1.0),
             vec!["disk"],
         ),
         (
@@ -122,8 +129,8 @@ fn admission_table() {
         (
             "a run admitted but not started yet counts its whole peak",
             machine(80.0, 1.0, 12.0),
-            vec![running(2.0, 1.0, 0.0)],
-            cost(2.5, 1.0),
+            vec![running(5.0, 1.0, 0.0)],
+            cost(5.5, 1.0),
             vec!["disk"],
         ),
         ("swap over the owner's limit with memory low", machine(20.0, 7.5, 20.0), vec![], cost(1.0, 1.0), vec!["swap"]),
@@ -153,21 +160,36 @@ fn admission_table() {
 #[test]
 fn a_refusal_says_the_numbers() {
     let other = [running(0.0, 0.0, 0.0)];
-    let v = admit(&machine(50.0, 1.0, 9.0), &guard(), &other, &cost(1.5, 3.3));
-    assert!(v.why.contains("free disk 9 GB less 1.5 GB for builds leaves 7.5 GB (needs 8 GB)"), "{}", v.why);
-    assert!(v.why.contains("loom: 1.5 GB disk, 3.3 GB memory (5 runs)"), "{}", v.why);
+    let v = admit(&machine(50.0, 1.0, 9.0), &guard(), &other, &cost(7.5, 3.3));
+    assert!(v.why.contains("free disk 9 GB less 7.5 GB for builds leaves 1.5 GB (needs 2 GB)"), "{}", v.why);
+    assert!(v.why.contains("loom: 7.5 GB disk, 3.3 GB memory (5 runs)"), "{}", v.why);
     let other = [running(0.0, 0.0, 0.0)];
     let v = admit(&machine(18.0, 1.0, 20.0), &guard(), &other, &cost(1.0, 3.3));
     assert!(v.why.contains("free memory 2.9 GB (builds need 3.3 GB)"), "{}", v.why);
 }
 
-/// A run alone on the machine whose measured cost does not fit waits like any other (the owner's floor
-/// is his), and its refusal names its cost, so the wait says what would let it in.
+/// A run alone on the machine whose measured cost does not fit waits like any other, and its refusal names its cost,
+/// so the wait says what would let it in.
 #[test]
 fn a_lone_run_that_does_not_fit_waits_and_says_its_cost() {
-    let v = admit(&machine(50.0, 1.0, 9.0), &guard(), &[], &cost(4.0, 3.3));
+    let v = admit(&machine(50.0, 1.0, 9.0), &guard(), &[], &cost(8.0, 3.3));
     assert!(!v.ok, "{v:?}");
-    assert!(v.why.contains("leaves 5 GB (needs 8 GB)") && v.why.contains("4.0 GB disk"), "{}", v.why);
+    assert!(v.why.contains("leaves 1 GB (needs 2 GB)") && v.why.contains("8.0 GB disk"), "{}", v.why);
+}
+
+/// The reserve is the build's peak above the hard floor, never the peak plus the owner's floor: a 5.5 GB disk with a
+/// 4 GB floor takes a build that peaked at 2.9 GB, and still holds back one that would leave under 2 GB.
+#[test]
+fn the_owners_floor_is_not_stacked_on_the_peak() {
+    let g = GuardConfig { min_disk_gb: 4.0, ..GuardConfig::default() };
+    let v = admit(&machine(50.0, 1.0, 5.5), &g, &[], &cost(2.9, 3.0));
+    assert!(v.ok, "{}", v.why);
+    let v = admit(&machine(50.0, 1.0, 5.5), &g, &[], &cost(3.8, 3.0));
+    assert_eq!(failed(&v), vec!["disk"], "{}", v.why);
+    let v = admit(&machine(50.0, 1.0, 3.9), &g, &[], &cost(0.5, 3.0));
+    assert_eq!(failed(&v), vec!["disk"], "under the owner's floor nothing starts: {}", v.why);
+    let low = GuardConfig { min_disk_gb: 1.0, ..GuardConfig::default() };
+    assert!(admit(&machine(50.0, 1.0, 3.0), &low, &[], &cost(1.8, 3.0)).ok, "an owner's floor under 2 GB is his");
 }
 
 /// An unread fact never refuses, as before.
@@ -192,12 +214,12 @@ fn builder_room_table() {
             None,
         ),
         (
-            "disk above the floor divided by a build's peak",
+            "disk above the hard floor divided by a build's peak",
             machine(80.0, 1.0, 14.0),
             vec![],
             0,
             cost(1.5, 1.0),
-            Some(4),
+            Some(8),
         ),
         ("memory is the tighter one", machine(30.0, 1.0, 40.0), vec![], 0, cost(1.0, 1.5), Some(3)),
         (
@@ -206,7 +228,7 @@ fn builder_room_table() {
             vec![running(3.0, 1.0, 1.0)],
             0,
             cost(1.5, 1.0),
-            Some(2),
+            Some(6),
         ),
         ("under the floor: none", machine(80.0, 1.0, 7.0), vec![], 0, cost(1.5, 1.0), Some(0)),
         ("swap over the limit with memory low: none", machine(20.0, 7.5, 40.0), vec![], 0, cost(1.0, 1.0), Some(0)),
@@ -226,7 +248,7 @@ fn builder_room_table() {
     let r = builder_room(&machine(20.0, 7.5, 40.0), &g, &[], 0, &cost(1.0, 1.0)).unwrap();
     assert!(r.why.contains("swap used 7.5 GB (limit 6 GB)"), "{}", r.why);
     let r = builder_room(&machine(80.0, 1.0, 14.0), &g, &[], 0, &cost(1.5, 1.0)).unwrap();
-    assert!(r.why.starts_with("6.0 GB disk above the floor, 12.8 GB free memory"), "{}", r.why);
+    assert!(r.why.starts_with("12.0 GB disk above the floor, 12.8 GB free memory"), "{}", r.why);
 }
 
 /// Two cold runs with no measurement anywhere never both start: an unknown cost reserves nothing, so the second waits

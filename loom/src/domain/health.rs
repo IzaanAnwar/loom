@@ -179,7 +179,7 @@ fn checks(f: &Facts, g: &GuardConfig, joining: bool, need: Need) -> Verdict {
         })
         .collect();
     if need.disk > 0 {
-        checks[2] = disk_after_builds(f.disk_free_bytes, need.disk, g.min_disk_gb);
+        checks.insert(3, disk_after_builds(f.disk_free_bytes, need.disk, run_floor_gb(g)));
     }
     if need.memory > 0 {
         checks.push(memory_for_builds(f.memory_free_bytes(), need.memory));
@@ -188,8 +188,17 @@ fn checks(f: &Facts, g: &GuardConfig, joining: bool, need: Need) -> Verdict {
     Verdict { ok: checks.iter().all(|c| c.ok), checks, why }
 }
 
-/// The owner's disk floor is what must stay free once the builds took their measured peak, not what is free now: the
-/// floor is there so the volume never fills, and it fills at the build's peak (a growing swap file takes it too).
+/// What must stay free once the builds took their measured peak: `HARD_DISK_FLOOR_GB`, or the owner's floor when it is
+/// lower. The owner's floor holds free disk before a run starts; stacking it on top of every peak as well kept a
+/// 5.5 GB disk out of a 1.5 GB build, while the volume only fills at the peak.
+pub fn run_floor_gb(g: &GuardConfig) -> f64 {
+    g.min_disk_gb.min(HARD_DISK_FLOOR_GB)
+}
+
+/// The free disk no build's peak may take: below it macOS itself starts failing writes.
+pub const HARD_DISK_FLOOR_GB: f64 = 2.0;
+
+/// The disk a run's peak leaves, against the floor builds may not cross (a growing swap file takes it too).
 fn disk_after_builds(free: Option<u64>, need: u64, floor_gb: f64) -> Check {
     let left = free.map(|f| (f as f64 - need as f64) / GB);
     let ok = left.is_none_or(|l| l >= floor_gb);

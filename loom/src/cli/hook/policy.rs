@@ -506,6 +506,10 @@ fn pr_write(cmd: &[String]) -> Option<(String, PrRef, bool)> {
     shell::api_pr(&api.path).map(|pr| ("gh api".to_string(), pr, false))
 }
 
+/// Heavy runs are CI-first: what the hook adds when it wraps one.
+pub const CI_FIRST: &str = " When the machine can't take it now, loom answers at once (exit 6): push and let CI test \
+                            it. Only a run CI can't do waits, with `--local`.";
+
 /// Why `simple`, one of the commands `line` runs, is refused. A run that needs a domain's lock is shown the whole
 /// line as it was written, wrapped so it runs under the lock: `loom lock run <domain> -- sh -c '<line>'`.
 fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
@@ -535,9 +539,10 @@ fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
         }
         if let Some(p) = domain.commands.iter().find(|p| shell::matches_pattern(cmd, p)) {
             let pattern = p.split_whitespace().filter(|w| !w.starts_with('!')).collect::<Vec<_>>().join(" ");
+            let ci_first = if name == "heavy" { CI_FIRST } else { "" };
             return Some(format!(
                 "`{pattern}` is a {name} run: run the line as `loom lock run {name} -- sh -c {}` so one runs at a \
-                 time.",
+                 time.{ci_first}",
                 shell::quote(line.trim())
             ));
         }
@@ -913,6 +918,7 @@ mod tests {
         ] {
             let d = deny(&c, cmd, &Fixed(None)).unwrap_or_else(|| panic!("{cmd} not denied"));
             assert!(d.contains("loom lock run heavy --"), "{d}");
+            assert!(d.contains("(exit 6): push and let CI test it") && d.contains("`--local`"), "CI-first: {d}");
         }
         for cmd in [
             "loom lock run heavy -- cargo test -p loom",

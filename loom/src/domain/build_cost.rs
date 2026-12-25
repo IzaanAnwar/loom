@@ -6,8 +6,8 @@
 //! One cost per repo and the largest peak: admission keeps room for a run's whole peak, and the run that fills
 //! the disk is the one at its peak, whatever its command. Pricing by command lumped a targeted `--lib` run and a full
 //! `--release` one together, and five cheap runs priced an expensive one. What keeps one bad sample from holding a repo
-//! out for good is that samples older than `FRESH` give way to newer ones, and that a run that does not fit has loom
-//! free disk first.
+//! out for good is that the last `RECENT` runs price it when there are any (the code and its builds change within
+//! days), samples older than `FRESH` give way to newer ones, and that a run that does not fit has loom free disk first.
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,9 @@ use crate::clock::Ts;
 /// Samples from this window price a run; older ones only when none is this fresh. The code and its dependencies move
 /// within a month, and a stale cost is still a better guess than none.
 pub const FRESH: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
+/// Samples from this window price a run before any older one: what the disk really lost in this week's runs, not a
+/// month-old worst case.
+pub const RECENT: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// One finished heavy run's measurements.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -118,13 +121,15 @@ pub fn estimate(samples: &[Sample], repo: &str, shared: Option<&str>, now: Ts) -
 }
 
 /// The largest disk and memory peaks of the samples `of` picks, with how many runs and the repo of the disk peak: the
-/// fresh ones when any is, else every age. Disk counts a run that overlapped another only when no clean one is known;
-/// memory is the run's own process tree and always counts.
+/// `RECENT` ones when any is, else the `FRESH` ones, else every age. Disk counts a run that overlapped another only
+/// when no clean one is known; memory is the run's own process tree and always counts.
 fn largest(samples: &[Sample], now: Ts, of: impl Fn(&Sample) -> bool) -> Option<(u64, u64, usize, String)> {
-    let oldest = now.minus(FRESH);
     let picked: Vec<&Sample> = samples.iter().filter(|s| of(s)).collect();
-    let fresh: Vec<&Sample> = picked.iter().copied().filter(|s| s.at.is_none_or(|at| at >= oldest)).collect();
-    let group = if fresh.is_empty() { picked } else { fresh };
+    let since = |window| {
+        let oldest = now.minus(window);
+        picked.iter().copied().filter(|s| s.at.is_none_or(|at| at >= oldest)).collect::<Vec<&Sample>>()
+    };
+    let group = [since(RECENT), since(FRESH), picked.clone()].into_iter().find(|g| !g.is_empty()).unwrap_or_default();
     let clean: Vec<&Sample> = group.iter().copied().filter(|s| !s.overlapped).collect();
     let disk = if clean.is_empty() { &group } else { &clean };
     let top = disk.iter().max_by_key(|s| s.disk_peak)?;
@@ -178,6 +183,16 @@ mod tests {
         assert_eq!(estimate(&[recent, old.clone()], "loom", None).disk_peak, GB, "only the fresh run");
         let c = estimate(&[old], "loom", None);
         assert_eq!((c.disk_peak, c.basis), (9 * GB, Basis::Repo { runs: 1 }), "the stale one, rather than nothing");
+    }
+
+    /// This week's runs price a repo before older ones: an older worst case gives way to what the disk lost since.
+    #[test]
+    fn this_weeks_runs_price_before_older_ones() {
+        let old = Sample { at: days_ago(12), ..sample("loom", 6.0, 3.0, false) };
+        let recent = Sample { at: days_ago(2), ..sample("loom", 1.5, 3.0, false) };
+        let c = estimate(&[old.clone(), recent], "loom", None);
+        assert_eq!((c.disk_peak, c.basis), (sample("", 1.5, 0.0, false).disk_peak, Basis::Repo { runs: 1 }));
+        assert_eq!(estimate(&[old], "loom", None).disk_peak, 6 * GB, "with nothing this week, the month's");
     }
 
     /// Disk counts an overlapped run only when no clean one is known; memory is the run's own and always counts.

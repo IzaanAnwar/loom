@@ -202,6 +202,53 @@ struct WeekBars: View {
     }
 }
 
+/// Daily bars, stacked by series in their fixed order: one bar per day that has any value.
+struct DayBars: View {
+    let points: [WeekPoint]
+    let series: [String]
+    var colors: [String: Color] = [:]
+    var unit: (Double) -> String = { short($0) }
+    var height: CGFloat = 160
+
+    private func color(_ name: String) -> Color { colors[name] ?? Series.color(series.firstIndex(of: name) ?? 0) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Chart(points) { point in
+                BarMark(x: .value("Day", point.week, unit: .day), y: .value("Value", point.value), width: .ratio(0.7))
+                    .foregroundStyle(color(point.series))
+                    .cornerRadius(2)
+            }
+            .chartLegend(.hidden)
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 6)) { _ in
+                    AxisValueLabel(format: .dateTime.day().month(.abbreviated)).font(TextStyle.footnote).foregroundStyle(Ink.tertiary)
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
+                    AxisGridLine().foregroundStyle(Ink.line)
+                    AxisValueLabel { if let n = value.as(Double.self) { Text(unit(n)).font(TextStyle.footnote).foregroundStyle(Ink.tertiary) } }
+                }
+            }
+            .frame(height: height)
+            .accessibilityElement()
+            .accessibilityLabel(summary)
+            if series.count > 1 { Legend(names: series, color: color) }
+        }
+    }
+
+    /// What the chart shows, for VoiceOver: each series' total and its worst day.
+    private var summary: String {
+        series.compactMap { name in
+            let mine = points.filter { $0.series == name }
+            guard let top = mine.max(by: { $0.value < $1.value }) else { return nil }
+            return "\(name): \(unit(mine.map(\.value).reduce(0, +))) in all, most on \(top.week.formatted(.dateTime.day().month(.wide)))"
+        }
+        .joined(separator: ". ")
+    }
+}
+
 /// Which colour is which: a small swatch and the name, in slot order.
 struct Legend: View {
     let names: [String]

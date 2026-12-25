@@ -32,6 +32,63 @@ pub struct Insights {
     pub models: Vec<ModelUse>,
     pub items: Vec<ItemUse>,
     pub releases: Vec<ReleaseRow>,
+    /// Time loom itself held work back, per day of the window (`loom.blocked`); the target is near zero.
+    #[serde(default)]
+    pub blocked: Blocked,
+}
+
+/// Time loom held work back over the window: in all, and per UTC day that had any, by cause.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Blocked {
+    #[serde(flatten)]
+    pub total: BlockedTime,
+    pub days: Vec<BlockedDay>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlockedDay {
+    /// 00:00 UTC.
+    pub day: Ts,
+    #[serde(flatten)]
+    pub time: BlockedTime,
+}
+
+/// Seconds held back by each cause: waiting for the machine (`gate_s`), for a heavy slot (`queue_s`), and retrying a
+/// busy database (`busy_s`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BlockedTime {
+    pub gate_s: f64,
+    pub queue_s: f64,
+    pub busy_s: f64,
+}
+
+impl BlockedTime {
+    fn add(&mut self, cause: &str, secs: f64) {
+        match cause {
+            "gate" => self.gate_s += secs,
+            "queue" => self.queue_s += secs,
+            "busy" => self.busy_s += secs,
+            _ => {}
+        }
+    }
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// The window's `loom.blocked` events summed per UTC day and in all.
+pub fn blocked(events: &[Event], since: Ts, now: Ts) -> Blocked {
+    let mut days: BTreeMap<i64, BlockedTime> = BTreeMap::new();
+    let mut total = BlockedTime::default();
+    for e in events.iter().filter(|e| e.kind == ty::LOOM_BLOCKED && e.ts >= since && e.ts <= now) {
+        let (Some(cause), Some(ms)) = (e.subject.as_deref(), e.data.get("ms").and_then(Value::as_f64)) else {
+            continue;
+        };
+        let day = e.ts.unix_ms() - e.ts.unix_ms().rem_euclid(DAY_MS);
+        days.entry(day).or_default().add(cause, ms / 1000.0);
+        total.add(cause, ms / 1000.0);
+    }
+    let days = days.into_iter().map(|(ms, time)| BlockedDay { day: Ts::from_unix_ms(ms), time }).collect();
+    Blocked { total, days }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,7 +225,11 @@ pub fn query(r: &dyn Reader, cfg: &Config, now: Ts, window: Option<&str>) -> Res
     let d = super::load(r)?;
     let kpi = super::compute::compute(&d, cfg, now, window, span, None);
     let errors = r.events(&EventQuery { kinds: vec![ty::RUN_ERROR.to_string()], ..Default::default() })?;
-    Ok(build(&d, &kpi, &errors, now, window, span))
+    let mut insights = build(&d, &kpi, &errors, now, window, span);
+    let since = now.minus(span);
+    let held = EventQuery { kinds: vec![ty::LOOM_BLOCKED.to_string()], since: Some(since), ..Default::default() };
+    insights.blocked = blocked(&r.events(&held)?, since, now);
+    Ok(insights)
 }
 
 fn build(d: &Dataset, kpi: &KpiReport, run_errors: &[Event], now: Ts, window: &str, span: Duration) -> Insights {
@@ -329,6 +390,7 @@ fn build(d: &Dataset, kpi: &KpiReport, run_errors: &[Event], now: Ts, window: &s
         models,
         items,
         releases,
+        blocked: Blocked::default(),
     }
 }
 
@@ -444,5 +506,35 @@ mod tests {
         let s = stat(vec![10.0, 30.0, 20.0, 40.0]);
         assert_eq!((s.median_s, s.p90_s, s.n), (Some(25.0), Some(40.0), 4));
         assert_eq!(stat(vec![]), Stat::default());
+    }
+
+    /// Time loom held work back is summed per UTC day and cause; outside the window it doesn't count.
+    #[test]
+    fn blocked_time_is_summed_per_day_and_cause() {
+        let held = |seq: i64, cause: &str, ms: u64, at: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"seq": seq, "id": format!("E{seq}"), "ts": at,
+                "type": "loom.blocked", "actor_id": "owner", "session_id": null, "run_id": null, "work_id": null,
+                "decision_id": null, "subject": cause, "outcome": null, "data": {"ms": ms, "command": "cargo test"},
+                "source": "cli", "notify": false, "to_session": null, "delivered_at": null, "dedupe": null}))
+            .unwrap()
+        };
+        let events = [
+            held(1, "gate", 90_000, "2026-12-24T23:00:00.000Z"),
+            held(2, "gate", 30_000, "2026-12-25T01:00:00.000Z"),
+            held(3, "queue", 600_000, "2026-12-25T02:00:00.000Z"),
+            held(4, "busy", 2_500, "2026-12-25T03:00:00.000Z"),
+            held(5, "gate", 50_000, "2026-12-10T03:00:00.000Z"),
+        ];
+        let now: Ts = "2026-12-25T12:00:00Z".parse().unwrap();
+        let b = blocked(&events, now.minus(Duration::from_secs(7 * 86_400)), now);
+        assert_eq!(b.total, BlockedTime { gate_s: 120.0, queue_s: 600.0, busy_s: 2.5 });
+        let days: Vec<(String, BlockedTime)> = b.days.iter().map(|d| (d.day.to_string(), d.time)).collect();
+        assert_eq!(
+            days,
+            [
+                ("2026-12-24T00:00:00.000Z".to_string(), BlockedTime { gate_s: 90.0, queue_s: 0.0, busy_s: 0.0 }),
+                ("2026-12-25T00:00:00.000Z".to_string(), BlockedTime { gate_s: 30.0, queue_s: 600.0, busy_s: 2.5 }),
+            ]
+        );
     }
 }

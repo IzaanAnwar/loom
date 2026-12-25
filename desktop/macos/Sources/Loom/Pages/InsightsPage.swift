@@ -211,6 +211,7 @@ private struct InsightsLocal: View {
                                 WeekPoint(week: start, series: "Failed", value: failed)]
                     }, series: ["Ended well", "Failed"], colors: ["Ended well": Series.neutral, "Failed": Series.failed])
                 }
+                BlockedByLoom(blocked: value["blocked"])
                 SectionLabel("How long work takes")
                 ForEach([("idea_to_merged", "Created to merged"), ("idea_to_done", "Created to verified"), ("idea_to_prod", "Created to prod"),
                          ("review_wait", "Waiting for review"), ("qa_to_prod", "QA to prod")], id: \.0) { key, name in
@@ -256,6 +257,38 @@ private struct InsightsLocal: View {
         keys.flatMap { key, name in
             weeks.compactMap { week in week["start"].date.map { WeekPoint(week: $0, series: name, value: week[key].double ?? 0) } }
         }
+    }
+}
+
+/// Time loom itself held work back: heavy runs waiting for the machine or a slot, and retries of a busy database. The
+/// target is near zero, so a day with any shows as a bar.
+private struct BlockedByLoom: View {
+    let blocked: JSON
+
+    private static let causes = [("gate_s", "Waiting for the machine"), ("queue_s", "Waiting for a slot"), ("busy_s", "Busy database")]
+
+    var body: some View {
+        let total = Self.causes.map { blocked[$0.0].double ?? 0 }.reduce(0, +)
+        let days = blocked["days"].array
+        ChartCard(title: "Time loom held work back", note: total == 0
+                  ? "None in these days: no run waited on loom's guards."
+                  : "\(heldFor(total)) in all. Heavy runs that can't start go to CI at once, so this should stay near zero.") {
+            if !days.isEmpty {
+                DayBars(points: days.flatMap { day -> [WeekPoint] in
+                    guard let date = day["day"].date else { return [] }
+                    return Self.causes.map { WeekPoint(week: date, series: $0.1, value: (day[$0.0].double ?? 0) / 60) }
+                }, series: Self.causes.map(\.1), colors: ["Busy database": Series.neutral], unit: { "\(Int($0.rounded()))m" })
+            }
+            StatLine(stats: Self.causes.map { key, name in
+                .init(value: heldFor(blocked[key].double ?? 0), label: name.lowercased(), isBad: (blocked[key].double ?? 0) >= 600)
+            })
+            .padding(.top, 8)
+        }
+    }
+
+    /// Seconds as a short span: "40s", "12m", "1.5h".
+    private func heldFor(_ seconds: Double) -> String {
+        seconds < 60 ? "\(Int(seconds.rounded()))s" : hours(seconds / 3600)
     }
 }
 

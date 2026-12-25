@@ -113,7 +113,9 @@ fn run_one(
         target,
         repo,
     );
-    let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd, Some(build))?;
+    // The merge proof is the local check itself, so it waits for the machine rather than going to CI.
+    let how = crate::cli::core::lock::Hold { ttl: LEASE, wait, release: false, local: true };
+    let exit = hold(app, HEAVY, how, &text, cmd, Some(build))?;
     let ms = started.elapsed().as_millis() as i64;
     let changed = !export.unchanged();
     if changed {
