@@ -16,6 +16,7 @@ pub(crate) mod shell;
 pub(crate) mod system;
 pub mod text;
 mod tools;
+mod writes;
 mod yard_push;
 
 use std::collections::BTreeMap;
@@ -30,7 +31,6 @@ use crate::cli::app::{App, Caller, Out};
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::input::RunStart;
-use crate::domain::item_key::ItemKeys;
 use crate::domain::mask::mask_command;
 use crate::domain::model::*;
 use crate::domain::ops::file_claim::made::{self, How};
@@ -41,8 +41,6 @@ use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx};
 
 const RESUMABLE: &[ExecState] = &[ExecState::Interrupted, ExecState::Lost, ExecState::Stalled];
 const RESUMABLE_WINDOW: Duration = Duration::from_secs(7 * 86_400);
-/// Claude Code saves a SessionStart text over about 10,000 characters to a file and shows a 2 KB preview.
-const BRIEF_CAP: usize = 8 * 1024;
 const MAX_SUMMARY: usize = 4096;
 
 #[derive(Debug, clap::Args)]
@@ -304,17 +302,14 @@ fn added_context(input: &Input, default_event: &str, text: String) -> Out {
     reply(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
 }
 
-/// What a session is shown of Needs you: the rows it presents, how many rows other sessions present, and the
-/// owner's open notes to it. Never answered decisions.
+/// What a session is shown of Needs you: its own rows, and the owner's open notes to it. Never answered decisions.
 struct Shown {
     list: ops::needs_you::NeedsYou,
-    others: usize,
     notes: Vec<Decision>,
 }
 
 fn shown(r: &dyn Reader, ctx: &Ctx, session: Option<&str>) -> Result<Shown> {
     let all = ops::needs_you::list(r, ctx.cfg, ctx.now)?;
-    let total = all.count;
     let list = match session {
         Some(sid) => ops::needs_you::for_session(r, ctx.now, sid, all)?,
         None => all,
@@ -328,17 +323,26 @@ fn shown(r: &dyn Reader, ctx: &Ctx, session: Option<&str>) -> Result<Shown> {
     for d in &mut notes {
         d.what = ops::question::named(r, &d.what)?;
     }
-    Ok(Shown { others: total - list.count, list, notes })
+    Ok(Shown { list, notes })
 }
 
 impl Shown {
-    /// The session's rows, the owner's notes to it, and, at start, the count of other sessions' rows.
-    fn text(&self, with_others: bool) -> String {
-        let mut parts = vec![ops::needs_you::block(&self.list, ops::needs_you::BLOCK_CAP), text::notes(&self.notes)];
-        if with_others && self.others > 0 {
-            parts.push(text::others_line(self.others));
-        }
-        parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+    /// The rows and the owner's notes that `seen`, the session's last fingerprint, lacks.
+    fn text(&self, seen: &str) -> String {
+        let known: Vec<&str> = seen.split([',', '|']).collect();
+        let notes: Vec<&Decision> = self.notes.iter().filter(|d| !known.contains(&d.id.as_str())).collect();
+        let rows = ops::needs_you::block(&self.list, seen, ops::needs_you::BLOCK_CAP);
+        [rows, text::notes(&notes)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// The part of the fingerprint whose rows `text` names.
+    fn named_in(&self, text: &str) -> String {
+        let print = self.fingerprint();
+        let named = print.split([',', '|']).filter(|k| {
+            let id = k.split(':').next().unwrap_or_default();
+            !id.is_empty() && text.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| w == id)
+        });
+        named.collect::<Vec<_>>().join(",")
     }
 
     /// What the session saw: its rows and notes.
@@ -358,9 +362,17 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
     // When the process started, so a later stop can tell it from another given its pid.
     let started = me.as_ref().and_then(|(pid, _)| crate::host::procs::started(u32::try_from(*pid).ok()?));
     let host = system::hostname();
-    let gone = app.read(|r, _| gone_sessions(r, sid, &host))?;
     let how = input.source.as_deref().unwrap_or("startup");
-    let adopted = app.write(Source::Hook, |tx, ctx| {
+    let process = ops::carry::Process {
+        host: host.clone(),
+        pid: me.as_ref().map(|(pid, _)| *pid),
+        started_at: started.map(|at| at.unix_ms()),
+        job: system::background_job(runtime),
+        cleared: how == "clear",
+        one_off: me.as_ref().is_some_and(|(pid, _)| system::runs_one_prompt(*pid)),
+    };
+    let gone = app.read(|r, _| gone_sessions(r, sid, &host))?;
+    let brief = app.write(Source::Hook, |tx, ctx| {
         for (other, pid) in &gone {
             if tx.session(other)?.is_some_and(|s| s.ended_at.is_none()) {
                 ops::session::end(tx, ctx, other, "process gone", Some(&format!("session.gone:{other}:{pid}")))?;
@@ -374,6 +386,9 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             ops::resume::reopened(tx, ctx, sid, "resume")?;
         }
         keep_transcript(tx, sid, input.transcript_path.as_deref())?;
+        if !was_live {
+            ops::carry::on_start(tx, ctx, sid, &process)?;
+        }
         name_if_unnamed(tx, ctx, sid)?;
         ops::room::set_presence(tx, sid, "idle", ctx.now)?;
         // The runtime and account a resume needs, with the process when found.
@@ -386,8 +401,11 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             Some((pid, comm)) => {
                 let mut data =
                     json!({"pid": pid, "comm": comm, "host": host, "runtime": runtime.process, "account": account});
-                if let Some(at) = started {
-                    data["started_at"] = json!(at.unix_ms());
+                if let Some(at) = process.started_at {
+                    data["started_at"] = json!(at);
+                }
+                if let Some(job) = &process.job {
+                    data["job"] = json!(job);
                 }
                 (data, pid.to_string())
             }
@@ -402,70 +420,43 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             .data(data)
             .dedupe(format!("{}:{sid}:{key}", ty::SESSION_PROCESS));
         ops::emit(tx, ctx, ev)?;
-        let adopted = ops::inbox::adopt(tx, ctx, sid)?;
-        let brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
+        ops::inbox::adopt(tx, ctx, sid)?;
+        let mut brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
+        // The start lists every stopped run itself (`resumable`).
+        let died: Vec<i64> = brief.died.iter().map(|d| d.seq).collect();
+        brief.news.retain(|n| !died.contains(n));
         ops::needs_you::sweep(tx, ctx)?;
-        // A fresh, cleared or compacted context saw nothing yet; a resumed one keeps what it saw.
-        if how != "resume" {
-            tx.set_meta(&format!("{REMINDER}{sid}"), "")?;
-        }
-        let seen = shown(&*tx, ctx, Some(sid))?;
-        let changed = !remember_reminder(tx, sid, &seen.fingerprint())?;
-        Ok((adopted, brief, changed))
+        Ok(brief)
     })?;
-    let (adopted, brief, changed) = adopted;
     let warning = (how == "compact").then(|| compact::check(app, input)).flatten();
-    let packet = rules::on_session_start(app, input, how).unwrap_or_else(log_rules);
-    let text = app.read(|r, ctx| {
-        let b = ops::briefing::parts(&brief, ctx.now);
-        let named = |t: String| ops::question::named(r, &t);
+    if let Err(e) = rules::on_session_start(app, input, how) {
+        crate::errln!("loom hook: rules: {}", e.message);
+    }
+    let (text, shown) = app.read(|r, ctx| {
         let items: Vec<String> = brief.items.iter().map(|i| i.id.clone()).collect();
-        let (runs, more) = resumable(r, ctx, sid, &items)?;
-        // Each messages line is named on its own, so every direct message's row keeps its span through to the cap.
-        let (mut messages, mut rows) = (String::new(), Vec::new());
-        for (id, line) in &b.messages {
-            if !messages.is_empty() {
-                messages.push('\n');
-            }
-            let start = messages.len();
-            messages.push_str(&named(line.clone())?);
-            rows.extend(id.clone().map(|id| (id, start..messages.len())));
-        }
-        // The principle lines come first, so the brief's cap never cuts them.
+        let stopped = resumable(r, ctx, sid, &items)?;
+        let shown = ops::briefing::lines(r, &brief, ctx.now, Some(stopped))?;
         let repo = input.cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
-        let principles = ops::principles::reminder(r, ctx.cfg, ctx.now, repo.as_deref())?;
-        let mut parts: Vec<String> = principles.into_iter().collect();
-        parts.push(named(b.head)?);
         let reopened = ops::resume::awaits_person(r, sid)?;
+        let mut parts: Vec<String> =
+            ops::principles::reminder(r, ctx.cfg, ctx.now, repo.as_deref())?.into_iter().collect();
         if reopened {
             parts.push(text::RESUMED.to_string());
         }
         parts.extend(warning);
-        parts.extend(packet);
-        if changed {
-            parts.push(shown(r, ctx, Some(sid))?.text(true));
-        }
-        parts.push(named(b.mine)?);
-        let at: usize = parts.iter().filter(|p| !p.is_empty()).map(|p| p.len() + 2).sum();
-        let rows: Vec<_> = rows.into_iter().map(|(id, span)| (id, at + span.start..at + span.end)).collect();
-        parts.push(messages);
-        if !adopted.adopted.is_empty() {
-            parts.push(format!(
-                "{} owner action(s) for sessions that have ended now come to this session.",
-                adopted.adopted.len()
-            ));
-        }
-        parts.push(text::resumable(&runs, more));
-        parts.push(named(b.rest)?);
-        parts.push(format!("loom: {}", ops::capacity::compute(r, ctx)?.line));
+        parts.push(ops::briefing::text(&shown));
         parts.push(text::room_join(&ops::room::who(r, ctx, false)?, reopened));
         parts.extend(crate::cli::core::plugin::stale_note());
-        let full = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
-        Ok((text::capped(&full, BRIEF_CAP), text::rows_kept(&full, BRIEF_CAP, &rows)))
+        Ok((parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n"), shown))
     })?;
-    let (text, kept) = text;
-    // Only the messages whose row survived the cap whole are read; the rest wait for `loom room read`.
-    app.write(Source::Hook, |tx, ctx| ops::briefing::ack_shown(tx, ctx, &brief, |m| kept.contains(&m.id)))?;
+    app.write(Source::Hook, |tx, ctx| {
+        // The rows the brief named are not news on the next prompt.
+        if how != "resume" {
+            let named = self::shown(&*tx, ctx, Some(sid))?.named_in(&text);
+            tx.set_meta(&format!("{REMINDER}{sid}"), &named)?;
+        }
+        ops::briefing::ack_shown(tx, ctx, &brief, &shown)
+    })?;
     Ok(added_context(input, "SessionStart", text))
 }
 
@@ -506,14 +497,15 @@ fn keep_transcript(tx: &mut dyn Tx, sid: &str, transcript: Option<&str>) -> Resu
     Ok(())
 }
 
-/// Every session joins the room with a name: an unnamed one gets a short word no live session uses
-/// (`ops::names`); `loom session name` renames it.
+/// Every session joins the room with a name: an unnamed one gets a short word no session of the last week used
+/// (`ops::names`), so it never takes an ended session's mail; `loom session name` renames it.
 fn name_if_unnamed(tx: &mut dyn Tx, ctx: &Ctx, sid: &str) -> Result<()> {
     let Some(s) = tx.session(sid)? else { return Ok(()) };
     if s.name.is_some() {
         return Ok(());
     }
-    let taken: Vec<String> = tx.live_sessions()?.into_iter().filter(|o| o.id != sid).filter_map(|o| o.name).collect();
+    let recent = tx.sessions_since(ctx.now.minus(ops::msg::WAITS_FOR))?;
+    let taken: Vec<String> = recent.into_iter().filter(|o| o.id != sid).filter_map(|o| o.name).collect();
     ops::claim::name_session(tx, ctx, Some(sid), &ops::names::session_name(&taken, sid)).map(|_| ())
 }
 
@@ -554,63 +546,49 @@ fn gone_sessions(r: &dyn Reader, me: &str, host: &str) -> Result<Vec<(String, i6
         .collect())
 }
 
-/// Subagent runs of the last week that stopped unfinished and nothing resumed, newest first: those of session `sid`
-/// or on one of its `items`, and how many of other sessions' there are besides.
-fn resumable(r: &dyn Reader, ctx: &Ctx, sid: &str, items: &[String]) -> Result<(Vec<text::Resumable>, usize)> {
+/// Subagent runs of the last week that stopped unfinished and nothing resumed, newest first, one line each: those of
+/// session `sid`, of the one it carries on from, or on one of its `items`.
+fn resumable(r: &dyn Reader, ctx: &Ctx, sid: &str, items: &[String]) -> Result<Vec<String>> {
     let q = RunQuery {
         states: RESUMABLE.to_vec(),
         started_after: Some(ctx.now.minus(RESUMABLE_WINDOW)),
         ..Default::default()
     };
-    let mut runs: Vec<Run> =
-        r.runs(&q)?.into_iter().filter(|run| run.kind != RunKind::Session && run.resumed_by.is_none()).collect();
+    let mut mine = ops::carry::past(r, sid)?;
+    mine.push(sid.to_string());
+    let mut runs: Vec<Run> = r
+        .runs(&q)?
+        .into_iter()
+        .filter(|run| run.kind != RunKind::Session && run.resumed_by.is_none())
+        .filter(|run| {
+            run.session_id.as_ref().is_some_and(|s| mine.contains(s))
+                || run.work_id.as_ref().is_some_and(|w| items.contains(w))
+        })
+        .collect();
     runs.sort_by_key(|run| std::cmp::Reverse(run.last_seen_at));
-    let (mine, others): (Vec<Run>, Vec<Run>) = runs.into_iter().partition(|run| {
-        run.session_id.as_deref() == Some(sid) || run.work_id.as_ref().is_some_and(|w| items.contains(w))
-    });
-    let mut out = Vec::new();
-    for run in mine {
-        let work = match &run.work_id {
-            Some(id) => r.work(id)?.map(|w| WorkRef::from(&w)),
-            None => None,
-        };
-        let tail = r.events(&EventQuery {
-            run_id: Some(run.id.clone()),
-            newest_first: true,
-            limit: Some(50),
-            ..Default::default()
-        })?;
-        let worktree = tail.iter().find(|e| e.kind == ty::WORKTREE_ADDED).and_then(|e| e.subject.clone());
-        let branch = tail
-            .iter()
-            .filter(|e| e.kind == ty::GIT_COMMIT || e.kind == ty::WORKTREE_ADDED)
-            .find_map(|e| e.data["branch"].as_str().map(str::to_string))
-            .or_else(|| tail.iter().find(|e| e.kind == ty::GIT_PUSH).and_then(|e| e.subject.clone()));
-        out.push(text::Resumable { run, work, worktree, branch });
-    }
-    Ok((out, others.len()))
+    Ok(runs.iter().map(text::stopped).collect())
 }
 
 const REMINDER: &str = "reminder.";
 
-/// Whether the session was last shown exactly this list (`Shown::fingerprint`); what it is shown now is remembered.
-fn remember_reminder(tx: &mut dyn Tx, sid: &str, now: &str) -> Result<bool> {
+/// What the session was last shown (`Shown::fingerprint`), with what it is shown now remembered in its place.
+fn swap_reminder(tx: &mut dyn Tx, sid: &str, now: &str) -> Result<String> {
     let key = format!("{REMINDER}{sid}");
-    let same = tx.meta(&key)?.as_deref() == Some(now);
-    if !same {
+    let last = tx.meta(&key)?.unwrap_or_default();
+    if last != now {
         tx.set_meta(&key, now)?;
     }
-    Ok(same && !now.is_empty())
+    Ok(last)
 }
 
-/// Each prompt: the open decisions (nothing while they are what the session was last shown), and the messages that
-/// reached this session since its last turn (read once: they are marked read here). A prompt proves the session is
-/// live, so one loom never saw start (it began before the plugin's hooks were installed) or wrongly ended is started
-/// here.
+/// Each prompt: what is new on the owner's list, and the messages that reached this session since its last turn, as
+/// many as one prompt carries (those are marked read here; the rest are listed and stay unread). A prompt proves the
+/// session is live, so one loom never saw start (it began before the plugin's hooks were installed) or wrongly ended
+/// is started here.
 fn context(app: &mut App, input: &Input) -> Result<Out> {
     let main = input.session_id.as_deref().filter(|_| input.agent_id.is_none());
     let answered = owner_prompt_answers(app, input);
-    let (decisions, messages, repeated, named, waited) = app.write(Source::Hook, |tx, ctx| {
+    let (decisions, messages, seen, named, waited) = app.write(Source::Hook, |tx, ctx| {
         if let Some(sid) = input.session_id.as_deref()
             && input.agent_id.is_none()
             && !session_is_live(&*tx, sid)?
@@ -636,44 +614,26 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
                 }
                 ops::msg::deliver_pending(tx, ctx, sid)?;
                 let unread = ops::msg::list(&*tx, ctx.now, sid, false)?;
-                ops::msg::ack(tx, ctx, sid, &unread.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
-                ops::near::route::in_order(&*tx, ctx, &ops::msg::Member::main(sid), unread)
+                let mut unread = ops::near::route::in_order(&*tx, ctx, &ops::msg::Member::main(sid), unread);
+                unread.sort_by_key(|m| !ops::msg::from_owner(m));
+                let shown: Vec<String> = unread[..ops::msg::fitting(&unread)].iter().map(|m| m.id.clone()).collect();
+                if !shown.is_empty() {
+                    ops::msg::ack(tx, ctx, sid, &shown)?;
+                }
+                unread
             }
             None => Vec::new(),
         };
         ops::needs_you::sweep(tx, ctx)?;
         let decisions = shown(&*tx, ctx, input.session_id.as_deref())?;
-        let repeated = match input.session_id.as_deref() {
-            Some(sid) if input.agent_id.is_none() => remember_reminder(tx, sid, &decisions.fingerprint())?,
-            _ => false,
-        };
-        let mut named = match input.prompt.as_deref().filter(|p| ops::cockpit::is_loom_prompt(p)) {
-            Some(p) => named_items(&*tx, p)?,
+        let seen = match main {
+            Some(sid) => swap_reminder(tx, sid, &decisions.fingerprint())?,
             None => String::new(),
         };
-        if let (None, Some(p)) = (&input.agent_id, input.prompt.as_deref())
-            && !ops::cockpit::is_loom_prompt(p)
-            && crate::domain::planning::states_outcome(p, &ItemKeys::load(ctx.cfg, &*tx)?)
-        {
-            let note = "loom: this reads like a new outcome to plan. Plan it with the plan-work skill: a plan file, \
-                        `loom work decompose <parent> --plan <file> --check` until no BLOCK remains, then --propose.";
-            named = [named, note.to_string()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
-        }
-        // A nudge is a hint: a failed read never costs the prompt its context.
-        let ids: Vec<String> = match (&input.agent_id, input.prompt.as_deref()) {
-            (None, Some(p)) => {
-                ops::channel::mentions(p).into_iter().filter(|id| !id.starts_with("D-")).take(NAMED_MAX).collect()
-            }
-            _ => Vec::new(),
+        let mut named = match input.prompt.as_deref().filter(|p| ops::cockpit::is_loom_prompt(p)) {
+            Some(p) => named_items(&*tx, p, input.session_id.as_deref().unwrap_or_default())?,
+            None => String::new(),
         };
-        if !ids.is_empty() {
-            let proposed = ops::proposal::open(&*tx, ctx).unwrap_or_default();
-            for id in ids {
-                if let Some(note) = ops::epic_rows::plan_nudge(&*tx, ctx, &id, &proposed).ok().flatten() {
-                    named = [named, note].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
-                }
-            }
-        }
         if let (None, Some(sid), Some(p)) = (&input.agent_id, input.session_id.as_deref(), input.prompt.as_deref())
             && !ops::cockpit::is_loom_prompt(p)
             && let Some(d) = ops::correction::draft_from_prompt(tx, ctx, sid, p)?
@@ -684,7 +644,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
                 .collect::<Vec<_>>()
                 .join("\n\n");
         }
-        Ok((decisions, messages, repeated, named, waited))
+        Ok((decisions, messages, seen, named, waited))
     })?;
     // A wake-up prompt for messages a tool call already showed (the module queued it while the turn ran): no new
     // turn for nothing.
@@ -694,7 +654,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             "reason": "loom: those messages were already shown in the last turn (after a tool call); nothing new",
         })));
     }
-    let reminder = if repeated { String::new() } else { decisions.text(false) };
+    let reminder = decisions.text(&seen);
     // A prompt mid-turn closes no running call (P3): it only judges what the session's worktrees made so far.
     let claims = match commit_watch::member(input) {
         Some(me) => {
@@ -710,15 +670,9 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         true => text::waiting_messages(&messages),
         false => text::messages(&messages),
     };
-    let throttle = throttle_line(app)?.map(|l| format!("loom: {l}")).unwrap_or_default();
     let parts: Vec<String> =
-        [answered, named, messages, reminder, claims, throttle].into_iter().filter(|p| !p.is_empty()).collect();
+        [answered, named, messages, reminder, claims].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
-}
-
-/// Full throttle's standing line while it is on, so a session that started or compacted since still knows.
-fn throttle_line(app: &mut App) -> Result<Option<String>> {
-    app.read(|r, ctx| Ok(ops::throttle::active(r, ctx.now)?.map(|t| ops::throttle::line(ctx.cfg, &t))))
 }
 
 /// The decisions the owner answered by typing them in this prompt, each recorded as the owner's own
@@ -762,14 +716,19 @@ const NAMED_CHARS: usize = 200;
 
 /// The plugin module's prompts carry only ids: what each decision and item it names says reaches the turn
 /// here, as loom's data written by agents or people, never as instructions.
-fn named_items(r: &dyn Reader, prompt: &str) -> Result<String> {
+fn named_items(r: &dyn Reader, prompt: &str, session: &str) -> Result<String> {
     let flat = |s: &str| clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), NAMED_CHARS).to_string();
     let mut lines = Vec::new();
     for id in ops::channel::mentions(prompt).into_iter().take(NAMED_MAX) {
         if id.starts_with("D-") {
             if let Some(d) = r.decision(&id)? {
                 let answer = d.answer.as_deref().map(|a| format!(" | answer: {}", flat(a))).unwrap_or_default();
-                lines.push(format!("- {id} ({}): {}{answer}", d.state.as_str(), flat(&d.what)));
+                let asker = match d.answer {
+                    Some(_) => ops::carry::asked_by_another(r, &d, session)?,
+                    None => None,
+                };
+                let asker = asker.map(|a| format!(" | asked by {a}")).unwrap_or_default();
+                lines.push(format!("- {id} ({}): {}{answer}{asker}", d.state.as_str(), flat(&d.what)));
             }
         } else if let Some(w) = r.work(&id)? {
             let moved = if w.id == id { String::new() } else { format!(", now {}", w.id) };
@@ -1031,8 +990,8 @@ fn brief_start(path: &str) -> Option<String> {
 
 /// A run's topic: its headline, led by its item when the headline doesn't name it.
 /// PreToolUse for AskUserQuestion (v3, the owner cockpit): each question becomes a loom decision, or joins the same
-/// question another session asked. One a rule or an earlier answer covers is answered without the pop-up; while the
-/// owner is away the call waits up to `cockpit.hold` for an answer on the Now page, then pops up as usual.
+/// question another session asked. One a rule or an earlier answer covers is answered at once. Any other is on the
+/// owner's list and the agent carries on: no pop-up holds its turn, and the answer comes to it as a prompt.
 fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
     let questions = ops::cockpit::Question::from_input(&input.tool_input);
     if questions.is_empty() || input.session_id.is_none() {
@@ -1051,50 +1010,56 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
         return Ok(guard_block(app, input, call_refusal(&questions, &gaps, &repeats)));
     }
     let tool_use = input.tool_use_id.clone();
-    let (asked, away, hold, min) = app.write(Source::Hook, |tx, ctx| {
+    let (asked, min) = app.write(Source::Hook, |tx, ctx| {
         let asked = ops::cockpit::ask(tx, ctx, &questions, tool_use.as_deref())?;
-        let away = ops::cockpit::owner_away(&*tx, ctx)?;
-        let hold = ops::settings::duration(&*tx, ctx.cfg, "cockpit.hold")?.min(Duration::from_secs(1800));
-        Ok((asked, away, hold, ops::question::min_words(&*tx, ctx.cfg)?))
+        Ok((asked, ops::question::min_words(&*tx, ctx.cfg)?))
     })?;
     if asked.iter().any(|a| matches!(a, ops::cockpit::Asked::Refused { .. })) {
         return Ok(guard_block(app, input, call_refusal(&questions, &[], &asked)));
     }
-    let ids: Vec<&str> = asked.iter().map(|a| a.decision()).collect();
-    let started = std::time::Instant::now();
-    loop {
-        if let Some(answers) = app.read(|r, _| ops::cockpit::answers_for(r, &questions, &asked))? {
-            let by: Vec<String> = asked
-                .iter()
-                .map(|a| match a {
-                    ops::cockpit::Asked::Answered { decision, by, .. } => format!("{decision} ({by})"),
-                    other => format!("{} (the owner in loom)", other.decision()),
-                })
-                .collect();
-            let mut updated = input.tool_input.clone();
-            updated["answers"] = Value::Object(keyed_as_asked(input, answers));
-            return Ok(reply(json!({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "permissionDecisionReason": format!("answered in loom: {}", by.join(", ")),
-                "updatedInput": updated,
-            }})));
-        }
-        if !away || started.elapsed() >= hold {
-            break;
-        }
-        std::thread::sleep(Duration::from_secs(1));
+    if let Some(answers) = app.read(|r, _| ops::cockpit::answers_for(r, &questions, &asked))? {
+        let by: Vec<String> = asked
+            .iter()
+            .map(|a| match a {
+                ops::cockpit::Asked::Answered { decision, by, .. } => format!("{decision} ({by})"),
+                other => format!("{} (the owner in loom)", other.decision()),
+            })
+            .collect();
+        let mut updated = input.tool_input.clone();
+        updated["answers"] = Value::Object(keyed_as_asked(input, answers));
+        return Ok(reply(json!({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": format!("answered in loom: {}", by.join(", ")),
+            "updatedInput": updated,
+        }})));
     }
-    let mut notes = vec![format!(
-        "loom recorded this as {}; the owner can also answer it on the board's Now page.",
-        ids.join(", ")
-    )];
+    // A call with some answers already still waits for the rest, so it says the ones it has.
+    let (mut open, mut notes) = (Vec::new(), Vec::new());
+    for a in &asked {
+        match a {
+            ops::cockpit::Asked::Answered { decision, answer, by } => {
+                notes.push(format!("{decision} is answered already: {answer} ({by})."));
+            }
+            other => open.push(other.decision()),
+        }
+    }
+    notes.insert(0, asked_the_owner(&open));
     notes.extend(questions.iter().filter_map(|q| ops::question::pop_up_warning(min, q)));
     notes.extend(asked.iter().filter_map(|a| match a {
         ops::cockpit::Asked::Opened { note: Some(n), decision } => Some(format!("{decision}: {n}")),
         _ => None,
     }));
-    Ok(reply(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": notes.join("\n")}})))
+    Ok(refuse_tool(notes.join("\n")))
+}
+
+/// What an agent hears when loom took its question to the owner in place of the pop-up.
+fn asked_the_owner(ids: &[&str]) -> String {
+    format!(
+        "loom asked the owner: {} on Needs you in the app. Not a refusal: don't ask again and don't wait. Leave what \
+         needs the answer undone and carry on with the rest; the answer arrives as a prompt in this session.",
+        ids.join(", ")
+    )
 }
 
 /// Why a call of the question box is refused whole: what each question at fault lacks (`gaps`, by its place) or
@@ -1214,10 +1179,15 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
     let commits = coord::commits(command, &cwd);
-    let advice = match commits.is_empty() {
-        true => None,
-        false => rules::on_commit(app, input, &commits).unwrap_or_else(log_rules),
-    };
+    let written = writes::written(command, &cwd);
+    let advice = [
+        rules::on_shell_write(app, input, &written).unwrap_or_else(log_rules),
+        match commits.is_empty() {
+            true => None,
+            false => rules::on_commit(app, input, &commits).unwrap_or_else(log_rules),
+        },
+    ];
+    let advice = Some(advice.into_iter().flatten().collect::<Vec<_>>().join("\n")).filter(|a| !a.is_empty());
     if warnings.is_empty() && advice.is_none() {
         return Ok(silent());
     }
@@ -1513,10 +1483,8 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     let denied = failure.and_then(mistake::denial);
     let job = |kind| facts.iter().find(|f| f.kind == kind).map(|f| f.subject.clone());
     let (started_job, ended_job) = (job(ty::JOB_STARTED), job(ty::JOB_ENDED));
-    let mut due = None;
     let mut sync_due = false;
     let repeated = app.write(Source::Hook, |tx, ctx| {
-        due = rules::tick(tx, ctx.cfg, input)?;
         if let Some(id) = input.tool_use_id.as_deref().filter(|_| started_job.is_none()) {
             ops::call::finish(tx, id)?;
         }
@@ -1534,7 +1502,9 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             };
             ops::correction::remember_call(tx, sid, &call)?;
         }
+        // A failed call showed no box: loom took the question to the owner's list, where it stays open.
         if input.tool_name.as_deref() == Some("AskUserQuestion")
+            && failure.is_none()
             && let Some(id) = input.tool_use_id.as_deref()
         {
             ops::cockpit::answered_in_terminal(tx, ctx, id, &input.tool_response)?;
@@ -1568,6 +1538,8 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     }
     if let Some(error) = failure {
         match (denied, repeated) {
+            // loom's own answer to a question in place of the pop-up is no mistake; a refused call recorded its own.
+            _ if input.tool_name.as_deref() == Some("AskUserQuestion") => {}
             (Some(signal), _) => mistake::capture(app, input, signal, error),
             (None, true) => mistake::capture(app, input, mistake::REPEATED_FAILURE, error),
             _ => {}
@@ -1626,9 +1598,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     weakened_notes.extend(delivered.0);
     let delivered = delivered.1;
     settle_room_map(app);
-    let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
-    let text: Vec<String> =
-        [weakened_notes.join("\n"), delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
+    let text: Vec<String> = [weakened_notes.join("\n"), delivered].into_iter().filter(|t| !t.is_empty()).collect();
     Ok(added_context(input, "PostToolUse", text.join("\n\n")))
 }
 
@@ -1679,12 +1649,10 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
     }
     let me = ops::msg::Member { session: sid.to_string(), agent: input.agent_id.clone() };
     // A tool call is proof the session runs. One marked ended (a process check that misjudged it) comes
-    // back, with the mail held for its name meanwhile, so its builders' messages reach it mid-turn.
+    // back, with the mail held for it meanwhile, so its builders' messages reach it mid-turn.
     if tx.session(sid)?.is_some_and(|s| s.ended_at.is_some()) {
         ops::session::start(tx, ctx, sid, input.cwd.as_deref(), "tool", None)?;
-        if let Some(name) = tx.session(sid)?.and_then(|s| s.name) {
-            ops::msg::deliver_held(tx, ctx, &name, sid)?;
-        }
+        ops::msg::deliver_held(tx, ctx, &ops::msg::ended_box(sid), sid)?;
     }
     if me.agent.is_none() {
         ops::room::set_presence(tx, sid, "busy", ctx.now)?;
@@ -1694,7 +1662,10 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
         return Ok(String::new());
     }
     // The oldest go first, as always; nearness only orders the ones shown.
-    let (shown, more) = ops::near::route::window(&*tx, ctx, &me, unread, text::MID_TURN);
+    let (mut shown, mut more) = ops::near::route::window(&*tx, ctx, &me, unread, text::MID_TURN);
+    let fits = ops::msg::fitting(&shown);
+    more += shown.len() - fits;
+    shown.truncate(fits);
     ops::msg::mark_seen(tx, ctx, &me, &shown.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
     Ok(text::mid_turn(&shown, more))
 }
@@ -1795,7 +1766,9 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     let me = resident.map(|res| ops::resident::introduce(&res, &parent));
     let mut join = text::subagent_join(me.as_deref(), &handle, &parent);
-    if let Some(line) = throttle_line(app)? {
+    let throttle =
+        app.read(|r, ctx| Ok(ops::throttle::active(r, ctx.now)?.map(|t| ops::throttle::line(ctx.cfg, &t))))?;
+    if let Some(line) = throttle {
         join.push_str(&format!("\nloom: {line}"));
     }
     if !lessons.is_empty() {
@@ -1888,53 +1861,10 @@ fn review_evidence(app: &mut App, input: &Input, agent: &str, run: &str) {
             clip(&at.join(", "), 600),
             clip(&lacks.join("; and "), 1200)
         );
-        ops::msg::send(tx, ctx, &sid, &text).map(|_| ())
+        ops::msg::notice(tx, ctx, &sid, text, None, ops::msg::Needs::Action).map(drop)
     });
     if let Err(e) = noticed {
         crate::errln!("loom hook: review notice: {}", e.message);
-    }
-}
-
-/// A builder's final report names the rules its change touched in a "Rules followed" section; when it
-/// doesn't, the parent hears it in the room. The member's rules window ends with it. Only the final hand-back is
-/// checked, and only against the rules files that apply to the files in its diff (26 Nov).
-fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str) {
-    let transcript = input
-        .agent_transcript_path
-        .clone()
-        .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
-    let handback = transcript.as_deref().and_then(system::last_handback);
-    let final_report =
-        rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
-    let report = handback.or_else(|| input.last_assistant_message.clone()).unwrap_or_default();
-    // A builder that ends a turn with a progress note isn't done: its window and its check wait for the hand-back.
-    if !final_report {
-        return;
-    }
-    let scope = match app.read(|r, _| Ok(r.run(run)?.is_some_and(|r| r.kind == RunKind::Builder))) {
-        Ok(true) => rules::diff_scope(app, sid, agent).unwrap_or_default(),
-        _ => rules::DiffScope::new(),
-    };
-    let done = app.write(Source::Hook, |tx, ctx| {
-        let builder = tx.run(run)?.is_some_and(|r| r.kind == RunKind::Builder);
-        // "tests pass" with no passing test run recorded after the run's last edit is claimed, not proven.
-        ops::claim_check::check_report(tx, ctx, run, &report)?;
-        let gap = if builder { rules::report_gap(&*tx, sid, agent, &report, &scope)? } else { None };
-        rules::forget(tx, sid, Some(agent))?;
-        let Some(gap) = gap else { return Ok(()) };
-        // A subagent woken again (a background job finishing, a resume) stops again with the same report;
-        // its parent hears about one report once.
-        if !first_notice(tx, agent, &report)? {
-            return Ok(());
-        }
-        let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.into(), agent: Some(agent.into()) })?;
-        let text = format!(
-            "loom: {handle}'s final report {gap}. Check its change against those rules, or ask it which it followed."
-        );
-        ops::msg::send(tx, ctx, sid, &text).map(|_| ())
-    });
-    if let Err(e) = done {
-        crate::errln!("loom hook: report check: {}", e.message);
     }
 }
 
@@ -1951,6 +1881,31 @@ fn first_notice(tx: &mut dyn Tx, agent: &str, report: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// A subagent's final report: a claim that tests pass with no passing run recorded is noted, and the member's rules
+/// window ends with it.
+fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str) {
+    let transcript = input
+        .agent_transcript_path
+        .clone()
+        .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
+    let handback = transcript.as_deref().and_then(system::last_handback);
+    let final_report =
+        rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
+    let report = handback.or_else(|| input.last_assistant_message.clone()).unwrap_or_default();
+    // A builder that ends a turn with a progress note isn't done: its window and its check wait for the hand-back.
+    if !final_report {
+        return;
+    }
+    let done = app.write(Source::Hook, |tx, ctx| {
+        // "tests pass" with no passing test run recorded after the run's last edit is claimed, not proven.
+        ops::claim_check::check_report(tx, ctx, run, &report)?;
+        rules::forget(tx, sid, Some(agent))
+    });
+    if let Err(e) = done {
+        crate::errln!("loom hook: report check: {}", e.message);
+    }
+}
+
 /// The live per-turn counts miss turns (an interrupt, a failed hook call), so an ended run is counted again from
 /// its transcript: the subagent that just stopped every time (a continued one has new turns), else the session's
 /// ended runs not counted yet. `loom usage count` catches runs no hook saw end.
@@ -1964,7 +1919,7 @@ fn count_usage(app: &mut App, session: &str, only: Option<&str>) {
     }
 }
 
-/// The turn ends unless the Needs-you check blocks it; an ended turn leaves the session idle in the room.
+/// The turn ends unless a stale handoff note blocks it once; an ended turn leaves the session idle in the room.
 fn stop(app: &mut App, input: &Input) -> Result<Out> {
     // The main agent's turn ended: its foreground calls did too. Their commits are judged and the reports wait for
     // the session's next prompt or call.
@@ -1985,16 +1940,11 @@ fn stop(app: &mut App, input: &Input) -> Result<Out> {
 
 fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
-    // The reply after a block: the list counts as shown, and nothing blocks a second time.
-    if input.stop_hook_active {
-        needs_you(app, input, sid, true)?;
+    // Nothing blocks a second time, and a subagent owns no handoff note.
+    if input.stop_hook_active || input.agent_id.is_some() {
         return Ok(silent());
     }
-    let reason = match needs_you(app, input, sid, false)? {
-        Some(r) => Some(r),
-        None if input.agent_id.is_none() => handoff_nudge(app, sid)?,
-        None => None,
-    };
+    let reason = handoff_nudge(app, sid)?;
     Ok(reason.map_or_else(silent, |r| reply(json!({"decision": "block", "reason": r}))))
 }
 
@@ -2033,7 +1983,7 @@ fn deliver_held(app: &mut App, sid: &str, agent: &str, report: &str, claims: &[S
         let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.into(), agent: Some(agent.into()) })?;
         let note = format!("challenged, not shown tried: {}", claims.join(" / "));
         let text = format!("loom: {handle}'s report, held at its hand-back and not sent again ({note}):\n\n{report}");
-        ops::msg::send(tx, ctx, sid, &text).map(|_| ())
+        ops::msg::notice(tx, ctx, sid, text, None, ops::msg::Needs::Nothing).map(drop)
     });
     if let Err(e) = done {
         crate::errln!("loom hook: held report: {}", e.message);
@@ -2212,30 +2162,6 @@ fn limit_gate(
     Ok(Gated { challenge, turn, claims: waiting.unwrap_or_default() })
 }
 
-/// A reply must carry the "Needs you" block when the owner items this session presents changed since its
-/// last reply that ended (the first reply included); the list it ends with is remembered. Why it must, or `None`.
-/// `retried`: the reply after a block, whose list counts as shown whatever it says.
-fn needs_you(app: &mut App, input: &Input, sid: &str, retried: bool) -> Result<Option<String>> {
-    let key = format!("{NEEDS_YOU}{sid}");
-    let (list, last_shown) = app.read(|r, ctx| Ok((shown(r, ctx, Some(sid))?.list, r.meta(&key)?)))?;
-    let now_shown = ops::needs_you::fingerprint(&list);
-    if last_shown.as_deref() == Some(now_shown.as_str()) {
-        return Ok(None);
-    }
-    if list.count > 0 && !retried {
-        let last = match &input.last_assistant_message {
-            Some(m) => Some(m.clone()),
-            None => input.transcript_path.as_deref().and_then(system::last_assistant_text),
-        };
-        let Some(last) = last.filter(|m| !m.is_empty()) else { return Ok(None) };
-        if !last.to_ascii_lowercase().contains("needs you") {
-            return Ok(Some(ops::needs_you::stop_reason(&list)));
-        }
-    }
-    app.write(Source::Hook, |tx, _| tx.set_meta(&key, &now_shown))?;
-    Ok(None)
-}
-
 /// Once per item and commit: an item the session owns whose handoff note is older than its last commit.
 fn handoff_nudge(app: &mut App, sid: &str) -> Result<Option<String>> {
     let key = format!("{HANDOFF_NUDGED}{sid}");
@@ -2266,10 +2192,6 @@ fn handoff_nudge(app: &mut App, sid: &str) -> Result<Option<String>> {
 /// The items and commits a session was nudged about (`handoff_nudge`), the newest this many.
 const NUDGES_KEPT: usize = 50;
 const HANDOFF_NUDGED: &str = "handoff.nudged.";
-
-/// The owner items a session's last reply presented (`needs_you::fingerprint`): a reply needs a "Needs you" block only
-/// when the list differs from it.
-const NEEDS_YOU: &str = "needs_you.";
 
 fn stop_failure(app: &mut App, input: &Input) -> Result<Out> {
     let error = input.error.as_deref().unwrap_or("unknown");

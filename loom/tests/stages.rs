@@ -949,8 +949,9 @@ fn every_item_names_its_next_step_and_who_owns_it() {
 
     env.builder("s1", &w).unwrap();
     let b = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, Some("s1"), false));
-    assert!(b.text.contains(&format!("{} decision on {w}, waiting on the owner", d.id)), "{}", b.text);
-    assert!(b.text.contains(&format!("waits on {}: Approve the copy (owner)", d.id)), "{}", b.text);
+    let waiting = format!("{}: Approve the copy (decision on {w}, waiting on the owner)", d.id);
+    assert!(b.text.contains(&waiting) && b.text.contains("; waits on the owner"), "{}", b.text);
+    assert_eq!(b.text.matches("Approve the copy").count(), 1, "said once: {}", b.text);
 }
 
 /// "shipped" read 85 on the Overview, 65 on Progress and 45 on Insights, and each
@@ -1180,6 +1181,24 @@ fn a_quiet_sessions_claims_go_after_two_days_unless_it_waits_on_the_owner() {
     env.advance(6 * 24 * 60);
     env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
     assert!(!claimed(&mut env, &a), "a week quiet: it goes whatever it waits on");
+}
+
+/// The ask for a line on a stale item wakes the session that last worked on it, once.
+#[test]
+fn a_stale_items_ask_wakes_its_session() {
+    let mut env = Env::new("stages-stale-ask");
+    let w = env.work("Merged, then silence");
+    env.start_session("s1");
+    let run = env.builder("s1", &w).unwrap();
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    env.advance(5 * 24 * 60);
+    env.as_(&session("s1"), |tx, ctx| ops::session::touch(tx, ctx, "s1"));
+    let t = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(t.stale.contains_key(&w), "{:?}", t.stale);
+    let items = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    let asked: Vec<bool> = items.iter().filter(|i| i.text.contains("with no fact for")).map(|i| i.quiet).collect();
+    assert_eq!(asked, vec![false], "{items:?}");
 }
 
 /// No fake "Building": an item building with nothing running and no fact for two days reads as paused.

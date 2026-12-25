@@ -1,3 +1,4 @@
+
 use serde_json::Value;
 
 use crate::domain::event::ty;
@@ -54,8 +55,14 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
             stale.push(e.seq);
             continue;
         }
-        let what = decision.as_ref().map(|d| d.what.clone()).unwrap_or_default();
+        let mut what = decision.as_ref().map(|d| d.what.clone()).unwrap_or_default();
+        if let Some(d) = decision.as_ref().filter(|_| super::carry::is_answer(&e))
+            && let Some(asker) = super::carry::asked_by_another(&*tx, d, session_id)?
+        {
+            what.push_str(&format!("; asked by {asker}"));
+        }
         let stopped_agent = stopped_agent(&*tx, &e, decision.as_ref())?;
+        let quiet = e.kind == ty::MSG_RECEIVED && !super::msg::starts_turn(&e);
         out.push(InboxItem {
             seq: e.seq,
             ts: e.ts,
@@ -66,6 +73,7 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
             decision_id: e.decision_id,
             data: e.data,
             stopped_agent,
+            quiet,
         });
     }
     if !stale.is_empty() {
@@ -177,7 +185,8 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str, seqs: &[i64]) -> Result
     Ok(InboxAck { acked: tx.set_delivered(seqs, session_id, ctx.now)? })
 }
 
-/// Retargets undelivered items whose session ended, went silent for `runs.lost_after`, or was never set.
+/// Retargets undelivered items whose session ended or was never set, or went silent for `runs.lost_after` with no
+/// process loom knows of. An answer to an ended session's question follows its own rule (`carry`).
 pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<InboxAdopt> {
     let quiet = Quiet::of(ctx)?;
     let pending = tx.events(&EventQuery { undelivered: true, ..Default::default() })?;
@@ -186,7 +195,13 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<InboxAdopt>
         let dead = match e.to_session.as_deref() {
             None => true,
             Some(s) if s == session_id => false,
-            Some(s) => tx.session(s)?.is_none_or(|s| s.ended_at.is_some() || quiet.holds(ctx.now, s.last_seen_at)),
+            Some(_) if super::carry::is_answer(&e) => false,
+            Some(s) => match tx.session(s)? {
+                Some(s) if s.ended_at.is_none() => {
+                    quiet.holds(ctx.now, s.last_seen_at) && !super::carry::has_process(&*tx, &s.id)?
+                }
+                _ => true,
+            },
         };
         if dead {
             tx.set_inbox_target(e.seq, session_id)?;

@@ -145,12 +145,6 @@ pub const SPECS: &[Spec] = &[
         about: "A new question this alike an open or recently answered one is the same need: shared words in percent, +20 for a shared item or for naming its asker",
     },
     Spec {
-        key: "cockpit.hold",
-        kind: Kind::Duration,
-        fallback: "30m",
-        about: "While you are away, a session's question waits this long for your answer on the Now page",
-    },
-    Spec {
         key: super::decide::CRITICAL_ONLY,
         kind: Kind::Flag,
         fallback: "on",
@@ -190,7 +184,7 @@ pub const SPECS: &[Spec] = &[
         key: "delivery.decision_stuck_after",
         kind: Kind::Duration,
         fallback: "1h",
-        about: "An owner decision open this long is shown to the session that asked it, once, so it can put it to you again",
+        about: "An owner decision open this long is listed as still waiting in its session's `loom room inbox`",
     },
     Spec {
         key: "delivery.unreachable_after",
@@ -257,16 +251,10 @@ pub const SPECS: &[Spec] = &[
                 for 14 days or for a toolchain no longer installed goes whole",
     },
     Spec {
-        key: "rules.reinject_every",
-        kind: Kind::Count,
-        fallback: "150",
-        about: "A repo's rules go back into an agent's context after this many tool calls (and after each compaction, and on its first edit in the repo); 0 is off",
-    },
-    Spec {
         key: "rules.reinject_chars",
         kind: Kind::Count,
         fallback: "1500",
-        about: "The most characters one re-injection of a repo's rules, or one edit's advice, may add to an agent's context",
+        about: "The most characters a repo's rules, or one edit's advice, may add to an agent's context",
     },
     Spec {
         key: "load.max_items",

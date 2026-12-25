@@ -804,14 +804,7 @@ fn tell_asker(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, text: String, not_self: 
         return Ok(false);
     }
     let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
-    let post = super::msg::Post {
-        kind: super::msg::Kind::Fyi,
-        to: Some(to),
-        text,
-        work: d.work_id.clone(),
-        ..Default::default()
-    };
-    super::msg::post(tx, &loom, &post)?;
+    super::msg::notice(tx, &loom, &to, text, d.work_id.as_deref(), super::msg::Needs::Action)?;
     Ok(true)
 }
 
@@ -1359,6 +1352,9 @@ fn clip_answer(answer: &str) -> String {
     format!("{}…", cut.trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == '.'))
 }
 
+/// What `answered_words` ends with while no session has read the answer.
+pub const NOT_PICKED_UP: &str = " · not picked up yet";
+
 /// A decision with its `answered_words`, the session that answered looked up by id for its name.
 pub fn answered_row(r: &dyn Reader, me: &str, decision: Decision) -> Result<crate::contract::DecisionRow> {
     let session = decision.answer_from.as_ref().and_then(|f| f.session_id.as_deref());
@@ -1366,7 +1362,10 @@ pub fn answered_row(r: &dyn Reader, me: &str, decision: Decision) -> Result<crat
         Some(id) => r.session(id)?.and_then(|s| s.name),
         None => None,
     };
-    let answered_words = answered_words(&decision, me, name.as_deref());
+    let mut answered_words = answered_words(&decision, me, name.as_deref());
+    if super::carry::waits(r, &decision)? {
+        answered_words.push_str(NOT_PICKED_UP);
+    }
     Ok(crate::contract::DecisionRow { decision, answered_words })
 }
 

@@ -16,7 +16,7 @@ use super::reflog::{self, Entry, Files};
 use super::{By, IN_FLIGHT, Ledger, Proposal, Skip, Who, repo_of_slug, subject};
 use crate::domain::event::ty;
 use crate::domain::model::{ClaimKind, ClaimsVerdict, Pr, PrState};
-use crate::domain::ops::{Ctx, emit, overlap};
+use crate::domain::ops::{Ctx, emit, msg, overlap};
 use crate::error::Result;
 use crate::store::{EventQuery, PrQuery, Reader, Tx};
 
@@ -384,7 +384,7 @@ fn report_all(tx: &mut dyn Tx, ctx: &Ctx, reports: &[Report]) -> Result<()> {
     }
     for ((handle, _, theirs), (r, paths)) in tell {
         let text = late_text(r, &paths, theirs.as_deref());
-        if let Err(e) = crate::domain::ops::msg::send(tx, &loom, &handle, &text) {
+        if let Err(e) = msg::notice(tx, &loom, &handle, text, None, msg::Needs::Action) {
             crate::errln!("loom: late claim report to {handle}: {}", e.message);
         }
     }

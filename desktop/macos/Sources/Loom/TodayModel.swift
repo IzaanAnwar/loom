@@ -205,6 +205,8 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
     let inProgress: [AgentCard]
     let doneToday: [AgentCard]
     let warnings: [String]
+    /// The owner's answers no session has read yet.
+    let notPickedUp: [JSON]?
     /// The owner's open asks as full cards, answerable where they are shown.
     var cards: [JSON]
     /// Why this window shows no decisions (`agent_session`, `no_owner`, `not_owner`); nil in the owner's own window.
@@ -224,6 +226,7 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
         case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden, me, throttle, presence
         case inProgress = "in_progress"
         case doneToday = "done_today"
+        case notPickedUp = "not_picked_up"
         case decidedForYou = "decided_for_you"
     }
 

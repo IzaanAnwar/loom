@@ -20,7 +20,8 @@ pub fn brief(app: &mut App, args: BriefArgs) -> Result<Out> {
     let b = app.write(Source::Cli, |tx, ctx| {
         let b = briefing::brief(tx, ctx, session.as_deref(), !args.peek)?;
         if !args.peek {
-            briefing::ack_shown(tx, ctx, &b, |_| true)?;
+            let shown = briefing::lines(&*tx, &b, ctx.now, None)?;
+            briefing::ack_shown(tx, ctx, &b, &shown)?;
         }
         Ok(b)
     })?;

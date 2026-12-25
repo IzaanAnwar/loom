@@ -470,7 +470,6 @@ roots = []
 "cockpit.recent_window" = "24h"
 "cockpit.min_question_words" = "30"
 "cockpit.similar_pct" = "45"
-"cockpit.hold" = "30m"
 # Asks wait for the owner here; tests/decide_critical.rs turns auto-decide on.
 "decide.critical_only" = "off"
 "cockpit.away_after" = "20m"
@@ -481,7 +480,6 @@ roots = []
 "scheduler.target_root" = "~/Work/acme/.worktrees/.loom-target"
 "clean.worktrees" = "~/Work/acme/.worktrees"
 "rules.loom_repo" = "engineering"
-"rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
 
 # The database every Acme session uses today.

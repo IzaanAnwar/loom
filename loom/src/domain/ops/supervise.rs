@@ -460,7 +460,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, t: &Transcripts) -> Result<Vec<Flag>> {
         if let Some(sid) = run.session_id.as_deref() {
             let who = run.agent_id.as_deref().map(|a| format!("subagent {a}")).unwrap_or_else(|| "a run".into());
             let text = format!("loom: {who} ({}) looks {}: {}. Check on it, or stop it.", run.id, f.kind, f.why);
-            super::msg::send(tx, &loom, sid, &text)?;
+            super::msg::notice(tx, &loom, sid, text, None, super::msg::Needs::Action)?;
         }
         said.push(f);
     }

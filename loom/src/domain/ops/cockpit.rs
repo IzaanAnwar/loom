@@ -17,7 +17,7 @@ use crate::owner::Act;
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
 use super::reask::{self, Match, NewAsk};
-use super::{Ctx, emit, need_decision, settings};
+use super::{Ctx, emit, msg, need_decision, settings};
 
 /// One question of an AskUserQuestion call, as Claude Code sends it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -147,7 +147,9 @@ fn recent_asks(r: &dyn Reader, since: Ts) -> Result<Vec<AskRow>> {
 /// Whether `session` asked `d` or joined it: its own question, which it may show the owner again.
 pub fn asked_or_joined(r: &dyn Reader, d: &Decision, session: Option<&str>) -> Result<bool> {
     let Some(s) = session else { return Ok(false) };
-    if d.asked_by_session.as_deref() == Some(s) {
+    if let Some(asker) = d.asked_by_session.as_deref()
+        && super::carry::is_same(r, s, asker)?
+    {
         return Ok(true);
     }
     let joined = r.events(&EventQuery {
@@ -334,7 +336,7 @@ fn askers(r: &dyn Reader, now: Ts, d: &Decision, with_joined: bool) -> Result<Ve
     {
         out.push(o.claim.session_id);
     }
-    Ok(out)
+    out.into_iter().map(|s| super::carry::current(r, s)).collect()
 }
 
 /// The owner items that are `session`'s to present or close: open ones it asked or joined, answered ones
@@ -403,7 +405,7 @@ fn open(
         // at the ask; the card says where the item stands when it is shown (`ask_card::placeholder_why`).
         unblocks: match work.map(|w| tx.work(w)).transpose()?.flatten() {
             Some(w) => format!("{} \u{201c}{}\u{201d} waits on this answer", w.id, w.title),
-            None => format!("{handle}'s turn waits on this answer"),
+            None => format!("{handle} waits on this answer"),
         },
         options: q.labels(),
         gate_for: None,
@@ -566,14 +568,7 @@ pub fn tell_waiters(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, cause: &Event) -> 
         if Some(&s) == ctx.session_id.as_ref() || tx.session(&s)?.is_none() {
             continue;
         }
-        let post = super::msg::Post {
-            kind: super::msg::Kind::Fyi,
-            to: Some(s.clone()),
-            text: text.clone(),
-            work: d.work_id.clone(),
-            ..Default::default()
-        };
-        if let Err(e) = super::msg::post(tx, &loom, &post) {
+        if let Err(e) = msg::notice(tx, &loom, &s, text.clone(), d.work_id.as_deref(), msg::Needs::Action) {
             crate::errln!("loom: {} news not sent to {s}: {}", d.id, e.message);
         }
     }
@@ -598,15 +593,8 @@ pub fn share_answer(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
         let close = "You asked the same or waited on it: act on the answer; its asker closes it.";
         let text = format!("{} is answered: \"{answer}\" ({by}). It was: {}. {close}", d.id, d.what);
         let text: String = text.chars().take(super::msg::MAX_CHARS).collect();
-        let post = super::msg::Post {
-            kind: super::msg::Kind::Fyi,
-            to: Some(s.clone()),
-            text,
-            work: d.work_id.clone(),
-            ..Default::default()
-        };
         let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
-        if let Err(e) = super::msg::post(tx, &loom, &post) {
+        if let Err(e) = msg::notice(tx, &loom, &s, text, d.work_id.as_deref(), msg::Needs::Action) {
             crate::errln!("loom: {}'s answer not sent to {s}: {}", d.id, e.message);
         }
     }
@@ -780,7 +768,7 @@ pub struct Card {
     pub for_agents: Vec<String>,
     /// How many times another session improved the question's words in place (`decide reword`).
     pub reworded: usize,
-    /// Asked through AskUserQuestion (the session's turn waits on it) rather than `loom decide ask`.
+    /// Asked through AskUserQuestion rather than `loom decide ask`.
     pub from_pop_up: bool,
     /// Sessions that asked the same question and wait on this answer, besides the asker.
     pub also_waiting: Vec<String>,
@@ -871,15 +859,14 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         Some(w) => format!(" on {} \u{201c}{}\u{201d} ({})", w.id, w.title, w.stage.words()),
         None => String::new(),
     };
-    let waits = if brief.from_pop_up { " and its turn waits on your answer" } else { "" };
-    let context = format!("{who} asks{on}{waits}.");
+    let context = format!("{who} asks{on}.");
     let merge = ac::merge_facts(r, ctx.cfg, &d)?;
     let given = d.unblocks.trim_end_matches('.').to_string();
     let (why, why_given) = if let Some(m) = &merge {
         let item = row.work.as_ref().map(|w| format!("{} \u{201c}{}\u{201d}", w.id, w.title)).unwrap_or_default();
         (format!("{item}: {}", m.reason).trim_start_matches(": ").to_string(), true)
     } else if ac::placeholder_why(&given) {
-        (ac::why_from_item(row.work.as_ref(), brief.from_pop_up), false)
+        (ac::why_from_item(row.work.as_ref()), false)
     } else {
         (ac::without_commands(&given), true)
     };

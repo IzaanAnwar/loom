@@ -1,5 +1,5 @@
 {
-  "description": "Adds loom's core engineering policy (hooks/core-policy.md) to each new, cleared or compacted session; tells each compaction never to copy a secret's value (hooks/compact-instructions.md); records sessions, runs, tool calls, owner decisions and the mistake history (guard blocks, denials, repeated failures, loaded instructions) in loom (hooks/loom-hook.sh, failing open); surfaces open owner-attention items; delivers owner actions to idle sessions and records subagent work and usage (hooks module loom-session.ts)",
+  "description": "Adds loom's core engineering policy (hooks/core-policy.md) to each new, cleared or compacted session; tells each compaction never to copy a secret's value (hooks/compact-instructions.md); records sessions, runs, tool calls, owner decisions and the mistake history (guard blocks, denials, repeated failures, loaded instructions) in loom (hooks/loom-hook.sh, failing open); tells a session of new owner-attention items once; delivers owner actions to idle sessions and records subagent work and usage (hooks module loom-session.ts)",
   "hooks": {
     "SessionStart": [
       {

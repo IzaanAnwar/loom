@@ -1,6 +1,6 @@
-//! LOOM-314 proofs through the real binary: a repo's rules go back into an agent's context after a compaction, on its
-//! first edit in the repo and every `rules.reinject_every` tool calls, cut to `rules.reinject_chars`; edits and
-//! commits get advice once per repo area per window; a builder's report without "Rules followed" warns its parent.
+//! LOOM-314 proofs through the real binary: a repo's rules go into an agent's context on its first edit in the repo
+//! after a start or a compaction, never on a timer, cut to `rules.reinject_chars`; edits and commits get advice once
+//! per repo area per window; a builder's report is not checked for a rules section.
 
 mod common;
 
@@ -155,42 +155,51 @@ fn the_first_edit_in_a_repo_brings_its_rules_and_later_edits_only_new_areas() {
     assert!(outside.is_null(), "a file in no repo: {outside}");
 }
 
+/// A compaction says nothing of the rules itself: the next edit in the repo brings them back, and no tool call does.
 #[test]
-fn a_compaction_brings_back_the_rules_of_the_repo_edited_last_and_opens_a_new_window() {
+fn the_rules_come_back_at_the_first_edit_after_a_compaction() {
     let b = Bin::new("rules-compact");
     b.start("startup");
     b.edit(None, "internal/billing/charge.go");
+    assert!((0..5).all(|_| b.call().is_empty()), "a tool call repeats no rules");
     let after = b.start("compact");
-    assert!(after.contains("acme-api's rules are still in force"), "{after}");
-    assert!(after.contains("1. Write down the goal."), "{after}");
+    assert!(!after.contains("rules are still in force"), "{after}");
     let again = b.edit(None, "internal/billing/charge.go");
-    assert!(!again.contains("still in force"), "shown after the compaction already: {again}");
-    assert!(again.contains("REVIEW.md"), "a new window advises the area again: {again}");
-    let fresh = Bin::new("rules-compact-cwd");
-    let in_cwd = context(&fresh.hook(
-        "session-start",
-        json!({"session_id": SID, "cwd": fresh.repo.join("internal"), "source": "compact", "transcript_path": "/nope"}),
-    ));
-    assert!(in_cwd.contains("acme-api's rules"), "no edits yet: the cwd's repo: {in_cwd}");
+    assert!(again.contains("acme-api's rules are still in force"), "{again}");
+    assert!(again.contains("1. Write down the goal."), "{again}");
+}
+
+/// An agent that edits only through the shell gets the rules at its first command that writes in the repo, and again
+/// after a compaction if it goes on writing. A command that only reads brings none.
+#[test]
+fn a_shell_only_editor_gets_the_rules_once_per_window() {
+    let b = Bin::new("rules-shell");
+    b.start("startup");
+    let run = |command: &str| {
+        context(&b.hook(
+            "pre-bash",
+            json!({"session_id": SID, "cwd": b.repo, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_use_id": "sh", "tool_input": {"command": command}}),
+        ))
+    };
+    let write = "cat > internal/billing/charge.go <<'EOF'\npackage billing\nEOF";
+    assert_eq!(run("rg -n charge internal"), "");
+    let first = run(write);
+    assert!(first.contains("acme-api's rules are still in force") && first.contains("CAP review"), "{first}");
+    assert_eq!(run("sed -i '' 's/a/b/' internal/billing/charge.go"), "", "once");
+    b.start("compact");
+    assert_eq!(run("cat internal/billing/charge.go"), "", "reading brings nothing back");
+    assert!(run(write).contains("rules are still in force"), "back at the next write");
 }
 
 #[test]
-fn every_n_tool_calls_the_rules_go_back_in_cut_to_the_cap() {
-    let b = Bin::new("rules-every");
-    b.set("rules.reinject_every", "3");
-    b.start("startup");
-    assert_eq!(b.call(), "", "no repo edited yet");
-    b.edit(None, "internal/billing/charge.go");
-    let texts: Vec<String> = (0..5).map(|_| b.call()).collect();
-    assert_eq!(texts.iter().filter(|t| t.contains("still in force")).count(), 2, "calls 3 and 6: {texts:?}");
-    assert!(texts[1].contains("still in force") && texts[4].contains("still in force"), "{texts:?}");
+fn the_rules_are_cut_to_the_cap() {
+    let b = Bin::new("rules-cap");
     b.set("rules.reinject_chars", "200");
-    let cut = b.start("compact");
-    let packet = &cut[cut.find("loom: acme-api's rules").unwrap()..];
-    let packet = packet.split("\n\n").next().unwrap();
+    b.start("startup");
+    let packet = b.edit(None, "internal/billing/charge.go");
+    let packet = packet[packet.find("loom: acme-api's rules").unwrap()..].split("\n\n").next().unwrap();
     assert!(packet.chars().count() <= 200 && packet.ends_with('…'), "{packet}");
-    b.set("rules.reinject_every", "0");
-    assert!((0..4).all(|_| b.call().is_empty()), "0 is off");
 }
 
 #[test]
@@ -213,59 +222,27 @@ fn a_commit_names_the_rules_for_commits_once_per_window() {
 }
 
 #[test]
-fn a_builder_report_without_rules_followed_warns_its_parent() {
+fn a_builder_report_without_a_rules_section_tells_nobody() {
     let b = Bin::new("rules-report");
     b.start("startup");
-    let spawn = |tool: &str, agent: &str| {
-        b.hook(
-            "pre-agent",
-            json!({"session_id": SID, "cwd": b.dir, "hook_event_name": "PreToolUse", "tool_name": "Agent",
-                   "tool_use_id": tool, "tool_input": {"prompt": "Kind: builder\nBuild the refunds", "subagent_type": "general-purpose"}}),
-        );
-        b.hook(
-            "subagent-start",
-            json!({"session_id": SID, "agent_id": agent, "agent_type": "general-purpose", "hook_event_name": "SubagentStart"}),
-        );
-    };
-    let stop = |agent: &str, report: &str| {
-        b.hook(
-            "subagent-stop",
-            json!({"session_id": SID, "agent_id": agent, "hook_event_name": "SubagentStop",
-                   "last_assistant_message": report}),
-        );
-    };
-    let prompt = || {
-        context(
-            &b.hook("context", json!({"session_id": SID, "hook_event_name": "UserPromptSubmit", "prompt": "status?"})),
-        )
-    };
-    spawn("t1", "a1");
+    b.hook(
+        "pre-agent",
+        json!({"session_id": SID, "cwd": b.dir, "hook_event_name": "PreToolUse", "tool_name": "Agent",
+               "tool_use_id": "t1", "tool_input": {"prompt": "Kind: builder\nBuild the refunds", "subagent_type": "general-purpose"}}),
+    );
+    b.hook(
+        "subagent-start",
+        json!({"session_id": SID, "agent_id": "a1", "agent_type": "general-purpose", "hook_event_name": "SubagentStart"}),
+    );
     assert!(b.edit(Some("a1"), "internal/billing/charge.go").contains("still in force"), "a subagent's own window");
-    stop("a1", "Done: refunds built.\n\nOwner needed: None");
-    let heard = prompt();
-    assert!(heard.contains("final report has no \"Rules followed\" section"), "{heard}");
-    assert!(heard.contains("acme-api AGENTS.md") && heard.contains("acme-api REVIEW.md"), "{heard}");
-
-    spawn("t2", "a2");
-    b.edit(Some("a2"), "internal/billing/charge.go");
-    stop("a2", "Done.\n\n## Rules followed\n- AGENTS.md: tests first\n\n## Owner needed\nNone");
-    let partial = prompt();
-    assert!(partial.contains("\"Rules followed\" leaves out acme-api REVIEW.md."), "{partial}");
-
-    spawn("t3", "a3");
-    b.edit(Some("a3"), "internal/billing/charge.go");
-    b.edit(Some("a3"), "web/App.tsx");
-    stop("a3", "## Rules followed\nAGENTS.md, REVIEW.md (CAP review)\n\n## Owner needed\nNone");
-    assert!(prompt().contains("leaves out acme-api DESIGN.md"), "a UI edit makes DESIGN.md one of them");
-
-    spawn("t5", "a5");
-    b.edit(Some("a5"), "internal/billing/charge.go");
-    stop("a5", "## Rules followed\nAGENTS.md, REVIEW.md (CAP review)\n\n## Owner needed\nNone");
-    assert!(!prompt().contains("Rules followed"), "a report that names them: no warning");
-
-    spawn("t4", "a4");
-    stop("a4", "Done.");
-    assert!(!prompt().contains("Rules followed"), "a builder that edited no repo with rules: no warning");
+    b.hook(
+        "subagent-stop",
+        json!({"session_id": SID, "agent_id": "a1", "hook_event_name": "SubagentStop",
+               "last_assistant_message": "Done: refunds built.\n\nOwner needed: None"}),
+    );
+    let prompt = json!({"session_id": SID, "hook_event_name": "UserPromptSubmit", "prompt": "status?"});
+    let heard = context(&b.hook("context", prompt));
+    assert!(!heard.contains("Rules followed") && !heard.contains("final report"), "{heard}");
 }
 
 #[test]
@@ -276,18 +253,6 @@ fn review_rules_prints_what_the_hooks_inject() {
     assert_eq!(v["files"], json!(["AGENTS.md", "REVIEW.md", "DESIGN.md"]));
     assert_eq!(v["skills"], json!(["golang-testing", "secure-code-guardian"]));
     assert!(v["packet"].as_str().unwrap().contains("CAP review"), "{v}");
-}
-
-#[test]
-fn a_quiet_edit_still_makes_its_repo_the_one_edited_last() {
-    let b = Bin::new("rules-latest");
-    let other = b.repo2("acme-web");
-    b.start("startup");
-    assert!(b.edit(None, "internal/billing/charge.go").contains("acme-api's rules"));
-    assert!(b.edit_at(&other.join("src/a.ts")).contains("acme-web's rules"));
-    assert_eq!(b.edit(None, "internal/billing/refund.go"), "", "the same area of acme-api: quiet");
-    let after = b.start("compact");
-    assert!(after.contains("acme-api's rules") && !after.contains("acme-web"), "acme-api was edited last: {after}");
 }
 
 #[test]

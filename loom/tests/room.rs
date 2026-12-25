@@ -1062,8 +1062,8 @@ fn an_agents_feed_page_is_full_and_pages_on_past_a_hidden_line() {
     env.db.set_viewer(None);
 }
 
-/// A message to a session that has ended waits in its mailbox for the next session that takes the name and
-/// says so; a reply to loom's own notice is refused at once instead of reaching nobody.
+/// A message to a session that has ended waits in its mailbox for the next session in its folder and says
+/// so; a reply to loom's own notice is refused at once instead of reaching nobody.
 #[test]
 fn a_message_to_an_ended_session_waits_and_a_reply_to_a_notice_is_refused() {
     let mut env = two_sessions("room-ended");
@@ -1074,9 +1074,9 @@ fn a_message_to_an_ended_session_waits_and_a_reply_to_a_notice_is_refused() {
     assert!(sent.recipients.is_empty());
     assert!(sent.note.as_deref().is_some_and(|n| n.contains("mailbox")), "{:?}", sent.note);
     env.start_session("s4");
-    env.as_(&session("s4"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-qa"));
+    env.as_(&session("s4"), |tx, ctx| ops::carry::on_start(tx, ctx, "s4", &Default::default()));
     let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s4", false));
-    assert!(got.iter().any(|m| m.id == sent.id), "the next acme-qa gets it: {got:?}");
+    assert!(got.iter().any(|m| m.id == sent.id), "the folder's next session gets it: {got:?}");
 
     env.as_(&human(), |tx, _| {
         tx.upsert_actor(&Actor {
@@ -1089,7 +1089,9 @@ fn a_message_to_an_ended_session_waits_and_a_reply_to_a_notice_is_refused() {
         })
     });
     let loom_ctx = loom::cli::app::Caller { actor_id: Some("service:loom".into()), ..Default::default() };
-    let notice = env.as_(&loom_ctx, |tx, ctx| msg::send(tx, ctx, "acme-12", "overlap: ux-integration and item-9"));
+    let notice = env.as_(&loom_ctx, |tx, ctx| {
+        msg::notice(tx, ctx, "acme-12", "overlap: ux-integration and item-9", None, msg::Needs::Action)
+    });
     let reply = Post {
         kind: Kind::Reply,
         reply_to: Some(notice.id.clone()),
@@ -1100,7 +1102,7 @@ fn a_message_to_an_ended_session_waits_and_a_reply_to_a_notice_is_refused() {
     assert!(err.message.contains("loom's own notice"), "{}", err.message);
 }
 
-/// REVIEW repro: the held mail must reach the next session that takes the name, whatever case the sender typed.
+/// REVIEW repro: mail to an ended session's name is held for it, whatever case the sender typed.
 #[test]
 fn review_held_mail_reaches_the_name_in_any_case() {
     let mut env = two_sessions("review-room-case");
@@ -1110,12 +1112,12 @@ fn review_held_mail_reaches_the_name_in_any_case() {
     let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "umi", "row 7 is blocked on the login"));
     assert!(sent.note.as_deref().is_some_and(|n| n.contains("mailbox")), "{:?}", sent.note);
     env.start_session("s4");
-    env.as_(&session("s4"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
+    env.as_(&session("s4"), |tx, ctx| ops::carry::on_start(tx, ctx, "s4", &Default::default()));
     let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s4", false));
-    assert!(got.iter().any(|m| m.id == sent.id), "the next Umi gets it: {got:?}");
+    assert!(got.iter().any(|m| m.id == sent.id), "the folder's next session gets it: {got:?}");
 }
 
-/// REVIEW repro: a reply to a question from a named session that has since ended waits for the name too.
+/// REVIEW repro: a reply to a question from a session that has since ended reaches the one that carries on from it.
 #[test]
 fn review_reply_to_an_ended_named_session_reaches_its_successor() {
     let mut env = two_sessions("review-room-reply");
@@ -1126,7 +1128,7 @@ fn review_reply_to_an_ended_named_session_reaches_its_successor() {
     let reply = Post { kind: Kind::Reply, reply_to: Some(q), text: "item-9".into(), ..Default::default() };
     let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &reply));
     env.start_session("s4");
-    env.as_(&session("s4"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
+    env.as_(&session("s4"), |tx, ctx| ops::carry::on_start(tx, ctx, "s4", &Default::default()));
     let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s4", false));
     assert!(got.iter().any(|m| m.id == sent.id), "the restarted Umi gets the answer: {got:?} note {:?}", sent.note);
 }
@@ -1336,7 +1338,7 @@ fn item_561_room_inbox_lists_unread_owed_asked_and_stuck_owner_questions() {
 }
 
 #[test]
-fn item_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
+fn an_owner_question_open_over_an_hour_is_listed_but_never_chased_at_its_asker() {
     use loom::domain::ops::request;
     let mut env = two_sessions("room-561-stuck");
     let d = env.as_(&session("s2"), |tx, ctx| {
@@ -1355,14 +1357,10 @@ fn item_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
         )
     });
     env.advance(30);
-    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).stuck, 0, "not yet");
     assert!(read_as(&mut env, &session("s2"), |r, ctx| request::inbox(r, ctx)).stuck.is_empty());
     env.advance(35);
-    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).stuck, 1);
-    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).stuck, 0, "once");
-    let told = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
-    assert!(told.iter().any(|m| m.text.starts_with(&d.id) && m.text.contains("waited on the owner")), "{told:?}");
-    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false)).is_empty(), "only its asker");
+    env.as_(&human(), |tx, ctx| room::chase(tx, ctx));
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false)).is_empty(), "nothing it can do about it");
     let stuck = read_as(&mut env, &session("s2"), |r, ctx| request::inbox(r, ctx)).stuck;
     assert_eq!(stuck.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec![d.id.as_str()]);
 }
@@ -1372,12 +1370,15 @@ fn item_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
 fn review_f47_cancel_reaches_a_member_that_got_it_from_a_mailbox() {
     use loom::domain::ops::request::{self, Status};
     let mut env = two_sessions("room-f47-mailbox");
-    let id = ask(&mut env, &session("s1"), "acme-qa", "run the qa check");
     env.start_session("s3");
     env.as_(&session("s3"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-qa"));
-    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s3", false)).iter().any(|m| m.id == id));
+    env.as_(&session("s3"), |tx, ctx| ops::session::end(tx, ctx, "s3", "exit", None));
+    let id = ask(&mut env, &session("s1"), "acme-qa", "run the qa check");
+    env.start_session("s4");
+    env.as_(&session("s4"), |tx, ctx| ops::carry::on_start(tx, ctx, "s4", &Default::default()));
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s4", false)).iter().any(|m| m.id == id));
     let gone = env.as_(&session("s1"), |tx, ctx| request::cancel(tx, ctx, &id, None));
-    assert_eq!(gone.recipients, vec!["s3".to_string()], "the member that has it is told");
+    assert_eq!(gone.recipients, vec!["s4".to_string()], "the member that has it is told");
     assert_eq!(status_of(&mut env, &id), Some(Status::Cancelled));
 }
 

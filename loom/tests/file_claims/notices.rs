@@ -78,6 +78,9 @@ fn a_merged_pr_is_one_notice_per_rival_branch_from_loom_and_older_merges_are_not
         if told.len() == 1 && ![FILE, OTHER, "item-2-b", "item-12-m"].iter().all(|n| text.contains(n)) {
             wrong.push(format!("the notice names both files, both branches: {text}"));
         }
+        if m["wakes"] != true {
+            wrong.push(format!("it asks for a check, so it wakes its session: {m}"));
+        }
         if !m["_session"].is_null() {
             wrong.push(format!("sent by loom, not the session whose hook swept: {m}"));
         }

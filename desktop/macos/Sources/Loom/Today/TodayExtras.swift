@@ -161,6 +161,28 @@ struct DigestLine: View {
     }
 }
 
+/// The owner's answers no session has read yet, so none waits unseen; nothing when all are read.
+struct NotPickedUp: View {
+    let model: TodayModel
+    let answers: [JSON]
+
+    var body: some View {
+        if !answers.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Answers not picked up yet").font(TextStyle.rowTitle).foregroundStyle(Ink.secondary)
+                    .padding(.horizontal, 12)
+                ForEach(answers, id: \.["id"].text) { decision in
+                    AnswerLine(decision: decision) {
+                        if let work = decision["work_id"].string { model.select(.agent(work)) }
+                    }
+                }
+            }
+            .padding(.top, 18)
+            .help("The session that asked has ended. The next session started in its folder gets the answer, or any new session an hour after it ended.")
+        }
+    }
+}
+
 /// The owner's earlier answers, folded under the asks: the latest answered, done or dropped, read only once opened.
 struct AnswerHistory: View {
     let model: TodayModel

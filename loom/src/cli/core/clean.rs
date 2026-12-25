@@ -4,8 +4,8 @@
 //! packages and Docker's old build cache. Every external command it runs is stopped after a deadline (`command`). It
 //! prints what it would remove unless `--apply`. Nothing goes by age. When a heavy run does not fit, `lock run heavy`
 //! frees the build units and orphaned build folders loom can prove unused by itself (never a shared cache, never a
-//! worktree), and the room hears what it freed. A worktree is only ever removed by `loom clean --apply`, and never one
-//! with uncommitted, untracked or ignored files (caches aside) or commits that are on no remote and in no merged PR.
+//! worktree). A worktree is only ever removed by `loom clean --apply`, and never one with uncommitted, untracked or
+//! ignored files (caches aside) or commits that are on no remote and in no merged PR.
 
 mod busy;
 pub(super) mod cargo;
@@ -624,40 +624,13 @@ pub fn text(r: &Report) -> String {
 
 pub fn run_cmd(app: &mut App, a: CleanArgs) -> Result<Out> {
     let report = if a.only.is_empty() { clean(app, a.apply)? } else { clean_only(app, &a.only)? };
-    if a.apply && report.freed_bytes > 0 {
-        tell_room(app, &report);
-    }
     let t = text(&report);
     Out::new(&report, t)
 }
 
-/// Below this a clean is the caller's business, not every session's: a broadcast per heavy run of "freed 0.0 GB"
-/// was pure noise.
-const WORTH_TELLING: u64 = 1_000_000_000;
-
-/// The room hears what was freed, when it is enough to matter.
-pub fn tell_room(app: &mut App, r: &Report) {
-    if r.freed_bytes < WORTH_TELLING {
-        return;
-    }
-    let what: Vec<String> = r
-        .items
-        .iter()
-        .filter(|i| counts(i))
-        .map(|i| i.what.rsplit('/').next().unwrap_or(&i.what).to_string())
-        .collect();
-    let text = format!("loom clean freed {} ({})", size_words(r.freed_bytes), what.join(", "));
-    let p = ops::msg::Post { kind: ops::msg::Kind::Fyi, to: Some("all".into()), text, ..Default::default() };
-    if let Err(e) = app.write(Source::Cli, |tx, ctx| {
-        ops::msg::post(tx, &ops::Ctx { session_id: None, run_id: None, ..ctx.clone() }, &p)
-    }) {
-        crate::errln!("loom: could not tell the room what was freed: {e}");
-    }
-}
-
 /// Before a heavy run that does not fit, while no heavy run goes and nobody else cleans: orphaned build folders,
 /// provably unused build units and shared folders' least recently used outputs past `clean.shared_keep_gb` go, at
-/// most until `enough` bytes are free, and the room hears it. Worktrees and shared caches never go here. With a heavy
+/// most until `enough` bytes are free. Worktrees and shared caches never go here. With a heavy
 /// run going nothing could be freed, so nothing is scanned either (None). The bytes freed, so the caller measures
 /// again.
 pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
@@ -697,7 +670,6 @@ pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
     if !items.is_empty() {
         let r = Report { applied: true, items, freed_bytes: freed, up_to_bytes: 0 };
         crate::errln!("loom: the build did not fit; {}", text(&r).lines().last().unwrap_or_default());
-        tell_room(app, &r);
     }
     Some(freed)
 }

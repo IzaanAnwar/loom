@@ -22,7 +22,7 @@ use super::reflog::{self, Entry, Files, Head, Kind, Open, Pos, Shape};
 use super::{By, Ledger, Proposal, Who, repo_of_checkout, subject};
 use crate::clock::{Clock, SystemClock, Ts};
 use crate::domain::event::ty;
-use crate::domain::ops::msg::Member;
+use crate::domain::ops::msg::{self, Member};
 use crate::domain::ops::{Ctx, emit};
 use crate::error::Result;
 use crate::store::{Reader, Tx};
@@ -1387,7 +1387,7 @@ fn write(
                 emit(tx, ctx, ev.subject(subject(&p.repo, &c.path)).data(data).dedupe(key))?;
                 if let Some(handle) = theirs.holder.as_deref().filter(|_| theirs.session.is_some()) {
                     let text = rival_text(&j.holder, j, c, &p.repo);
-                    if let Err(e) = crate::domain::ops::msg::send(tx, ctx, handle, &text) {
+                    if let Err(e) = msg::notice(tx, ctx, handle, text, None, msg::Needs::Action) {
                         crate::errln!("loom: claim report to {handle}: {}", e.message);
                     }
                 }

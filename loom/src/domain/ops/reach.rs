@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::claim::CLAIM_TTL;
-use super::msg::{self, Kind, Member};
+use super::msg::{self, Member};
 use super::{Ctx, emit};
 use crate::clock::Ts;
 use crate::domain::event::ty;
@@ -466,8 +466,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
             FixedBy::Loom => None,
             FixedBy::Owner => {
                 let text = format!("{} can't be reached: {}. Fix: {}", u.name, u.why, u.fix);
-                let p = msg::Post { kind: Kind::Fyi, to: Some("owner".into()), text, ..Default::default() };
-                Some(msg::post(tx, &loom, &p)?.id)
+                Some(msg::notice(tx, &loom, "owner", text, None, msg::Needs::Nothing)?.id)
             }
         };
         let data = serde_json::json!({"cause": u.cause, "since": u.since.to_string(), "owner_notice": owner_notice,

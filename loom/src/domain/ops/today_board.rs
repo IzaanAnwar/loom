@@ -7,7 +7,7 @@ use time::{Date, OffsetDateTime};
 use super::doing::{Ask, Doing, Health, Place};
 use super::{Ctx, epic_rows, home, msg, need_work, question};
 use crate::clock::{DAY_MS, Ts};
-use crate::contract::{AgentItemLink, AgentPart, SharedId};
+use crate::contract::{AgentItemLink, AgentPart, DecisionRow, SharedId};
 use crate::domain::model::{CiState, Horizon, LimitStatus, Pr, PrState, Stage, Work, WorkState};
 use crate::domain::{project, stage};
 use crate::error::{Error, Result};
@@ -35,6 +35,8 @@ pub struct TodayBoard {
     pub in_progress: Vec<Row>,
     pub done_today: Vec<Row>,
     pub warnings: Vec<String>,
+    /// The owner's answers no session has read yet.
+    pub not_picked_up: Vec<DecisionRow>,
 }
 
 /// One item as Today and the agent board list it: the item with its fact-derived stage, its PR and that
@@ -177,6 +179,7 @@ impl TodayBoard {
             in_progress: vec![],
             done_today: vec![],
             warnings: vec![],
+            not_picked_up: vec![],
         }
     }
 
@@ -248,6 +251,10 @@ pub fn read_with(r: &dyn Reader, ctx: &Ctx, doing: &Doing) -> Result<TodayBoard>
             .collect::<Result<_>>()?;
         board.asks = needs.messages;
         board.reviews = needs.reviews;
+        board.not_picked_up = super::carry::not_picked_up(r)?
+            .into_iter()
+            .map(|d| super::decide::answered_row(r, &ctx.cfg.me.id, d))
+            .collect::<Result<_>>()?;
     }
     let touched: BTreeSet<String> = r
         .events(&EventQuery { since: Some(start), until: Some(ctx.now), ..Default::default() })?

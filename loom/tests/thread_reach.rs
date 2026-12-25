@@ -516,6 +516,7 @@ fn every_event_people_reads_is_a_join() {
         ("session.orchestrator_claimed", "a role, not liveness"),
         ("session.process", "a process record, not liveness"),
         ("session.named", "a name"),
+        ("session.carried", "who carries on from an ended session; the session.started before it revives"),
         ("session.rested", "rest doesn't change liveness"),
         ("session.woke", "rest doesn't change liveness"),
         ("session.works_as", "a role, not liveness"),

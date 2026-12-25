@@ -22,7 +22,7 @@ Ask one batch of questions, usually five or fewer, each with your proposed defau
 - **Staffing:** who is available, whether they work across repos or specialise, and who will own integrating the whole capability.
 - **Hard constraints:** deadlines, and what must not change.
 
-Ask through the structured question tool, record each with `loom decide ask`, and list unanswered questions in the "Needs you" block (see Owner attention in `AGENTS.md`). If a business rule keeps producing edge cases, propose a simpler rule to the owner. Don't ask what code or items already answer. If an answer wouldn't change the breakdown, assume it and say so.
+Ask each with `loom decide ask`, which puts it on Needs you in the app (see Owner attention in `AGENTS.md`), and carry on with what the answer does not change. If a business rule keeps producing edge cases, propose a simpler rule to the owner. Don't ask what code or items already answer. If an answer wouldn't change the breakdown, assume it and say so.
 
 ## 3. Find the structure
 - **Shared foundations** that several items need (schema, contract, shared library, infra). Keep them small and do them first.

@@ -25,7 +25,7 @@ pub use button::{MergeRun, merge_words};
 pub use effect::{has_effect, no_effect_refusal};
 pub use hold::{held, set_hold};
 pub use stale::{stale_why, sweep};
-pub use text::{BLOCK_CAP, block, fingerprint, stop_reason};
+pub use text::{BLOCK_CAP, block, fingerprint};
 
 /// The whole list as the app and the hooks read it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

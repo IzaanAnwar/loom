@@ -55,7 +55,7 @@ loom decide ask "Skill audit <date>, from <your session>: which changes to apply
 
 For each archive, run `loom skills archive <id> --why "..." --dry-run` first and put the folders it lists and its plan hash in the option: every install of the skill moves (each Claude account, Codex, a second link), under one key.
 
-Show the "Needs you" block with that decision, then ask with AskUserQuestion (multiple choice, one option per proposal, the recommended first). Record his picks with `loom decide answer <D-n> "<the options he picked>"`. Apply only those, in this run, then `loom decide done <D-n>`.
+He answers it on Needs you in the app, and his picks arrive as a prompt. When he answers in chat, record them with `loom decide answer <D-n> "<the options he picked>"`. Apply only those, in this run, then `loom decide done <D-n>`.
 
 ## 4. Apply and record
 

@@ -74,7 +74,8 @@ pub fn apply<'a>(cmd: &'a mut Command, dir: &Path) -> &'a mut Command {
             cmd.env(key, value);
         }
     }
-    cmd
+    // A test run from a background job isn't that job.
+    cmd.env_remove("CLAUDE_JOB_DIR")
 }
 
 /// The prunes loom recorded, one `<program> <args>` a line.

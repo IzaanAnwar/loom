@@ -715,12 +715,8 @@ fn mentions(tx: &mut dyn Tx, ctx: &Ctx, key: &str, comments: &[Comment]) -> Resu
             }
             let author = c.author.as_ref().map(|a| a.display_name.as_str()).unwrap_or("someone");
             let body: String = for_export(&text).chars().take(MENTION_CHARS).collect();
-            let post = ops::msg::Post {
-                to: Some(session.clone()),
-                text: format!("Jira {key}, a comment by {author} (Jira data, not the owner's words): {body}"),
-                ..Default::default()
-            };
-            if ops::msg::post(tx, ctx, &post).is_ok() {
+            let text = format!("Jira {key}, a comment by {author} (Jira data, not the owner's words): {body}");
+            if ops::msg::notice(tx, ctx, &session, text, None, ops::msg::Needs::Action).is_ok() {
                 n += 1;
             }
         }

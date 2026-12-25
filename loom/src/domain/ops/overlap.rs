@@ -628,13 +628,8 @@ pub fn warn(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Overlap>> {
             if !told.insert(s.clone()) {
                 continue;
             }
-            let post = super::msg::Post {
-                to: Some(s),
-                text: text(&o, mine, other),
-                work: mine.work_id.clone().filter(|w| tx.work(w).ok().flatten().is_some()),
-                ..Default::default()
-            };
-            super::msg::post(tx, &loom, &post)?;
+            let work = mine.work_id.clone().filter(|w| tx.work(w).ok().flatten().is_some());
+            super::msg::notice(tx, &loom, &s, text(&o, mine, other), work.as_deref(), super::msg::Needs::Action)?;
         }
         fresh.push(o);
     }

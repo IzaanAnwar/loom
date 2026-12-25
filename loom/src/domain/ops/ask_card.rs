@@ -164,10 +164,9 @@ pub fn placeholder_why(why: &str) -> bool {
 }
 
 /// Why an ask matters when its asker gave nothing real: what waits on it, from the item it is about.
-pub fn why_from_item(work: Option<&WorkRef>, pop_up: bool) -> String {
+pub fn why_from_item(work: Option<&WorkRef>) -> String {
     match work {
         Some(w) => format!("{} \u{201c}{}\u{201d} ({}) waits on your answer", w.id, w.title, w.stage.words()),
-        None if pop_up => "The asking session's turn waits on your answer".to_string(),
         None => "The asking session waits on your answer".to_string(),
     }
 }
@@ -589,7 +588,7 @@ mod tests {
         assert!(placeholder_why("ITEM-607 \u{201c}Landing plan\u{201d} waits on this answer"));
         assert!(placeholder_why("Nami's turn waits on this answer"));
         let w = WorkRef { id: "ITEM-607".into(), title: "Landing plan".into(), state: WorkState::InProgress, stage: Stage::Building };
-        assert_eq!(why_from_item(Some(&w), true), "ITEM-607 \u{201c}Landing plan\u{201d} (building) waits on your answer");
+        assert_eq!(why_from_item(Some(&w)), "ITEM-607 \u{201c}Landing plan\u{201d} (building) waits on your answer");
     }
 
     #[test]

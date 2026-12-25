@@ -449,7 +449,6 @@ fn the_session_brief_lists_its_repos_open_classes_and_leaks() {
     let b = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, Some("s1"), false));
     assert_eq!(b.lessons.len(), 1, "{:?}", b.lessons);
     assert!(b.lessons[0].starts_with("MC-1 missing import in an app build, 1 escaped, 0 caught, unenforced"));
-    assert!(b.text.contains("Mistakes that repeat in your repos"));
     let (now, cfg) = (env.now(), env.cfg.clone());
     let packet = env.db.read(|r| ops::brief::packet(r, &cfg, &w, now)).unwrap();
     assert!(

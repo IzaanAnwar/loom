@@ -12,6 +12,7 @@ pub mod call;
 pub mod capacity;
 pub mod card_truth;
 pub mod cards;
+pub mod carry;
 pub mod channel;
 pub mod claim;
 pub mod claim_check;
@@ -271,6 +272,13 @@ pub fn emit(tx: &mut dyn Tx, ctx: &Ctx, mut ev: NewEvent) -> Result<Option<Event
     }
     if ev.notify && ev.to_session.is_none() {
         ev.to_session = route(tx, &ev)?;
+    }
+    // News for an ended session goes to the one that carries on from it.
+    if ev.notify
+        && ev.kind != ty::MSG_RECEIVED
+        && let Some(to) = ev.to_session.take()
+    {
+        ev.to_session = Some(carry::current(&*tx, to)?);
     }
     if ev.work_id.is_none() {
         ev.work_id = bind::git_work(tx, ctx.cfg, &ev)?;

@@ -877,8 +877,10 @@ fn quick_cancelling_a_held_message_drops_its_follow_ups() {
 #[test]
 fn quick_a_store_failure_aborts_the_sync_and_the_envelope_comes_again() {
     let (a, mut b, hub) = two_laptops("q-store");
+    named(&mut b, "b3", "Nobody");
+    b.as_(&session("b3"), |tx, ctx| ops::session::end(tx, ctx, "b3", "exit", None));
     let mut link = hub.link();
-    let mut e = env_from_ana("mail-1", TeamKind::Fyi, "for whoever takes the name", None, a.now());
+    let mut e = env_from_ana("mail-1", TeamKind::Fyi, "for whoever carries on", None, a.now());
     e.to = Address::parse("bo/Nobody").unwrap();
     loom::domain::team::TeamTransport::send(&mut link, &[e]).unwrap();
     let path = b.db.path().to_path_buf();
@@ -889,8 +891,9 @@ fn quick_a_store_failure_aborts_the_sync_and_the_envelope_comes_again() {
     loom::store::fault::clear(&path, "mailbox").unwrap();
     let second = b.try_as(&human(), Source::Cli, |tx, ctx| team::sync(tx, ctx, &mut b_link)).unwrap();
     assert_eq!(second.delivered, 1, "{second:?}");
-    named(&mut b, "b4", "Nobody");
-    assert!(inbox(&mut b, "b4").iter().any(|m| m.text == "for whoever takes the name"));
+    named(&mut b, "b4", "Mio");
+    b.as_(&session("b4"), |tx, ctx| ops::carry::on_start(tx, ctx, "b4", &Default::default()));
+    assert!(inbox(&mut b, "b4").iter().any(|m| m.text == "for whoever carries on"));
 }
 
 /// A session name with a dot (as the room allows) sends and receives across laptops.

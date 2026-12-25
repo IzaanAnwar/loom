@@ -494,6 +494,9 @@ fn teammates_issues_come_back_and_a_signed_out_acli_shows_at_once() {
     let inbox = db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-1", false)).unwrap();
     assert_eq!(inbox.len(), 1, "{inbox:?}");
     assert!(inbox[0].text.starts_with("Jira ENG-7, a comment by Ana (Jira data, not the owner's words): @acme-a0"));
+    let q = loom::store::EventQuery { kinds: vec!["msg.received".into()], ..Default::default() };
+    let got = db.read(|r| r.events(&q)).unwrap();
+    assert!(got.iter().all(loom::domain::ops::msg::starts_turn), "a comment naming a session wakes it: {got:?}");
     j.ok(&["sync", "jira"]);
     let inbox = db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-1", true)).unwrap();
     assert_eq!(inbox.len(), 1, "each comment reaches a session once");
@@ -608,6 +611,7 @@ fn r5_unlink_of_a_created_issue_stops_writes() {
 #[test]
 fn r5_an_old_mention_reaches_a_new_session_with_the_same_name_once() {
     let j = Jira::new("r5-mention");
+    j.ok(&["status"]);
     j.start_session("s-1", "acme-a0");
     let mention = json!({"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [
         {"type": "text", "text": "@acme-a0 ping me"}]}]});
@@ -625,7 +629,7 @@ fn r5_an_old_mention_reaches_a_new_session_with_the_same_name_once() {
     let mut db = Db::open(&j.dir.join("loom.db")).unwrap();
     let inbox = db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-2", true)).unwrap();
     eprintln!("mentions {} inbox s-2: {inbox:?}", out["mentions"]);
-    assert!(inbox.is_empty(), "an old comment re-delivered to a new session: {inbox:?}");
+    assert_eq!(inbox.len(), 1, "the first acme-a0 never read it, so the next one gets it, once: {inbox:?}");
 }
 
 /// The owner's clean slate: issues with an ignored label never come back as external work, a linked issue that was

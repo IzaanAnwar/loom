@@ -274,7 +274,6 @@
 
   <footer>
     <a href={decisionPath(card.id)} onclick={link}>{card.id}</a>
-    {#if card.from_pop_up}<span>· its turn waits on you</span>{/if}
     {#if card.reworded}<span>· reworded {card.reworded === 1 ? 'once' : `${card.reworded} times`} for you</span>{/if}
     <span class="grow"></span>
     {#if !sent && !card.explain_asked && !explained}

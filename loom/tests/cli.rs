@@ -1426,7 +1426,7 @@ fn a_fresh_machine_gets_its_config_from_discovery_and_agents_cant_change_the_own
     for (key, value) in [
         ("gate.merge.risk", "\"low\""),
         ("deploy.no_qa.app", "[\"**\"]"),
-        ("settings.\"cockpit.hold\"", "\"1m\""),
+        ("settings.\"cockpit.away_after\"", "\"1m\""),
         ("mistakes.auto", "false"),
         ("store.path", "\"~/elsewhere.db\""),
         ("capacity.builders", "40"),

@@ -1,6 +1,6 @@
-//! A repo's rules stay in force for the whole session, cheaply. What the hooks put back in an agent's
-//! context (after a compaction, on its first edit in a repo, every `rules.reinject_every` tool calls) and the advice
-//! before an edit or a commit: only the lines that apply, never whole files, cut to `rules.reinject_chars`.
+//! A repo's rules stay in force for the whole session, cheaply. What the hooks put in an agent's
+//! context on its first edit in a repo, and the advice before an edit or a commit: only the lines that apply, never
+//! whole files, cut to `rules.reinject_chars`.
 //!
 //! A repo's rules are its `AGENTS.md` "how we work" section (the lead of each rule), the review profile's lines for
 //! the paths being changed (`REVIEW.md` lines and the `AGENTS.md`/`CLAUDE.md` sections that name them, as
@@ -109,11 +109,6 @@ pub fn path_lines(tree: &RepoTree, files: &[String]) -> Vec<String> {
         }
     }
     out
-}
-
-/// The rules files a packet or advice names, for the report check.
-pub fn named_files(text: &str) -> Vec<&'static str> {
-    [AGENTS, CLAUDE, REVIEW, DESIGN].into_iter().filter(|f| text.contains(f)).collect()
 }
 
 /// What goes back into the context for a repo: its "how we work", the lines for the paths being changed, the
@@ -277,25 +272,6 @@ fn clip(s: &str, cap: usize) -> String {
     out
 }
 
-/// The "Rules followed" section of a report, from its heading to the next heading; None without one.
-pub fn rules_followed(report: &str) -> Option<String> {
-    let lines: Vec<&str> = report.lines().collect();
-    let start = lines.iter().position(|l| {
-        l.trim().trim_start_matches(['#', '*', '-', ' ']).to_ascii_lowercase().starts_with("rules followed")
-    })?;
-    let end = lines[start + 1..]
-        .iter()
-        .position(|l| l.trim_start().starts_with('#') || is_bold_heading(l))
-        .map_or(lines.len(), |i| start + 1 + i);
-    Some(lines[start..end].join("\n"))
-}
-
-/// `**Owner needed:**` alone on its line: the next section of a report written without `#` headings.
-fn is_bold_heading(line: &str) -> bool {
-    let t = line.trim();
-    t.starts_with("**") && (t.ends_with("**") || t.ends_with(":**") || t.ends_with("**:")) && t.len() < 60
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,14 +330,5 @@ mod tests {
         let a = advice(&r, "src/App.tsx", &[], 1500).unwrap();
         assert!(a.contains("react-hooks") && a.contains("DESIGN.md for UI") && !a.contains("golang"), "{a}");
         assert_eq!(advice(&r, "README.txt", &[], 1500), None, "nothing about this file: quiet");
-    }
-
-    #[test]
-    fn the_rules_followed_section_ends_at_the_next_heading() {
-        let report = "Done.\n\n## Rules followed\n- AGENTS.md § How we work\n\n## Owner needed\nNone";
-        assert_eq!(rules_followed(report).unwrap(), "## Rules followed\n- AGENTS.md § How we work\n");
-        let bold = "**Rules followed:** AGENTS.md, DESIGN.md\n**Owner needed:**\nNone";
-        assert_eq!(rules_followed(bold).unwrap(), "**Rules followed:** AGENTS.md, DESIGN.md");
-        assert_eq!(rules_followed("Done. Owner needed: None"), None);
     }
 }

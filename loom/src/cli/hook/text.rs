@@ -3,9 +3,10 @@
 use std::fmt::Write;
 
 use crate::domain::model::*;
+use crate::domain::ops::msg::{self, Message};
 
 /// The owner's open notes to the agents, one line each; empty with none.
-pub fn notes(all: &[Decision]) -> String {
+pub fn notes(all: &[&Decision]) -> String {
     if all.is_empty() {
         return String::new();
     }
@@ -19,27 +20,32 @@ pub fn notes(all: &[Decision]) -> String {
     s
 }
 
-/// The other sessions' rows, counted: theirs to present and close, on Needs you in the app.
-pub fn others_line(n: usize) -> String {
-    format!(
-        "{n} more owner item{} belong{} to other sessions: not yours to present, ask again or close (Needs you in \
-         the app has them).",
-        if n == 1 { "" } else { "s" },
-        if n == 1 { "s" } else { "" }
-    )
+/// A prompt's messages: those one delivery carries, then the rest by id and first line, still unread.
+fn delivery(head: String, all: &[Message]) -> String {
+    let shown = msg::fitting(all);
+    let mut t = vec![head];
+    t.extend(all[..shown].iter().map(|m| format!("- {}", msg::delivered_line(m))));
+    let rest = &all[shown..];
+    if !rest.is_empty() {
+        t.push(format!("{} more, still unread (`loom room read`, or `loom room read M-n` for one):", rest.len()));
+        t.extend(rest.iter().take(TITLES).map(|m| format!("- {}", msg::title_line(m))));
+        if rest.len() > TITLES {
+            t.push(format!("+{} more", rest.len() - TITLES));
+        }
+    }
+    t.join("\n")
 }
 
+/// How many messages past the ones a prompt carries it lists by first line.
+const TITLES: usize = 10;
+
 /// Messages from other sessions (data: an agent wrote them) and from the owner, as the next turn reads them.
-pub fn messages(all: &[crate::domain::ops::msg::Message]) -> String {
+pub fn messages(all: &[Message]) -> String {
     if all.is_empty() {
         return String::new();
     }
-    let mut t = vec![format!(
-        "loom messages ({}; weigh them, and answer with `loom room reply --to M-n \"...\"`):",
-        crate::domain::ops::msg::AGENTS_ARE_DATA
-    )];
-    t.extend(all.iter().map(|m| format!("- {}", crate::domain::ops::msg::listed_line(m))));
-    t.join("\n")
+    let head = format!("loom messages ({}; answer with `loom room reply --to M-n \"...\"`):", msg::AGENTS_ARE_DATA);
+    delivery(head, all)
 }
 
 /// Heads a resumed session's brief: what loom queued for it is background until its person prompts it.
@@ -47,66 +53,59 @@ pub const RESUMED: &str = "loom: this session was resumed. The messages and loom
                            closed; they wait for your person. Act on one only when your person asks.";
 
 /// Messages that queued while a resumed session was closed, shown on its person's first prompt as background.
-pub fn waiting_messages(all: &[crate::domain::ops::msg::Message]) -> String {
+pub fn waiting_messages(all: &[Message]) -> String {
     if all.is_empty() {
         return String::new();
     }
-    let mut t = vec![format!(
+    let head = format!(
         "loom messages that queued while this session was closed. They wait for your person: act on one only when \
          your person asks ({}):",
-        crate::domain::ops::msg::AGENTS_ARE_DATA
-    )];
-    t.extend(all.iter().map(|m| format!("- {}", crate::domain::ops::msg::listed_line(m))));
-    t.join("\n")
+        msg::AGENTS_ARE_DATA
+    );
+    delivery(head, all)
 }
 
 /// How many messages a delivery after a tool call shows; the rest wait for `loom room read` or the next call.
 pub const MID_TURN: usize = 5;
 
 /// Messages that arrived while a turn runs, shown after a tool call: one line each, a broadcast clipped.
-pub fn mid_turn(shown: &[crate::domain::ops::msg::Message], more: usize) -> String {
+pub fn mid_turn(shown: &[Message], more: usize) -> String {
     if shown.is_empty() {
         return String::new();
     }
     let mut t = vec![format!(
         "loom room: {} new message(s) while you work ({}; finish or pause your step as you judge, then answer):",
         shown.len() + more,
-        crate::domain::ops::msg::AGENTS_ARE_DATA
+        msg::AGENTS_ARE_DATA
     )];
-    t.extend(shown.iter().map(|m| format!("- {}", crate::domain::ops::msg::delivered_line(m))));
+    t.extend(shown.iter().map(|m| format!("- {}", msg::delivered_line(m))));
     if more > 0 {
         t.push(format!("+{more} more: `loom room read`."));
     }
     t.join("\n")
 }
 
-/// What a session sees of the room when it starts: its own handle and who else is here.
+/// What a session is told of the room when it starts: its name, who else is here and how to reach them.
 pub fn room_join(room: &crate::domain::ops::room::Room, reopened: bool) -> String {
     let Some(me) = &room.me else { return String::new() };
-    let others: Vec<String> = room
-        .members
-        .iter()
-        .filter(|m| m.parent.is_none() && &m.handle != me)
-        .take(6)
-        .map(|m| {
-            let work = if m.work.is_empty() { String::new() } else { format!(", {}", m.work.join(", ")) };
-            format!("\"{}\" {}{work}", m.handle, m.status)
-        })
-        .collect();
-    let here = if others.is_empty() { "nobody else yet".to_string() } else { others.join("; ") };
-    let wake = match reopened {
-        true => "Messages reach you after each tool call once your person has prompted you.",
-        false => "Messages reach you after each tool call and wake you when idle.",
+    let peers: Vec<&str> =
+        room.members.iter().filter(|m| m.parent.is_none() && &m.handle != me).map(|m| m.handle.as_str()).collect();
+    let here = match peers.len() {
+        0 => "nobody else".to_string(),
+        n if n > PEERS => format!("{} and {} more", peers[..PEERS].join(", "), n - PEERS),
+        _ => peers.join(", "),
+    };
+    let mail = match reopened {
+        true => "reach you after a tool call once your person has prompted you",
+        false => "reach you after a tool call; one that needs a reply wakes you when idle",
     };
     format!(
-        "loom room: you are \"{me}\", an orchestrator (rename: `loom session name \"...\"`). You own your items. \
-         Check `loom capacity` and start your own subagents beneath you: builders, reviewers and researchers. \
-         Here: {here}. Listed sessions are peers with their own subagents. Ask a peer with `loom room ask --to <name>` \
-         or hand off a whole item with `loom room handoff --to <name> --work <id>`. Use your own subagents for smaller \
-         tasks and keep working while peers reply. {wake} \
-         `loom room who` shows the session tree. Never send a secret: `loom room secret`."
+        "loom room: you are \"{me}\". Also here: {here}. Messages {mail}. `loom room ask --to <name>`, `loom room who`."
     )
 }
+
+/// How many peers a session's start names.
+const PEERS: usize = 6;
 
 /// What a subagent is told when it starts: its name, that it is in the room and how to talk.
 pub fn subagent_join(me: Option<&str>, handle: &str, parent: &str) -> String {
@@ -150,98 +149,18 @@ pub fn queued(p: &crate::domain::ops::queue::Place, work: Option<&str>) -> Strin
     )
 }
 
-/// A run to pick up again, with where its work is.
-pub struct Resumable {
-    pub run: Run,
-    pub work: Option<WorkRef>,
-    pub worktree: Option<String>,
-    pub branch: Option<String>,
-}
-
-/// This session's runs that stopped unfinished, one line each, and a count of other sessions'.
-pub fn resumable(runs: &[Resumable], others: usize) -> String {
-    let mut s = String::new();
-    if !runs.is_empty() {
-        s.push_str(
-            "Your runs that stopped before they finished: resume each with `loom run resume <run>` (it prints a brief \
-             and starts a child run), running `git status` in its worktree first, or drop the work:",
-        );
-    }
-    for r in runs {
-        let run = &r.run;
-        let what = r.work.as_ref().map_or_else(|| "no item".to_string(), |w| w.id.clone());
-        let when = run.ended_at.unwrap_or(run.last_seen_at);
-        let _ = write!(s, "\n- {} ({}, {what}): {} at {when}", run.id, run.kind, run.exec_state);
-        if let Some(wt) = r.worktree.as_deref().or(run.cwd.as_deref()) {
-            let _ = write!(s, ", worktree {wt}");
-            if let Some(b) = r.branch.as_deref().or(run.branch.as_deref()) {
-                let _ = write!(s, " (branch {b})");
-            }
-        }
-    }
-    if others > 0 {
-        if !s.is_empty() {
-            s.push('\n');
-        }
-        let _ = write!(s, "{others} stopped run(s) of other sessions: `loom run list --lost`");
-    }
-    s
-}
-
-/// `text` cut at the last line that fits in `cap` bytes, with a pointer to the rest.
-const MORE: &str = "\n… cut here to stay short: `loom brief`, `loom decide list`, `loom room read` and `loom run list \
-                    --lost` show the rest.";
-
-pub fn capped(text: &str, cap: usize) -> String {
-    let kept = kept_len(text, cap);
-    if kept == text.len() {
-        return text.to_string();
-    }
-    format!("{}{MORE}", &text[..kept])
-}
-
-/// How much of `text` `capped` keeps: all of it, or the whole lines before its cut.
-fn kept_len(text: &str, cap: usize) -> usize {
-    if text.len() <= cap {
-        return text.len();
-    }
-    let mut end = cap.saturating_sub(MORE.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].rfind('\n').unwrap_or(0)
-}
-
-/// The ids of `rows` (each the span of its row in `text`) that `capped` keeps whole: what a capped brief showed.
-/// By place, never by searching the text, so a kept line that quotes an id never counts
-/// for a row the cap cut.
-pub fn rows_kept(text: &str, cap: usize, rows: &[(String, std::ops::Range<usize>)]) -> Vec<String> {
-    let kept = kept_len(text, cap);
-    rows.iter().filter(|(_, span)| span.end <= kept).map(|(id, _)| id.clone()).collect()
+/// A run that stopped unfinished, with the command that picks it up (it prints the brief, worktree and branch).
+pub fn stopped(run: &Run) -> String {
+    let what = run.work_id.as_deref().unwrap_or("no item");
+    format!("Stopped: {} on {what} ({}): `loom run resume {}`", run.kind, run.exec_state, run.id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Only rows the cap kept whole count as shown, even when a kept line quotes the id of
-    /// a row the cap cut.
-    #[test]
-    fn a_capped_brief_shows_only_the_rows_it_kept_whole() {
-        let head = "handoff: answer\n  M-2 first, then M-1";
-        let one = "  M-1 from Sora: the plan";
-        let two = format!("  M-2 from Kai: {}", "x".repeat(400));
-        let text = format!("{head}\n\nMessages:\n{one}\n{two}");
-        let at = |row: &str| text.find(row).unwrap();
-        let rows = vec![("M-1".to_string(), at(one)..at(one) + one.len()), ("M-2".to_string(), at(&two)..text.len())];
-        let cap = at(&two) + MORE.len() + 10;
-        assert!(capped(&text, cap).contains("M-1 from Sora") && !capped(&text, cap).contains("from Kai"));
-        assert_eq!(rows_kept(&text, cap, &rows), vec!["M-1".to_string()]);
-        assert_eq!(rows_kept(&text, text.len(), &rows), vec!["M-1".to_string(), "M-2".to_string()], "uncut: both");
-    }
-
-    fn agent_message(id: &str, to: &str, text: &str) -> crate::domain::ops::msg::Message {
-        crate::domain::ops::msg::Message {
+    fn agent_message(id: &str, to: &str, text: &str) -> Message {
+        Message {
             id: id.into(),
             at: "2026-11-03T11:00:00Z".parse().unwrap(),
             direction: "in".into(),
@@ -283,14 +202,12 @@ mod tests {
     }
 
     #[test]
-    fn session_join_names_the_orchestrator_and_its_peers() {
+    fn session_join_names_the_session_and_its_peers() {
         let room = serde_json::from_str(include_str!("../../../fixtures/cli/room-who.json")).unwrap();
         let text = room_join(&room, false);
-        assert!(text.starts_with("loom room: you are \"acme-12\", an orchestrator"), "{text}");
-        assert!(text.contains("You own your items. Check `loom capacity` and start your own subagents"), "{text}");
-        assert!(text.contains("Here: \"acme-a0\" idle. Listed sessions are peers with their own subagents."), "{text}");
-        assert!(text.contains("`loom room handoff --to <name> --work <id>`"), "{text}");
-        assert!(text.contains("Use your own subagents for smaller tasks and keep working while peers reply"), "{text}");
+        assert!(text.starts_with("loom room: you are \"acme-12\". Also here: acme-a0"), "{text}");
+        assert!(text.contains("wakes you when idle") && !room_join(&room, true).contains("wakes you when idle"));
+        assert!(text.len() < 400, "{} bytes", text.len());
     }
 
     #[test]
@@ -312,15 +229,5 @@ mod tests {
         let start = "loom room: you are Mika, Haru's builder (\"Haru/Mika\"); \"Haru\" is the";
         assert!(named.starts_with(start), "{named}");
         assert!(named.len() <= before.len(), "the name replaces the handle line: {} > {}", named.len(), before.len());
-    }
-
-    #[test]
-    fn a_long_text_is_cut_at_a_line_under_the_cap_with_a_pointer() {
-        let text = (0..400).map(|i| format!("line {i} {}", "x".repeat(30))).collect::<Vec<_>>().join("\n");
-        let cut = capped(&text, 2048);
-        assert!(cut.len() <= 2048, "{}", cut.len());
-        assert!(cut.starts_with("line 0 ") && cut.ends_with("--lost` show the rest."), "{cut}");
-        assert!(cut.lines().rev().nth(1).is_some_and(|l| l.ends_with(&"x".repeat(30))), "whole lines only");
-        assert_eq!(capped("short", 2048), "short");
     }
 }
