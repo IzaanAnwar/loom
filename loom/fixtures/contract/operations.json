@@ -136,5 +136,7 @@
   "sessions.list",
   "session.resume",
   "sessions.restore",
-  "session.describe"
+  "session.describe",
+  "throttle.on",
+  "throttle.off"
 ]

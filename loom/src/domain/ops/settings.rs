@@ -555,6 +555,7 @@ fn confirmed_change(
     let words = match key {
         super::local_proof::LOCAL_PROOF_REPOS => super::local_proof::change_words(cfg, &before, &stored),
         merge::AGENT_REPOS => merge::change_words(&before, &stored),
+        _ if after.is_none() => reset_words(cfg, key)?,
         _ => super::proven::setting_prompt(key, &stored)
             .ok_or_else(|| Error::usage("this value is too long to show whole in one confirmation"))?,
     };
@@ -567,6 +568,13 @@ fn confirmed_change(
         )));
     }
     Ok(Some((Confirmation { words, identity: stored }, after)))
+}
+
+/// A reset says the value it goes back to, never the empty stored form.
+fn reset_words(cfg: &Config, key: &str) -> Result<String> {
+    let default = default_of(cfg, spec(key)?);
+    let shown = if default.is_empty() { "empty" } else { default.as_str() };
+    Ok(format!("change the loom setting {key} back to its default ({shown})"))
 }
 
 /// What `edit` makes of `key` against the value in force: that value, and what `key` stores then (None: back to the
