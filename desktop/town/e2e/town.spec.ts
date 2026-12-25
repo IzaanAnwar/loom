@@ -194,6 +194,11 @@ test('the owner writes to a resident, runs the hall and the yard, and reads a pl
   await expect(card).toContainText('Disk floors for heavy runs');
   expect((await fake('args'))['town.plaque']).toEqual({ resident: 'p-ash' });
   await page.screenshot({ path: `${OUT}/plaque-light.png` });
+  // the door lists the asks with what answers each
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'place', id: 'door' }, true));
+  await expect(card).toContainText('D-12 waits on you');
+  await expect(card.getByRole('button', { name: 'Make it a law' })).toBeVisible();
+  await page.screenshot({ path: `${OUT}/door-light.png` });
   // an ask's roadblock offers its law; the answer opens in the app
   await page.evaluate(() => (window as any).townPage.select({ kind: 'block', id: 'ask:D-12' }, true));
   await card.getByRole('button', { name: 'Make it a law' }).click();

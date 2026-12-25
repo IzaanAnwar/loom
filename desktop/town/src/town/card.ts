@@ -7,7 +7,7 @@ import { yardLine } from './yard';
 import type { Target } from './labels';
 import type { TownModel } from './model';
 import type { HallLaw } from './transport';
-import type { Clear, LetterView, PlaqueDetail, PlotView, ResidentView, RoutePlan } from './types';
+import type { BlockView, Clear, LetterView, PlaqueDetail, PlotView, ResidentView, RoutePlan } from './types';
 
 /** What the card fetched or the owner typed: kept by the page, so a redraw on a delta loses none of it. */
 export interface CardState {
@@ -115,12 +115,17 @@ export function cardFor(model: TownModel, t: Target, a: CardActions, st: CardSta
     const [name, hue, line] = words[t.id] ?? [t.id, '#9AA0AA', ''];
     const waiting = t.id === 'door' ? [...model.residents.values()].filter((r) => r.needs_you).sort((x, y) => (y.needs_you ?? 0) - (x.needs_you ?? 0)) : [];
     const plaques = t.id === 'memory' ? [...model.plaques.values()] : [];
+    // the asks at the door, oldest first, each with what answers it
+    const asks = t.id === 'door' ? [...model.blocks.values()].filter((b) => b.kind === 'ask' || b.kind === 'gate').sort((x, y) => x.blast.since - y.blast.since) : [];
     if (t.id === 'memory' && st.plaque) return body(...plaqueCard(st.plaque, a));
     return body(
       head(name, hue, [line]),
       t.id === 'yard' && model.hall ? h('p', { class: 'p' }, yardLine(model.hall.yard)) : '',
       t.id === 'yard' ? plots(st.yard) : '',
       t.id === 'hall' ? laws(st.laws, a) : '',
+      asks.length ? h('div', { class: 'eyebrow' }, 'Asks ', h('span', {}, String(asks.length))) : '',
+      ...asks.map((b) => askRow(b, a)),
+      waiting.length ? h('div', { class: 'eyebrow' }, 'Waiting on you') : '',
       ...waiting.map((r) => h('button', { type: 'button', class: 'law', onclick: () => a.pick({ kind: 'resident', id: r.id }) }, h('i', { style: `background:${model.districts.get(r.district)?.hue ?? '#9AA0AA'}` }), h('div', {}, h('b', {}, r.name), h('div', { class: 'd' }, r.action ?? r.status)), h('span', { class: 'needpill' }, String(r.needs_you)))),
       ...plaques.map((p) => h('button', { type: 'button', class: 'law', onclick: () => a.plaque(p.id) }, h('i', { style: 'background:#8C8478' }), h('div', {}, h('b', {}, p.name), ' ', h('span', { class: 'tert' }, `${p.role ?? ''}${p.of ? ` of ${p.of}` : ''}`), h('div', { class: 'd' }, `${p.from} – ${p.to} · ${p.built}`)))),
     );
@@ -203,4 +208,10 @@ function plots(list: PlotView[] | undefined) {
   if (!list) return h('p', { class: 'p tert' }, 'Reading the yard…');
   if (!list.length) return h('p', { class: 'p tert' }, 'No experiments in the yard.');
   return h('div', {}, ...list.map((p) => h('div', { class: 'law' }, h('i', { style: `background:${p.state === 'open' ? '#E8D2A4' : '#9AA0AA'}` }), h('div', {}, h('b', {}, p.branch), ` · ${p.by}`, h('div', { class: 'd' }, `${p.repo} · ${p.state}${p.work ? ` → ${p.work}` : ''} · until ${p.expires_at}`)))));
+}
+
+/** An ask at the door: loom's words for it and each way to answer it. */
+function askRow(b: BlockView, a: CardActions) {
+  const clears = b.clears.map((c) => h('div', { class: 'clear' }, btn(c.label, () => a.clear(c), c.act === 'prod' ? 'danger' : 'primary')));
+  return h('div', { class: 'law' }, h('i', { style: 'background:#F08A2E' }), h('div', {}, h('b', {}, b.title), ...clears));
 }
