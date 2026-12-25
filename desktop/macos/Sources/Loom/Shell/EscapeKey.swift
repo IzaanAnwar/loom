@@ -20,10 +20,12 @@ final class EscapeLayers {
         layers.removeAll { $0.id == id }
     }
 
-    /// Closes the topmost layer; false when none is open.
+    /// Closes the topmost layer; false when none is open. The layer stays listed until its own state says it closed
+    /// (`closesOnEscape` removes it then), so one reopened while it animates shut still closes on the next Esc. A page
+    /// with its own Esc, such as the town's web view, calls this to close the window's top layer.
     @discardableResult
     func closeTop() -> Bool {
-        guard let top = layers.popLast() else { return false }
+        guard let top = layers.last else { return false }
         top.close()
         return true
     }
@@ -92,26 +94,40 @@ struct EscapeGuard: NSViewRepresentable {
 final class EscapeGuardView: NSView {
     let catcher = EscapeCatcher()
     private var monitor: Any?
+    private var becameKey: NSObjectProtocol?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
+        stopWatching()
         guard let window else { return }
         catcher.insert(in: window)
+        // The views can be built before they are the window's content, and AppKit can set the chain again: each time
+        // the window becomes key the catcher goes back in (inserting it again is a no-op).
+        becameKey = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window,
+                                                           queue: .main) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                if let self, let window { catcher.insert(in: window) }
+            }
+        }
         // With no view holding the keyboard the window itself is first responder and would take Esc directly.
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
             guard let self, let window, event.window === window, window.firstResponder === window,
                   EscapeCatcher.isEscape(event) else { return event }
-            catcher.dismiss()
+            if !event.isARepeat { catcher.dismiss() }
             return nil
         }
     }
 
     override func removeFromSuperview() {
+        stopWatching()
+        super.removeFromSuperview()
+    }
+
+    private func stopWatching() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        super.removeFromSuperview()
+        if let becameKey { NotificationCenter.default.removeObserver(becameKey) }
+        becameKey = nil
     }
 }
 
@@ -125,22 +141,36 @@ final class EscapeCatcher: NSResponder {
             && event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function]).isEmpty
     }
 
-    /// Sits between the window's content view and whatever followed it. Inserting it again is a no-op.
+    /// Sits between the window's content view and whatever followed it. Inserting it again is a no-op, wherever in
+    /// the chain it already is.
     func insert(in window: NSWindow) {
-        guard let content = window.contentView, content.nextResponder !== self else { return }
+        guard let content = window.contentView else { return }
+        var next = content.nextResponder
+        while let responder = next {
+            if responder === self { return }
+            next = responder.nextResponder
+        }
         nextResponder = content.nextResponder
         content.nextResponder = self
     }
 
+    /// Holding Esc down sends repeats: only the first press closes a layer.
+    private static var isRepeat: Bool {
+        guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }
+        return event.isARepeat
+    }
+
     override func cancelOperation(_ sender: Any?) {
-        dismiss()
+        if !Self.isRepeat { dismiss() }
     }
 
     override func keyDown(with event: NSEvent) {
-        if Self.isEscape(event) { dismiss() } else { super.keyDown(with: event) }
+        guard Self.isEscape(event) else { return super.keyDown(with: event) }
+        if !event.isARepeat { dismiss() }
     }
 
     override func doCommand(by selector: Selector) {
-        if selector == #selector(cancelOperation(_:)) { dismiss() } else { super.doCommand(by: selector) }
+        guard selector == #selector(cancelOperation(_:)) else { return super.doCommand(by: selector) }
+        if !Self.isRepeat { dismiss() }
     }
 }

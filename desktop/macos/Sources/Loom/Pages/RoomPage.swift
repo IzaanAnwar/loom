@@ -312,7 +312,7 @@ private struct RoomList: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.never)
-        .keyList(list.order, current: target, pick: pick)
+        .keyList(list.order, current: target, label: "Conversations", enters: model.shell.pageKeys, pick: pick)
         .onChange(of: follow, initial: true) {
             if case .channel(let id) = target, let at = list.threads.firstIndex(where: { $0.id == id }), at >= 5 { allThreads = true }
             reader.scrollTo(target, anchor: .center)

@@ -25,7 +25,7 @@ struct DocsPage: View {
                     }
                 } else {
                     HStack(spacing: 0) {
-                        DocsList(docs: docs, path: picked ?? path, pick: open)
+                        DocsList(docs: docs, path: picked ?? path, enters: model.shell.pageKeys, pick: open)
                             .listPane()
                         Group {
                             if let path { DocsReader(model: model, path: path).id(path).transition(.pageEnter) }
@@ -108,6 +108,8 @@ struct OpenedDoc: Identifiable, Hashable {
 private struct DocsList: View {
     let docs: [OpenedDoc]
     let path: String?
+    /// Return or → in the sidebar: the keyboard moves into this list.
+    let enters: Int
     let pick: (String) -> Void
 
     var body: some View {
@@ -124,7 +126,7 @@ private struct DocsList: View {
                 .padding(.bottom, 20)
             }
             .scrollIndicators(.never)
-            .keyList(docs.map(\.path), current: path, pick: pick)
+            .keyList(docs.map(\.path), current: path, label: "Documents", enters: enters, pick: pick)
             .onChange(of: path) { if let path { reader.scrollTo(path) } }
         }
     }

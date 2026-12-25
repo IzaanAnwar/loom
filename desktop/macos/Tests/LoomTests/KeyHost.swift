@@ -107,12 +107,13 @@ final class KeyHost {
     }
 
     /// A key press as the window gets it from AppKit.
-    func event(_ key: Key, _ type: NSEvent.EventType = .keyDown, _ modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+    func event(_ key: Key, _ type: NSEvent.EventType = .keyDown, _ modifiers: NSEvent.ModifierFlags = [],
+               repeating: Bool = false) -> NSEvent {
         var flags = modifiers
         if key.isArrow { flags.formUnion([.numericPad, .function]) }
         return NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                 windowNumber: window.windowNumber, context: nil, characters: key.characters,
-                                charactersIgnoringModifiers: key.characters, isARepeat: false, keyCode: key.code)!
+                                charactersIgnoringModifiers: key.characters, isARepeat: repeating, keyCode: key.code)!
     }
 
     /// A click at `x`, `y` from the view's top left corner, as the window gets it.
@@ -137,9 +138,9 @@ final class KeyHost {
     }
 
     /// Sends a key down and up through the window, as AppKit delivers a key press.
-    func press(_ key: Key, _ modifiers: NSEvent.ModifierFlags = []) {
+    func press(_ key: Key, _ modifiers: NSEvent.ModifierFlags = [], repeating: Bool = false) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
-            let event = event(key, type, modifiers)
+            let event = event(key, type, modifiers, repeating: repeating)
             // Key equivalents (shortcuts, the default and cancel buttons) go first, as NSApplication sends them.
             if type == .keyDown, !modifiers.isEmpty || key.code == Key.return.code || key.code == Key.escape.code,
                window.performKeyEquivalent(with: event) {
@@ -147,6 +148,20 @@ final class KeyHost {
             }
             window.sendEvent(event)
         }
+        settle(0.1)
+    }
+
+    /// Types `text` a key at a time, as a person does.
+    func type(_ text: String) {
+        for character in text { press(character == " " ? .space : .character(String(character))) }
+    }
+
+    /// Whether a text field or text view has the keyboard.
+    var textHasKeys: Bool { window.firstResponder is NSText }
+
+    /// Tells the window's observers it became key, as AppKit does when the owner brings it forward.
+    func becomeKey() {
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         settle(0.1)
     }
 

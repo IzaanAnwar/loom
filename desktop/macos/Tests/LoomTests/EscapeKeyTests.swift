@@ -8,6 +8,10 @@ import Testing
 final class Layers {
     var panel = false
     var palette = false
+    /// Times the panel's close ran.
+    var panelCloses = 0
+    /// The panel's close reopens it at once, as a thread clicked again while it animates shut does.
+    var reopensOnClose = false
 }
 
 /// A page with an item panel and a palette Esc may close, as the main window has.
@@ -20,7 +24,11 @@ private struct LayeredPage: View {
             if layers.panel { Text("Panel") }
             if layers.palette { Text("Palette") }
         }
-        .closesOnEscape(layers.panel) { layers.panel = false }
+        .closesOnEscape(layers.panel) {
+            layers.panelCloses += 1
+            layers.panel = false
+            if layers.reopensOnClose { layers.panel = true }
+        }
         .overlay { Color.clear.closesOnEscape(layers.palette) { layers.palette = false } }
     }
 }
@@ -77,5 +85,89 @@ struct EscapeKeyTests {
         keys.press(.escape)
         #expect(!keys.window.tookEscape)
         keys.close()
+    }
+
+    /// A layer stays listed until its own state says it closed: Esc calls its close, and `closesOnEscape` removes it.
+    @Test func closingLeavesTheLayerUntilItsStateChanges() {
+        let layers = EscapeLayers()
+        let id = UUID()
+        var closes = 0
+        layers.open(id) { closes += 1 }
+        #expect(layers.closeTop())
+        #expect(closes == 1 && layers.count == 1)
+        layers.remove(id)
+        #expect(!layers.closeTop())
+        #expect(closes == 1)
+    }
+
+    /// A panel reopened while it closes (its state never read as shut) still closes on the next Esc.
+    @Test func aLayerReopenedWhileItClosesStillTakesEscape() {
+        let layers = Layers()
+        layers.reopensOnClose = true
+        let keys = KeyHost(LayeredPage(layers: layers).escapeStaysInWindow())
+        keys.window.makeFirstResponder(keys.host)
+        layers.panel = true
+        keys.settle()
+        keys.press(.escape)
+        #expect(layers.panelCloses == 1 && layers.panel)
+        layers.reopensOnClose = false
+        keys.press(.escape)
+        #expect(layers.panelCloses == 2)
+        #expect(!layers.panel)
+        #expect(!keys.window.tookEscape)
+        keys.close()
+    }
+
+    /// Holding Esc sends repeats: only the first press closes a layer, and none reaches the window.
+    @Test func heldEscapeClosesOneLayer() {
+        let layers = Layers()
+        let keys = KeyHost(LayeredPage(layers: layers).escapeStaysInWindow())
+        keys.window.makeFirstResponder(keys.host)
+        layers.panel = true
+        keys.settle()
+        layers.palette = true
+        keys.settle()
+        keys.press(.escape)
+        keys.press(.escape, repeating: true)
+        keys.press(.escape, repeating: true)
+        #expect(!layers.palette)
+        #expect(layers.panel, "the repeats closed nothing more")
+        #expect(!keys.window.tookEscape)
+        keys.window.makeFirstResponder(nil)
+        NSApplication.shared.sendEvent(keys.event(.escape, repeating: true))
+        keys.settle()
+        #expect(layers.panel, "nor through the key monitor")
+        keys.close()
+    }
+
+    /// AppKit can set the window's chain again after the guard went in: becoming key puts the catcher back.
+    @Test func becomingKeyPutsTheGuardBack() {
+        let keys = KeyHost(Text("Nothing open").escapeStaysInWindow())
+        keys.window.makeFirstResponder(keys.host)
+        keys.host.nextResponder = keys.window
+        keys.becomeKey()
+        keys.press(.escape)
+        #expect(!keys.window.tookEscape)
+        keys.close()
+    }
+
+    /// The guarded views built first and set as the window's content after it became key: Esc still stays inside.
+    @Test func contentSetAfterTheWindowIsKeyIsGuarded() {
+        let keys = KeyHost(Text("Placeholder"))
+        keys.becomeKey()
+        let layers = Layers()
+        layers.panel = true
+        let host = NSHostingView(rootView: LayeredPage(layers: layers).escapeStaysInWindow().frame(width: 900, height: 640))
+        host.layoutSubtreeIfNeeded()
+        keys.window.contentView = host
+        keys.settle()
+        keys.window.makeFirstResponder(host)
+        let event = keys.event(.escape)
+        if !keys.window.performKeyEquivalent(with: event) { keys.window.sendEvent(event) }
+        keys.settle()
+        #expect(!layers.panel)
+        #expect(!keys.window.tookEscape)
+        keys.window.contentView = nil
+        keys.window.close()
     }
 }

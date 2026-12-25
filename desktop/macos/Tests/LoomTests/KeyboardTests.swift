@@ -4,7 +4,7 @@ import Testing
 @testable import Loom
 
 /// A picked value the view under test watches, as it watches the app's own models.
-@MainActor @Observable private final class Pick<Value> {
+@MainActor @Observable final class Pick<Value> {
     var value: Value
     init(_ value: Value) { self.value = value }
 }
@@ -39,53 +39,73 @@ struct KeyboardTests {
         #expect(KeyList<String>.step([], from: nil, by: 1) == nil)
     }
 
-    /// ↓ and ↑ walk the sidebar's places once it has the keyboard, and the page follows.
-    @Test func sidebarArrowsWalkThePlaces() async {
-        let model = TodayModel()
-        let keys = KeyHost(SidebarView(model: model), width: 240)
+    /// In the window: ↓ in the sidebar opens the next place and the keys stay in the sidebar, so the next ↓ opens
+    /// the place after it. → moves the keyboard into the page, and ↓ then belongs to the page.
+    @Test func sidebarKeepsTheKeysUntilTheyMoveIntoThePage() async throws {
+        let model = try PageShotsTests.model()
+        model.shell.grouping = .status
+        model.shell.layout = .list
+        let keys = KeyHost(WorkspaceView(model: model).escapeStaysInWindow(), width: 1100, height: 700)
         keys.window.makeFirstResponder(keys.host)
+        model.page = .today
+        keys.settle()
         // A click on Today gives the sidebar the keyboard.
         keys.click(x: 60, y: 67)
+        await keys.settleQueue()
         #expect(model.page == .today)
+        #expect(model.shell.keysInSidebar)
         keys.press(.down)
         await keys.settleQueue()
         #expect(model.page == .work)
+        #expect(model.shell.keysInSidebar, "Work opened, and the keys stayed in the sidebar")
         keys.press(.down)
         await keys.settleQueue()
-        #expect(model.page == .room)
+        #expect(model.page == .room, "the second ↓ went to the sidebar, not to Work")
         keys.press(.up)
         await keys.settleQueue()
         #expect(model.page == .work)
+        keys.press(.right)
+        await keys.settleQueue()
+        #expect(!model.shell.keysInSidebar, "→ moved the keyboard into Work")
+        keys.press(.down)
+        await keys.settleQueue()
+        #expect(model.page == .work, "↓ now moves in Work's list")
         keys.close()
     }
 
-    /// Needs you: ↓ and J open the next ask, ↑ and K the one before, Return closes and opens the one the keys are on.
-    @Test func needsYouArrowsAndReturn() throws {
-        let model = TodayModel()
-        let board = try Self.board(cards: [Self.ask("D-1", "Rename the module?"), Self.ask("D-2", "Ship the release?")])
-        model.snapshot = board
-        let keys = KeyHost(NeedList(model: model, needs: Need.all(board)), width: 700)
+    /// Typing in a field inside a key list: Space, the arrows and Return all stay with the field.
+    @Test func aFieldInsideAKeyListKeepsWhatIsTyped() {
+        let text = Pick("")
+        let opened = Pick(0)
+        let picked = Pick<String?>(nil)
+        let keys = KeyHost(TypingList(text: text, opened: opened, picked: picked), width: 500, height: 300)
         keys.window.makeFirstResponder(keys.host)
-        keys.settle()
-        #expect(model.openNeed == "D-1")
+        keys.focusTextField()
+        #expect(keys.textHasKeys)
+        keys.type("ok just wait")
         keys.press(.down)
-        keys.settle()
-        #expect(model.openNeed == "D-2")
-        keys.press(.return)
-        keys.settle()
-        #expect(model.openNeed == nil)
-        keys.press(.return)
-        keys.settle()
-        #expect(model.openNeed == "D-2")
         keys.press(.up)
+        keys.press(.return)
         keys.settle()
-        #expect(model.openNeed == "D-1")
-        keys.press(.character("j"))
+        #expect(text.value == "ok just wait")
+        #expect(opened.value == 0 && picked.value == nil, "the list took none of the keys")
+        keys.close()
+    }
+
+    /// A list that takes the keyboard when it appears leaves it with a field someone is typing in.
+    @Test func aListAppearingNeverTakesTheKeysFromAField() {
+        let text = Pick("")
+        let shown = Pick(false)
+        let keys = KeyHost(AppearingList(text: text, shown: shown), width: 500, height: 300)
+        keys.window.makeFirstResponder(keys.host)
+        keys.focusTextField()
+        keys.type("ok")
+        shown.value = true
         keys.settle()
-        #expect(model.openNeed == "D-2")
-        keys.press(.character("k"))
+        #expect(keys.textHasKeys, "the field kept the keyboard")
+        keys.type(" wait")
         keys.settle()
-        #expect(model.openNeed == "D-1")
+        #expect(text.value == "ok wait")
         keys.close()
     }
 
@@ -158,5 +178,38 @@ struct KeyboardTests {
         await keys.settleQueue()
         #expect(pick.value == "a")
         keys.close()
+    }
+}
+
+/// A reply field above three rows, all in one key list, as an ask's card holds one.
+private struct TypingList: View {
+    let text: Pick<String>
+    let opened: Pick<Int>
+    let picked: Pick<String?>
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            TextField("Reply", text: Binding(get: { text.value }, set: { text.value = $0 })).frame(width: 300)
+            ForEach(["a", "b", "c"], id: \.self) { Text($0) }
+        }
+        .keyList(["a", "b", "c"], current: picked.value, label: "Rows", clickFocuses: false) { picked.value = $0 } open: { _ in
+            opened.value += 1
+        }
+    }
+}
+
+/// A field, and a list that appears under it and asks for the keyboard.
+private struct AppearingList: View {
+    let text: Pick<String>
+    let shown: Pick<Bool>
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            TextField("Note", text: Binding(get: { text.value }, set: { text.value = $0 })).frame(width: 300)
+            if shown.value {
+                VStack { Text("one"); Text("two") }
+                    .keyList(["one", "two"], current: nil, label: "Rows", takesFocus: true) { _ in }
+            }
+        }
     }
 }

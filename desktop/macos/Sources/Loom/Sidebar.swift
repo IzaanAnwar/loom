@@ -26,7 +26,8 @@ struct SidebarView: View {
                 .motion(Motion.fold, value: model.liveSessions.map(\.id))
             }
             .scrollIndicators(.never)
-            .keyList(rows, current: current, pick: go)
+            .keyList(rows, current: current, label: "Places and agents", holdsKeys: Bindable(model.shell).keysInSidebar,
+                     forward: enterPage, pick: go, open: { _ in enterPage() })
             .pinnedHeader { SidebarHead() }
             SidebarFoot(model: model)
         }
@@ -42,6 +43,11 @@ struct SidebarView: View {
 
     private var current: String? {
         model.shell.heading ?? (model.page == .agent ? model.shownAgent.map { "agent:\($0)" } : "page:\(model.page.rawValue)")
+    }
+
+    /// Return or →: the keyboard moves into the page the sidebar opened.
+    private func enterPage() {
+        model.shell.pageKeys += 1
     }
 
     private func go(_ row: String) {

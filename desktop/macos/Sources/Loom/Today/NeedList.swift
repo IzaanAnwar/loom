@@ -15,13 +15,11 @@ struct NeedList: View {
     @State private var fading: Set<String> = []
     @State private var closing: Set<String> = []
     @State private var leaving: Task<Void, Never>?
-    /// The ask the keys are on: the open one, or the last one open, so Return opens a closed one again.
-    @State private var cursor: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(shown) { need in
-                NeedRow(model: model, need: need, showsAsker: !need.isFrom(asker))
+                NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id, showsAsker: !need.isFrom(asker))
                     .opacity(fading.contains(need.id) ? 0 : 1)
                     .frame(height: closing.contains(need.id) ? 0 : nil, alignment: .top)
                     .clipped()
@@ -30,34 +28,7 @@ struct NeedList: View {
                     .transition(.reducible(.opacity))
             }
         }
-        // ↑ and ↓ (or J and K) move between asks, Return opens and closes one, ⌘Return sends the open one's answer.
-        .keyList(needs.map(\.id), current: cursor ?? model.openNeed, takesFocus: true, clickFocuses: false, pick: show) { id in
-            cursor = id
-            let isOpen = model.openNeed == id
-            withMotion(isOpen ? Motion.shut : Motion.fold) { model.openNeed = isOpen ? nil : id }
-        }
-        .onKeyPress(characters: CharacterSet(charactersIn: "jk"), phases: [.down, .repeat]) { press in
-            guard press.modifiers.isEmpty,
-                  let next = KeyList<String>.step(needs.map(\.id), from: cursor ?? model.openNeed, by: press.characters == "j" ? 1 : -1)
-            else { return .ignored }
-            show(next)
-            return .handled
-        }
-        .onChange(of: model.openNeed) { _, open in if let open { cursor = open } }
         .onChange(of: needs.map(\.id), initial: true) { _, ids in update(ids) }
-        if !needs.isEmpty {
-            Text("↑↓ or J K to move · ↩ to open or close · ⌘↩ to send its answer")
-                .font(TextStyle.footnote)
-                .foregroundStyle(Ink.tertiary)
-                .padding(.leading, 12)
-                .padding(.top, 6)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private func show(_ id: String) {
-        cursor = id
-        withMotion(Motion.fold) { model.openNeed = id }
     }
 
     private func update(_ ids: [String]) {
@@ -106,6 +77,7 @@ struct NeedList: View {
 private struct NeedRow: View {
     let model: TodayModel
     let need: Need
+    let isFirst: Bool
     let showsAsker: Bool
 
     @State private var isClosing = false
@@ -114,9 +86,10 @@ private struct NeedRow: View {
     /// its own frame, and the whole answer is laid out once, in the frame after.
     @State private var isBuilt: Bool
 
-    init(model: TodayModel, need: Need, showsAsker: Bool) {
+    init(model: TodayModel, need: Need, isFirst: Bool, showsAsker: Bool) {
         self.model = model
         self.need = need
+        self.isFirst = isFirst
         self.showsAsker = showsAsker
         _isBuilt = State(initialValue: model.openNeed == need.id)
     }
@@ -205,7 +178,7 @@ private struct NeedRow: View {
             if let row = model.snapshot?.needsYouRow(ask.id), ["on_hold", "not_ready"].contains(row["state"].string) {
                 NeedsYouCard(row: row, model: model)
             } else {
-                AskCard(ask: ask, model: model, isFirst: isOpen, inList: true)
+                AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
             }
         case .row(let row): NeedsYouCard(row: row, model: model)
         case .question(let message): QuestionCard(message: message, model: model, inList: true)

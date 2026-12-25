@@ -128,7 +128,7 @@ struct MenuBarPanel: View {
                         PanelNeedRow(model: model, need: need, highlighted: highlighted == need.id) { open(need.id) }
                     }
                 }
-                .keyList(top.map(\.id), current: highlighted, takesFocus: true) { highlighted = $0 } open: { open($0) }
+                .keyList(top.map(\.id), current: highlighted, label: "Needs you", takesFocus: true) { highlighted = $0 } open: { open($0) }
                 .padding(.horizontal, Self.edge - PanelNeedRow.inset)
                 if count == 0 {
                     Text("Agents ask here when they are stuck.").font(TextStyle.callout).foregroundStyle(Ink.secondary)

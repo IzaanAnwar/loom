@@ -66,9 +66,7 @@ struct NeedsYouCard: View {
             Text(label).lineLimit(1)
         }
         if primary {
-            // The card is open only while the keys are on it: ⌘↩ sends its first answer, unless search has ⌘↩.
             Button(action: tap) { content }.buttonStyle(.primary)
-                .keyboardShortcut(model.search ? nil : KeyboardShortcut(.return, modifiers: .command))
         } else {
             Button(action: tap) { content }.buttonStyle(.secondary)
         }

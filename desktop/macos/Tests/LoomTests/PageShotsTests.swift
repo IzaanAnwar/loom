@@ -64,7 +64,8 @@ struct PageShotsTests {
         ])
     }
 
-    private static func model() throws -> TodayModel {
+    /// A board with work in each place, as the page shots and the keyboard tests use.
+    static func model() throws -> TodayModel {
         let model = TodayModel()
         model.agents = try decode([
             card("ITEM-130", "Certificate expiry alerts", stage: "building", horizon: "now", short: "Expiry alerts"),

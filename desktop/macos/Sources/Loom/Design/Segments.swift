@@ -39,8 +39,8 @@ struct Segments<Value: Hashable>: View {
         .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
         .fixedSize()
         // ← and → move the thumb, as in a segmented control.
-        .keyList(options.map(\.value), current: current, axis: .horizontal, pick: pick)
-        .accessibilityElement(children: .contain)
+        .keyList(options.map(\.value), current: current, label: options.map(\.title).joined(separator: ", "),
+                 axis: .horizontal, pick: pick)
         .onChange(of: selection) { _, value in if picked != value { picked = nil } }
     }
 
