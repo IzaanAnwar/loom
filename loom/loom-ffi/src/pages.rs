@@ -286,6 +286,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
                     "version": env!("CARGO_PKG_VERSION"),
                     "repo_prefixes": ctx.cfg.gh.name_prefixes,
                     "capacity": capacity_view(r, ctx)?,
+                    "grant": ops::grant::active(r, ctx.now)?,
+                    "yard": loom::domain::town::yard::budget(r, ctx)?,
                 }))
             })
         }),
@@ -298,7 +300,33 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SessionsRestore => arguments::<SessionsRestoreArgs>(args).and_then(|a| sessions_restore(app, &a.ids)),
         SessionDescribe => arguments::<SessionDescribeArgs>(args).and_then(|a| session_describe(app, a)),
 
+        // Full throttle.
+        ThrottleOn => arguments::<ThrottleOnArgs>(args).and_then(|a| throttle_on(app, a)),
+        ThrottleOff => empty(args).and_then(|()| {
+            owner_write(app, |tx, ctx| Ok(json!({"on": false, "was": ops::throttle::off(tx, ctx)?})))
+        }),
+
         _ => return None,
+    })
+}
+
+/// Full throttle on for `for` (24h when left out): the owner confirms loom's words, its end and the logins it
+/// covers, with one system check, as `loom throttle full` asks. The logins are checked again as it is written.
+fn throttle_on(app: &mut App, a: ThrottleOnArgs) -> Result<Value> {
+    if a.span.is_some() && a.until.is_some() {
+        return Err(Error::usage("give `for` or `until`, not both"));
+    }
+    let span = a.span.as_deref().map(loom::clock::parse_duration).transpose()?;
+    let (until, owners) = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        ops::throttle::terms(r, ctx, a.until.or(span.map(|d| ctx.now.plus(d))))
+    })?;
+    confirm(app, loom::owner::Act::FullThrottle, &ops::throttle::words(until, &owners))?;
+    owner_write(app, |tx, ctx| {
+        if ops::throttle::terms(&*tx, ctx, Some(until))?.1 != owners {
+            return Err(Error::refused("the logins full throttle covers changed. Turn it on again"));
+        }
+        Ok(json!({"on": true, "throttle": ops::throttle::on(tx, ctx, Some(until))?}))
     })
 }
 
@@ -1120,6 +1148,98 @@ mod tests {
         assert!(why.is_object());
         let promoted = call(&mut app, Operation::RoadmapPromote, json!({"id": id}));
         assert_eq!(promoted["planned"], json!([id]), "promote puts the epic on now");
+    }
+
+    /// The owner turns full throttle on for a span and off again from the app; a session's window may do neither.
+    #[test]
+    fn the_owner_turns_full_throttle_on_and_off() {
+        let config = "[self]\nid = \"sam\"\ngh_login = \"sam-gh\"\n\
+                      [gh.repos]\napp = \"acme/app\"\ntools = \"sam-gh/tools\"\n";
+        let mut app = scratch_with("throttle", config);
+        let call = |app: &mut App, op: Operation, args: Value| dispatch(app, op, args).unwrap();
+        let reach = app.read(|r, ctx| ops::throttle::reach(r, ctx.cfg, None)).unwrap();
+        let (covers, misses) = (vec!["sam-gh/tools".to_string()], vec!["acme/app".to_string()]);
+        assert_eq!((reach.from, reach.covers, reach.misses), ("self", covers, misses));
+        let on = call(&mut app, Operation::ThrottleOn, json!({"for": "4h"})).unwrap();
+        assert_eq!((&on["on"], &on["throttle"]["owners"]), (&json!(true), &json!(["sam-gh"])), "{on}");
+        let until: loom::clock::Ts = serde_json::from_value(on["throttle"]["until"].clone()).unwrap();
+        let now = app.clock.now();
+        assert!(until > now.plus(Duration::from_secs(3 * 3600)) && until <= now.plus(Duration::from_secs(4 * 3600)));
+        let too_long = call(&mut app, Operation::ThrottleOn, json!({"for": "8d"})).unwrap_err();
+        assert!(too_long.message.contains("at most 7 days"), "{}", too_long.message);
+
+        let path = app.db.path().to_path_buf();
+        let session = Caller { session_id: Some("s1".into()), ..Default::default() };
+        let mut agent = App::open_embedded(app.cfg.clone(), &path, session, Box::new(SystemClock)).unwrap();
+        for (op, args) in [(Operation::ThrottleOn, json!({})), (Operation::ThrottleOff, json!({}))] {
+            let refused = call(&mut agent, op, args).unwrap_err();
+            assert!(refused.message.contains("desktop owner"), "{}: {}", op.name(), refused.message);
+        }
+
+        let off = call(&mut app, Operation::ThrottleOff, json!({})).unwrap();
+        assert_eq!((&off["on"], &off["was"]["until"]), (&json!(false), &on["throttle"]["until"]), "{off}");
+        assert!(app.read(|r, ctx| ops::throttle::active(r, ctx.now)).unwrap().is_none());
+        let again = call(&mut app, Operation::ThrottleOff, json!({})).unwrap();
+        assert_eq!(again["was"], Value::Null, "off twice changes nothing");
+    }
+
+    /// With logins that own none of the configured repos, full throttle would cover nothing, and loom says so.
+    #[test]
+    fn full_throttle_says_which_repos_it_would_cover() {
+        let config = "[self]\nid = \"sam\"\ngh_login = \"sam-work\"\n[gh.repos]\napp = \"acme/app\"\n";
+        let mut app = scratch_with("throttle-reach", config);
+        let reach = |app: &mut App| app.read(|r, ctx| ops::throttle::reach(r, ctx.cfg, None)).unwrap();
+        let none = reach(&mut app);
+        assert_eq!((none.logins, none.from, none.covers.len()), (vec!["sam-work".to_string()], "self", 0));
+        let logins = |tx: &mut dyn loom::store::Tx, ctx: &Ctx| {
+            ops::settings::set(tx, ctx, ops::throttle::OWN_LOGINS, Some("ACME"), None)
+        };
+        app.write(Source::Ui, logins).unwrap();
+        let some = reach(&mut app);
+        assert_eq!((some.from, some.covers, some.misses.len()), ("setting", vec!["acme/app".to_string()], 0));
+        let settings = dispatch(&mut app, Operation::SettingsGet, json!({})).unwrap().unwrap();
+        assert!(settings["grant"].is_null() && settings["yard"]["budget"].as_i64() > Some(0), "{settings}");
+    }
+
+    /// While full throttle is on, Today counts the repos it covers by the logins it was turned on for, which are what
+    /// merges by, and names newer logins apart until it is turned on again with them for the same end.
+    #[test]
+    fn full_throttle_on_covers_by_the_logins_it_was_turned_on_for() {
+        let config = "[self]\nid = \"sam\"\ngh_login = \"sam-work\"\n[gh.repos]\napp = \"acme/app\"\n";
+        let mut app = scratch_with("throttle-owners", config);
+        let set_logins = |app: &mut App, to: &'static str| {
+            let write = |tx: &mut dyn loom::store::Tx, ctx: &Ctx| {
+                ops::settings::set(tx, ctx, ops::throttle::OWN_LOGINS, Some(to), None)
+            };
+            app.write(Source::Ui, write).unwrap();
+        };
+        let today = |app: &mut App| {
+            crate::views::today(app, crate::views::TodayArgs::default(), false).unwrap()["throttle"].clone()
+        };
+        let on = dispatch(&mut app, Operation::ThrottleOn, json!({"for": "4h"})).unwrap().unwrap();
+        let until = on["throttle"]["until"].clone();
+
+        // Turned on for logins that cover nothing; new logins that would cover the repo change nothing yet.
+        set_logins(&mut app, "ACME");
+        let state = today(&mut app);
+        let counted = (&state["reach"]["covers"], &state["reach"]["logins"]);
+        assert_eq!(counted, (&json!([]), &json!(["sam-work"])), "{state}");
+        assert_eq!(state["reach"]["pending_logins"], json!(["ACME"]));
+
+        // Turned on again with them, for the same end.
+        let both = dispatch(&mut app, Operation::ThrottleOn, json!({"for": "1h", "until": until})).unwrap();
+        assert!(both.unwrap_err().message.contains("not both"));
+        let again = dispatch(&mut app, Operation::ThrottleOn, json!({"until": until})).unwrap().unwrap();
+        assert_eq!((&again["throttle"]["until"], &again["throttle"]["owners"]), (&until, &json!(["ACME"])));
+        let state = today(&mut app);
+        assert_eq!(state["reach"]["covers"], json!(["acme/app"]));
+        assert!(state["reach"].get("pending_logins").is_none(), "{state}");
+
+        // The other way: logins changed away while on still cover the repo until it is turned on again.
+        set_logins(&mut app, "sam-work");
+        let state = today(&mut app);
+        let counted = (&state["reach"]["covers"], &state["reach"]["pending_logins"]);
+        assert_eq!(counted, (&json!(["acme/app"]), &json!(["sam-work"])));
     }
 
     /// An item the owner just wrote is found by the app's search at once, with no `loom serve`: the search brings
