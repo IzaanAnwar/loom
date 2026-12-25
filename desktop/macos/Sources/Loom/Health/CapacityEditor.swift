@@ -147,12 +147,5 @@ enum LoomToml {
     }
 
     /// In the app the Mac opens .toml files with, else TextEdit.
-    static func open(_ file: URL) {
-        if NSWorkspace.shared.urlForApplication(toOpen: file) != nil {
-            NSWorkspace.shared.open(file)
-        } else {
-            NSWorkspace.shared.open([file], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
-                                    configuration: NSWorkspace.OpenConfiguration())
-        }
-    }
+    static func open(_ file: URL) { ConfigFile.open(file) }
 }

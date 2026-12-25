@@ -31,5 +31,6 @@ struct LoomApp: App {
         Settings {
             SettingsView(model: model).environment(\.openURL, LinkPolicy.action(model)).modifier(ChosenLook())
         }
+        .windowResizability(.contentMinSize)
     }
 }

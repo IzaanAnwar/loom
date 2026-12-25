@@ -172,6 +172,9 @@ operations! {
     SessionResume => "session.resume",
     SessionsRestore => "sessions.restore",
     SessionDescribe => "session.describe",
+    // Full throttle: the owner turns it on with his system check; off needs none.
+    ThrottleOn => "throttle.on",
+    ThrottleOff => "throttle.off",
 }
 
 /// The agent board: work still going, or with `done` the newest finished items.
@@ -263,11 +266,12 @@ pub struct DecisionAnswerArgs {
     pub answer: String,
 }
 
+/// `settings.set`: a new value, or null to go back to the default.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingArgs {
     pub key: String,
-    pub value: String,
+    pub value: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
