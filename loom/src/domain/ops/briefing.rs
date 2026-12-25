@@ -407,7 +407,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         others,
         left,
         sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
-        throttle: super::throttle::active(r, ctx.now)?.as_ref().map(super::throttle::line),
+        throttle: super::throttle::active(r, ctx.now)?.map(|t| super::throttle::line(ctx.cfg, &t)),
         lessons,
         rules,
         text: String::new(),

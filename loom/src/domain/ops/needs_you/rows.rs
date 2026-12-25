@@ -402,7 +402,7 @@ fn pr_missing(r: &dyn Reader, cfg: &Config, facts: &Facts, url: &str) -> Result<
         return Ok(Vec::new());
     };
     let merger = merge::line_merger(r, cfg, &pr, facts.now)?;
-    let throttled = throttle::covers(r, &pr, facts.now)?;
+    let throttled = throttle::covers(r, cfg, &pr, facts.now)?;
     let ready = merge::readiness(r, cfg, &pr, merger, false, throttled)?;
     let label = proof::label(cfg, &pr);
     let lacks = if ready.stuck.is_empty() { ready.missing } else { ready.stuck };
@@ -488,7 +488,7 @@ pub(super) fn merge_rows(r: &dyn Reader, cfg: &Config, facts: &Facts) -> Result<
         if merge::line_merger(r, cfg, &pr, facts.now)? != merge::Merger::Owner {
             continue;
         }
-        let throttled = throttle::covers(r, &pr, facts.now)?;
+        let throttled = throttle::covers(r, cfg, &pr, facts.now)?;
         if !merge::readiness(r, cfg, &pr, merge::Merger::Owner, false, throttled)?.ready {
             continue;
         }
