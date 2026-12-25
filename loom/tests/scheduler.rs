@@ -18,6 +18,33 @@ fn turn(env: &mut Env, pid: i64, priority: i64) -> Result<i64, (usize, usize)> {
         .map_err(|(_, p)| (p.position, p.of))
 }
 
+/// Runs waiting for one Cargo target folder take it in turn: the first come, release-blocking work ahead of it, and a
+/// waiter that asks more often never jumps the queue, so none starves. Each folder has its own queue.
+#[test]
+fn runs_wait_for_a_target_folder_in_turn() {
+    let mut env = Env::new("scheduler-target");
+    let folder = lock::target_queue("/c/acme-0a1b2c3d-rust");
+    let ahead = |env: &mut Env, pid: i64, priority: i64, queue: &str| {
+        let c = lock::Claim { domain: queue, ttl: Duration::ZERO, pid, host: "host-a", command: "cargo test" };
+        env.as_(&human(), |tx, ctx| lock::ahead_in_queue(tx, ctx, &c, priority, &|_| true))
+    };
+    assert_eq!(ahead(&mut env, 1, 0, &folder), 0, "the first waiter is next");
+    env.advance(1);
+    assert_eq!(ahead(&mut env, 2, 0, &folder), 1);
+    for _ in 0..5 {
+        assert_eq!(ahead(&mut env, 2, 0, &folder), 1, "asking again and again keeps its place behind the first");
+    }
+    assert_eq!(ahead(&mut env, 3, 1, &folder), 0, "release-blocking work goes first");
+    assert_eq!(ahead(&mut env, 1, 0, &folder), 1);
+    assert_eq!(ahead(&mut env, 9, 0, &lock::target_queue("/c/other-0a1b2c3d-rust")), 0, "another folder's queue");
+    env.as_(&human(), |tx, _| lock::leave_queue(tx, &folder, 3, "host-a"));
+    assert_eq!(ahead(&mut env, 1, 0, &folder), 0, "next once the one before took the folder");
+    assert_eq!(ahead(&mut env, 2, 0, &folder), 1);
+    // A waiter that stopped asking leaves the queue.
+    env.advance(3);
+    assert_eq!(ahead(&mut env, 2, 0, &folder), 0);
+}
+
 #[test]
 fn heavy_runs_queue_in_turn_with_release_blocking_work_first() {
     let mut env = Env::new("scheduler-turn");
@@ -29,7 +56,7 @@ fn heavy_runs_queue_in_turn_with_release_blocking_work_first() {
     assert_eq!(turn(&mut env, 4, 0), Err((2, 2)));
     assert_eq!(turn(&mut env, 5, 1), Err((1, 3)), "release-blocking work goes to the front");
     assert_eq!(turn(&mut env, 3, 0), Err((2, 3)), "a waiter keeps its place behind it");
-    env.as_(&human(), |tx, ctx| lock::release(tx, ctx, "heavy", 1, "host-a", Some(0)));
+    env.as_(&human(), |tx, ctx| lock::release(tx, ctx, "heavy", 1, "host-a", Some(0), None));
     assert_eq!(turn(&mut env, 3, 0), Err((2, 3)), "a freed slot goes to the head of the queue, not whoever asks");
     assert_eq!(turn(&mut env, 5, 1), Ok(5));
     assert_eq!(turn(&mut env, 3, 0), Err((1, 2)));
@@ -44,7 +71,7 @@ fn the_eta_comes_from_measured_holds() {
     for pid in 10..14 {
         assert_eq!(turn(&mut env, pid, 0).unwrap(), pid);
         env.advance(4);
-        env.as_(&human(), |tx, ctx| lock::release(tx, ctx, "heavy", pid, "host-a", Some(0)));
+        env.as_(&human(), |tx, ctx| lock::release(tx, ctx, "heavy", pid, "host-a", Some(0), None));
     }
     assert_eq!(env.db.read(|r| lock::typical_hold(r, "heavy")).unwrap(), Some(240));
 }

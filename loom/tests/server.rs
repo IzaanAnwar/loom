@@ -1588,3 +1588,17 @@ fn cached_today_and_kpis_follow_new_facts() {
     let after = needs(&s);
     assert_ne!(after, before, "the new ask is counted: {after}");
 }
+
+/// The board's capacity edit refuses a ceiling and "follow the machine" at once, as the desktop does.
+#[test]
+fn a_capacity_edit_never_sets_and_clears_the_ceiling_at_once() {
+    let s = start("capacity-both");
+    let cookie = format!("loom_token={}", s.token);
+    let origin = format!("http://127.0.0.1:{}", s.port);
+    let h = [("Cookie", cookie.as_str()), ("Origin", origin.as_str()), ("Content-Type", "application/json")];
+    let both = request(&s, "POST", "/api/capacity", &h, r#"{"builders": 3, "clear_builders": true}"#);
+    assert_eq!(both.status, 400, "{}", both.body);
+    assert!(both.body.contains("not both"), "{}", both.body);
+    let clear = request(&s, "POST", "/api/capacity", &h, r#"{"clear_builders": true}"#);
+    assert_eq!(clear.status, 200, "{}", clear.body);
+}

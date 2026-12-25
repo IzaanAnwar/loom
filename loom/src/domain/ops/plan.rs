@@ -55,7 +55,7 @@ pub struct PlanFit {
 fn fits(r: &dyn Reader, ctx: &Ctx, cards: &[&WorkCard]) -> Result<(u32, BTreeMap<String, PlanFit>)> {
     let live =
         r.runs(&RunQuery { kind: Some(RunKind::Builder), states: super::live_states(), ..Default::default() })?;
-    let free = super::capacity::builders_limit(r, ctx.cfg)?.saturating_sub(live.len() as u32);
+    let free = super::capacity::Pool::Shared.limit(r, ctx)?.map_or(u32::MAX, |l| l.saturating_sub(live.len() as u32));
     let mut open_children: BTreeMap<String, u32> = BTreeMap::new();
     for w in r.works(&WorkQuery::default())?.into_iter().filter(|w| !w.stage.is_terminal()) {
         if let Some(p) = w.parent_id {

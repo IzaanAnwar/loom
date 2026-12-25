@@ -479,10 +479,8 @@ roots = []
 "delivery.unreachable_after" = "5m"
 "scheduler.cache_ttl" = "24h"
 "scheduler.target_root" = "~/Work/acme/.worktrees/.loom-target"
-"clean.auto_below_gb" = "12"
 "clean.worktrees" = "~/Work/acme/.worktrees"
 "rules.loom_repo" = "engineering"
-"clean.build_idle" = "3d"
 "rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
 

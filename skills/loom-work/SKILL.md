@@ -40,7 +40,7 @@ roadmap   loom roadmap [--epic ITEM-100] [--horizon now]     (epics with childre
 check     loom work decompose ITEM-100 --plan plan.toml --check     (owners, forecast, findings; fix every BLOCK)
 propose   loom work decompose ITEM-100 --plan plan.toml --propose   (the owner approves on the Roadmap; see plan-work)
 plan      loom plan show ITEM-100                                   (an approved plan, live)
-capacity  loom capacity                                     (builders 3, owner reviews 6, team reviews 8, weekly usage stop)
+capacity  loom capacity                                     (builders: the machine's room, up to 4 per account; owner reviews 6, weekly stop)
 status    loom status                                       · the board: loom ui
 search    loom search "<words>" [--type item|decision|pr|message|session|doc] [--since 7d] [--json] [--explain]
                                                             (items, decisions, PRs, commits, the room, the owner's words,
