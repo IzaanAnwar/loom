@@ -98,6 +98,8 @@ export class TownStage {
   layout: TownLayout | null = null;
   private model: TownModel | null = null;
   private dirty = true;
+  /** The controls moved the camera since the last tick. */
+  private cameraMoved = false;
   private fly: { t0: THREE.Vector3; t1: THREE.Vector3; s0: THREE.Spherical; s1: THREE.Spherical; dTheta: number; k: number } | null = null;
   private last = 0;
   private lastAmbient = 0;
@@ -157,7 +159,11 @@ export class TownStage {
     this.controls.minDistance = 6;
     this.controls.maxDistance = 420;
     this.controls.screenSpacePanning = false;
-    this.controls.addEventListener('change', () => this.invalidate());
+    // a camera change is motion, held to the motion frame rate, not a change to what is drawn
+    this.controls.addEventListener('change', () => {
+      this.cameraMoved = true;
+      this.wake();
+    });
     this.controls.addEventListener('start', () => (this.fly = null));
     this.controls.addEventListener('end', () => this.settled());
     this.bindPointer();
@@ -789,7 +795,8 @@ export class TownStage {
       this.stepFly(dt);
       moving = true;
     }
-    if (this.controls.update()) moving = true;
+    if (this.controls.update() || this.cameraMoved) moving = true;
+    this.cameraMoved = false;
     // at 30 fps every other display frame is skipped; a 4 ms slack keeps a 60 Hz display from drifting to 20 fps
     const ambient = this.lifeOn(now) && now - this.lastAmbient >= AMBIENT_MS - 4;
     // one more frame after a move, with the labels untangled

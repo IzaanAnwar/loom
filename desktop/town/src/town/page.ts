@@ -89,8 +89,6 @@ export class TownPage {
   private pick: Target | null = null;
   /** What the open card fetched or the owner typed into it. */
   private desk: CardState = {};
-  /** A delta came while the owner typed a letter: the card is drawn again when the field lets go. */
-  private cardStale = false;
   private lastSaid = 0;
   private saidNeeds = -1;
   private leaveInside: (() => void) | null = null;
@@ -411,13 +409,10 @@ export class TownPage {
 
   private renderCard() {
     const m = this.model;
-    // never redraw under the owner's typing: the field would lose its caret
-    const typing = document.activeElement instanceof HTMLTextAreaElement && this.parts.panel.contains(document.activeElement);
-    if (typing) {
-      this.cardStale = true;
-      return;
-    }
-    this.cardStale = false;
+    // the field the owner types in is kept across a redraw, with its caret
+    const active = document.activeElement;
+    const typing = active instanceof HTMLTextAreaElement && this.parts.panel.contains(active) ? active : null;
+    const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
     const card = m && this.pick ? cardFor(m, this.pick, {
       pick: (t) => this.select(t, true),
       talk: (r) => void this.openLetter(r),
@@ -435,9 +430,14 @@ export class TownPage {
       close: () => this.closeCard(),
       now: () => this.now().getTime(),
     }, this.desk) : null;
+    const fresh = card?.querySelector('textarea');
+    if (typing && fresh) fresh.replaceWith(typing);
     this.parts.panel.replaceChildren(...(card ? [card] : []));
     this.parts.panel.classList.toggle('open', !!card);
-    card?.querySelector('textarea')?.addEventListener('blur', () => this.cardStale && setTimeout(() => this.renderCard()));
+    if (typing && caret && card?.contains(typing)) {
+      typing.focus({ preventScroll: true });
+      typing.setSelectionRange(caret[0], caret[1]);
+    }
   }
 
   /** What a card shows when it opens: the hall's laws and the yard are read from loom then, never kept up to date

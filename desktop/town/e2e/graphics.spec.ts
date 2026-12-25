@@ -105,7 +105,8 @@ test('on a 120 Hz display motion still draws at most 60 frames a second', async 
     return at.slice(1).map((t, i) => t - at[i]);
   });
   expect(gaps.length).toBeGreaterThan(5);
-  expect(Math.min(...gaps)).toBeGreaterThan(1000 / 60 - 2);
+  // the flight's last frame, when it settles, is a change and draws at once
+  expect(Math.min(...gaps.slice(0, -1))).toBeGreaterThan(1000 / 60 - 2);
 });
 
 test('the minute tick draws nothing unless the light crosses into another phase', async ({ page }) => {

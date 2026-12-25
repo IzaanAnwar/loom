@@ -170,7 +170,9 @@ test('the owner writes to a resident, runs the hall and the yard, and reads a pl
   await card.getByRole('textbox', { name: 'Letter to Bram' }).fill('check the threshold too');
   // a delta while typing keeps the draft and the caret
   await page.evaluate(() => (window as any).fakeTown.push([{ op: 'res~', id: 's-haru/bram', f: { action: 'reading the rule' } }]));
+  await expect(card).toContainText('reading the rule');
   await expect(card.getByRole('textbox', { name: 'Letter to Bram' })).toHaveValue('check the threshold too');
+  await expect(card.getByRole('textbox', { name: 'Letter to Bram' })).toBeFocused();
   await card.getByRole('button', { name: 'Send' }).click();
   await expect(card).toContainText('Waiting to go');
   expect((await fake('args'))['town.say']).toEqual({ to: 's-haru/bram', text: 'check the threshold too' });
