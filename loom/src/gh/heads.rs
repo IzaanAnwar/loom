@@ -175,6 +175,40 @@ fn is_fresh() -> bool {
 static PENDING: Mutex<BTreeSet<(String, Ask)>> = Mutex::new(BTreeSet::new());
 /// When a question's fetch last failed, by its key.
 static FAILED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+/// Why GitHub's commits for a repo couldn't be read last (no trusted git, a renamed repo, a fetch too big or too
+/// slow), and when; cleared once they are read.
+static TROUBLE: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMap::new());
+
+thread_local! {
+    /// This thread's own: what it read last, whatever another thread read since.
+    static MY_TROUBLE: std::cell::RefCell<BTreeMap<String, (Instant, String)>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Why loom couldn't read `repo`'s commits from GitHub in the last 5 minutes, for a refusal to say: what this thread
+/// found, else any.
+pub fn trouble(repo: &str) -> Option<String> {
+    let key = repo.to_ascii_lowercase();
+    let recent = |t: &BTreeMap<String, (Instant, String)>| {
+        t.get(&key).filter(|(at, _)| at.elapsed() < RETRY_AFTER).map(|(_, why)| why.clone())
+    };
+    MY_TROUBLE.with(|t| recent(&t.borrow())).or_else(|| recent(&TROUBLE.lock().unwrap_or_else(|e| e.into_inner())))
+}
+
+fn set_trouble(repo: &str, why: Option<&str>) {
+    let key = repo.to_ascii_lowercase();
+    let mut all = TROUBLE.lock().unwrap_or_else(|e| e.into_inner());
+    MY_TROUBLE.with(|mine| match why {
+        Some(w) => {
+            mine.borrow_mut().insert(key.clone(), (Instant::now(), w.to_string()));
+            all.insert(key, (Instant::now(), w.to_string()));
+        }
+        None => {
+            mine.borrow_mut().remove(&key);
+            all.remove(&key);
+        }
+    });
+}
 /// The answers this process read from GitHub, by key; and those not yet written to the database (`save`).
 static ANSWERS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 static UNSAVED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -236,6 +270,7 @@ fn answer(r: &dyn Reader, cfg: &Config, repo: &str, ask: Ask) -> Option<String> 
 /// Reads every question's answer from one throwaway repository and remembers each one git gave.
 fn settle(cfg: &Config, repo: &str, asks: &[Ask]) -> Result<Vec<Option<String>>, String> {
     let fail = |asks: &[Ask], why: String| {
+        set_trouble(repo, Some(&why));
         let mut f = FAILED.lock().unwrap_or_else(|e| e.into_inner());
         for a in asks {
             f.insert(a.key(repo), Instant::now());
@@ -245,6 +280,7 @@ fn settle(cfg: &Config, repo: &str, asks: &[Ask]) -> Result<Vec<Option<String>>,
     let probe = Probe::open(cfg, repo).map_err(|e| fail(asks, e))?;
     let tips: BTreeSet<&str> = asks.iter().flat_map(Ask::tips).collect();
     probe.fetch(&tips.into_iter().collect::<Vec<_>>()).map_err(|e| fail(asks, e))?;
+    set_trouble(repo, None);
     let mut out = Vec::new();
     for ask in asks {
         match probe.answer(ask) {
@@ -281,9 +317,15 @@ fn probes_dir(cfg: &Config) -> Result<PathBuf, String> {
 
 /// Where loom looks for the git it runs for the merge gate: system and Homebrew folders only, never the caller's PATH,
 /// so a `git` someone put first on it never sees loom's GitHub sign-in.
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const GIT_PLACES: [&str; 4] =
     ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git", "/home/linuxbrew/.linuxbrew/bin/git"];
+/// On a Mac, `/usr/bin/git` is a launcher that picks the real git through a cache the user's programs can write, so
+/// it comes last, after the Command Line Tools' own git (`CLT_GIT`, taken only when root owns it and its folders).
+#[cfg(target_os = "macos")]
+const GIT_PLACES: [&str; 3] = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"];
+#[cfg(target_os = "macos")]
+const CLT_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 #[cfg(windows)]
 const GIT_PLACES: [&str; 4] = [
     r"C:\Program Files\Git\cmd\git.exe",
@@ -292,9 +334,30 @@ const GIT_PLACES: [&str; 4] = [
     r"C:\Program Files\Git\mingw64\bin\git.exe",
 ];
 
+/// The git the merge gate runs: on a Mac the Command Line Tools' git when only root can change it, else the first of
+/// `GIT_PLACES` that is a file.
+pub(crate) fn trusted_git_here() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if root_only(std::path::Path::new(CLT_GIT)) {
+        return Some(PathBuf::from(CLT_GIT));
+    }
+    trusted_git(&GIT_PLACES)
+}
+
 /// The first of `places` that is a file.
 fn trusted_git(places: &[&str]) -> Option<PathBuf> {
     places.iter().map(PathBuf::from).find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
+}
+
+/// Whether `path` is a file that it and every folder above it are owned by root and writable by no one else, links
+/// never followed.
+#[cfg(unix)]
+fn root_only(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let safe = |p: &std::path::Path| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == 0 && m.mode() & 0o022 == 0)
+    };
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) && path.ancestors().all(safe)
 }
 
 /// Makes `root` a real folder of this user's if it isn't there; refuses a link, anything not a folder, or a folder
@@ -387,7 +450,7 @@ impl Probe {
             Some((s, _)) => s.to_ascii_lowercase(),
             None => "file".to_string(),
         };
-        let git = trusted_git(&GIT_PLACES).ok_or_else(|| {
+        let git = trusted_git_here().ok_or_else(|| {
             format!(
                 "loom found no git in a system or Homebrew folder ({}), and never runs one from the caller's PATH for \
                  the merge gate: install git there",
@@ -899,6 +962,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         assert!(out.status.success(), "the probe ran: {}", String::from_utf8_lossy(&out.stdout));
         assert!(ran.is_empty(), "the caller's git ran: {ran}");
+    }
+
+    /// Only a path root owns all the way up, writable by no one else, is trusted.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_root_owned_git_is_trusted() {
+        let mine = std::env::temp_dir().join(format!("loom-heads-mine-{}", std::process::id()));
+        std::fs::write(&mine, "").unwrap();
+        assert!(!root_only(&mine), "a file of this user's isn't root's");
+        std::fs::remove_file(&mine).unwrap();
+        assert!(!root_only(std::path::Path::new("/nonexistent/git")));
+        let env = std::path::Path::new("/usr/bin/env");
+        if std::fs::metadata(env).is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0) {
+            assert!(root_only(env), "a root-owned system program is");
+        }
+    }
+
+    /// Why GitHub's commits couldn't be read is kept for the refusal: here, no test remote to read from.
+    #[cfg(feature = "test-fault")]
+    #[test]
+    fn why_a_question_went_unanswered_is_kept() {
+        let cfg = Config::parse(crate::config::BUILT_IN, "test").unwrap();
+        let repo = "acme/why-unanswered";
+        assert!(settle(&cfg, repo, &[Ask::Numbered { rev: "a".repeat(40) }]).is_err());
+        assert!(trouble(repo).is_some_and(|t| !t.is_empty()), "{:?}", trouble(repo));
+        assert!(trouble("acme/other").is_none());
     }
 
     #[test]

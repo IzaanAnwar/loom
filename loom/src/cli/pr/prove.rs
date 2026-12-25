@@ -416,10 +416,16 @@ const NO_HOOKS: &str = "/dev/null";
 #[cfg(windows)]
 const NO_HOOKS: &str = "NUL";
 
+/// The git `pr prove` runs: the one the merge gate trusts (a system or Homebrew folder, `gh::heads`), else the one
+/// PATH finds when none is there.
+fn git_program() -> PathBuf {
+    crate::gh::heads::trusted_git_here().unwrap_or_else(|| PathBuf::from("git"))
+}
+
 /// git in `dir` as loom runs it here: no hook (the user's global `core.hooksPath` included), no fsmonitor daemon, and
 /// none of the variables that would point it at another repo.
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let mut c = Command::new("git");
+    let mut c = Command::new(git_program());
     c.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).args(["-c", "core.fsmonitor=false"]);
     c.arg("-C").arg(dir).args(args).stdin(Stdio::null());
     for name in GIT_REPO_ENV {
@@ -438,7 +444,7 @@ fn checkout_git(dir: &Path, args: &[&str]) -> Result<String> {
 /// The command `checkout_git` runs. No system attributes file, no user one (`core.attributesFile`), and no
 /// `GIT_ATTR_SOURCE`: only the commit's own `.gitattributes` applies.
 fn checkout_cmd(dir: &Path, args: &[&str]) -> Command {
-    let mut c = Command::new("git");
+    let mut c = Command::new(git_program());
     c.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).args(["-c", "core.fsmonitor=false"]);
     c.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.attributesFile="]);
     c.arg("-C").arg(dir).args(args).stdin(Stdio::null());
@@ -457,7 +463,7 @@ fn own_objects(repo: &Path, dir: &Path, commit: &str) -> Result<()> {
     let listed = git(repo, &["rev-list", "--objects", "--no-walk", commit])?;
     let ids: Vec<&str> = listed.lines().filter_map(|l| l.split_whitespace().next()).collect();
     let wanted = format!("{}\n", ids.join("\n"));
-    let mut pack = Command::new("git");
+    let mut pack = Command::new(git_program());
     pack.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).arg("-C").arg(repo);
     pack.args(["pack-objects", "--stdout", "-q"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     for name in GIT_REPO_ENV {

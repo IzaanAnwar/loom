@@ -367,7 +367,13 @@ fn review_at(
                 ),
                 None,
             ),
-            Some(old) => (false, format!("reviewed at {}, head is now {}", short(&old), short(head)), None),
+            Some(old) => {
+                // Why loom couldn't tell whether the review carries, when GitHub's commits couldn't be read.
+                let why = crate::gh::heads::trouble(&pr.repo)
+                    .map(|t| format!(" (loom couldn't read GitHub's commits to tell whether it carries: {t})"))
+                    .unwrap_or_default();
+                (false, format!("reviewed at {}, head is now {}{why}", short(&old), short(head)), None)
+            }
             None => (false, format!("no review recorded for {}", short(head)), None),
         },
     })

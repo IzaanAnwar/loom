@@ -1654,6 +1654,24 @@ fn a_doctored_clone_cannot_make_a_review_carry() {
     assert!(c.ok, "the honest clone carries the review over a head that only merged the base in: {}", missing(&c));
 }
 
+/// Why loom couldn't read GitHub's commits reaches the gate's refusal, not only "reviewed at X, head is now Y": here a
+/// test build with no test remote to read from.
+#[test]
+fn why_github_couldnt_be_read_is_in_the_refusal() {
+    let mut env = Env::new("merge-unread-why");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    agents_merge(&mut env, "app");
+    let (reviewed, merged, base) = pr_clone_with_base_merged(&mut env);
+    env.cfg.gh.git_remote = None;
+    sync(&mut env, &w, Pull { head: &reviewed, base: &base, ..Pull::default() });
+    evidence(&mut env, &w, &reviewed, &[]);
+    sync(&mut env, &w, Pull { head: &merged, base: &base, ..Pull::default() });
+    let c = check_as(&mut env, &session("s1"), PR);
+    let why = missing(&c);
+    assert!(!c.ok && why.contains("couldn't read GitHub's commits") && why.contains("test remote"), "{why}");
+}
+
 /// git in `dir`, its output; panics when it fails.
 fn run_git(dir: &std::path::Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
