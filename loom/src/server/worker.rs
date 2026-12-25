@@ -56,6 +56,7 @@ fn start_readers(app: &App, n: usize) -> Result<mpsc::Sender<ReadJob>> {
         let cfg = app.cfg.clone();
         let rx = rx.clone();
         std::thread::Builder::new().name(format!("loom-read-{i}")).spawn(move || {
+            let _local = crate::gh::heads::local_only();
             loop {
                 // One reader takes the next job; the lock is held only while waiting for it.
                 let job = match rx.lock() {
@@ -220,6 +221,8 @@ pub(super) fn owner(cfg: &Config, now: Ts) -> Ctx<'_> {
 
 /// Runs jobs until every handle is dropped. A panicking job fails its request, not the server.
 pub fn run_jobs(app: &mut App, jobs: mpsc::Receiver<Job>) {
+    // The database thread never reaches the network (`heads::answer_pending` runs off it).
+    let _local = crate::gh::heads::local_only();
     for job in jobs {
         run_one(app, job);
     }

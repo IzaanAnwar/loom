@@ -101,7 +101,7 @@ fn rollback_note(r: &dyn Reader, cfg: &Config, pr: &Pr, w: &Work) -> Result<Opti
         .collect();
     let Some(c) = checks.first() else { return Ok(None) };
     let evidence = r.evidence(&w.id)?;
-    Ok(Some(super::council::flagged(cfg, &evidence, c, pr, pr.head_sha.as_deref()).0))
+    Ok(Some(super::council::flagged(r, cfg, &evidence, c, pr, pr.head_sha.as_deref()).0))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

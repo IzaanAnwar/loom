@@ -41,10 +41,17 @@ pub fn run(app: &mut App, cmd: GateCmd) -> Result<Out> {
             (work, pr, before, ops::merge::Pin { head, base, no_ci, early })
         }
     };
+    // The check right before a merge (pinned to the head it merges) asks GitHub about the PR's commits again rather
+    // than trusting an answer kept from before.
+    let fresh = (before == GateFor::Merge && pin.head.is_some()).then(crate::gh::heads::fresh);
     let mut g = app.read(|r, ctx| match (before, pr.as_deref()) {
         (GateFor::Merge, Some(url)) => gate::check_merge(r, ctx, url, &pin),
         _ => gate::check(r, ctx, work.as_deref(), pr.as_deref(), before),
     })?;
+    drop(fresh);
+    if crate::gh::heads::unsaved() {
+        app.write(Source::Cli, |tx, _| crate::gh::heads::save(tx))?;
+    }
     // The claims part: the PR's net change at the pinned head, judged against the other live reservations and open
     // PRs on its files (a conflict won't clear by waiting, so `merge-when-green.sh` stops at once on it).
     if let (GateFor::Merge, Some(url)) = (before, pr.as_deref()) {

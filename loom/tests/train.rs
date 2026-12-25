@@ -34,6 +34,10 @@ fn open_pr(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &s
 fn open_pr_into(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &str, files: &[&str], base: &str) {
     env.advance(1);
     let files: Vec<_> = files.iter().map(|f| json!({"path": f})).collect();
+    // GitHub's tip of the base branch, from the test's origin when it has one.
+    let origin = env.dir.join("clones").join("origin.git");
+    let tip = std::process::Command::new("git").arg("-C").arg(&origin).args(["rev-parse", &format!("refs/heads/{base}")]).output();
+    let base_oid = tip.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     // The head's own check, which GitHub's rollup always shows.
     let checks = json!([{"name": "build", "status": "COMPLETED", "conclusion": rollup}]);
     let node = json!({
@@ -41,6 +45,7 @@ fn open_pr_into(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollu
         "number": n, "title": format!("{work}: change"), "url": url(repo, n), "state": "OPEN", "isDraft": false,
         "createdAt": "2026-11-03T09:00:00Z", "mergedAt": null, "closedAt": null, "body": "",
         "headRefName": format!("{}-change-{n}", work.to_lowercase()), "headRefOid": head, "baseRefName": base,
+        "baseRefOid": base_oid,
         "author": {"login": "owner-login", "__typename": "User"}, "mergeCommit": null, "reviewDecision": null,
         "reviews": {"nodes": []},
         "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": rollup, "contexts": {"nodes": checks}}}}]},
@@ -726,10 +731,12 @@ struct AppClone {
 }
 
 impl AppClone {
-    fn new(env: &Env) -> AppClone {
+    fn new(env: &mut Env) -> AppClone {
         let root = env.dir.join("clones");
         let dir = root.join("acme-app");
         let origin = root.join("origin.git");
+        // The merge gate reads the PR's commits from "GitHub", this bare repository, never from the clone.
+        env.cfg.gh.git_remote = Some(origin.to_string_lossy().into_owned());
         std::fs::create_dir_all(&dir).unwrap();
         git(&root, &["init", "-q", "--bare", "-b", "release", origin.to_str().unwrap()], None);
         git(&dir, &["init", "-q", "-b", "release"], None);
@@ -776,7 +783,7 @@ impl AppClone {
 #[test]
 fn a_review_carries_over_a_merge_that_only_brings_the_base_in() {
     let mut env = Env::new("train-carry");
-    let c = AppClone::new(&env);
+    let c = AppClone::new(&mut env);
     c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "one\nTWO\nthree\n", "the change");
     c.checkout(&["release"]);
@@ -820,7 +827,7 @@ fn qa_verified_takes_a_short_commit_id_and_records_the_full_one() {
 #[test]
 fn fails_without_fix_carries_over_a_merge_that_only_brings_the_base_in() {
     let mut env = Env::new("train-carry-flag");
-    let c = AppClone::new(&env);
+    let c = AppClone::new(&mut env);
     c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "one\nTWO\nthree\n", "the fix");
     c.checkout(&["release"]);
@@ -852,7 +859,7 @@ fn fails_without_fix_carries_over_a_merge_that_only_brings_the_base_in() {
 #[test]
 fn a_merge_that_changes_the_prs_own_lines_does_not_carry_the_review() {
     let mut env = Env::new("train-carry-evil");
-    let c = AppClone::new(&env);
+    let c = AppClone::new(&mut env);
     c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "one\nTWO\nthree\n", "the change");
     c.checkout(&["release"]);
@@ -877,7 +884,7 @@ fn a_merge_that_changes_the_prs_own_lines_does_not_carry_the_review() {
 #[test]
 fn a_pr_carrying_another_shared_branch_is_not_the_items_change() {
     let mut env = Env::new("train-carrier");
-    let c = AppClone::new(&env);
+    let c = AppClone::new(&mut env);
     c.checkout(&["-b", "patch-release"]);
     c.commit("p.ts", "hotfix\n", "a patch-release fix");
     c.checkout(&["release"]);
@@ -1000,7 +1007,7 @@ fn council_only(env: &mut Env, ids: &[&str]) {
 fn a_pr_stays_ready_over_an_update_branch_merge() {
     let mut env = Env::new("train-gate-carry");
     env.cfg.council.check.clear();
-    let c = AppClone::new(&env);
+    let c = AppClone::new(&mut env);
     c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("src/lib/payments/a.ts", "one\n", "the change");
     c.checkout(&["release"]);
@@ -1089,6 +1096,8 @@ fn a_gate_check_names_the_failing_check_and_its_command() {
 #[test]
 fn a_migration_below_the_targets_highest_fails() {
     let mut env = Env::new("train-migration-max");
+    // GitHub's release, with no migrations of its own: the base tip the check reads.
+    AppClone::new(&mut env).push();
     let a = env.work("Orders table");
     merged_pr(&mut env, DOMAINS, 790, None, "aaaaaaa7900", "bbbbbbb7900", &["internal/db/migrations/000199_x.up.sql"]);
     open_pr(&mut env, DOMAINS, 801, &a, "ccccccc8010", "SUCCESS", &["internal/db/migrations/000197_orders.up.sql"]);
@@ -1124,7 +1133,7 @@ fn a_migration_below_the_targets_highest_fails() {
 #[test]
 fn a_merge_that_respaces_the_prs_own_lines_does_not_carry_the_review() {
     let mut env = Env::new("train-carry-space");
-    let c = AppClone::new(&env);
+    let c = AppClone::new(&mut env);
     c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "one\nif (a && b) ok()\nthree\n", "the change");
     c.checkout(&["release"]);
@@ -1149,6 +1158,8 @@ fn a_merge_that_respaces_the_prs_own_lines_does_not_carry_the_review() {
 #[test]
 fn editing_the_highest_migration_still_counts_it() {
     let mut env = Env::new("train-migration-edit-max");
+    // GitHub's release, with no migrations of its own: the base tip the check reads.
+    AppClone::new(&mut env).push();
     let a = env.work("Orders table");
     let (m197, m199) = ("internal/db/migrations/000197_a.up.sql", "internal/db/migrations/000199_c.up.sql");
     merged_pr(&mut env, DOMAINS, 790, None, "aaaaaaa7900", "bbbbbbb7900", &[m197, m199]);
@@ -1202,7 +1213,7 @@ fn a_flag_naming_another_pr_by_short_ref_doesnt_count() {
 #[test]
 fn a_merge_that_moves_the_reviewed_edit_does_not_carry_the_review() {
     let mut env = Env::new("train-carry-moved");
-    let c = AppClone::new(&env);
+    let c = AppClone::new(&mut env);
     let block = |strict_first: bool, strict_second: bool| {
         let call = |strict: bool| if strict { "    check_strict();" } else { "    check();" };
         format!(
@@ -1268,7 +1279,7 @@ fn a_review_is_for_the_head_it_names_never_the_current_one() {
 #[test]
 fn a_review_carries_over_an_empty_retrigger_commit() {
     let mut env = Env::new("train-carry-empty");
-    let c = AppClone::new(&env);
+    let c = AppClone::new(&mut env);
     c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "change\n", "the change");
     git(&c.dir, &["commit", "-q", "--allow-empty", "-m", "Retrigger CI"], None);

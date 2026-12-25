@@ -288,14 +288,13 @@ struct FollowedRepos: View {
         }
     }
 
-    /// "Called app in loom. Clone: ~/src/app, found by loom", or that it has none yet.
+    /// "Called app in loom. Clone: ~/src/app", or that it has none yet.
     static func detail(_ space: Space) -> String {
         var parts: [String] = []
         if space.key != space.name { parts.append("Called \(space.key) in loom") }
-        switch (space.clone, space.cloneFound ?? false) {
-        case let (dir?, true): parts.append("Clone: \(dir), found by loom")
-        case let (dir?, false): parts.append("Clone: \(dir)")
-        case (nil, _): parts.append("No clone yet: loom finds one once a session works in it")
+        switch space.clone {
+        case let dir?: parts.append("Clone: \(dir)")
+        case nil: parts.append("No clone yet: choose its folder")
         }
         return parts.joined(separator: ". ")
     }

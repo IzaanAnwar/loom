@@ -16,11 +16,11 @@ use crate::domain::model::{DecisionKind, Source};
 use crate::domain::ops::proven;
 use crate::error::{Error, Result};
 
-/// The only keys an agent may change on its own: what repos exist and where they are, and what search leaves out. Any
-/// other change is the owner's, asked as a decision. Being code, an agent can't widen it.
+/// The only keys an agent may change on its own: what repos exist, the names they drop, and what search and overlap
+/// leave out. Any other change, where a repo's clone is (`clone_dirs`) too, is the owner's, asked as a decision.
+/// Being code, an agent can't widen it.
 const AGENT_KEYS: &[&[&str]] = &[
     &["gh", "repos"],
-    &["gh", "clone_dirs"],
     &["gh", "name_prefixes"],
     &["coord", "overlap_ignore"],
     &["search", "exclude"],

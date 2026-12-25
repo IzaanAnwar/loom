@@ -215,8 +215,8 @@ pub fn flagged_items(r: &dyn Reader) -> Result<std::collections::BTreeSet<String
 /// - A test claim stands while its run's tests don't pass now (`tests_proven`: the newest run of each command since
 ///   the run's last edit passed), the same rule the report check used.
 /// - A test weakening stands until a review passes for a revision that has the weakening commit as a proper
-///   ancestor, read in the repo's clone (`gh::heads::follows`). When that can't be told (no clone, an unknown
-///   commit, no SHA recorded) it stands: no ordering by time.
+///   ancestor, read from GitHub (`gh::heads::follows`). When that can't be told (a short or unknown commit, no SHA
+///   recorded, GitHub not read yet) it stands: no ordering by time.
 pub fn flags(r: &dyn Reader, cfg: &crate::config::Config, work_id: &str) -> Result<(Option<String>, Option<String>)> {
     let newest = |kinds: &[&str]| -> Result<Option<Event>> {
         Ok(r.events(&EventQuery {
@@ -251,7 +251,7 @@ fn reviewed_after(r: &dyn Reader, cfg: &crate::config::Config, work_id: &str, e:
     Ok(r.evidence(work_id)?.iter().any(|x| {
         x.kind == EvidenceKind::Review
             && x.ok
-            && x.revision.as_deref().is_some_and(|rev| crate::gh::heads::follows(&cfg.gh, &repo, weak, rev))
+            && x.revision.as_deref().is_some_and(|rev| crate::gh::heads::follows(r, cfg, &repo, weak, rev))
     }))
 }
 

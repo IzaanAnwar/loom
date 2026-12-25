@@ -7,10 +7,10 @@ use super::council::{self, CheckKind, Mark as CouncilMark, Verdict, When};
 use super::evidence::{has_qa_deploy, needs_qa_deploy};
 use super::gate::same_sha;
 use crate::config::Config;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::gh::heads::PrClone;
-use crate::domain::item_key::ItemKeys;
+use crate::gh::heads::PrCommits;
 use crate::gh::release::ServiceStatus;
 use crate::kpi::insights::is_promotion;
 use crate::store::{PrQuery, Reader};
@@ -286,7 +286,7 @@ pub fn carrier(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<bool> {
     {
         return Ok(false);
     }
-    let Some(tip) = PrClone::open(&cfg.gh, pr).map(|c| c.own_tip()) else { return Ok(false) };
+    let Some(tip) = PrCommits::of(r, cfg, pr).and_then(|c| c.own_tip()) else { return Ok(false) };
     let merged = r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?;
     Ok(merged.iter().any(|o| {
         o.repo == pr.repo
