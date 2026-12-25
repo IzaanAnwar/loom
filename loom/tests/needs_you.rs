@@ -821,11 +821,11 @@ fn asks_the_owner_would_type_are_refused_and_scripts_become_run_buttons() {
         run_cwd: Some(dir.display().to_string()),
         ..Default::default()
     };
-    let not_task = ask_with(&mut env, DecisionKind::Decision, "May I switch the docs host now?", run(&env.dir.clone()));
+    let dir = env.dir.clone();
+    let not_task = ask_with(&mut env, DecisionKind::Decision, "May I switch the docs host now?", run(&dir));
     refused(not_task, "--kind task");
     let asked =
-        ask_with(&mut env, DecisionKind::Task, "Switch the docs host with the script below", run(&env.dir.clone()))
-            .unwrap();
+        ask_with(&mut env, DecisionKind::Task, "Switch the docs host with the script below", run(&dir)).unwrap();
     let id = match asked {
         ops::decide::Asked::New(d) => d.id,
         _ => panic!("not asked anew"),
