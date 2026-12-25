@@ -181,10 +181,12 @@ pub fn run(app: &mut App, cmd: RunCmd) -> Result<Out> {
                 transcript_path: a.transcript,
                 promote: None,
             };
+            // `ps` is read before the write, so the transaction never waits on it.
+            let vouched = crate::cli::hook::system::vouched(a.agent_pid);
             let r = app.write(Source::Cli, |tx, ctx| {
                 run::sweep(tx, ctx)?;
                 let started = run::start(tx, ctx, &input)?;
-                if let (Ok(run), Some(pid)) = (&started, crate::cli::hook::system::vouched(a.agent_pid)) {
+                if let (Ok(run), Some(pid)) = (&started, vouched) {
                     run::track_agent_process(tx, run, pid)?;
                 }
                 Ok(started)
