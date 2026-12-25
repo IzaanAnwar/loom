@@ -345,8 +345,6 @@ pub(crate) fn hold(
     build: Option<super::heavy::Build>,
 ) -> Result<i32> {
     let mut blocked = super::blocked::Blocked::default();
-    // Caught from here, so a waiter that is stopped records its wait and leaves its queues.
-    forward_signals();
     let code = match hold_held_back(app, domain, how, text, cmd, build, &mut blocked) {
         Err(e) if e.details["signal"].is_i64() => {
             crate::errln!("loom: {}", e.message);
@@ -389,6 +387,9 @@ fn hold_held_back(
             }
         });
     }
+    // Caught from here (a nested run above dies with its holder), so a waiter that is stopped records its wait and
+    // leaves its queues.
+    forward_signals();
     if let Some(note) = build.as_ref().and_then(|b| b.folder_note()) {
         crate::errln!("{note}");
     }
