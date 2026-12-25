@@ -296,6 +296,9 @@ pub struct Builders {
     pub live: u32,
     pub limit: u32,
     pub queued: u32,
+    /// The owner's builder ceiling, when one is set; without one the machine's room is the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -301,6 +301,16 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SettingsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::settings::list(r, ctx.cfg)?))),
         CapacitySet => arguments::<CapacityArgs>(args).and_then(|a| capacity_set(app, a)),
 
+        // This Mac's health.
+        HealthGet => empty(args).and_then(|()| health(app)),
+        CleanPreview => empty(args).and_then(|()| {
+            app.read(|_, ctx| require_owner(ctx))?;
+            value(loom::cli::core::clean::clean(app, false)?)
+        }),
+        CleanApply => arguments::<CleanApplyArgs>(args).and_then(|a| clean_apply(app, a)),
+        IdleList => empty(args).and_then(|()| value(loom::host::idle::list())),
+        IdleStop => arguments::<IdleStopArgs>(args).and_then(|a| idle_stop(app, a)),
+
         // Sessions.
         SessionsList => empty(args).and_then(|()| sessions_list(app)),
         SessionResume => arguments::<ItemArgs>(args).and_then(|a| session_resume(app, &a.id)),
@@ -1135,6 +1145,39 @@ fn capacity_set(app: &mut App, a: CapacityArgs) -> Result<Value> {
     })
 }
 
+/// The health strip: the host's facts read now, against loom's limits.
+fn health(app: &mut App) -> Result<Value> {
+    let work = loom::server::machine::work_dir(&app.cfg);
+    let facts = loom::host::facts(&work);
+    let total = loom::host::df(&work).map(|(_, total)| total);
+    let idle = loom::host::idle::list().len();
+    app.read(|r, ctx| value(ops::machine_health::view(r, ctx, &facts, total, idle)?))
+}
+
+/// Removes the items the owner saw in the preview, and says what each freed.
+fn clean_apply(app: &mut App, a: CleanApplyArgs) -> Result<Value> {
+    if a.only.is_empty() {
+        return Err(Error::usage("nothing to remove"));
+    }
+    let n = a.only.len();
+    let words = format!("Free up space: remove {n} item{}", if n == 1 { "" } else { "s" });
+    confirm(app, loom::owner::Act::Ordinary, &words)?;
+    let report = loom::cli::core::clean::clean_only(app, &a.only)?;
+    loom::cli::core::clean::tell_room(app, &report);
+    value(report)
+}
+
+/// Stops loom's own leftover processes among `pids`; any other pid is kept, with why.
+fn idle_stop(app: &mut App, a: IdleStopArgs) -> Result<Value> {
+    if a.pids.is_empty() {
+        return Err(Error::usage("no process named"));
+    }
+    let n = a.pids.len();
+    let words = format!("Stop {n} of loom's leftover process{}", if n == 1 { "" } else { "es" });
+    confirm(app, loom::owner::Act::Ordinary, &words)?;
+    value(loom::host::idle::stop(&a.pids))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1226,6 +1269,8 @@ mod tests {
             ("digest.get", ""),
             ("settings.get", "capacity"),
             ("settings.list", ""),
+            ("health.get", "disk"),
+            ("idle.list", ""),
             ("search.recent", ""),
             ("search.query", "groups"),
         ];
@@ -1645,6 +1690,55 @@ mod tests {
         assert_eq!(view["builders"], 2);
         let error = dispatch(&mut app, Operation::CapacitySet, json!({})).unwrap().unwrap_err();
         assert!(error.message.contains("nothing to change"));
+    }
+
+    /// The strip gives disk free against the floor, each account's week and the heavy slots, and says why a heavy
+    /// run would wait.
+    #[test]
+    fn the_health_strip_holds_each_reading_to_its_limit() {
+        use loom::domain::health::Facts;
+        use loom::domain::model::UsageSample;
+        let mut app = scratch("health");
+        let now = app.clock.now();
+        let sample = |account: &str, pct| UsageSample {
+            ts: now,
+            window: "seven_day".into(),
+            pct,
+            resets_at: None,
+            account: account.into(),
+        };
+        app.write(Source::Ui, |tx, _| {
+            tx.insert_usage(&sample(".claude-work", 100.0))?;
+            tx.insert_usage(&sample(".claude", 40.0))
+        })
+        .unwrap();
+        let gib = 1u64 << 30;
+        let facts = Facts {
+            free_memory_pct: Some(40.0),
+            swap_used_bytes: Some(gib),
+            disk_free_bytes: Some(3 * gib),
+            disk_path: Some("/Users/x".into()),
+            load_1m: Some(4.0),
+            cpus: Some(10),
+            memory_total_bytes: Some(32 * gib),
+        };
+        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &facts, Some(200 * gib), 2)).unwrap();
+        assert_eq!((h.disk.free_bytes, h.disk.floor_bytes), (Some(3 * gib), 10 * gib));
+        assert!(!h.ok && h.why.contains("disk"), "under the floor a heavy run waits: {}", h.why);
+        let alt = h.accounts.iter().find(|a| a.account == ".claude-work").unwrap();
+        assert!(alt.stopped && alt.pct == 100.0, "{alt:?}");
+        assert_eq!((h.heavy.held, h.idle), (0, 2));
+        assert!(h.heavy.slots >= 1);
+    }
+
+    /// Freeing disk and stopping processes from the app name what they act on; an empty list does nothing.
+    #[test]
+    fn clean_and_idle_stop_need_something_named() {
+        let mut app = scratch("health-acts");
+        let error = dispatch(&mut app, Operation::CleanApply, json!({"only": []})).unwrap().unwrap_err();
+        assert!(error.message.contains("nothing to remove"), "{}", error.message);
+        let error = dispatch(&mut app, Operation::IdleStop, json!({"pids": []})).unwrap().unwrap_err();
+        assert!(error.message.contains("no process"), "{}", error.message);
     }
 
     /// The desktop Settings page's "Follow the machine" sends `clear_builders`; the ceiling goes.

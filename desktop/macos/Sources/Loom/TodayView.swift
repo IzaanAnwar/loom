@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Today: one headline, the asks oldest first with one open at a time, then what is being worked on, then what
+/// Today: this Mac's health strip, then one headline, the asks oldest first with one open at a time, then what is being worked on, then what
 /// finished today. The eye lands on the open ask; everything under it stays quiet.
 struct TodayView: View {
     let model: TodayModel
@@ -47,10 +47,13 @@ struct TodayView: View {
                     let sideBySide = width >= Self.wideFrom && (board.needsYouCount + board.fromSessions > 0 || asksLeaving)
                     let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: Metrics.sideGap))
                                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                    layout {
-                        asks(board).frame(width: sideBySide ? asksWidth : nil)
-                        work(board, narrow: sideBySide).frame(width: sideBySide ? Self.sideColumn : nil)
-                            .padding(.top, sideBySide ? Metrics.sideColumnTop : 0)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HealthStrip(model: model).padding(.bottom, 18)
+                        layout {
+                            asks(board).frame(width: sideBySide ? asksWidth : nil)
+                            work(board, narrow: sideBySide).frame(width: sideBySide ? Self.sideColumn : nil)
+                                .padding(.top, sideBySide ? Metrics.sideColumnTop : 0)
+                        }
                     }
                     .pageColumn(sideBySide ? asksWidth + Metrics.sideGap + Self.sideColumn : Metrics.column)
                 }

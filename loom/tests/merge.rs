@@ -1590,6 +1590,55 @@ fn pr_clone_with_base_merged(env: &mut Env) -> (String, String) {
     (reviewed, merged)
 }
 
+/// A clone outside `[gh] clones`, found from a session's worktree of it, keeps the review across a clean base merge;
+/// `[gh.clone_dirs]` still wins over it.
+#[test]
+fn a_clone_found_outside_the_clones_folder_keeps_the_review_across_a_base_merge() {
+    let mut env = Env::new("merge-found-clone");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    agents_merge(&mut env, "app");
+    let (reviewed, merged_base) = pr_clone_with_base_merged(&mut env);
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    // The owner's checkout lives elsewhere, its origin GitHub's (reached through the test's bare repository).
+    let checkout = env.dir.join("personal").join("acme-app");
+    std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+    std::fs::rename(env.dir.join("clones").join("acme-app"), &checkout).unwrap();
+    let github = "https://github.com/acme/acme-app.git";
+    let bare = env.dir.join("origin.git");
+    git(&checkout, &["config", "remote.origin.url", github]);
+    git(&checkout, &["config", &format!("url.{}.insteadOf", bare.display()), github]);
+
+    sync(&mut env, &w, Pull { head: &reviewed, ..Pull::default() });
+    evidence(&mut env, &w, &reviewed, &[]);
+    sync(&mut env, &w, Pull { head: &merged_base, ..Pull::default() });
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "with no clone the base merge can't be told from new work");
+
+    let worktree = env.dir.join("personal").join("acme-app-invoices");
+    git(&checkout, &["worktree", "add", "-q", "--detach", worktree.to_str().unwrap()]);
+    let cwd = worktree.join("src").to_string_lossy().into_owned();
+    std::fs::create_dir_all(&cwd).unwrap();
+    env.as_(&session("s2"), |tx, ctx| ops::session::start(tx, ctx, "s2", Some(&cwd), "startup", None));
+    let (gh, now) = (env.cfg.gh.clone(), env.now());
+    let look = env.db.read(|r| loom::gh::clones::look(r, &gh, now)).unwrap().expect("a clone is missing");
+    let found: Vec<_> = look.found.iter().map(|(n, d)| (n.clone(), d.canonicalize().unwrap())).collect();
+    assert_eq!(found, [("acme-app".to_string(), checkout.canonicalize().unwrap())], "the worktree's main clone");
+    env.db.write(|tx| loom::gh::clones::keep(tx, &look)).unwrap();
+    env.cfg.gh.found_clones = env.db.read(loom::gh::clones::remembered).unwrap();
+
+    sync(&mut env, &w, Pull { head: &merged_base, ..Pull::default() });
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(c.ok, "the review carries over a head that only merged the base in: {}", missing(&c));
+    let missing = loom::gh::clones::missing(&env.cfg.gh);
+    assert!(!missing.iter().any(|(name, _)| name == "acme-app"), "found, it is no longer looked for: {missing:?}");
+
+    env.cfg.gh.clone_dirs.insert("acme-app".into(), "/srv/acme-app".into());
+    assert_eq!(env.cfg.gh.clone_dir("acme-app").unwrap(), std::path::PathBuf::from("/srv/acme-app"));
+}
+
 /// The repo needs its checks named, each program by its full path; the owner names each repo (no `*`), is shown
 /// every value exactly, and a repo he didn't allow (by GitHub's id) gets nothing.
 #[test]

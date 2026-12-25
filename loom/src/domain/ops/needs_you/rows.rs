@@ -364,6 +364,7 @@ fn decision_row(
         stale: still::is_stale(r, d, facts.now)?,
         script,
         apply,
+        plan: crate::domain::ops::proposal::stored(r, &d.id)?.is_some(),
     })
 }
 
@@ -560,5 +561,6 @@ fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr, missing: Vec<
         stale: false,
         script: None,
         apply: None,
+        plan: false,
     })
 }

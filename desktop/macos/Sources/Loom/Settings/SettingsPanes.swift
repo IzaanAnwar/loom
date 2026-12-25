@@ -195,97 +195,11 @@ struct MachinePane: View {
     var body: some View {
         let rows = data.rows(in: .machine)
         SettingsPane(title: SettingsSection.machine.title, lead: SettingsSection.machine.lead) {
-            if let info = data.info.value { CapacityGroup(model: data.model, info: data.info, now: info["capacity"]) }
+            if data.info.value != nil { CapacityEditor(model: data.model, info: data.info) }
             ForEach(RegistryPane.groups(rows), id: \.title) { group in
                 SettingRows(title: group.title, rows: group.rows, data: data.settings, model: data.model)
             }
-            if let guards = data.info.value?["guard"], !guards.entries.isEmpty {
-                SettingsGroup(title: "Disk, memory and load guards",
-                              note: "loom holds builds back when the Mac runs short. Only you change these, by hand in loom.toml: an agent can’t change them from here.") {
-                    ForEach(guards.entries, id: \.key) { rule in
-                        SettingsLine(title: Self.guardTitles[rule.key] ?? rule.key.replacingOccurrences(of: "_", with: " ").sentence) {
-                            Text(Self.shown(rule.value)).font(TextStyle.body).monospacedDigit().foregroundStyle(Ink.secondary)
-                        }
-                    }
-                    SettingsLine(title: "Change them", detail: data.configFile?.path) {
-                        Button("Edit in loom.toml") { ConfigFile.open(data.configFile) }
-                            .buttonStyle(.secondary)
-                            .disabled(data.configFile == nil)
-                    }
-                }
-            }
-        }
-    }
-
-    static let guardTitles = [
-        "min_disk_gb": "Free disk floor, in GB",
-        "min_free_memory_gb": "Free memory floor, in GB",
-        "max_swap_gb": "Most swap in use, in GB",
-        "max_load": "Highest load average",
-    ]
-
-    private static func shown(_ value: JSON) -> String {
-        switch value {
-        case .null: "Not set"
-        case .array(let items): items.map(\.text).joined(separator: ", ")
-        case .object: "Set"
-        default: value.text
-        }
-    }
-}
-
-/// Builders at once and heavy runs at once, with why, through `capacity.set`. Builders at 0 means no ceiling.
-private struct CapacityGroup: View {
-    let model: TodayModel
-    let info: PageData
-    let now: JSON
-    @State private var builders = 0
-    @State private var heavy = 0
-    @State private var why = ""
-
-    var body: some View {
-        let current = now["builders"].int
-        let changed = builders != (current ?? 0) || heavy != now["heavy"].int
-        SettingsGroup(title: "Builders and heavy runs", note: "Builders past the limit wait in the queue; heavy runs take the machine lock one at a time.") {
-            SettingsLine(title: "Follow the machine", detail: "No builder ceiling: the machine’s measured room decides") {
-                Toggle("Follow the machine", isOn: Binding(get: { builders == 0 }, set: { builders = $0 ? 0 : (current ?? 2) }))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-            }
-            if builders > 0 {
-                SettingsLine(title: "Builders at once", detail: now["builders_default"].isNull ? "loom.toml sets no ceiling" : "\(now["builders_default"].text) unless you change it") {
-                    Stepper(value: $builders, in: 1...16) { Text("\(builders)").monospacedDigit().frame(minWidth: 20, alignment: .trailing) }
-                        .accessibilityLabel("Builders at once")
-                        .accessibilityValue("\(builders)")
-                }
-            }
-            SettingsLine(title: "Heavy runs at once", detail: "\(now["heavy_default"].text) unless you change it") {
-                Stepper(value: $heavy, in: 1...8) { Text("\(heavy)").monospacedDigit().frame(minWidth: 20, alignment: .trailing) }
-                    .accessibilityLabel("Heavy runs at once")
-                    .accessibilityValue("\(heavy)")
-            }
-            if changed {
-                SettingsLine(title: "Why") {
-                    TextField("Why", text: $why, prompt: Text("Say why, for the record")).textFieldStyle(.roundedBorder).labelsHidden().frame(width: 220)
-                    ActionButton("Apply") {
-                        let args = JSON.args([
-                            "builders": builders == 0 || builders == current ? nil : .number(Double(builders)),
-                            "clear_builders": builders == 0 && current != nil ? .bool(true) : nil,
-                            "heavy": heavy == now["heavy"].int ? nil : .number(Double(heavy)),
-                            "why": Optional(why).json,
-                        ])
-                        if await info.act(model, .capacitySet, args, done: "Capacity set") { why = "" }
-                    }
-                    .buttonStyle(.primary)
-                }
-                .transition(.opacity)
-            }
-        }
-        .motion(Motion.fold, value: changed)
-        .onChange(of: [now["builders"], now["heavy"]], initial: true) {
-            builders = now["builders"].int ?? 0
-            heavy = now["heavy"].int ?? heavy
+            GuardRows(info: data.info)
         }
     }
 }
@@ -347,18 +261,61 @@ struct SettingsResults: View {
     }
 }
 
-/// The repos loom follows, as configured, whether or not GitHub is signed in.
+/// The repos loom follows, as configured, whether or not GitHub is signed in, each with the clone loom reads it in.
 struct FollowedRepos: View {
     let model: TodayModel
+    @State private var message: String?
 
     var body: some View {
-        SettingsGroup(title: "Repos loom follows", note: "From [gh.repos] in loom.toml. Repos you pick above are added there.") {
+        SettingsGroup(title: "Repos loom follows",
+                      note: "From [gh.repos] in loom.toml. Repos you pick above are added there. loom finds each repo’s clone in the folders your sessions work in; Change… picks it yourself.") {
             if model.shell.spaces.isEmpty {
                 SettingsLine(title: "No repos yet", detail: "Connect GitHub above and pick the repos loom should follow.") { EmptyView() }
             }
             ForEach(model.shell.spaces) { space in
-                SettingsLine(title: space.repo, detail: space.key == space.name ? nil : "Called \(space.key) in loom") { EmptyView() }
+                SettingsLine(title: space.repo, detail: Self.detail(space)) {
+                    ActionButton("Change…", help: "Choose the folder of this repo’s clone") { await change(space) }
+                        .buttonStyle(.secondary)
+                        .accessibilityLabel("Change the clone of \(space.repo)")
+                }
+            }
+            if let message {
+                SettingsLine(title: "loom kept the clone as it was", detail: message) { EmptyView() }
             }
         }
     }
+
+    /// "Called app in loom. Clone: ~/src/app, found by loom", or that it has none yet.
+    static func detail(_ space: Space) -> String {
+        var parts: [String] = []
+        if space.key != space.name { parts.append("Called \(space.key) in loom") }
+        switch (space.clone, space.cloneFound ?? false) {
+        case let (dir?, true): parts.append("Clone: \(dir), found by loom")
+        case let (dir?, false): parts.append("Clone: \(dir)")
+        case (nil, _): parts.append("No clone yet: loom finds one once a session works in it")
+        }
+        return parts.joined(separator: ". ")
+    }
+
+    private func change(_ space: Space) async {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the folder of your clone of \(space.repo)"
+        if let dir = space.clone { panel.directoryURL = URL(fileURLWithPath: dir) }
+        guard panel.runModal() == .OK, let url = panel.url, let client = model.client else { return }
+        do {
+            let _: Space = try await client.call(.githubCloneSet, arguments: CloneSet(key: space.key, dir: url.path))
+            message = nil
+            await model.loadSpaces()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+}
+
+private nonisolated struct CloneSet: Encodable, Sendable {
+    let key: String
+    let dir: String
 }

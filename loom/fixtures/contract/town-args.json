@@ -11,5 +11,6 @@
   "town.laws": {},
   "town.law.make": {"kind": "config:gh.repos@acme", "from": ["D-12", "D-13"]},
   "town.law.revoke": {"law": "L-1"},
-  "town.yard": {}
+  "town.yard": {},
+  "town.answer": {"id": "D-12", "answer": "yes"}
 }

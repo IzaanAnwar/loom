@@ -378,6 +378,8 @@ final class TodayModel {
     /// An item to open in its own window; the window shell picks it up.
     var windowRequest: Selection?
     var create = false
+    /// The health sheet open over the window (Free Up Space or Stop Idle), from the strip or the File menu.
+    var healthSheet: HealthSheet?
     /// The shell's spaces, filters and editing state.
     let shell = Shell()
     /// Counts requests to open Settings from outside its menu, a link for one.
@@ -389,6 +391,18 @@ final class TodayModel {
     /// A window's model; with `client`, one that calls it instead of opening loom's database.
     init(client: (any LoomCalls)? = nil) {
         self.client = client
+    }
+
+    /// Operations that walk the disk or wait on processes for seconds to minutes. They run on a connection of their
+    /// own, so the window's other reads (the change poll, Today, the strip) never queue behind them.
+    static let slowOperations: Set<LoomOp> = [.cleanPreview, .cleanApply, .idleStop]
+    @ObservationIgnored private var slowLane: (any LoomCalls)?
+
+    /// The client to call `operation` on: the window's own, or for a slow one, the second connection.
+    func caller(for operation: LoomOp) -> (any LoomCalls)? {
+        guard let client, Self.slowOperations.contains(operation), client is DesktopClient else { return client }
+        if slowLane == nil { slowLane = try? DesktopClient() }
+        return slowLane ?? client
     }
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var watching: Task<Void, Never>?
