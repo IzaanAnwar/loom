@@ -2003,16 +2003,22 @@ mod tests {
             .write(Source::Ui, |tx, ctx| {
                 let mut ids = Vec::new();
                 for number in [7, 8] {
+                    let input = loom::domain::input::WorkCreate {
+                        title: format!("Invoices {number}"),
+                        kind: Some(loom::domain::model::WorkType::Feature),
+                        ..Default::default()
+                    };
+                    let work = ops::work::create(tx, ctx, &input)?.work.id;
                     let url = format!("https://github.com/acme/acme-app/pull/{number}");
-                    tx.upsert_pr(&open_pr(&url, number, None, ctx.now))?;
+                    tx.upsert_pr(&open_pr(&url, number, Some(&work), ctx.now))?;
                     let ask = loom::domain::input::DecisionAsk {
                         kind: DecisionKind::Approval,
-                        what: format!("Merge the invoices change {number}"),
-                        ask: "Merge it?".into(),
-                        unblocks: format!("merging the PR ({url})"),
+                        what: format!("Release the invoices change {number}"),
+                        ask: "Release it?".into(),
+                        unblocks: format!("releasing the PR ({url})"),
                         options: vec!["Approve".into(), "Reject".into()],
-                        gate_for: Some(loom::domain::model::GateFor::Merge),
-                        work_id: None,
+                        gate_for: Some(loom::domain::model::GateFor::Release),
+                        work_id: Some(work),
                     };
                     ids.push(decide::ask(tx, ctx, &ask)?.id);
                 }
