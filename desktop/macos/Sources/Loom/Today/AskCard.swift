@@ -7,11 +7,11 @@ import SwiftUI
 struct AskCard: View {
     let ask: Ask
     let model: TodayModel
-    /// The first card on the page takes ⌘↩, so the shortcut never answers one out of sight.
+    /// The first card on the page takes ⌘↩ off Needs you, so the shortcut never answers one out of sight. On Needs you
+    /// the page's keys own ⌘↩.
     var isFirst = false
     /// Open in a list whose line already names it and says who asked: the card shows only what follows.
     var inList = false
-    @State private var picked: Int?
     @State private var replying = false
     @State private var reply = ""
     @State private var rejecting = false
@@ -23,7 +23,14 @@ struct AskCard: View {
         self.model = model
         self.isFirst = isFirst
         self.inList = inList
-        _picked = State(initialValue: AskOptions.recommended(ask.options))
+    }
+
+    /// The option picked on this card: the owner's pick, else the one the asker recommended. The model keeps it, so
+    /// the Send button and ⌘↩ read the same pick.
+    private var picked: Int? { model.picks[ask.id] ?? AskOptions.recommended(ask.options) }
+
+    private var pickedBinding: Binding<Int?> {
+        Binding(get: { picked }, set: { model.picks[ask.id] = $0 })
     }
 
     var body: some View {
@@ -47,7 +54,7 @@ struct AskCard: View {
             }
             AskFacts(card: ask.card)
             if ask.gate == nil && ask.plan == nil && ask.options.count > 1 {
-                AskOptions(options: ask.options, descriptions: ask.descriptions, picked: $picked)
+                AskOptions(options: ask.options, descriptions: ask.descriptions, picked: pickedBinding)
             }
             if replying {
                 ReplyField(placeholder: ask.plan == nil ? "Answer in your own words" : "What should change", text: $reply,
@@ -181,8 +188,10 @@ struct AskCard: View {
     @ViewBuilder
     private func primary(_ title: String, symbol: String?, help: String, isPlain: Bool = false,
                          action: @escaping () async -> Void) -> some View {
-        // The first ask answers with ⌘↩, and its button says so once there is something to send.
-        let hint = isFirst && !isPlain
+        // Off Needs you the first ask answers with ⌘↩, and its button says so once there is something to send. A gate
+        // never: it takes a deliberate press.
+        let shortcut = isFirst && later == nil && ask.gate == nil
+        let hint = shortcut && !isPlain
         let button = ActionButton(help: help, action: action) {
             HStack(spacing: 6) {
                 if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
@@ -190,7 +199,7 @@ struct AskCard: View {
             }
         }
         .buttonStyle(isPlain ? .secondary : .primary)
-        if isFirst { button.keyboardShortcut(.return, modifiers: .command) } else { button }
+        if shortcut { button.keyboardShortcut(.return, modifiers: .command) } else { button }
     }
 
     private var askerStopped: Bool {

@@ -32,10 +32,11 @@ pub const RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600)
 /// it is writable by the owner's user, so anything running as him can change what those names run.
 pub const RUN_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin";
 
-/// The PATH a script runs with: the folder loom itself is installed in first, so `loom` works, then `RUN_PATH`.
+/// The PATH a script runs with: `RUN_PATH`, then the folder loom itself is installed in, so `loom` works. That folder
+/// comes last, so nothing planted in it can stand in for a system program the script names.
 pub fn run_path() -> String {
     match loom_dir() {
-        Some(dir) => format!("{}:{RUN_PATH}", dir.display()),
+        Some(dir) => format!("{RUN_PATH}:{}", dir.display()),
         None => RUN_PATH.to_string(),
     }
 }
@@ -90,7 +91,8 @@ fn folder_id(dir: &std::path::Path) -> Option<String> {
 }
 
 /// A script's bytes as text loom may show and run: UTF-8 with no NUL and nothing invisible but tabs and line ends,
-/// so what the owner reads is what bash runs, and a shebang, if any, naming bash or sh.
+/// so what the owner reads is what bash runs; no `$0` or `BASH_SOURCE`, which name no file under `bash -c`; and a
+/// shebang, if any, naming bash or sh.
 pub fn checked_text(bytes: &[u8]) -> std::result::Result<&str, String> {
     if bytes.contains(&0) {
         return Err("it holds a NUL byte".into());
@@ -100,6 +102,9 @@ pub fn checked_text(bytes: &[u8]) -> std::result::Result<&str, String> {
         if let Some(c) = line.chars().find(|c| *c != '\t' && crate::domain::ops::proven::invisible(*c)) {
             return Err(format!("line {} holds an invisible character (U+{:04X})", n + 1, c as u32));
         }
+    }
+    if let Some(name) = ["$0", "${0", "BASH_SOURCE"].iter().find(|n| text.contains(**n)) {
+        return Err(format!("it reads {name}, which names no file when loom runs it: use full paths instead"));
     }
     Shell::of(text)?;
     Ok(text)
@@ -424,6 +429,11 @@ pub const RUN_ENDED: &str = "needs_you.run_ended";
 /// Records that the owner started `plan` from Needs you, rechecked in the write: still open, not held, and the
 /// same script. From here its row shows no Run button, across restarts too.
 pub fn started(tx: &mut dyn Tx, ctx: &Ctx, plan: &RunPlan) -> Result<()> {
+    started_by(tx, ctx, plan, std::process::id())
+}
+
+/// `started`, naming the process `pid` that runs the script.
+pub fn started_by(tx: &mut dyn Tx, ctx: &Ctx, plan: &RunPlan, pid: u32) -> Result<()> {
     if run_plan(&*tx, &plan.id, &plan.sha256)?.words != plan.words {
         return Err(Error::refused(format!("{} changed while confirming: nothing ran", plan.id)));
     }
@@ -431,7 +441,8 @@ pub fn started(tx: &mut dyn Tx, ctx: &Ctx, plan: &RunPlan) -> Result<()> {
         return Err(Error::refused(format!("{} already ran from Needs you", plan.id)));
     }
     let ev = ctx.event(RUN_STARTED).decision(&plan.id);
-    emit(tx, ctx, ev.data(json!({"path": plan.path, "sha256": plan.sha256, "cwd": plan.cwd, "as": plan.actor})))?;
+    let data = json!({"path": plan.path, "sha256": plan.sha256, "cwd": plan.cwd, "as": plan.actor, "pid": pid});
+    emit(tx, ctx, ev.data(data))?;
     Ok(())
 }
 
@@ -460,14 +471,20 @@ pub fn ended(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, tail: &str) -> 
 /// What a run's ask is answered when loom stopped before the script ended (the app quit while it ran).
 pub const INTERRUPTED: &str = "Interrupted";
 
-/// Answers every run that started but never ended, other than the `running` ones this process still watches:
-/// the app that started them quit. Their asks read "Interrupted", so the owner knows to check what it did.
+/// Answers every run that started but never ended, other than the `running` ones this process still watches and
+/// those another live loom process started within a run's longest time: the app that started them quit. Their asks
+/// read "Interrupted", so the owner knows to check what it did.
 pub fn interrupted(tx: &mut dyn Tx, ctx: &Ctx, running: &[String]) -> Result<Vec<String>> {
     let q = EventQuery { kinds: vec![RUN_STARTED.into()], newest_first: true, limit: Some(50), ..Default::default() };
     let mut out = Vec::new();
     for e in tx.events(&q)? {
         let Some(id) = e.decision_id.clone() else { continue };
         if running.contains(&id) || out.contains(&id) {
+            continue;
+        }
+        let pid = e.data.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
+        let recent = ctx.now.secs_since(e.ts) <= RUN_TIMEOUT.as_secs() as i64 + 300;
+        if pid.is_some_and(|p| p != std::process::id() && crate::sys::alive(p)) && recent {
             continue;
         }
         let q = EventQuery {

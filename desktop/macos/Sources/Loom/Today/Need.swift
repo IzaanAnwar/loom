@@ -122,6 +122,12 @@ struct Need: Identifiable {
         return stakes == "prod" || stakes == "security"
     }
 
+    /// The ask it stands for, when it is one.
+    var ask: Ask? {
+        if case .ask(let ask) = kind { return ask }
+        return nil
+    }
+
     /// The Needs-you row behind it, when loom has one.
     func row(in board: TodaySnapshot) -> JSON? {
         if case .row(let row) = kind { return row }

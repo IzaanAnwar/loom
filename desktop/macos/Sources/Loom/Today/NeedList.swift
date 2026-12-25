@@ -97,6 +97,7 @@ struct NeedList: View {
 /// it; the card grows and its contents are revealed as it does.
 private struct NeedRow: View {
     let model: TodayModel
+    @Environment(SendLater.self) private var later: SendLater?
     let need: Need
     let isFirst: Bool
     let showsAsker: Bool
@@ -158,8 +159,12 @@ private struct NeedRow: View {
             .accessibilityActions {
                 if let board = model.snapshot {
                     ForEach(Array(NeedChoice.of(need, in: board).enumerated()), id: \.offset) { _, choice in
-                        Button(choice.label) {
-                            Task { await model.act(choice.op, choice.args, done: "\(need.id): \(choice.label)") }
+                        Button(choice.touchID ? "\(choice.label), with Touch ID" : choice.label) {
+                            if let later {
+                                later.choose(choice, for: need.id, model: model)
+                            } else {
+                                Task { await model.act(choice.op, choice.args, done: "\(need.id): \(choice.label)") }
+                            }
                         }
                     }
                 }

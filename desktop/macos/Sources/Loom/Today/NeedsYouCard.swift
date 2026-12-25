@@ -12,8 +12,6 @@ struct NeedsYouCard: View {
     var card: JSON?
 
     @Environment(SendLater.self) private var later: SendLater?
-    /// The Apply button of an ordinary setting waits on this sheet, which names the key, its value now and the new one.
-    @State private var applying: JSON?
 
     private var state: String { row["state"].string ?? "ready" }
 
@@ -58,20 +56,11 @@ struct NeedsYouCard: View {
                         .buttonStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                ForEach(Array(row["actions"].array.enumerated()), id: \.offset) { index, action in
-                    button(action, primary: index == 0)
+                ForEach(Array(NeedChoice.of(row: row).enumerated()), id: \.offset) { index, choice in
+                    button(choice, primary: index == 0)
                 }
             }
             .font(TextStyle.body)
-        }
-        .confirmationDialog(applyTitle, isPresented: Binding(get: { applying != nil }, set: { if !$0 { applying = nil } })) {
-            Button("Apply") {
-                if let action = applying { send(.needsYouApply, action["args"], label: action["label"].text, touchID: false) }
-                applying = nil
-            }
-            Button("Cancel", role: .cancel) { applying = nil }
-        } message: {
-            Text(applyMessage)
         }
     }
 
@@ -85,18 +74,11 @@ struct NeedsYouCard: View {
     }
 
     @ViewBuilder
-    private func button(_ action: JSON, primary: Bool) -> some View {
-        let label = action["label"].text
-        let tap = {
-            guard let op = Self.buttonOps.first(where: { $0.rawValue == action["op"].string }) else { return }
-            if op == .needsYouApply && !action["touch_id"].bool {
-                applying = action
-                return
-            }
-            send(op, action["args"], label: label, touchID: action["touch_id"].bool)
-        }
+    private func button(_ choice: NeedChoice, primary: Bool) -> some View {
+        let label = choice.label
+        let tap = { send(choice) }
         let content = HStack(spacing: 4) {
-            if action["touch_id"].bool { Image(systemName: "touchid") }
+            if choice.touchID { Image(systemName: "touchid") }
             Text(label).lineLimit(1)
         }
         Group {
@@ -106,14 +88,7 @@ struct NeedsYouCard: View {
                 Button(action: tap) { content }.buttonStyle(.secondary)
             }
         }
-        .accessibilityLabel(action["touch_id"].bool ? "\(label), with Touch ID" : label)
-    }
-
-    private var applyTitle: String { "Apply \(row["apply"]["key"].text)?" }
-
-    private var applyMessage: String {
-        let apply = row["apply"]
-        return "\(apply["key"].text) changes from \(Self.current(row)) to \(apply["value"].text)."
+        .accessibilityLabel(choice.touchID ? "\(label), with Touch ID" : label)
     }
 
     /// The setting's value now, or "unset".
@@ -122,14 +97,13 @@ struct NeedsYouCard: View {
         return now
     }
 
-    /// Sends a button's act: one that takes no Touch ID waits 10 seconds for Undo first; a Touch ID dialog is its own
-    /// confirmation, so that one goes at once.
-    private func send(_ op: LoomOp, _ args: JSON, label: String, touchID: Bool) {
+    /// Sends a button's act through Needs you's one path (`SendLater.choose`); off Needs you it goes at once.
+    private func send(_ choice: NeedChoice) {
         let (model, id) = (model, row["id"].text)
-        if let later, !touchID {
-            later.send(id: id, words: label) { await model.act(op, args, done: "\(id): \(label)") }
+        if let later {
+            later.choose(choice, for: id, model: model)
         } else {
-            Task { await model.act(op, args, done: "\(id): \(label)") }
+            Task { await model.act(choice.op, choice.args, done: "\(id): \(choice.label)") }
         }
     }
 }

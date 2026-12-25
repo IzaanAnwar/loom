@@ -367,6 +367,8 @@ final class TodayModel {
     var wantedAsk: String?
     /// The ask open on Today and on an agent's page: one at a time.
     var openNeed: String?
+    /// The option the owner picked on each ask's card, by ask id: what its Send and ⌘Return both send.
+    var picks: [String: Int] = [:]
     /// The agent whose page shows, by its session's id.
     var shownAgent: String?
     var wantedSession: String?

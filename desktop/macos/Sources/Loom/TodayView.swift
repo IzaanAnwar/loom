@@ -60,6 +60,14 @@ struct TodayView: View {
                 .pageScroll()
                 .modifier(NeedKeys(model: model, needs: board.owner ? Need.all(board) : [], later: later, holding: $holding))
                 .environment(later)
+                // An ordinary setting's Apply asks here, whether a click, a key or VoiceOver pressed it.
+                .confirmationDialog(later.confirming?.choice.confirm?.title ?? "Apply?",
+                                    isPresented: Binding(get: { later.confirming != nil }, set: { if !$0 { later.confirming = nil } })) {
+                    Button("Apply") { later.confirmed(model: model) }
+                    Button("Cancel", role: .cancel) { later.confirming = nil }
+                } message: {
+                    Text(later.confirming?.choice.confirm?.message ?? "")
+                }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .alert("Hold \(holding?.id ?? "it")", isPresented: Binding(get: { holding != nil }, set: { if !$0 { holding = nil } })) {
                     TextField("Why it must wait", text: $holdReason)

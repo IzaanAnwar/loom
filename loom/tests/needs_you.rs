@@ -937,6 +937,7 @@ fn a_run_answers_its_ask_and_never_runs_twice() {
     assert_eq!(answer, "Failed (exit 3)");
     assert!(tail.lines().any(|l| l.starts_with("in /") && l.ends_with("/repo")), "it runs in the asked folder: {tail}");
     assert!(tail.contains(&format!("path: {}", needs_you::run_path())), "{tail}");
+    assert!(needs_you::run_path().starts_with(needs_you::RUN_PATH), "the system's programs come first");
     assert!(
         tail.contains(&format!("as: {}", plan.actor)) && !plan.actor.is_empty(),
         "loom inside acts as the asker: {tail}"
@@ -1033,6 +1034,8 @@ fn a_script_is_shown_exactly_as_it_runs() {
     assert!(refused(&mut env, "latin1.sh", b"echo caf\xe9\n").contains("UTF-8"));
     assert!(refused(&mut env, "py.sh", b"#!/usr/bin/env python3\nprint(1)\n").contains("not bash or sh"));
     assert!(refused(&mut env, "opts.sh", b"#!/bin/bash -c\necho hi\n").contains("shebang passes"));
+    assert!(refused(&mut env, "self.sh", b"cd \"$(dirname \"$0\")\"\n").contains("$0"));
+    assert!(refused(&mut env, "source.sh", b"here=${BASH_SOURCE[0]}\n").contains("BASH_SOURCE"));
 
     let script = dir.join("strict.sh");
     std::fs::write(&script, "#!/bin/bash -e\nfalse\necho not-reached\n").unwrap();
@@ -1093,6 +1096,20 @@ fn a_run_cut_off_by_a_quit_is_answered_interrupted() {
     let d = env.db_read(|r| r.decision(&id)).unwrap();
     assert_eq!((d.state, d.answer.as_deref()), (DecisionState::Answered, Some(needs_you::INTERRUPTED)));
     assert!(env.as_(&human(), |tx, ctx| needs_you::interrupted(tx, ctx, &[])).is_empty(), "answered once");
+
+    // A run another live loom process started is that process's to answer.
+    let script = env.dir.join("other.sh");
+    std::fs::write(&script, "echo other\n").unwrap();
+    let dir = env.dir.clone();
+    let id = ask_run(&mut env, &script, &dir).unwrap();
+    let sha = row(&list(&mut env), &id).actions[0].args["sha256"].as_str().unwrap().to_string();
+    let plan = env.db_read(|r| needs_you::run_plan(r, &id, &sha));
+    let parent = std::os::unix::process::parent_id();
+    env.as_(&human(), |tx, ctx| needs_you::started_by(tx, ctx, &plan, parent));
+    assert!(env.as_(&human(), |tx, ctx| needs_you::interrupted(tx, ctx, &[])).is_empty(), "a live process runs it");
+    env.advance(16);
+    let late = env.as_(&human(), |tx, ctx| needs_you::interrupted(tx, ctx, &[]));
+    assert_eq!(late, vec![id], "past a run's longest time it is answered, whoever holds that process id now");
 }
 
 /// An Apply ask shows `key = value (now …)` and checks the value when asked; an owner-only key takes the system

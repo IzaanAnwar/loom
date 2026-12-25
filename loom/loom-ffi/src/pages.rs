@@ -536,6 +536,8 @@ fn needs_you_batch(app: &mut App, args: &NeedsYouBatchArgs) -> Result<Value> {
     confirm(app, batch.act, &batch.words)?;
     let ids: Vec<String> = args.items.iter().map(|i| i.id.clone()).collect();
     if args.kind == BulkKind::Approve {
+        // Only the gates still ready: the ones the words leave out are neither recorded nor approved.
+        let ids: Vec<String> = batch.gates.iter().map(|g| g.id.clone()).collect();
         return owner_write(app, |tx, ctx| {
             if batch_words(&*tx, ctx.cfg, ctx.now, args.kind, &args.items)?.words != batch.words {
                 return Err(Error::refused("these gates changed while confirming: look at Needs you again"));

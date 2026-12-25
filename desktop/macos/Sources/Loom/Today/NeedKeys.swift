@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// One answer sent from the keyboard waits 10 seconds before loom sees it, so ⌘Z takes it back. A second one sends
-/// the first at once.
+/// The one way a row's answer leaves Needs you, by click, key or VoiceOver alike: an ordinary Apply waits on its sheet,
+/// a Touch ID act goes at once (the dialog is its confirmation), anything else waits 10 seconds so ⌘Z takes it back.
+/// While a row's answer waits, another for the same row does nothing; one for another row sends the first at once.
 @MainActor
 @Observable
 final class SendLater {
@@ -10,10 +11,35 @@ final class SendLater {
 
     /// What is waiting: the row and the words of its answer.
     private(set) var waiting: (id: String, words: String)?
+    /// An Apply of an ordinary setting, waiting on its sheet.
+    var confirming: (id: String, choice: NeedChoice)?
     private var act: (@MainActor () async -> Void)?
     private var timer: Task<Void, Never>?
 
+    /// Sends `choice` for row `id` as its button would.
+    func choose(_ choice: NeedChoice, for id: String, model: TodayModel) {
+        if choice.confirm != nil {
+            confirming = (id, choice)
+            return
+        }
+        let done = "\(id): \(choice.label)"
+        if choice.touchID {
+            Task { await model.act(choice.op, choice.args, done: done) }
+            return
+        }
+        send(id: id, words: choice.label) { await model.act(choice.op, choice.args, done: done) }
+    }
+
+    /// The sheet's Apply: the setting goes the same way as any other answer, with Undo.
+    func confirmed(model: TodayModel) {
+        guard let (id, choice) = confirming else { return }
+        confirming = nil
+        send(id: id, words: choice.label) { await model.act(choice.op, choice.args, done: "\(id): \(choice.label)") }
+    }
+
     func send(id: String, words: String, _ act: @escaping @MainActor () async -> Void) {
+        // A second press while the row's answer waits is not a second answer.
+        if waiting?.id == id { return }
         flush()
         waiting = (id, words)
         self.act = act
@@ -49,25 +75,57 @@ final class SendLater {
     }
 }
 
-/// One thing a key can do to a row: its label, and the operation with its arguments.
+/// One button of a row, as a click, a key and VoiceOver all send it.
 struct NeedChoice {
     let label: String
     let op: LoomOp
     let args: JSON
+    var touchID = false
+    /// It approves a gate or merges a PR.
+    var approves = false
+    /// An ordinary setting's Apply asks first in a sheet: its title and what changes.
+    var confirm: (title: String, message: String)?
 
     /// The row's buttons in order, the recommended one first: exactly the buttons loom's Needs-you row shows (none
     /// for a row held back), else, with no Needs-you read, the ask's options.
     @MainActor static func of(_ need: Need, in board: TodaySnapshot) -> [NeedChoice] {
-        if let row = need.row(in: board) {
-            return row["actions"].array.compactMap { action in
-                guard let op = NeedsYouCard.buttonOps.first(where: { $0.rawValue == action["op"].string }) else { return nil }
-                return NeedChoice(label: action["label"].text, op: op, args: action["args"])
-            }
-        }
-        guard case .ask(let ask) = need.kind else { return [] }
+        if let row = need.row(in: board) { return of(row: row, gate: need.ask?.gate != nil) }
+        guard let ask = need.ask else { return [] }
         return ask.options.map { option in
-            NeedChoice(label: option, op: .decisionAnswer, args: ["id": .string(ask.id), "answer": .string(option)])
+            NeedChoice(label: option, op: .decisionAnswer, args: ["id": .string(ask.id), "answer": .string(option)],
+                       approves: ask.gate != nil)
         }
+    }
+
+    /// A Needs-you row's buttons, each with whether it approves, takes Touch ID or asks first in a sheet.
+    static func of(row: JSON, gate: Bool = false) -> [NeedChoice] {
+        let gated = gate || ["gate", "merge"].contains(row["kind"].string)
+        return row["actions"].array.compactMap { action in
+            guard let op = NeedsYouCard.buttonOps.first(where: { $0.rawValue == action["op"].string }) else { return nil }
+            let touchID = action["touch_id"].bool
+            var choice = NeedChoice(label: action["label"].text, op: op, args: action["args"], touchID: touchID,
+                                    approves: op == .needsYouMerge || (gated && op == .decisionAnswer))
+            if op == .needsYouApply && !touchID {
+                let apply = row["apply"]
+                choice.confirm = ("Apply \(apply["key"].text)?",
+                                  "\(apply["key"].text) changes from \(NeedsYouCard.current(row)) to \(apply["value"].text).")
+            }
+            return choice
+        }
+    }
+
+    /// What ⌘Return sends for an open row: exactly the option its card shows picked (`picks`, else the one the asker
+    /// recommended). Nothing picked, a gate, a merge or a Touch ID act sends nothing.
+    @MainActor static func picked(_ need: Need, in board: TodaySnapshot, picks: [String: Int]) -> NeedChoice? {
+        guard let ask = need.ask, ask.gate == nil, ask.plan == nil, ask.options.count > 1,
+              need.section(in: board) != .approve,
+              let index = picks[ask.id] ?? AskOptions.recommended(ask.options), ask.options.indices.contains(index)
+        else { return nil }
+        let bare = { (text: String) in text.hasSuffix(AskOptions.mark) ? String(text.dropLast(AskOptions.mark.count)) : text }
+        let option = ask.options[index]
+        let choice = of(need, in: board).first { $0.op == .decisionAnswer && bare($0.args["answer"].text) == bare(option) }
+        guard let choice, !choice.approves, !choice.touchID else { return nil }
+        return choice
     }
 }
 
@@ -76,8 +134,8 @@ enum NeedKey: Equatable {
     case move(Int)
     case toggle
     case pick(Int)
-    /// ⌘Return: the recommended (first) answer.
-    case recommended
+    /// ⌘Return: the option the open card shows picked.
+    case sendPicked
     case hold, explain, openPR, law
 
     /// The key's meaning: ↑ ↓ (and J K) move, Return opens or closes the row, ⌘Return sends its recommended answer,
@@ -87,7 +145,7 @@ enum NeedKey: Equatable {
         if key == .return {
             switch mods {
             case []: return .toggle
-            case .command: return .recommended
+            case .command: return .sendPicked
             default: return nil
             }
         }
@@ -107,9 +165,9 @@ enum NeedKey: Equatable {
     }
 }
 
-/// Today's keys: ↑ ↓ or J K move between rows, Return opens or closes one, 1 to 3 pick an option, ⌘Return sends the
-/// recommended one, H holds with a reason, E asks for plainer words, O opens the PR, L makes a law. An answer waits
-/// 10 seconds for ⌘Z.
+/// Today's keys: ↑ ↓ or J K move between rows, Return opens or closes one, 1 to 3 pick an option (or press a row's
+/// button when it has no options), ⌘Return sends the picked option, H holds with a reason, E asks for plainer words,
+/// O opens the PR, L makes a law. Everything goes through `SendLater.choose`, as a click does.
 struct NeedKeys: ViewModifier {
     let model: TodayModel
     let needs: [Need]
@@ -142,10 +200,12 @@ struct NeedKeys: ViewModifier {
             withMotion(open ? Motion.shut : Motion.fold) { model.openNeed = open ? nil : need.id }
             return true
         case .pick(let index): return pick(index)
-        case .recommended:
-            // ⌘Return never approves or merges: those take a deliberate press of their button.
-            guard let need = current, let board = model.snapshot, need.section(in: board) != .approve else { return false }
-            return pick(0)
+        case .sendPicked:
+            // Never a gate or a merge: those take a deliberate press of their button.
+            guard let need = current, let board = model.snapshot,
+                  let choice = NeedChoice.picked(need, in: board, picks: model.picks) else { return false }
+            later.choose(choice, for: need.id, model: model)
+            return true
         case .hold:
             guard let need = current, model.snapshot.flatMap({ need.row(in: $0) }) != nil else { return false }
             holding = need
@@ -175,14 +235,17 @@ struct NeedKeys: ViewModifier {
         return true
     }
 
+    /// On a card with options the key picks one, as a click on it would; on any other row it presses that button.
     private func pick(_ index: Int) -> Bool {
         guard let need = current, let board = model.snapshot else { return false }
+        if let ask = need.ask, ask.gate == nil, ask.plan == nil, ask.options.count > 1 {
+            guard ask.options.indices.contains(index) else { return false }
+            model.picks[ask.id] = index
+            return true
+        }
         let choices = NeedChoice.of(need, in: board)
         guard choices.indices.contains(index) else { return false }
-        let choice = choices[index]
-        later.send(id: need.id, words: choice.label) {
-            await model.act(choice.op, choice.args, done: "\(need.id): \(choice.label)")
-        }
+        later.choose(choices[index], for: need.id, model: model)
         return true
     }
 
@@ -293,7 +356,7 @@ private struct BulkLine: View {
 /// The page's keys, said once so they can be found.
 struct NeedKeysHint: View {
     var body: some View {
-        Text("Keys: ↑ ↓ or J K move · Return open or close · 1–3 pick · ⌘Return the recommended answer · H hold · E plainer words · O open the PR · L make a law · ⌘Z undo")
+        Text("Keys: ↑ ↓ or J K move · Return open or close · 1–3 pick · ⌘Return send the picked answer · H hold · E plainer words · O open the PR · L make a law · ⌘Z undo")
             .font(TextStyle.caption)
             .foregroundStyle(Ink.secondary)
             .fixedSize(horizontal: false, vertical: true)

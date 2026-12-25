@@ -39,7 +39,7 @@ pub use hold::{held, set_hold};
 pub use run::{
     APPLY_OP, ApplyPlan, INTERRUPTED, RUN_ENDED, RUN_OP, RUN_PATH, RUN_STARTED, RUN_TIMEOUT, RunEnded, RunPlan, Shell,
     apply_act, apply_plan, check_kind, checked_text, ended, execute, interrupted, pinned_text, run_answer, run_path,
-    run_plan, script, sha256, started, started_at,
+    run_plan, script, sha256, started, started_at, started_by,
 };
 pub use section::{REMIND_EVENT, REMIND_HOURS, REMIND_OP, Section, Sections, remind, reminded_until};
 pub use stale::{stale_why, sweep};
