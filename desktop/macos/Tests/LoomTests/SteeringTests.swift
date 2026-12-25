@@ -52,6 +52,15 @@ import Testing
         #expect(PickClick([.command, .shift]) == .toggle)
     }
 
+    @Test func archivingPickedSharedItemsIsOneActThatCountsEachRefusal() {
+        let act = OwnerAct.archive(["shared:1", "shared:2"])
+        #expect(act.operation == .sharedArchiveMany)
+        #expect(act.args == ["ids": ["shared:1", "shared:2"], "archived": true])
+        let answer: JSON = ["done": ["shared:1"], "failed": [["id": "shared:2", "why": "the hub said no"]]]
+        #expect(BulkWords.line(answer, done: act.done) == "Archived 1 item. Not shared:2: the hub said no")
+        #expect(BulkBar.most == 50, "the bar offers no act on more than loom takes at once")
+    }
+
     @Test func arrowsMoveOverTheBoardsColumns() {
         let columns = [["A", "B", "C"], [], ["D"], ["E", "F"]]
         #expect(BoardKeys.move(from: nil, .down, columns: columns) == "A", "nothing focused starts at the first card")

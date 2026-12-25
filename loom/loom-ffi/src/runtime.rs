@@ -799,22 +799,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The app opened by an agent's own process is the agent's: every lever is refused, and nothing is written.
+    /// The app opened by an agent's own process is the agent's: every lever is refused, and changes nothing. (Each
+    /// lever writing no event at all is `steer::tests::only_the_owner_pulls_a_lever`; here the app's own background
+    /// work also runs, so what the levers act on is compared instead.)
     #[test]
     fn an_app_an_agent_started_pulls_no_lever() {
+        use crate::steer::tests::{SID, lever_calls, seed};
         let dir = scratch("agent-tree");
         let launch = || Paths::launch(None, Some(dir.join("loom.db").display().to_string())).unwrap();
         let mut owner = Runtime::open_with(launch(), &|_| false).unwrap();
-        let (work, run) = crate::steer::tests::seed(&mut owner.app);
+        let (work, run) = seed(&mut owner.app);
         drop(owner);
         let mut runtime = Runtime::open_with(launch(), &|_| true).unwrap();
-        let seq = |rt: &mut Runtime| rt.app.read(|r, _| r.last_seq()).unwrap();
-        let before = seq(&mut runtime);
-        for (op, args) in crate::steer::tests::lever_calls(&work, &run) {
+        let levers_act_on = |rt: &mut Runtime| {
+            rt.app
+                .read(|r, ctx| {
+                    let works = r.works(&loom::store::WorkQuery::default())?.len();
+                    let inbox = loom::domain::ops::msg::list(r, ctx.now, SID, true)?.len();
+                    let snoozed = r.meta(&format!("today.snooze.{work}"))?;
+                    let item = loom::domain::ops::need_work(r, &work)?;
+                    let state = (item.state, item.horizon, item.block_note, item.stage);
+                    let session = r.session(SID)?.map(|s| (s.rest_since, s.ended_at));
+                    let run = loom::domain::ops::need_run(r, &run)?.exec_state;
+                    Ok(format!("{works} {inbox} {snoozed:?} {state:?} {session:?} {run:?}"))
+                })
+                .unwrap()
+        };
+        let before = levers_act_on(&mut runtime);
+        for (op, args) in lever_calls(&work, &run) {
             let refused = runtime.dispatch(op, &args.to_string()).unwrap_err();
             assert_eq!(refused.code, loom::error::ErrorCode::Refused, "{op}: {}", refused.message);
         }
-        assert_eq!(seq(&mut runtime), before, "nothing was written");
+        assert_eq!(levers_act_on(&mut runtime), before, "nothing changed");
         drop(runtime);
         let _ = std::fs::remove_dir_all(dir);
     }

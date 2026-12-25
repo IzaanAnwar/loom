@@ -194,6 +194,9 @@ struct PageShotsTests {
             ["session_id": "8c9d0e1f", "name": "Aki", "runtime": "claude", "cwd": "/Users/sam/code/acme-app",
              "command": "claude --resume 8c9d0e1f", "last_seen_at": Self.iso(600), "restore": true,
              "description": ["text": "Was planning the dashboard banner"]],
+            ["session_id": "9d0e1f2a", "name": "Rin", "runtime": "claude", "cwd": "/Users/sam/code/acme-old",
+             "last_seen_at": Self.iso(1400), "why": "left on purpose (stopped)",
+             "missing": "its folder /Users/sam/code/acme-old is gone", "description": ["text": "Tidied the old billing code"]],
         ])
         Self.answer(model, PageRead(.agentsList), [
             ["id": "01RUNA", "session_id": "6f1c2d3e", "kind": "builder", "name": "Kai/builder-1", "exec_state": "running",
@@ -229,8 +232,11 @@ struct PageShotsTests {
         let qa = ItemSheetView(model: model, sheet: .qa(item))
         try shoot(qa, "1010-qa-check", width: 460, height: 560)
         try shoot(qa, "1010-qa-check-dark", width: 460, height: 560, dark: true)
-        let cancel = ItemSheetView(model: model, sheet: .cancel(["ITEM-130", "ITEM-140"]))
+        let cancel = ItemSheetView(model: model, sheet: .cancel(["ITEM-130"]))
         try shoot(cancel, "1010-cancel", width: 460, height: 220)
+        let offer = CommandOffer(title: "Resume Kai in a terminal", why: "Terminal isn’t allowed to be controlled by loom",
+                                 command: "cd /Users/sam/code/acme-app && claude --resume 6f1c2d3e", button: "Copy Resume Command")
+        try shoot(ItemSheetView(model: model, sheet: .command(offer)), "1010-copy-command", width: 460, height: 240)
     }
 
     @Test func workPicks() throws {

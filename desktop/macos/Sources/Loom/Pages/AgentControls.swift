@@ -86,6 +86,7 @@ struct CommandSheet: View {
                     model.notice = "Copied. Paste it in a terminal."
                     dismiss()
                 }
+                .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)
             }
         }

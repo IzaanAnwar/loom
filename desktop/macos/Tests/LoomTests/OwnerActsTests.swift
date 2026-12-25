@@ -33,6 +33,7 @@ import Testing
         .snooze(["ITEM-7"], until: Date(timeIntervalSince1970: 1_800_000_000)),
         .plan(["ITEM-7"], for: .later),
         .markDone("ITEM-7", short: "Billing"),
+        .archive(["shared:01JAAAAAAAAAAAAAAAAAAAAAAA"]),
         .newItem(LocalDraft(title: "Faster sign-in", body: "Why", repo: "app", kind: "bug", lane: .now, priority: "high")),
         .qaCheck("ITEM-7", QACheck(passed: true, revision: "3f2a1c9e", environment: "qa", checks: "signed in", result: "works",
                                    links: "https://example.com", notes: "Safari"))!,
