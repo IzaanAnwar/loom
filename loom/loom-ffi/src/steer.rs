@@ -668,7 +668,6 @@ pub(crate) mod tests {
                 "runs server.js",
             ),
             ("an unreadable table", 5001, Shows { rows: None, ..own.clone() }, "process table"),
-            ("reused after the check", 5001, own.clone(), "changed or ended"),
             ("no start on record", 5001, own.clone(), "no start time"),
             (
                 "an agent program started at another moment",
@@ -687,18 +686,51 @@ pub(crate) mod tests {
                 _ => Some(after),
             };
             let run = run_with(&mut app, pid, born);
-            let fake = match what {
-                "reused after the check" => Fake::changing(
-                    shows,
-                    Shows { rows: Some(vec![Row { args: "codex".into(), ..claude(5001, after) }]), ..own.clone() },
-                ),
-                _ => Fake::steady(shows),
-            };
+            let fake = Fake::steady(shows);
             let stopped = fake.run(|m| run_stop(&mut app, &run.id, m)).unwrap();
             assert!(fake.signalled().is_empty(), "{what}: not signalled");
             assert_eq!(stopped["told_session"], true, "{what}: {stopped}");
             assert!(stopped["unsignalled"].as_str().unwrap().contains(why), "{what}: {stopped}");
         }
+        // A process that changed while the owner confirmed is neither signalled nor told: nothing is stopped.
+        let run = run_with(&mut app, 5001, Some(after));
+        let reused = Shows { rows: Some(vec![Row { args: "codex".into(), ..claude(5001, after) }]), ..own.clone() };
+        let fake = Fake::changing(own.clone(), reused);
+        let refused = fake.run(|m| run_stop(&mut app, &run.id, m)).unwrap_err();
+        assert!(refused.message.contains("changed while you confirmed"), "{}", refused.message);
+        assert!(fake.signalled().is_empty());
+        let state = app.read(|r, _| Ok(r.run(&run.id)?.unwrap().exec_state)).unwrap();
+        assert!(state.is_live(), "the run goes on: {state:?}");
+    }
+
+    /// The owner's check for stopping a helper names the helper, what it is working on and the process it ends
+    /// (program and pid), or says its session is told when it has none loom can stop.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn the_check_for_stopping_a_helper_names_its_process() {
+        let _one = PROOF_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = scratch("helper-words", "");
+        let (work, told) = seed(&mut app);
+        let run = helper(&mut app, &work, Some(SID));
+        app.write(Source::Cli, |tx, _| {
+            tx.set_meta(&format!("run.agent_pid.{}", run.id), "5001")?;
+            tx.set_meta(&format!("run.agent_start.{}", run.id), &run.started_at.unix_ms().to_string())
+        })
+        .unwrap();
+        app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
+        let shows =
+            Shows { rows: Some(vec![claude(4242, kai_start()), claude(5001, run.started_at)]), ..kai_running() };
+        loom::owner::testing::fake(|words| {
+            words.contains("(helper run ")
+                && words.contains("\u{201c}Fix the cart\u{201d}: it ends claude (process 5001)")
+        });
+        let fake = Fake::steady(shows.clone());
+        fake.run(|m| run_stop(&mut app, &run.id, m)).unwrap();
+        assert_eq!(fake.signalled(), [5001]);
+        loom::owner::testing::fake(|words| words.contains("loom tells its session to stop it"));
+        let fake = Fake::steady(shows);
+        let stopped = fake.run(|m| run_stop(&mut app, &told, m)).unwrap();
+        assert_eq!(stopped["told_session"], true, "{stopped}");
     }
 
     /// A helper with no process of its own is stopped through its session: the run ends and the session is told. With
@@ -743,7 +775,7 @@ pub(crate) mod tests {
         assert!(fake.run(|m| run_stop(&mut app, &run, m)).is_err());
         assert!(fake.signalled().is_empty(), "a declined check signals nothing");
         assert_eq!(seq(&mut app), before, "and records nothing");
-        loom::owner::testing::fake(|words| words.starts_with("Stop session Kai (process 4242)"));
+        loom::owner::testing::fake(|words| words.starts_with("Stop session Kai") && words.contains("(process 4242)"));
         let fake = Fake::steady(kai_running());
         fake.run(|m| session_stop(&mut app, SID, m)).unwrap();
         assert_eq!(fake.signalled(), [4242]);

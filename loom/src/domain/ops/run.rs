@@ -446,14 +446,21 @@ fn is_pid(pid: &u32) -> bool {
     (1..=i32::MAX as u32).contains(pid)
 }
 
-/// Track the agent process, or the runtime process that hosts the subagent.
+/// Track the agent process, or the runtime process that hosts the subagent. A pid another live run already holds is
+/// never recorded (its session's own process aside, which its helpers share): a stop of this run must not reach that
+/// one's process. The run then goes by its heartbeats.
 pub fn track_agent_process(tx: &mut dyn Tx, run: &Run, pid: u32) -> Result<()> {
     if run.agent_id.is_none() || !is_pid(&pid) {
         return Err(Error::usage("a tracked subagent needs a valid process id"));
     }
-    tx.set_meta(&agent_pid_key(run), &pid.to_string())?;
     // Its start too: a stop signals the pid only while the process started then still holds it.
-    match crate::host::procs::started(pid) {
+    let started = crate::host::procs::started(pid);
+    if held_by_another(tx, run, pid, started)? {
+        tx.delete_meta(&agent_start_key(run))?;
+        return tx.delete_meta(&agent_pid_key(run));
+    }
+    tx.set_meta(&agent_pid_key(run), &pid.to_string())?;
+    match started {
         Some(at) => tx.set_meta(&agent_start_key(run), &at.unix_ms().to_string()),
         None => tx.delete_meta(&agent_start_key(run)),
     }
@@ -481,6 +488,38 @@ fn retrack(tx: &mut dyn Tx, run: &Run, named: Option<u32>, host: impl FnOnce() -
 /// The process recorded for a helper run: its own, or the runtime hosting it.
 pub fn agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
     Ok(r.meta(&agent_pid_key(run))?.and_then(|value| value.parse().ok()))
+}
+
+/// Whether another live or queued run records `pid`, started at `started`, as its process, when it isn't one of
+/// `run`'s session's own processes. A pid counts as the same process only when its start matches the one on record
+/// (when both are known): a pid the system gave to a later process is neither the session's nor the other run's.
+fn held_by_another(r: &dyn Reader, run: &Run, pid: u32, started: Option<crate::clock::Ts>) -> Result<bool> {
+    let same = |recorded: Option<crate::clock::Ts>| match (recorded, started) {
+        (Some(a), Some(b)) => crate::host::procs::same_start(a, b),
+        _ => true,
+    };
+    if let Some(session) = run.session_id.as_deref() {
+        let q = EventQuery {
+            session_id: Some(session.to_string()),
+            kinds: vec![ty::SESSION_PROCESS.into()],
+            ..Default::default()
+        };
+        let own = r.events(&q)?.into_iter().any(|e| {
+            e.data["pid"].as_i64() == Some(i64::from(pid))
+                && same(e.data["started_at"].as_i64().map(crate::clock::Ts::from_unix_ms))
+        });
+        if own {
+            return Ok(false);
+        }
+    }
+    let mut holding = live_states();
+    holding.push(ExecState::Queued);
+    for other in r.runs(&RunQuery { states: holding, ..Default::default() })?.iter().filter(|o| o.id != run.id) {
+        if agent_process(r, other)? == Some(pid) && same(agent_process_start(r, other)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// When the helper's recorded process started, read when loom recorded it.

@@ -1,3 +1,7 @@
+// `test-fault` lets a config file replace the agent list, and an agent can write that file: test builds only.
+#[cfg(all(feature = "test-fault", not(debug_assertions)))]
+compile_error!("the test-fault feature is for test builds; a release build must not carry it");
+
 /// `println!`, with each moved item named by its label (`domain::item_key::shown`): every line loom prints goes
 /// through here.
 #[macro_export]

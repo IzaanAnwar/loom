@@ -1516,6 +1516,29 @@ fn the_sweeper_closes_a_killed_agent_run_without_waiting_for_a_heartbeat() {
     assert!(lost.iter().any(|lost| lost.id == run.id && lost.exec_state == ExecState::Lost));
 }
 
+/// A pid a live run holds is never recorded for a second run, but only while it is the process on record: a pid the
+/// system gave to a later process (its start differs from the recorded one) is held by no one.
+#[cfg(unix)]
+#[test]
+fn a_pid_is_held_only_by_the_process_on_record() {
+    let mut env = two_sessions("room-agent-held");
+    let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = child.id();
+    let work = env.work("Run a worker");
+    let (first, second) = (env.subagent("s2", "ag-1", &work), env.subagent("s2", "ag-2", &work));
+    let tracked = |env: &mut Env, run: &Run| env.db.read(|r| ops::run::agent_process(r, run)).unwrap();
+    env.as_(&agent("s2", "ag-1"), |tx, _| ops::run::track_agent_process(tx, &first, pid));
+    env.as_(&agent("s2", "ag-2"), |tx, _| ops::run::track_agent_process(tx, &second, pid));
+    assert_eq!(tracked(&mut env, &first), Some(pid));
+    assert_eq!(tracked(&mut env, &second), None, "the same process, which a live run holds");
+    // The first run's record is of an earlier process that had this pid.
+    env.as_(&session("s2"), |tx, _| tx.set_meta(&format!("run.agent_start.{}", first.id), "1000"));
+    env.as_(&agent("s2", "ag-2"), |tx, _| ops::run::track_agent_process(tx, &second, pid));
+    assert_eq!(tracked(&mut env, &second), Some(pid), "a pid given to a later process is not the one held");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 /// A subagent whose session was reopened under a new process works again at its next tool call, whether the sweep had
 /// marked its run lost or it had completed, and the next sweep leaves it running. A heartbeat that isn't the agent's
 /// own (a lock's renewer thread) brings neither back.

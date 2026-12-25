@@ -735,8 +735,9 @@ fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
         json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
         &env,
     );
-    let mut exiting = Command::new("sleep").arg("60").spawn().unwrap();
-    let old = exiting.id();
+    let mut exiting =
+        [Command::new("sleep").arg("60").spawn().unwrap(), Command::new("sleep").arg("60").spawn().unwrap()];
+    let (old, other) = (exiting[0].id(), exiting[1].id());
     let start = |agent: &str, pid: u32| {
         b.hook_with(
             "subagent-start",
@@ -755,24 +756,48 @@ fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
         db.read(|r| r.meta(&format!("run.agent_pid.{}", r.run_by_agent(agent)?.unwrap().id))).unwrap()
     };
     start("ag-1", old);
-    start("ag-2", old);
+    start("ag-2", other);
     assert_eq!(tracked("ag-1"), Some(old.to_string()), "a process under the runtime");
-    exiting.kill().unwrap();
-    exiting.wait().unwrap();
+    // A pid another live run holds is never recorded for this one.
+    start("ag-4", old);
+    let procs = {
+        let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+        db.read(|r| {
+            r.events(&loom::store::EventQuery { kinds: vec![ty::SESSION_PROCESS.into()], ..Default::default() })
+        })
+        .unwrap()
+        .iter()
+        .map(|e| e.data.to_string())
+        .collect::<Vec<_>>()
+    };
+    assert_ne!(
+        tracked("ag-4"),
+        Some(old.to_string()),
+        "ag-1's process {old}, other {other}, runtime {now}: {procs:?} {}",
+        b.json(&["run", "list"], &[]).1
+    );
+    for child in &mut exiting {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
     assert_eq!((state("ag-1"), state("ag-2")), ("lost".into(), "lost".into()));
     start("ag-1", now);
     assert_eq!(tracked("ag-1"), Some(now.to_string()), "SubagentStart of a run loom already has");
     assert_eq!(state("ag-1"), "running", "and it is back before any tool call");
-    for agent in ["ag-1", "ag-2"] {
+    // Each resumed run has a process of its own: two live runs never share one.
+    let mut resumed = Command::new("sleep").arg("60").spawn().unwrap();
+    for (agent, pid) in [("ag-1", now), ("ag-2", resumed.id())] {
         b.hook_with(
             "post-tool",
-            json!({"session_id": "s1", "cwd": "/w", "agent_id": agent, "agent_pid": now, "hook_event_name": "PostToolUse",
+            json!({"session_id": "s1", "cwd": "/w", "agent_id": agent, "agent_pid": pid, "hook_event_name": "PostToolUse",
                    "tool_name": "Read", "tool_use_id": format!("t-{agent}"), "tool_input": {}, "tool_response": {}}),
             &env,
         );
-        assert_eq!(tracked(agent), Some(now.to_string()), "{agent}");
+        assert_eq!(tracked(agent), Some(pid.to_string()), "{agent}");
         assert_eq!(state(agent), "running", "{agent}");
     }
+    resumed.kill().unwrap();
+    resumed.wait().unwrap();
     // A pid outside the runtime's tree, named by the hook's input, is never recorded.
     start("ag-3", 1);
     assert_ne!(tracked("ag-3"), Some("1".to_string()), "init is no agent's process");

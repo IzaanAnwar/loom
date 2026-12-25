@@ -153,6 +153,61 @@ import Testing
         #expect(roster.headline == "1 session cut off, ready to restore")
     }
 
+    @Test func aChangeOfStateOrActivityNeverMovesARow() {
+        let ids = { (roster: AgentRoster) in roster.running.map { $0["session_id"].text } }
+        let helpers = { (roster: AgentRoster) in roster.helpers(of: ["session_id": "s1"]).map { $0["id"].text } }
+        // loom lists sessions by last activity, which changes every few seconds.
+        let before = AgentRoster(sessions: [
+            ["session_id": "s3", "name": "Kai", "running": 3, "started_at": "2026-12-25T10:00:00Z", "last_seen_at": "2026-12-25T12:03:00Z"],
+            ["session_id": "s1", "name": "Kaze", "running": 1, "started_at": "2026-12-25T08:00:00Z", "last_seen_at": "2026-12-25T12:02:00Z"],
+            ["session_id": "s2", "name": "Shiro", "running": 2, "started_at": "2026-12-25T09:00:00Z", "last_seen_at": "2026-12-25T12:01:00Z"],
+        ], runs: [
+            ["id": "r2", "session_id": "s1", "kind": "reviewer", "exec_state": "awaiting_owner", "started_at": "2026-12-25T11:00:00Z"],
+            ["id": "r1", "session_id": "s1", "kind": "builder", "exec_state": "running", "started_at": "2026-12-25T10:30:00Z"],
+        ], live: [])
+        let after = AgentRoster(sessions: [
+            ["session_id": "s2", "name": "Shiro", "running": 2, "started_at": "2026-12-25T09:00:00Z", "last_seen_at": "2026-12-25T12:09:00Z"],
+            ["session_id": "s3", "name": "Kai", "running": 3, "started_at": "2026-12-25T10:00:00Z", "last_seen_at": "2026-12-25T12:08:00Z"],
+            ["session_id": "s1", "name": "Kaze", "running": 1, "started_at": "2026-12-25T08:00:00Z", "last_seen_at": "2026-12-25T12:07:00Z"],
+        ], runs: [
+            ["id": "r1", "session_id": "s1", "kind": "builder", "exec_state": "stalled", "started_at": "2026-12-25T10:30:00Z"],
+            ["id": "r2", "session_id": "s1", "kind": "reviewer", "exec_state": "running", "started_at": "2026-12-25T11:00:00Z"],
+        ], live: [])
+        #expect(ids(before) == ["s1", "s2", "s3"], "oldest first")
+        #expect(ids(after) == ids(before))
+        #expect(helpers(before) == ["r1", "r2"])
+        #expect(helpers(after) == helpers(before))
+    }
+
+    @Test func whileHeldRowsStayWhereTheyStood() {
+        let shown = AgentRoster(sessions: [
+            ["session_id": "s1", "name": "Kaze", "running": 1, "started_at": "2026-12-25T08:00:00Z"],
+            ["session_id": "s2", "name": "Shiro", "running": 2, "started_at": "2026-12-25T09:00:00Z"],
+        ], runs: [["id": "r1", "session_id": "s2", "kind": "builder", "exec_state": "running"]], live: [])
+        // Kaze ended, Kai started and Shiro's helper finished, all under the pointer.
+        let next = AgentRoster(sessions: [
+            ["session_id": "s0", "name": "Kai", "running": 3, "started_at": "2026-12-25T07:00:00Z"],
+            ["session_id": "s2", "name": "Shiro", "running": 2, "started_at": "2026-12-25T09:00:00Z", "name_note": "fresh"],
+            ["session_id": "s1", "name": "Kaze", "started_at": "2026-12-25T08:00:00Z"],
+        ], runs: [], live: [])
+        let held = next.held(as: shown)
+        #expect(held.running.map { $0["session_id"].text } == ["s1", "s2", "s0"], "nothing shown moves; the new one joins at the end")
+        #expect(held.running[1]["name_note"].string == "fresh", "a row still listed takes its new state in place")
+        #expect(held.recent.isEmpty, "an ended row stays where it stood until the hold lets go")
+        #expect(held.helpers(of: ["session_id": "s2"]).map { $0["id"].text } == ["r1"])
+        #expect(next.running.map { $0["session_id"].text } == ["s0", "s2"], "let go, the list is current")
+    }
+
+    @Test func theStopQuestionSaysWhatTheAgentIsWorkingOn() {
+        let model = TodayModel()
+        model.askToStop(session: "s1", name: "Kai", doing: "Fixing the login redirect")
+        #expect(model.shell.stopping?.message.contains("Kai is working on: Fixing the login redirect") == true)
+        model.askToStop(helper: "r1", name: "builder-1 on Login", doing: "Fix the login redirect")
+        #expect(model.shell.stopping?.message.contains("working on: Fix the login redirect") == true)
+        model.askToStop(session: "s2", name: "Moss")
+        #expect(model.shell.stopping?.message.contains("working on") == false)
+    }
+
     @Test func stoppingAsksFirstAndSaysWhatIsLost() {
         let model = TodayModel()
         model.askToStop(session: "s1", name: "Kai")
