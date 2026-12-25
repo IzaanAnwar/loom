@@ -122,7 +122,7 @@ private struct SessionRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            HealthDot(isRunning ? .working : .gone).padding(.top, 5)
+            HealthDot(isRunning ? .working : .gone, spoken: false).padding(.top, 6)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(name(session)).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(1)
@@ -135,13 +135,13 @@ private struct SessionRow: View {
                     }
                 }
                 description
-                Text(session["cwd"].string ?? "Folder unknown").font(TextStyle.mono).foregroundStyle(Ink.tertiary).lineLimit(1)
+                Text(session["cwd"].string ?? "Folder unknown").font(TextStyle.mono).foregroundStyle(Ink.quiet).lineLimit(1)
                 HStack(spacing: 4) {
                     Text("Last seen")
                     Ago(value: session["last_seen_at"])
                     if let why = session["why"].string { Text("· \(why)") }
                 }
-                .font(TextStyle.detail).foregroundStyle(Ink.tertiary)
+                .font(TextStyle.detail).foregroundStyle(Ink.quiet)
             }
             Spacer(minLength: 8)
             ActionButton(help: isRunning ? "Running now: opening it again would fork its conversation"

@@ -103,9 +103,9 @@ struct ItemDetail: View {
         HStack(spacing: 2) {
             Group {
                 if let id = item.shortID {
-                    Text(id).font(TextStyle.itemID).foregroundStyle(Ink.tertiary).textSelection(.enabled)
+                    Text(id).font(TextStyle.itemID).foregroundStyle(Ink.quiet).textSelection(.enabled)
                 } else {
-                    Text("Shared item").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    Text("Shared item").font(TextStyle.callout).foregroundStyle(Ink.quiet)
                 }
             }
             .padding(.trailing, 6)

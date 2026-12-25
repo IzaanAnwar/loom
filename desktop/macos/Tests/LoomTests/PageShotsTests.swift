@@ -9,18 +9,18 @@ import Testing
 @MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["LOOM_SHOTS"] != nil))
 struct PageShotsTests {
     private let folder = URL(filePath: ProcessInfo.processInfo.environment["LOOM_SHOTS"] ?? NSTemporaryDirectory())
-    private static let now = Date()
+    static let now = Date()
 
-    private static func iso(_ minutesAgo: Double) -> JSON {
+    static func iso(_ minutesAgo: Double) -> JSON {
         .string(now.addingTimeInterval(-minutesAgo * 60).formatted(.iso8601))
     }
 
-    private static func decode<T: Decodable>(_ json: JSON) throws -> T {
+    static func decode<T: Decodable>(_ json: JSON) throws -> T {
         try JSONDecoder().decode(T.self, from: JSONEncoder().encode(json))
     }
 
     /// An answer as a page's read would get it from loom.
-    private static func answer(_ model: TodayModel, _ read: PageRead, _ value: JSON) {
+    static func answer(_ model: TodayModel, _ read: PageRead, _ value: JSON) {
         model.answers[["operation": .string(read.operation.rawValue), "args": read.args]] = value
     }
 
@@ -44,14 +44,14 @@ struct PageShotsTests {
 
     /// One line of each digest section in loom's own words (loom/fixtures/contract/digest-words.json, which loom's
     /// digest test writes), at an id and an age of the picture's.
-    private static func digestLine(_ section: String, _ id: String, minutesAgo: Double) throws -> JSON {
+    static func digestLine(_ section: String, _ id: String, minutesAgo: Double) throws -> JSON {
         let url = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appending(path: "loom/fixtures/contract/digest-words.json")
         let words = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: url))[section].object
         return .object(words.merging(["id": .string(id), "at": iso(minutesAgo)]) { _, picture in picture })
     }
 
-    private static func card(_ id: String, _ title: String, stage: String, horizon: String, parent: String? = nil, short: String? = nil) -> JSON {
+    static func card(_ id: String, _ title: String, stage: String, horizon: String, parent: String? = nil, short: String? = nil) -> JSON {
         JSON.args([
             "id": .string(id), "title": .string(title), "stage": .string(stage), "horizon": .string(horizon),
             "repo": "acme-app", "type": "feature", "priority": "normal", "risk": "low", "state": "active",
@@ -61,8 +61,8 @@ struct PageShotsTests {
         ])
     }
 
-    private static func model() throws -> TodayModel {
-        let model = TodayModel()
+    static func model(client: (any LoomCalls)? = nil) throws -> TodayModel {
+        let model = TodayModel(client: client)
         model.agents = try decode([
             card("ITEM-130", "Certificate expiry alerts", stage: "building", horizon: "now", short: "Expiry alerts"),
             card("ITEM-131", "Expiry email 14 days ahead", stage: "in_review", horizon: "now", parent: "ITEM-130", short: "Expiry email"),
@@ -72,8 +72,9 @@ struct PageShotsTests {
         return model
     }
 
-    @Test func today() throws {
-        let model = try Self.model()
+    /// Today with one release to approve, the throttle on, and one line in each digest section.
+    static func todayModel(client: (any LoomCalls)? = nil) throws -> TodayModel {
+        let model = try Self.model(client: client)
         model.snapshot = try Self.decode([
             "date": "2026-12-24", "owner": true, "decisions": [], "asks": [], "reviews": [], "blocked": [], "today": [],
             "in_progress": [], "done_today": [], "warnings": [], "hidden": .null, "me": ["id": "owner", "name": "Sam"],
@@ -97,6 +98,11 @@ struct PageShotsTests {
             "stale_owned": [try Self.digestLine("stale_owned", "ITEM-99", minutesAgo: 13000)],
             "decided_for_you": [],
         ])
+        return model
+    }
+
+    @Test func today() throws {
+        let model = try Self.todayModel()
         try shoot(TodayView(model: model), "850-today", width: 1240, height: 980)
         try shoot(TodayView(model: model), "850-today-dark", width: 1240, height: 980, dark: true)
     }

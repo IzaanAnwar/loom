@@ -328,3 +328,74 @@ import Testing
         #expect(!shell.asksOnly && !shell.hasFilters)
     }
 }
+
+/// Arrow keys on the board move within a column and across columns, skipping empty ones.
+@Suite struct BoardStepTests {
+    private let columns = [["a1", "a2", "a3"], [], ["c1"], ["d1", "d2"]]
+
+    @Test func startsAtTheFirstCard() {
+        #expect(BoardStep.down.next(from: nil, in: columns) == "a1")
+    }
+
+    @Test func movesWithinAColumnAndStopsAtItsEnds() {
+        #expect(BoardStep.down.next(from: "a1", in: columns) == "a2")
+        #expect(BoardStep.down.next(from: "a3", in: columns) == "a3")
+        #expect(BoardStep.up.next(from: "a1", in: columns) == "a1")
+    }
+
+    @Test func movesAcrossColumnsKeepingTheRowWhereItCan() {
+        #expect(BoardStep.right.next(from: "a3", in: columns) == "c1")
+        #expect(BoardStep.right.next(from: "c1", in: columns) == "d1")
+        #expect(BoardStep.left.next(from: "d2", in: columns) == "c1")
+        #expect(BoardStep.right.next(from: "d2", in: columns) == "d2")
+    }
+}
+
+/// Help > Keyboard Shortcuts lists every key the app answers: each menu command, and each key a page or sheet sets.
+@MainActor @Suite struct ShortcutsListTests {
+    /// Every key the list shows, one chord at a time ("⌥↑ ⌥↓" is two).
+    static func listed(_ model: TodayModel) -> Set<String> {
+        let rows = ShortcutsView.menus(model.actions).flatMap(\.rows) + ShortcutsView.pageKeys
+        return Set(rows.flatMap { $0.keys.split(separator: " ").map(String.init) })
+    }
+
+    /// The keys a `.keyboardShortcut(` call sets, as the list writes them; nil for one it can't read.
+    static func keys(_ call: String) -> String? {
+        let known: [(String, String)] = [
+            (".cancelAction", "esc"), (".defaultAction", "↩"), (".return, modifiers: .command", "⌘↩"),
+            ("\"/\", modifiers: .command", "⌘/"), (".upArrow, modifiers: .option", "⌥↑"),
+            (".downArrow, modifiers: .option", "⌥↓"),
+        ]
+        return known.first { call.hasPrefix($0.0) }?.1
+    }
+
+    @Test func everyMenuCommandIsListed() {
+        let model = TodayModel()
+        let titles = ShortcutsView.menus(model.actions).flatMap(\.rows).map(\.what)
+        for action in model.actions where !action.shortcutText.isEmpty {
+            #expect(titles.contains(action.title), "\(action.title) is missing from Keyboard Shortcuts")
+        }
+    }
+
+    /// Reads the sources, so a key added by hand to a view or a menu can't be left off the list.
+    @Test func everyKeyInTheSourcesIsListed() throws {
+        let listed = Self.listed(TodayModel())
+        var found = 0
+        for (file, text) in try AccessibilityLintTests.files() {
+            for part in text.components(separatedBy: ".keyboardShortcut(").dropFirst() {
+                // The action list's own keys are checked against its titles above.
+                if part.hasPrefix("action.key") { continue }
+                found += 1
+                let keys = try #require(Self.keys(part), "\(file): can't read the keys of .keyboardShortcut(\(part.prefix(40))")
+                #expect(listed.contains(keys), "\(file): \(keys) is missing from Keyboard Shortcuts")
+            }
+        }
+        #expect(found >= 10, "the scan found only \(found) keys")
+    }
+
+    @Test func theScanReadsTheFormsInUse() {
+        #expect(Self.keys(".upArrow, modifiers: .option)") == "⌥↑")
+        #expect(Self.keys(".cancelAction)") == "esc")
+        #expect(Self.keys("\"k\", modifiers: .command)") == nil, "an unknown key fails the scan rather than passing")
+    }
+}

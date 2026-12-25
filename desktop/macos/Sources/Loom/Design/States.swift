@@ -22,7 +22,7 @@ struct LoadingMark: View {
 extension EmptyState where Actions == EmptyView {
     /// Nothing to show, said in one quiet line inside a section rather than as a whole page's state.
     static func line(_ text: String) -> some View {
-        Text(text).font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.vertical, 2).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(TextStyle.callout).foregroundStyle(Ink.quiet).padding(.vertical, 2).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -36,7 +36,7 @@ struct EmptyState<Actions: View>: View {
         VStack(spacing: 8) {
             Image(systemName: symbol)
                 .font(Glyph.empty)
-                .foregroundStyle(Ink.tertiary)
+                .foregroundStyle(Ink.quiet)
                 .padding(.bottom, 4)
                 .accessibilityHidden(true)
             Text(title).font(TextStyle.title).foregroundStyle(Ink.label)
@@ -82,7 +82,7 @@ struct InlineError: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad)
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad).accessibilityLabel("Failed")
             Text(reason).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if let retry { ActionButton("Try Again", action: retry).buttonStyle(.aside) }

@@ -42,7 +42,7 @@ struct HiddenCard: View {
                     }
             }
             Rectangle().fill(Ink.line).frame(height: 1)
-            Text("Boards, the room and insights work here as usual.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+            Text("Boards, the room and insights work here as usual.").font(TextStyle.callout).foregroundStyle(Ink.quiet)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 18)

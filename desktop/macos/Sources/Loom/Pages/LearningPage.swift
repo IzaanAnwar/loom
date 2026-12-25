@@ -73,7 +73,7 @@ private struct RuleRow: View {
     var body: some View {
         let status = rule["status"].string
         let evidence = rule["source"].string.map(PlainWords.Evidence.init)
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(rule["text"].text).font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 Spacer(minLength: 8)
@@ -84,7 +84,7 @@ private struct RuleRow: View {
                 }
                 if status != "retired" { menu(proposed: status == "proposed") }
             }
-            Text(meta).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+            Text(meta).font(TextStyle.callout).foregroundStyle(Ink.quiet)
             if let evidence {
                 FoldRow(isOpen: showsQuotes) {
                     HStack(spacing: 8) {
@@ -156,7 +156,7 @@ private struct RetireSheet: View {
             Text(rule["text"].text).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("Why", text: $why, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
             Text(proposed ? "It never takes effect; the session that proposed it reads why." : "Sessions stop following it; it stays in the record.")
-                .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                .font(TextStyle.callout).foregroundStyle(Ink.quiet)
             HStack(spacing: 8) {
                 Spacer()
                 Button("Cancel", action: close).buttonStyle(.secondary).keyboardShortcut(.cancelAction)

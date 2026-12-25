@@ -28,6 +28,11 @@ struct LoomApp: App {
         }
         .defaultSize(width: 760, height: 720)
 
+        Window("Keyboard Shortcuts", id: "shortcuts") {
+            ShortcutsView(model: model).modifier(ChosenLook())
+        }
+        .defaultSize(width: 520, height: 640)
+
         Settings {
             SettingsView(model: model).environment(\.openURL, LinkPolicy.action(model)).modifier(ChosenLook())
         }

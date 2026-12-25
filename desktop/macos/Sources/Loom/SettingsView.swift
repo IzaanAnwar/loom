@@ -92,7 +92,7 @@ struct SettingsPane<Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(TextStyle.heading).foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
                     if let lead { Text(lead).font(TextStyle.body).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
@@ -114,7 +114,7 @@ struct SettingsGroup<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let title { Text(title).font(TextStyle.label).foregroundStyle(Ink.tertiary).padding(.leading, 12).accessibilityAddTraits(.isHeader) }
+            if let title { Text(title).font(TextStyle.label).foregroundStyle(Ink.quiet).padding(.leading, 12).accessibilityAddTraits(.isHeader) }
             VStack(alignment: .leading, spacing: 0) {
                 Group(subviews: content()) { rows in
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
@@ -124,7 +124,7 @@ struct SettingsGroup<Content: View>: View {
                 }
             }
             .surface(Radius.group)
-            if let note { Text(note).font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.horizontal, 12).fixedSize(horizontal: false, vertical: true) }
+            if let note { Text(note).font(TextStyle.callout).foregroundStyle(Ink.quiet).padding(.horizontal, 12).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }
@@ -140,14 +140,14 @@ struct SettingsLine<Control: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(TextStyle.body).foregroundStyle(Ink.label)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(TextStyle.detail).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
+                    Text(detail).font(TextStyle.detail).foregroundStyle(Ink.quiet).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             control()
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 10)
         .frame(minHeight: 44)
     }
 }
@@ -163,14 +163,14 @@ private struct GeneralSettingsView: View {
                     Segments(selection: $appearance, options: Appearance.allCases.map { ($0, $0.title) })
                 }
                 SettingsLine(title: "Accent colour", detail: accent.title) {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 8) {
                         ForEach(Accent.allCases) { choice in
                             Button { accent = choice } label: {
                                 Circle()
                                     .fill(choice.color.map(AnyShapeStyle.init) ?? AnyShapeStyle(AngularGradient(colors: [.red, .orange, .yellow, .green, .blue, .purple, .red], center: .center)))
                                     .frame(width: 16, height: 16)
                                     .overlay(Circle().strokeBorder(.black.opacity(0.12)))
-                                    .padding(3)
+                                    .padding(4)
                                     .overlay(Circle().strokeBorder(accent == choice ? Ink.strongLine : .clear, lineWidth: 2))
                             }
                             .buttonStyle(.plain(scale: 0.9))

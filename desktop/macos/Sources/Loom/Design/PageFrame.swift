@@ -133,7 +133,7 @@ struct PageBar<Trailing: View>: View {
                     Text("")
                 }
                 .font(TextStyle.body)
-                .foregroundStyle(Ink.tertiary)
+                .foregroundStyle(Ink.quiet)
                 .lineLimit(1)
                 .padding(.leading, 6)
                 .contentTransition(.numericText())
@@ -183,12 +183,12 @@ struct PageHeadline: View {
     let title: String
     var lead: String?
     var stakes: String?
-    var titleInk = Ink.label
+    var titleInk = AnyShapeStyle(Ink.label)
     /// At most this many lines, the rest cut at the end: for a headline made of a name someone else wrote.
     var lines: Int?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .displayStyle()
                 .foregroundStyle(titleInk)

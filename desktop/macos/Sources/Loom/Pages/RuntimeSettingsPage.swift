@@ -133,7 +133,7 @@ private struct SettingRow: View {
     /// Beside the control, for a setting whose change asks for Touch ID.
     private var proofMark: some View {
         Image(systemName: "touchid")
-            .foregroundStyle(Ink.tertiary)
+            .foregroundStyle(Ink.quiet)
             .help("Changing it asks for your Touch ID")
             .accessibilityLabel("Asks for Touch ID")
     }

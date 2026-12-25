@@ -20,17 +20,17 @@ struct Composer<Extra: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        VStack(spacing: 7) {
+        VStack(spacing: 8) {
             // One line, 44 pt, that grows with what is typed; its tools and Send stay on the last line.
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(placeholder, text: $draft, prompt: Text(placeholder).foregroundStyle(Ink.tertiary), axis: .vertical)
+                TextField(placeholder, text: $draft, prompt: Text(placeholder).foregroundStyle(Ink.quiet), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(TextStyle.body)
                     .lineSpacing(3)
                     .lineLimit(1...10)
                     .focused($isFocused)
                     .onSubmit(submit)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 6)
                 extra()
                 SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty, size: 28, isSending: isSending, action: submit)
             }
@@ -44,7 +44,7 @@ struct Composer<Extra: View>: View {
             }
             .overlay(shape.strokeBorder(isFocused || contrast == .increased ? Ink.strongLine : Ink.line, lineWidth: 1).allowsHitTesting(false))
             .motion(Motion.hover, value: isFocused)
-            Text(hint).font(TextStyle.footnote).foregroundStyle(Ink.tertiary).lineLimit(1)
+            Text(hint).font(TextStyle.footnote).foregroundStyle(Ink.quiet).lineLimit(1)
         }
         .padding(.top, 6)
         .padding(.bottom, 14)

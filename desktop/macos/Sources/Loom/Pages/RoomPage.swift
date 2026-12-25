@@ -241,7 +241,7 @@ private struct RoomList: View {
                 if !list.asks.isEmpty {
                     label("Needs a reply")
                     ForEach(list.asks) { ask in
-                        RoomRow(title: ask.fromName ?? "A session", detail: ask.short ?? ask.text.plainLine, isOn: target == .question(ask.id), isLoud: true) {
+                        RoomRow(title: ask.fromName ?? "A session", detail: ask.short ?? ask.text.plainLine, isOn: target == .question(ask.id), isLoud: true, status: "asks you") {
                             Circle().fill(Ink.ask).frame(width: 7, height: 7)
                         } action: { pick(.question(ask.id)) }
                         .id(RoomTarget.question(ask.id))
@@ -296,7 +296,7 @@ private struct RoomList: View {
                         let address = session.address
                         let parts = address.components(separatedBy: "/")
                         RoomRow(title: parts.dropFirst().joined(separator: "/"), detail: model.person(parts[0]),
-                                isOn: target == .teammateSession(address)) {
+                                isOn: target == .teammateSession(address), status: SessionState(session.status).spoken) {
                             HealthDot(SessionState(session.status))
                         } action: { pick(.teammateSession(address)) }
                         .id(RoomTarget.teammateSession(address))
@@ -365,7 +365,7 @@ private struct ThreadRows: View {
         ForEach(threads.prefix(built)) { channel in
             let id = channel.id
             RoomRow(title: channel.label, detail: id, count: channel.unread, isOn: target == .channel(id)) {
-                Image(systemName: "number").foregroundStyle(Ink.tertiary)
+                Image(systemName: "number").foregroundStyle(Ink.quiet)
             } action: { pick(.channel(id)) }
             .id(RoomTarget.channel(id))
         }
@@ -403,6 +403,8 @@ private struct RoomRow<Mark: View>: View {
     var count = 0
     let isOn: Bool
     var isLoud = false
+    /// What the mark shows in colour, in words for VoiceOver.
+    var status: String?
     @ViewBuilder var mark: () -> Mark
     let action: () -> Void
 
@@ -418,7 +420,7 @@ private struct RoomRow<Mark: View>: View {
                         .foregroundStyle(Ink.label)
                         .lineLimit(1)
                     if let detail, !detail.isEmpty {
-                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
+                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.quiet).lineLimit(2)
                     }
                 }
                 if count > 0 {
@@ -435,7 +437,7 @@ private struct RoomRow<Mark: View>: View {
         }
         .buttonStyle(.row(selected: isOn))
         .help([title, detail].compactMap { $0 }.joined(separator: "\n"))
-        .accessibilityLabel([title, detail, count > 0 ? "\(count) unread" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([title, status, detail, count > 0 ? "\(count) unread" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }

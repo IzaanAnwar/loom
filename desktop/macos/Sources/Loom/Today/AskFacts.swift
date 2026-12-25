@@ -18,7 +18,7 @@ struct AskFacts: View {
                 if hasMerge { mergeFacts }
                 ForEach(Array(fields.enumerated()), id: \.offset) { _, field in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(field["name"].text).foregroundStyle(Ink.tertiary).frame(minWidth: 72, alignment: .leading)
+                        Text(field["name"].text).foregroundStyle(Ink.quiet).frame(minWidth: 72, alignment: .leading)
                         Text(field["value"].text).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         CopyButton(help: "Copy \(field["name"].text)") { field["value"].text }
@@ -76,7 +76,7 @@ struct AskFacts: View {
         if merge["look"].bool { Screenshots(paths: merge["screenshots"].array.compactMap(\.string)) }
         ForEach(Array(summary.enumerated()), id: \.offset) { _, part in
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if part.bullet { Text("•").foregroundStyle(Ink.tertiary).frame(width: 14) }
+                if part.bullet { Text("•").foregroundStyle(Ink.quiet).frame(width: 14) }
                 Text(part.text).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, 2)
@@ -127,7 +127,7 @@ struct Screenshots: View {
             if path.hasPrefix("/"), let image = NSImage(contentsOfFile: path) {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {
-                Image(systemName: "photo").foregroundStyle(Ink.tertiary)
+                Image(systemName: "photo").foregroundStyle(Ink.quiet)
             }
         }
         .frame(width: 144, height: 90)

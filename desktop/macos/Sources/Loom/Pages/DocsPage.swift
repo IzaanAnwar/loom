@@ -145,11 +145,11 @@ private struct DocRow: View, Equatable {
                         if !doc.by.isEmpty, doc.openedAt != nil { Text("·") }
                         if let at = doc.openedAt { Text(age(at)) }
                     }
-                    .font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
+                    .font(TextStyle.detail).foregroundStyle(Ink.quiet).lineLimit(1)
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.row(selected: isOn))
@@ -189,7 +189,7 @@ private struct DocsReader: View {
                     if let size = doc["size"].double { Text("· \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))").fixedSize() }
                     if let changed = doc["modified"].date { Text("· changed \(age(changed))").fixedSize() }
                 }
-                .font(TextStyle.detail).foregroundStyle(Ink.tertiary)
+                .font(TextStyle.detail).foregroundStyle(Ink.quiet)
             }
             Spacer(minLength: 12)
             CopyButton(help: "Copy the path") { doc["path"].text }
@@ -255,7 +255,7 @@ private struct DocsTable: View {
                 VStack(alignment: .leading, spacing: 0) {
                     SheetTable(sheet: sheet)
                     if sheet.isCut {
-                        Text("The first \(sheet.rows.count) rows.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                        Text("The first \(sheet.rows.count) rows.").font(TextStyle.callout).foregroundStyle(Ink.quiet)
                             .padding(.horizontal, 24).padding(.vertical, 8)
                     }
                 }

@@ -35,7 +35,7 @@ struct WorkRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 12) {
             StatusMark(place: finished ? .readyToShip : item.place, stage: item.stage, ended: item.ended)
             if renaming {
                 TitleField(title: item.title, font: .body) { title in
@@ -78,7 +78,7 @@ struct WorkRow: View {
     /// What moved or why it is stuck, else how long it has been where it is, or when it finished.
     @ViewBuilder private var trailing: some View {
         let text = note?.line ?? (finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } : item.since.map { age($0) }) ?? ""
-        let words = Text(text).font(TextStyle.callout).foregroundStyle(note.map { $0.isBad ? Ink.bad : Ink.secondary } ?? Ink.quiet(selected: selected))
+        let words = Text(text).font(TextStyle.callout).foregroundStyle(note.map { AnyShapeStyle($0.isBad ? Ink.bad : Ink.secondary) } ?? AnyShapeStyle(Ink.quiet(selected: selected)))
             .monospacedDigit().lineLimit(1)
         if notesColumn && !compact {
             words.truncationMode(.tail).frame(width: Self.noteWidth, alignment: .trailing)

@@ -141,6 +141,7 @@ struct LoomCommands: Commands {
         }
         CommandMenu("Repo") { items(.space) }
         CommandMenu("Item") { items(.item) }
+        CommandGroup(before: .help) { ShortcutsCommand() }
     }
 
     @ViewBuilder

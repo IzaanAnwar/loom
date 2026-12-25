@@ -17,7 +17,7 @@ struct ItemSection: View {
         VStack(alignment: .leading, spacing: 0) {
             SectionLabel(title)
             if items.isEmpty {
-                Text(none).foregroundStyle(Ink.tertiary).padding(.horizontal, 12).padding(.vertical, 10)
+                Text(none).foregroundStyle(Ink.quiet).padding(.horizontal, 12).padding(.vertical, 10)
             }
             ForEach(items) { item in
                 ItemLine(model: model, item: item, selected: model.selection == item.selection,
@@ -51,6 +51,7 @@ struct ItemLine: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.row(selected: selected))
+        .environment(\.selectionIsFocus, true)
         .accessibilityLabel([item.spoken(finished: finished, showsAgent: showsAgent, now: .now), note?.line].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }

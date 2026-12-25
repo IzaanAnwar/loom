@@ -13,7 +13,7 @@ struct SidebarView: View {
                     if !model.liveSessions.isEmpty {
                         Text("Agents")
                             .font(TextStyle.callout)
-                            .foregroundStyle(Ink.tertiary)
+                            .foregroundStyle(Ink.quiet)
                             .padding(.horizontal, 8)
                             .padding(.top, 18)
                             .padding(.bottom, 6)
@@ -51,7 +51,7 @@ private struct PlaceRow: View {
 
     var body: some View {
         Button { model.go(to: place) } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 Image(systemName: place.symbol)
                     .font(Glyph.place)
                     .foregroundStyle(Ink.secondary)
@@ -96,13 +96,15 @@ private struct AgentRow: View {
     var body: some View {
         let line = session.sidebarLine(oldestAsk: model.oldestAsk(from: session.name), now: .now)
         Button { model.go(toAgent: session.id) } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 AgentMark(name: session.name, state: session.state, minutes: session.minutes, turns: true,
                           isStopped: session.endedAt != nil)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
                     LineTwo(line: line, isCurrent: isCurrent).font(TextStyle.detail)
                 }
+                // The fill spans the sidebar, as the page rows' does.
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
             .frame(height: 44)
@@ -140,7 +142,7 @@ private struct LineTwo: View {
         HStack(spacing: 0) {
             if line.isStopped { Text("Stopped · ").foregroundStyle(Ink.quiet(selected: isCurrent)) }
             Text(line.title)
-                .foregroundStyle(line.age == nil && !isCurrent ? Ink.tertiary : Ink.secondary)
+                .foregroundStyle(line.age == nil ? AnyShapeStyle(Ink.quiet(selected: isCurrent)) : AnyShapeStyle(Ink.secondary))
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let age = line.age {
@@ -155,7 +157,7 @@ private struct SidebarFoot: View {
     let model: TodayModel
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 10) {
             Avatar(name: model.me.name, size: 22)
             Text(model.me.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
                 .help(model.hub.detail ?? model.hub.words)

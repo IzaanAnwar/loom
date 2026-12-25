@@ -40,7 +40,7 @@ struct AskCard: View {
                 let isCommand = ask.card["kind"].string == "command"
                 if let body = body(isCommand: isCommand) { ClampedText(body).foregroundStyle(Ink.secondary) }
                 // Context, not more instruction: lighter than the body, in its own short fold.
-                if let why = ask.why { ClampedText("Why now: \(why)", lines: 3).foregroundStyle(Ink.tertiary) }
+                if let why = ask.why { ClampedText("Why now: \(why)", lines: 3).foregroundStyle(Ink.quiet) }
                 if isCommand { CommandBlock(command: ask.command) }
             }
             AskFacts(card: ask.card)
@@ -80,7 +80,7 @@ struct AskCard: View {
                 .font(TextStyle.eyebrow)
                 .foregroundStyle(Ink.ask)
             if let work = ask.workID {
-                Text(work).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
+                Text(work).font(TextStyle.itemID).foregroundStyle(Ink.quiet)
             }
             Spacer(minLength: 8)
             Group {
@@ -91,7 +91,7 @@ struct AskCard: View {
                 }
             }
             .font(TextStyle.caption)
-            .foregroundStyle(Ink.tertiary)
+            .foregroundStyle(Ink.quiet)
         }
     }
 
@@ -237,7 +237,7 @@ struct InPlaceFailure: View {
     var body: some View {
         if let failure = model.failure, failure.on == id {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad)
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad).accessibilityLabel("Failed")
                 Text(failure.text).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Button("Dismiss", systemImage: "xmark") { model.failure = nil }

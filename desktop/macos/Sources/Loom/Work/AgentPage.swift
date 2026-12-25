@@ -112,7 +112,7 @@ struct AgentPage: View {
             PageHeadline(title: title ?? "Not on an item", lead: [items.isEmpty ? nil : plural(items.count, "item"),
                                                                  asks.isEmpty ? nil : "\(plural(asks.count, "ask")) for you"]
                              .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
-                         titleInk: title == nil ? Ink.tertiary : Ink.label, lines: 2)
+                         titleInk: title == nil ? AnyShapeStyle(Ink.quiet) : AnyShapeStyle(Ink.label), lines: 2)
             if !asks.isEmpty {
                 SectionLabel("Waits on you", top: 0)
                 NeedList(model: model, needs: asks, asker: who.name)
@@ -127,7 +127,7 @@ struct AgentPage: View {
             if who.isRecord, let last = lastWords(of: who) {
                 SectionLabel("Its last message")
                 RoomBubble(post: RoomPost(last), me: model.me)
-                if let ending = who.ending { Text(ending).font(TextStyle.detail).foregroundStyle(Ink.tertiary).padding(.top, 6) }
+                if let ending = who.ending { Text(ending).font(TextStyle.detail).foregroundStyle(Ink.quiet).padding(.top, 6) }
             } else if !messages.isEmpty {
                 // Read after the click when nothing was read ahead: it comes in below the rest and moves nothing.
                 VStack(alignment: .leading, spacing: 0) {
@@ -194,7 +194,7 @@ private struct AgentByline: View {
     private var words: String { who.stoppedAt.map { "stopped \(age($0))" } ?? who.state.phrase(minutes: who.minutes) }
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             AgentMark(name: who.name, state: who.state, minutes: who.minutes, size: 18, turns: true, isStopped: who.stoppedAt != nil)
             Text("\(Text(who.name).foregroundStyle(Ink.label)) · \(words)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
         }

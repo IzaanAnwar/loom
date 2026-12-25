@@ -45,15 +45,15 @@ struct ItemThread: View {
                 let notes = messages.filter(isNote)
                 let people = Array(Set(messages.compactMap { $0["from_name"].string ?? $0["from_actor"].string })).sorted()
                 if !people.isEmpty {
-                    Text(people.joined(separator: ", ")).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(2)
+                    Text(people.joined(separator: ", ")).font(TextStyle.caption).foregroundStyle(Ink.quiet).lineLimit(2)
                 }
                 if let readError {
                     InlineError(reason: "loom can’t read this thread: \(readError)") { await load() }
                 } else if waitsForCard {
-                    Text("The shared card is still loading.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    Text("The shared card is still loading.").font(TextStyle.callout).foregroundStyle(Ink.quiet)
                 } else if messages.isEmpty && comments.isEmpty {
                     Text("No messages or comments about this item yet.")
-                        .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                        .font(TextStyle.callout).foregroundStyle(Ink.quiet)
                 }
                 ForEach(timeline) { message in
                     RoomBubble(post: message, me: model.me)
@@ -73,7 +73,7 @@ struct ItemThread: View {
     private func comments(_ card: SharedCard) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if (card.comments ?? []).isEmpty {
-                Text("No comments yet. Everyone on the shared board sees them.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                Text("No comments yet. Everyone on the shared board sees them.").font(TextStyle.callout).foregroundStyle(Ink.quiet)
             }
             ForEach(card.comments ?? []) { comment in
                 RoomBubble(post: RoomPost(comment: comment, me: model.me.id), me: model.me)
@@ -110,11 +110,11 @@ struct ItemThread: View {
                 SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty && !waitsForCard, action: send)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(Ink.card))
             .overlay(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).strokeBorder(Ink.strongLine))
             Text(caption)
-                .font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                .font(TextStyle.caption).foregroundStyle(Ink.quiet)
                 .lineLimit(3)
         }
         .padding(.top, 4)

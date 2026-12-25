@@ -28,7 +28,7 @@ struct MarkdownReader: NSViewRepresentable {
         text.isHorizontallyResizable = false
         text.autoresizingMask = [.width]
         text.textContainer?.widthTracksTextView = true
-        text.linkTextAttributes = [.foregroundColor: NSColor(Ink.accent), .cursor: NSCursor.pointingHand]
+        text.linkTextAttributes = [.foregroundColor: NSColor(Ink.link), .cursor: NSCursor.pointingHand]
         text.setAccessibilityLabel("Document")
 
         let scroll = NSScrollView()

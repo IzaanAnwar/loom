@@ -17,7 +17,7 @@ struct PlanLine: View {
                 Text([plural(plan.items.count, "item"), plan.forecast.nilIfEmpty].compactMap { $0 }.joined(separator: ", "))
                     .foregroundStyle(Ink.label)
                 if !plan.notes.isEmpty {
-                    Text(plural(plan.notes.count, "note") + " on this plan").foregroundStyle(Ink.tertiary)
+                    Text(plural(plan.notes.count, "note") + " on this plan").foregroundStyle(Ink.quiet)
                 }
                 Spacer(minLength: 8)
                 Button("Open the Plan") { model.showPlan(ask.id) }
@@ -48,7 +48,7 @@ struct PlanPanel: View {
                                 if index > 0 { Rectangle().fill(Ink.line).frame(height: 1) }
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title).foregroundStyle(Ink.label)
-                                    Text(item.facts).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                                    Text(item.facts).font(TextStyle.callout).foregroundStyle(Ink.quiet)
                                 }
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.vertical, 8)
@@ -69,7 +69,7 @@ struct PlanPanel: View {
                 }
                 .pinnedHeader {
                     HStack {
-                        Text("Plan").foregroundStyle(Ink.tertiary)
+                        Text("Plan").foregroundStyle(Ink.quiet)
                         Spacer()
                         IconButton("xmark", help: "Close (Esc)") { model.select(nil) }.padding(.trailing, -8)
                     }

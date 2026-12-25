@@ -48,7 +48,7 @@ struct StatLine: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(stats.enumerated()), id: \.element.id) { index, stat in
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(stat.value)
                         .font(TextStyle.display)
                         .tracking(-0.3)
@@ -78,7 +78,7 @@ struct ChartCard<Chart: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(TextStyle.headline).foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
-            Text(note).font(TextStyle.callout).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
+            Text(note).font(TextStyle.callout).foregroundStyle(Ink.quiet).fixedSize(horizontal: false, vertical: true)
             chart().padding(.top, 12)
         }
         .padding(16)
@@ -132,13 +132,13 @@ struct WeekBars: View {
             .chartLegend(.hidden)
             .chartXAxis {
                 AxisMarks(values: .stride(by: .weekOfYear, count: 2)) { _ in
-                    AxisValueLabel(format: .dateTime.day().month(.abbreviated)).font(TextStyle.footnote).foregroundStyle(Ink.tertiary)
+                    AxisValueLabel(format: .dateTime.day().month(.abbreviated)).font(TextStyle.footnote).foregroundStyle(Ink.quiet)
                 }
             }
             .chartYAxis {
                 AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
                     AxisGridLine().foregroundStyle(Ink.line)
-                    AxisValueLabel { if let n = value.as(Double.self) { Text(unit(n)).font(TextStyle.footnote).foregroundStyle(Ink.tertiary) } }
+                    AxisValueLabel { if let n = value.as(Double.self) { Text(unit(n)).font(TextStyle.footnote).foregroundStyle(Ink.quiet) } }
                 }
             }
             .chartOverlay { proxy in
@@ -166,7 +166,7 @@ struct WeekBars: View {
         let rows = series.compactMap { name in
             points.first { $0.series == name && Calendar.current.isDate($0.week, equalTo: week, toGranularity: .weekOfYear) }
         }
-        return VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 4) {
             Text("Week of \(week.formatted(.dateTime.day().month(.wide)))\(Self.isThisWeek(week) ? ", so far" : "")")
                 .font(TextStyle.eyebrow).foregroundStyle(Ink.label)
             ForEach(rows) { row in
@@ -294,7 +294,7 @@ struct ReportRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(2)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(2)
+                    Text(detail).font(TextStyle.callout).foregroundStyle(Ink.quiet).lineLimit(2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

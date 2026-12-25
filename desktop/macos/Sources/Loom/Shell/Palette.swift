@@ -81,7 +81,7 @@ private struct PaletteCard: View {
                             if index == 0 || results[index - 1].kind != entry.kind {
                                 Text(entry.kind.rawValue)
                                     .font(TextStyle.caption)
-                                    .foregroundStyle(Ink.tertiary)
+                                    .foregroundStyle(Ink.quiet)
                                     .padding(.horizontal, 12)
                                     .padding(.top, index == 0 ? 4 : 12)
                                     .padding(.bottom, 4)
@@ -95,7 +95,7 @@ private struct PaletteCard: View {
                         }
                         if results.isEmpty {
                             Text("Nothing matches “\(model.query.trimmed)”.")
-                                .foregroundStyle(Ink.tertiary)
+                                .foregroundStyle(Ink.quiet)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 14)
                         }
@@ -143,7 +143,7 @@ private struct PaletteCard: View {
             .frame(width: 18)
             Text(entry.title).foregroundStyle(Ink.label).lineLimit(1)
             Spacer(minLength: 8)
-            Text(entry.detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+            Text(entry.detail).font(TextStyle.callout).foregroundStyle(Ink.quiet).lineLimit(1)
         }
         .padding(.horizontal, 10)
         .frame(height: 32)
@@ -154,9 +154,9 @@ private struct PaletteCard: View {
     private var keys: some View {
         HStack(spacing: 14) {
             ForEach([("↑↓", "Move"), ("↩", "Open"), ("esc", "Close")], id: \.0) { key, word in
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Text(key).foregroundStyle(Ink.secondary)
-                    Text(word).foregroundStyle(Ink.tertiary)
+                    Text(word).foregroundStyle(Ink.quiet)
                 }
             }
             Spacer()

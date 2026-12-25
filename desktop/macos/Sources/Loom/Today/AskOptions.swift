@@ -30,10 +30,10 @@ struct AskOptions: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(option.replacingOccurrences(of: Self.mark, with: "")).foregroundStyle(Ink.label)
-                                if isRecommended { Text("Recommended").font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
+                                if isRecommended { Text("Recommended").font(TextStyle.callout).foregroundStyle(Ink.quiet) }
                             }
                             if descriptions.indices.contains(index), !descriptions[index].isEmpty {
-                                Text(descriptions[index]).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                                Text(descriptions[index]).font(TextStyle.callout).foregroundStyle(Ink.quiet)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -64,7 +64,7 @@ struct RejectForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Reject This").font(TextStyle.headline)
-            TextField("Why", text: $reason, prompt: Text("Why (the session reads it)").foregroundStyle(Ink.tertiary), axis: .vertical)
+            TextField("Why", text: $reason, prompt: Text("Why (the session reads it)").foregroundStyle(Ink.quiet), axis: .vertical)
                 .lineLimit(2...5)
                 .frame(width: Metrics.popover)
             HStack {

@@ -106,5 +106,6 @@ private struct PlanReportSheet: View {
         }
         .padding(20)
         .frame(width: Metrics.sheet + 120)
+        .onExitCommand(perform: close)
     }
 }

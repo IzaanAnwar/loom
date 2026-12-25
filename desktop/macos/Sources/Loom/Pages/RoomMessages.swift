@@ -245,7 +245,7 @@ struct RoomConversation: View {
         if work != nil || hidden > 0 || notes {
             VStack(spacing: 10) {
                 if let work {
-                    ItemContext(model: model, work: work) { Image(systemName: "number").font(Glyph.fact).foregroundStyle(Ink.tertiary) }
+                    ItemContext(model: model, work: work) { Image(systemName: "number").font(Glyph.fact).foregroundStyle(Ink.quiet) }
                 }
                 if hidden > 0 || notes {
                     Button(notes ? "Hide Status Notes" : "Show \(plural(hidden, "Status Note")) Between Sessions") {
@@ -298,6 +298,8 @@ struct ItemContext<Mark: View>: View {
     let work: String
     var title: String?
     var caption: String?
+    /// What the mark shows in colour, in words for VoiceOver.
+    var status: String?
     @ViewBuilder var mark: () -> Mark
     @Environment(\.openItem) private var openItem
 
@@ -308,10 +310,10 @@ struct ItemContext<Mark: View>: View {
         Button { openItem(work) } label: {
             HStack(alignment: .top, spacing: 10) {
                 mark().frame(width: 18).padding(.top, 1)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(short).font(TextStyle.headline).foregroundStyle(Ink.label)
-                        Text(caption ?? work).font(TextStyle.detail).monospacedDigit().foregroundStyle(Ink.tertiary)
+                        Text(caption ?? work).font(TextStyle.detail).monospacedDigit().foregroundStyle(Ink.quiet)
                     }
                     if let full, full != short {
                         Text(full).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
@@ -328,7 +330,7 @@ struct ItemContext<Mark: View>: View {
         .buttonStyle(.row())
         .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line).allowsHitTesting(false))
         .help("Open \(work)")
-        .accessibilityLabel("\(short), \(caption ?? work)")
+        .accessibilityLabel([short, caption ?? work, status].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
@@ -433,7 +435,7 @@ private struct DayLine: View {
     var body: some View {
         HStack(spacing: 12) {
             Rectangle().fill(Ink.line).frame(height: 1)
-            Text(name).font(TextStyle.caption).foregroundStyle(Ink.tertiary).fixedSize()
+            Text(name).font(TextStyle.caption).foregroundStyle(Ink.quiet).fixedSize()
             Rectangle().fill(Ink.line).frame(height: 1)
         }
         .accessibilityElement()
@@ -457,12 +459,12 @@ struct NoteLine: View {
     var body: some View {
         let message = note.message
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "info.circle").font(Glyph.fact).foregroundStyle(Ink.tertiary).frame(width: 28)
-            Text(message.line).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1).truncationMode(.tail)
+            Image(systemName: "info.circle").font(Glyph.fact).foregroundStyle(Ink.quiet).frame(width: 28)
+            Text(message.line).font(TextStyle.callout).foregroundStyle(Ink.quiet).lineLimit(1).truncationMode(.tail)
                 .help(message.text.plainLine)
             Spacer(minLength: 8)
             if let date = note.at {
-                Text(Clock.time(date)).font(TextStyle.footnote).monospacedDigit().foregroundStyle(Ink.tertiary)
+                Text(Clock.time(date)).font(TextStyle.footnote).monospacedDigit().foregroundStyle(Ink.quiet)
             }
             Menu {
                 Button("Copy Note") { Pasteboard.copy(message.text) }
@@ -537,17 +539,17 @@ private struct RoomThread: View {
                 VStack(alignment: .leading, spacing: 0) {
                     RoomBubble(post: message, me: model.me)
                     Text(reached(view["receipts"].array))
-                        .font(TextStyle.footnote).foregroundStyle(Ink.tertiary)
+                        .font(TextStyle.footnote).foregroundStyle(Ink.quiet)
                         .padding(.leading, isMine ? 0 : 40)
                         .frame(maxWidth: .infinity, alignment: isMine ? .trailing : .leading)
                         .padding(.top, 6)
                     HStack(spacing: 8) {
-                        Text(plural(replies.count, "reply", "replies")).font(TextStyle.caption).foregroundStyle(Ink.tertiary).fixedSize()
+                        Text(plural(replies.count, "reply", "replies")).font(TextStyle.caption).foregroundStyle(Ink.quiet).fixedSize()
                         Rectangle().fill(Ink.line).frame(height: 1)
                     }
                     .padding(.top, 16)
                     if replies.isEmpty {
-                        Text("No replies yet.").font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.top, 10)
+                        Text("No replies yet.").font(TextStyle.callout).foregroundStyle(Ink.quiet).padding(.top, 10)
                     }
                     ForEach(Array(replies.enumerated()), id: \.element.id) { index, reply in
                         RoomBubble(post: reply, me: model.me, continues: index > 0 && reply.speaker == replies[index - 1].speaker)

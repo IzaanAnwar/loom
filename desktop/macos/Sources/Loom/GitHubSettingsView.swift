@@ -231,7 +231,7 @@ struct GitHubSettingsView: View {
     private var repositories: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Text("Repositories").font(TextStyle.label).foregroundStyle(Ink.tertiary).padding(.leading, 12)
+                Text("Repositories").font(TextStyle.label).foregroundStyle(Ink.quiet).padding(.leading, 12)
                 Spacer()
                 TextField("Filter", text: $github.filter, prompt: Text("Filter by owner or name")).textFieldStyle(.roundedBorder).frame(width: 220)
             }

@@ -62,7 +62,7 @@ private struct WaitingIssues: View {
         Group {
             if issues > 0 {
                 HStack(spacing: 8) {
-                    Image(systemName: "circle.dashed").foregroundStyle(Ink.tertiary)
+                    Image(systemName: "circle.dashed").foregroundStyle(Ink.quiet)
                     Text("\(plural(issues, "GitHub issue")) \(issues == 1 ? "waits" : "wait") to be planned")
                         .foregroundStyle(Ink.secondary)
                     Button("Show in List") { model.shell.layout = .list }.buttonStyle(.quietLink)
@@ -148,7 +148,7 @@ private struct IssueLine: View {
     var body: some View {
         let ref = issue["ref"].text
         HStack(spacing: 10) {
-            Text(ref).font(TextStyle.itemID).foregroundStyle(Ink.tertiary).lineLimit(1)
+            Text(ref).font(TextStyle.itemID).foregroundStyle(Ink.quiet).lineLimit(1)
             Text(issue["title"].text).foregroundStyle(Ink.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             if let url = issue["url"].string.flatMap(URL.init(string:)) {
                 IconButton("arrow.up.right.square", help: "Open \(ref) on GitHub") { openURL(url) }

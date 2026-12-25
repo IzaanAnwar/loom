@@ -55,11 +55,11 @@ struct RoomBubble: View {
             } else {
                 SpeakerMark(name: isSentForMe ? me.name : name)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 if !continues {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(name).font(TextStyle.headline).foregroundStyle(Ink.label)
-                        if let to = recipient { Text("to \(to)").font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
+                        if let to = recipient { Text("to \(to)").font(TextStyle.callout).foregroundStyle(Ink.quiet) }
                         time
                     }
                 }
@@ -73,13 +73,14 @@ struct RoomBubble: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+        .environment(\.rowLifted, isOpen || isHovered)
         .background(RoundedRectangle(cornerRadius: Radius.group - 2, style: .continuous).fill(isOpen ? Ink.selected : isHovered ? Ink.hover : .clear))
         .overlay(alignment: .topTrailing) { tools.padding(6).transition(.opacity) }
         .padding(.horizontal, -10)
     }
 
     private var mine: some View {
-        VStack(alignment: .trailing, spacing: 5) {
+        VStack(alignment: .trailing, spacing: 6) {
             HStack(alignment: .center, spacing: 6) {
                 Spacer(minLength: 96)
                 tools.frame(width: 62, alignment: .trailing)
@@ -88,7 +89,8 @@ struct RoomBubble: View {
                     .foregroundStyle(Ink.label)
                     .lineSpacing(3)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 10)
+                    .environment(\.rowLifted, isOpen)
                     .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(isOpen ? Ink.selected : Ink.fill))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 540, alignment: .trailing)
@@ -100,7 +102,7 @@ struct RoomBubble: View {
                 time
             }
             .font(TextStyle.footnote)
-            .foregroundStyle(Ink.tertiary)
+            .foregroundStyle(Ink.quiet)
             .padding(.trailing, 6)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -112,7 +114,7 @@ struct RoomBubble: View {
             Text(Clock.time(date))
                 .font(TextStyle.footnote)
                 .monospacedDigit()
-                .foregroundStyle(Ink.tertiary)
+                .foregroundStyle(Ink.quiet)
                 .help("\(date.formatted(date: .complete, time: .omitted)), \(Clock.time(date))")
         }
     }
@@ -130,8 +132,8 @@ struct RoomBubble: View {
         let work = post.work.flatMap { $0 == threadWork ? nil : $0 }
         if replies > 0 || post.waitsForReply || post.kind == "handoff" || work != nil {
             HStack(spacing: 12) {
-                if post.waitsForReply { Text("Waits for a reply").font(TextStyle.callout).foregroundStyle(post.forOwner ? Ink.ask : Ink.tertiary) }
-                if post.kind == "handoff" { Text("Handoff").font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
+                if post.waitsForReply { Text("Waits for a reply").font(TextStyle.callout).foregroundStyle(post.forOwner ? AnyShapeStyle(Ink.ask) : AnyShapeStyle(Ink.quiet)) }
+                if post.kind == "handoff" { Text("Handoff").font(TextStyle.callout).foregroundStyle(Ink.quiet) }
                 if let work {
                     Button(work) { openItem(work) }
                         .buttonStyle(.quietLink)
@@ -145,7 +147,7 @@ struct RoomBubble: View {
                         .help("Show the thread")
                 }
             }
-            .padding(.top, 3)
+            .padding(.top, 4)
         }
     }
 
