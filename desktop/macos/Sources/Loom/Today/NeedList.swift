@@ -173,7 +173,14 @@ private struct NeedRow: View {
     @ViewBuilder
     private var content: some View {
         switch need.kind {
-        case .ask(let ask): AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
+        case .ask(let ask):
+            // An ask Needs you holds back (on hold, or its PR not ready) shows why, and only what it allows.
+            if let row = model.snapshot?.needsYouRow(ask.id), ["on_hold", "not_ready"].contains(row["state"].string) {
+                NeedsYouCard(row: row, model: model)
+            } else {
+                AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
+            }
+        case .row(let row): NeedsYouCard(row: row, model: model)
         case .question(let message): QuestionCard(message: message, model: model, inList: true)
         case .review(let review):
             HStack(spacing: 10) {

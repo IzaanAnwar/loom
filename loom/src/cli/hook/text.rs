@@ -4,130 +4,29 @@ use std::fmt::Write;
 
 use crate::domain::model::*;
 
-const NEEDS_YOU_RULE: &str = "Start your reply with the numbered \"Needs you\" block (what to do, exact command/link/question, \
-what it unblocks, since when). Ask every decision, approval or yes/no with AskUserQuestion and concrete options, \
-recommended first. Name every item, PR or decision with what it is in plain words next to its id, never a bare id. \
-Record a new item with `loom decide ask`; when the owner has dealt with one, `loom decide done <id>` \
-or `loom decide drop <id>`.";
-
-const TASK_RULE: &str = " A task is text the owner sends or reads: in the block give its first lines and \"full text \
-on the board (D-n)\", never a file path; the owner copies it and answers there.";
-
-/// How many lines of a task's body the hooks show; the board shows the rest.
-const TASK_LINES: usize = 2;
-
-/// Each decision's context as last worded (`ops::question::brief`), by id.
-pub type Briefs = std::collections::BTreeMap<String, crate::domain::ops::question::Brief>;
-
-/// One owner item, its context first: what and where from, the situation, why it matters, the question,
-/// then each option with what it does.
-fn line(d: &Decision, briefs: &Briefs) -> String {
-    let brief = briefs.get(&d.id);
-    let mut s = format!("[{}] {}", d.id, d.what);
-    if d.kind == DecisionKind::Task {
-        let _ = write!(s, " | {}", task_preview(d));
-    } else {
-        if let Some(sit) = brief.and_then(|b| b.situation.as_deref()) {
-            let _ = write!(s, " | situation: {sit}");
-        }
-        let _ = write!(s, " | why it matters: {} | ask: {}", d.unblocks, d.ask);
+/// The owner's open notes to the agents, one line each; empty with none.
+pub fn notes(all: &[Decision]) -> String {
+    if all.is_empty() {
+        return String::new();
     }
-    if !d.options.is_empty() {
-        let opts: Vec<String> = d
-            .options
-            .iter()
-            .enumerate()
-            .map(|(i, o)| match brief.and_then(|b| b.descriptions.get(i)).filter(|x| !x.is_empty()) {
-                Some(does) => format!("{o} ({does})"),
-                None => o.clone(),
-            })
-            .collect();
-        let _ = write!(s, " | options: {}", opts.join(" / "));
+    let mut s = format!(
+        "Notes from the owner to the agents ({}). The agent each is for acts on it, then runs `loom decide done <id>`.",
+        all.len()
+    );
+    for d in all {
+        let _ = write!(s, "\n- [{}] {} | since {}", d.id, d.what, d.opened_at);
     }
-    if let Some(g) = d.gate_for {
-        let _ = write!(s, " | gate before {g}");
-    }
-    let _ = write!(s, " | waiting since {}", d.opened_at);
     s
 }
 
-/// A task's first non-empty lines, then where its full text is: the owner reads and copies it on the board.
-fn task_preview(d: &Decision) -> String {
-    let lines: Vec<&str> = d.ask.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let mut s = lines.iter().take(TASK_LINES).copied().collect::<Vec<_>>().join(" / ");
-    if lines.len() > TASK_LINES {
-        s.push_str(" …");
-    }
-    let _ = write!(s, " | full text on the board ({})", d.id);
-    s
-}
-
-/// Open items the owner can act on, answers waiting for the asking agent, and the owner's notes; empty when there are
-/// none.
-pub fn decisions(all: &[Decision]) -> String {
-    decisions_for(all, &Briefs::new(), 0)
-}
-
-/// `decisions` for one session: its own items with their context, and one line counting the other sessions'.
-pub fn decisions_for(all: &[Decision], briefs: &Briefs, others: usize) -> String {
-    let open: Vec<&Decision> = owner_actionable(all).collect();
-    let answered: Vec<&Decision> = all.iter().filter(|d| d.state == DecisionState::Answered).collect();
-    let notes: Vec<&Decision> =
-        all.iter().filter(|d| d.state == DecisionState::Open && d.kind == DecisionKind::Note).collect();
-    let mut parts = Vec::new();
-    if !open.is_empty() {
-        let mut s = format!("These items need the owner ({} open). {NEEDS_YOU_RULE}", open.len());
-        if open.iter().any(|d| d.kind == DecisionKind::Task) {
-            s.push_str(TASK_RULE);
-        }
-        for (i, d) in open.iter().enumerate() {
-            let _ = write!(s, "\n{}. {}", i + 1, line(d, briefs));
-        }
-        parts.push(s);
-    }
-    if !answered.is_empty() {
-        let mut s = format!(
-            "The owner answered ({}). The agent that asked acts on each, then runs `loom decide done <id>`.",
-            answered.len()
-        );
-        for d in &answered {
-            let by = d.answered_by.as_deref().unwrap_or("the owner");
-            let by = if d.answered_grant.is_some() { format!("{by} (full access)") } else { by.to_string() };
-            let _ = write!(s, "\n- [{}] {}: {by} answered \"{}\"", d.id, d.what, d.answer.as_deref().unwrap_or(""));
-        }
-        parts.push(s);
-    }
-    if !notes.is_empty() {
-        let mut s = format!(
-            "Notes from the owner to the agents ({}). The agent each is for acts on it, then runs `loom decide done <id>`.",
-            notes.len()
-        );
-        for d in &notes {
-            let _ = write!(s, "\n- [{}] {} | since {}", d.id, d.what, d.opened_at);
-        }
-        parts.push(s);
-    }
-    if others > 0 {
-        parts.push(others_line(others));
-    }
-    parts.join("\n\n")
-}
-
-/// The other sessions' owner items, counted: theirs to present and close, on the board's Now page.
+/// The other sessions' rows, counted: theirs to present and close, on Needs you in the app.
 pub fn others_line(n: usize) -> String {
     format!(
-        "{n} more owner item{} belong{} to other sessions: not yours to present, ask again or close (the board's Now \
-         page has them).",
+        "{n} more owner item{} belong{} to other sessions: not yours to present, ask again or close (Needs you in \
+         the app has them).",
         if n == 1 { "" } else { "s" },
         if n == 1 { "s" } else { "" }
     )
-}
-
-/// What identifies the owner items a session was shown: each id with its state. Empty with none.
-pub fn fingerprint(all: &[Decision]) -> String {
-    let mut ids: Vec<String> = all.iter().map(|d| format!("{}:{}", d.id, d.state.as_str())).collect();
-    ids.sort();
-    ids.join(",")
 }
 
 /// Messages from other sessions (data: an agent wrote them) and from the owner, as the next turn reads them.
@@ -249,27 +148,6 @@ pub fn queued(p: &crate::domain::ops::queue::Place, work: Option<&str>) -> Strin
             None => "no ETA yet (too few finished builder runs to time)".to_string(),
         },
     )
-}
-
-/// Open decisions and gates that are the owner's to answer now: not notes.
-pub fn owner_actionable(all: &[Decision]) -> impl Iterator<Item = &Decision> {
-    all.iter().filter(|d| d.state == DecisionState::Open && d.kind != DecisionKind::Note)
-}
-
-pub fn stop_reason(open: &[Decision]) -> String {
-    stop_reason_for(open, &Briefs::new())
-}
-
-pub fn stop_reason_for(open: &[Decision], briefs: &Briefs) -> String {
-    let mut s = format!(
-        "{} item(s) are waiting on the owner but your message has no \"Needs you\" block. Add it (numbered; what to do, \
-         exact command/link/question, what it unblocks, since when) and ask decisions with AskUserQuestion. Open items:",
-        open.len()
-    );
-    for (i, d) in open.iter().enumerate() {
-        let _ = write!(s, "\n{}. {}", i + 1, line(d, briefs));
-    }
-    s
 }
 
 /// A run to pick up again, with where its work is.
@@ -444,76 +322,5 @@ mod tests {
         assert!(cut.starts_with("line 0 ") && cut.ends_with("--lost` show the rest."), "{cut}");
         assert!(cut.lines().rev().nth(1).is_some_and(|l| l.ends_with(&"x".repeat(30))), "whole lines only");
         assert_eq!(capped("short", 2048), "short");
-    }
-
-    fn decision(id: &str, kind: DecisionKind, state: DecisionState) -> Decision {
-        Decision {
-            id: id.into(),
-            kind,
-            what: format!("what {id}"),
-            ask: "ask".into(),
-            unblocks: "ITEM-1 merge".into(),
-            options: vec!["Approve".into(), "Change".into()],
-            gate_for: Some(GateFor::Merge),
-            work_id: None,
-            run_id: None,
-            asked_by_session: None,
-            asked_by: "agent:builder".into(),
-            opened_at: "2026-11-03T11:00:00Z".parse().unwrap(),
-            state,
-            answer: (state == DecisionState::Answered).then(|| "Approve".into()),
-            answered_by: (state == DecisionState::Answered).then(|| "owner".into()),
-            answered_grant: None,
-            answered_at: None,
-            closed_at: None,
-            stage: None,
-            reviewed_head: None,
-            answer_from: None,
-        }
-    }
-
-    #[test]
-    fn sections_by_state_and_kind() {
-        let all = [
-            decision("D-1", DecisionKind::Approval, DecisionState::Open),
-            decision("D-2", DecisionKind::Decision, DecisionState::Answered),
-            decision("D-3", DecisionKind::Note, DecisionState::Open),
-        ];
-        let text = decisions(&all);
-        assert!(text.starts_with("These items need the owner (1 open)."));
-        assert!(text.contains(
-            "\n1. [D-1] what D-1 | why it matters: ITEM-1 merge | ask: ask | options: Approve / Change | gate before \
-             merge | waiting since 2026-11-03T11:00:00.000Z"
-        ));
-        assert!(text.contains("- [D-2] what D-2: owner answered \"Approve\""));
-        assert!(text.contains("Notes from the owner to the agents (1)"));
-        assert_eq!(decisions(&[]), "");
-    }
-
-    #[test]
-    fn a_task_shows_its_first_lines_and_points_at_the_board() {
-        let task = Decision {
-            what: "Send these questions to OpenProvider support".into(),
-            ask: "Hello,\n\nWe have a few questions.\n1. **Which value?**\n2. Is KYC needed?".into(),
-            options: vec!["Sent".into(), "Done".into(), "Not now".into()],
-            gate_for: None,
-            ..decision("D-9", DecisionKind::Task, DecisionState::Open)
-        };
-        let text = decisions(std::slice::from_ref(&task));
-        assert!(
-            text.contains(
-                "\n1. [D-9] Send these questions to OpenProvider support | Hello, / We have a few questions. … | full \
-                 text on the board (D-9) | options: Sent / Done / Not now |"
-            ),
-            "{text}"
-        );
-        assert!(!text.contains("Is KYC needed"), "{text}");
-        assert!(text.contains("never a file path"), "{text}");
-        assert!(stop_reason(&[task]).contains("| full text on the board (D-9) |"));
-        let short = Decision { ask: "Hello".into(), ..decision("D-8", DecisionKind::Task, DecisionState::Open) };
-        assert!(decisions(&[short]).contains("[D-8] what D-8 | Hello | full text on the board (D-8) |"));
-        assert!(
-            !decisions(&[decision("D-1", DecisionKind::Approval, DecisionState::Open)]).contains("never a file path")
-        );
     }
 }

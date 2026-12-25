@@ -41,7 +41,7 @@
     'team.secrets': 'Secrets from teammates',
     'team.files': 'Files from teammates',
   };
-  let builders = $state(0);
+  let builders = $state<number | null>(null);
   let heavy = $state(0);
   let poolName = $state('');
   let poolSessions = $state('');
@@ -117,10 +117,13 @@
 
       <section aria-labelledby="cap-h" data-capacity>
         <h2 id="cap-h">Capacity <span class="muted sub">in force at the next start · every change is recorded</span></h2>
-        <form class="limits" onsubmit={(e) => (e.preventDefault(), void change({ builders, heavy }))}>
-          <label>Builders at once <input type="number" min="1" max="32" bind:value={builders} /> <span class="muted">default {data.capacity.builders_default}</span></label>
+        <form class="limits" onsubmit={(e) => (e.preventDefault(), void change({ builders: builders ?? undefined, heavy }))}>
+          <label>Builders at once <input type="number" min="1" max="32" placeholder="machine" bind:value={builders} /> <span class="muted">{data.capacity.builders === null ? 'no ceiling: builders follow the machine' : 'a ceiling on what the machine has room for'}{data.capacity.builders_default === null ? '' : ` · loom.toml sets ${data.capacity.builders_default}`}</span></label>
           <label>Heavy runs at once <input type="number" min="1" max="8" bind:value={heavy} /> <span class="muted">default {data.capacity.heavy_default}</span></label>
           <button class="btn small" type="submit">Save limits</button>
+          {#if data.capacity.builders !== null && data.capacity.builders !== data.capacity.builders_default}
+            <button class="btn small" type="button" onclick={() => void change({ clear_builders: true })}>Follow the machine</button>
+          {/if}
         </form>
         <h3 class="sub-h">Pools <span class="muted sub">sessions on another account count against their own limit</span></h3>
         <ul class="pools">

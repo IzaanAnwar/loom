@@ -46,11 +46,21 @@ struct RuntimeSettingsPage: View {
         }
     }
 
+    /// Builders at 0 means no ceiling: they follow the machine's measured room.
     private func capacity(_ now: JSON) -> some View {
-        let changed = builders != now["builders"].int || heavy != now["heavy"].int
+        let current = now["builders"].int
+        let changed = builders != (current ?? 0) || heavy != now["heavy"].int
         return SettingsGroup(title: "Capacity", note: "Builders past the limit wait in the queue; heavy runs take the machine lock one at a time.") {
-            SettingsLine(title: "Builders at once", detail: "\(now["builders_default"].text) unless you change it") {
-                Stepper(value: $builders, in: 1...16) { Text("\(builders)").monospacedDigit().frame(minWidth: 20, alignment: .trailing) }
+            SettingsLine(title: "Follow the machine", detail: "No builder ceiling: the machine's measured room decides") {
+                Toggle("Follow the machine", isOn: Binding(get: { builders == 0 }, set: { builders = $0 ? 0 : (current ?? 2) }))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            if builders > 0 {
+                SettingsLine(title: "Builders at once", detail: builderDefault(now)) {
+                    Stepper(value: $builders, in: 1...16) { Text("\(builders)").monospacedDigit().frame(minWidth: 20, alignment: .trailing) }
+                }
             }
             SettingsLine(title: "Heavy runs at once", detail: "\(now["heavy_default"].text) unless you change it") {
                 Stepper(value: $heavy, in: 1...8) { Text("\(heavy)").monospacedDigit().frame(minWidth: 20, alignment: .trailing) }
@@ -60,7 +70,8 @@ struct RuntimeSettingsPage: View {
                     TextField("Why", text: $why, prompt: Text("Say why, for the record")).textFieldStyle(.roundedBorder).labelsHidden().frame(width: 220)
                     ActionButton("Apply") {
                         let args = JSON.args([
-                            "builders": builders == now["builders"].int ? nil : .number(Double(builders)),
+                            "builders": builders == 0 || builders == current ? nil : .number(Double(builders)),
+                            "clear_builders": builders == 0 && current != nil ? .bool(true) : nil,
                             "heavy": heavy == now["heavy"].int ? nil : .number(Double(heavy)),
                             "why": Optional(why).json,
                         ])
@@ -73,9 +84,13 @@ struct RuntimeSettingsPage: View {
         }
         .motion(Motion.fold, value: changed)
         .onChange(of: [now["builders"], now["heavy"]], initial: true) {
-            builders = now["builders"].int ?? builders
+            builders = now["builders"].int ?? 0
             heavy = now["heavy"].int ?? heavy
         }
+    }
+
+    private func builderDefault(_ now: JSON) -> String {
+        now["builders_default"].isNull ? "loom.toml sets no ceiling" : "\(now["builders_default"].text) unless you change it"
     }
 }
 

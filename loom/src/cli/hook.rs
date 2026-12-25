@@ -12,7 +12,7 @@ mod policy;
 pub mod poll;
 mod push;
 mod rules;
-mod shell;
+pub(crate) mod shell;
 mod system;
 pub mod text;
 mod tools;
@@ -243,6 +243,51 @@ pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
     shell::expand(&line).into_iter().map(|s| s.words).collect()
 }
 
+/// One simple command of an argv as `lock run heavy` reads it: the program's file name (`.exe` dropped, empty
+/// for a bare assignment) and its arguments, read past `env`, assignments, `time`, `nice` and `timeout`; the variables
+/// it assigns (leading `NAME=`, `env NAME=`, `export NAME=`) and the ones it takes away (`env -u`, `unset`); whether it
+/// clears the environment (`env -i`); and whether it is a shell or `eval` whose script loom read, its commands listed
+/// after it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ran {
+    pub program: String,
+    pub args: Vec<String>,
+    pub assigned: Vec<(String, Option<String>)>,
+    pub unset: Vec<String>,
+    pub clears_env: bool,
+    pub script_read: bool,
+    /// A wrapper runs it in another folder or many times over (`env -C`, `xargs`).
+    pub moves: bool,
+}
+
+/// Every simple command `command` runs, itself and those of the scripts it hands to `sh -c` or `eval`.
+pub fn ran(command: &[String]) -> Vec<Ran> {
+    shell_simples(command)
+        .iter()
+        .map(|words| {
+            let p = shell::prefix(words);
+            let (program, args) = match p.program.split_first() {
+                Some((head, rest)) => (shell::basename(head), rest.to_vec()),
+                None => ("", Vec::new()),
+            };
+            let program = program.strip_suffix(".exe").unwrap_or(program).to_string();
+            let mut assigned: Vec<(String, Option<String>)> =
+                p.assigned.iter().map(|(n, v)| (n.to_string(), v.map(str::to_string))).collect();
+            let mut unset: Vec<String> = p.unset.iter().map(|n| n.to_string()).collect();
+            match program.as_str() {
+                "export" | "declare" | "typeset" | "readonly" | "local" => {
+                    let words = args.iter().filter_map(|a| a.split_once('='));
+                    assigned.extend(words.map(|(n, v)| (n.to_string(), Some(v.to_string()))));
+                }
+                "unset" => unset.extend(args.iter().filter(|a| !a.starts_with('-')).cloned()),
+                _ => {}
+            }
+            let script_read = shell::inner_script(words).is_some();
+            Ran { program, args, assigned, unset, clears_env: p.clears_env, script_read, moves: p.moves }
+        })
+        .collect()
+}
+
 fn silent() -> Out {
     Out { json: Value::Null, text: String::new(), exit: 0, raw: false, as_written: false }
 }
@@ -259,46 +304,51 @@ fn added_context(input: &Input, default_event: &str, text: String) -> Out {
     reply(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
 }
 
-fn open_and_answered(r: &dyn Reader) -> Result<Vec<Decision>> {
-    ops::decide::list(
-        r,
-        &DecisionQuery { states: vec![DecisionState::Open, DecisionState::Answered], ..Default::default() },
-    )
-}
-
-/// The owner items a session is shown: its own, with their context, and how many are other sessions'.
+/// What a session is shown of Needs you: the rows it presents, how many rows other sessions present, and the
+/// owner's open notes to it. Never answered decisions.
 struct Shown {
-    mine: Vec<Decision>,
-    briefs: text::Briefs,
+    list: ops::needs_you::NeedsYou,
     others: usize,
+    notes: Vec<Decision>,
 }
 
-fn shown(r: &dyn Reader, now: crate::clock::Ts, session: Option<&str>) -> Result<Shown> {
-    let all = open_and_answered(r)?;
-    let (mine, others) = match session {
-        Some(sid) => ops::cockpit::own_items(r, now, sid, all)?,
-        None => (all, 0),
+fn shown(r: &dyn Reader, ctx: &Ctx, session: Option<&str>) -> Result<Shown> {
+    let all = ops::needs_you::list(r, ctx.cfg, ctx.now)?;
+    let total = all.count;
+    let list = match session {
+        Some(sid) => ops::needs_you::for_session(r, ctx.now, sid, all)?,
+        None => all,
     };
-    let mut briefs = text::Briefs::new();
-    let mut mine = mine;
-    for d in &mut mine {
-        briefs.insert(d.id.clone(), ops::question::brief(r, &d.id)?);
-        // The owner reads every id with what it is.
+    let q = DecisionQuery { states: vec![DecisionState::Open], kinds: vec![DecisionKind::Note], ..Default::default() };
+    let notes = r.decisions(&q)?;
+    let mut notes = match session {
+        Some(sid) => ops::cockpit::own_items(r, ctx.now, sid, notes)?.0,
+        None => notes,
+    };
+    for d in &mut notes {
         d.what = ops::question::named(r, &d.what)?;
-        d.ask = ops::question::named(r, &d.ask)?;
     }
-    Ok(Shown { mine, briefs, others })
+    Ok(Shown { others: total - list.count, list, notes })
 }
 
 impl Shown {
-    /// At start: the session's items and the count of other sessions'.
-    fn text(&self) -> String {
-        text::decisions_for(&self.mine, &self.briefs, self.others)
+    /// The session's rows, the owner's notes to it, and, at start, the count of other sessions' rows.
+    fn text(&self, with_others: bool) -> String {
+        let mut parts = vec![ops::needs_you::block(&self.list, ops::needs_you::BLOCK_CAP), text::notes(&self.notes)];
+        if with_others && self.others > 0 {
+            parts.push(text::others_line(self.others));
+        }
+        parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
     }
 
-    /// On a prompt: the session's items only; the count of other sessions' was given at start.
-    fn own_text(&self) -> String {
-        text::decisions_for(&self.mine, &self.briefs, 0)
+    /// What the session saw: its rows and notes.
+    fn fingerprint(&self) -> String {
+        let notes: Vec<String> = self.notes.iter().map(|d| d.id.clone()).collect();
+        let rows = ops::needs_you::fingerprint(&self.list);
+        match notes.is_empty() {
+            true => rows,
+            false => format!("{rows}|{}", notes.join(",")),
+        }
     }
 }
 
@@ -348,11 +398,16 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
         ops::emit(tx, ctx, ev)?;
         let adopted = ops::inbox::adopt(tx, ctx, sid)?;
         let brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
-        let mine = shown(&*tx, ctx.now, Some(sid))?.mine;
-        remember_reminder(tx, sid, &mine)?;
-        Ok((adopted, brief))
+        ops::needs_you::sweep(tx, ctx)?;
+        // A fresh, cleared or compacted context saw nothing yet; a resumed one keeps what it saw.
+        if how != "resume" {
+            tx.set_meta(&format!("{REMINDER}{sid}"), "")?;
+        }
+        let seen = shown(&*tx, ctx, Some(sid))?;
+        let changed = !remember_reminder(tx, sid, &seen.fingerprint())?;
+        Ok((adopted, brief, changed))
     })?;
-    let (adopted, brief) = adopted;
+    let (adopted, brief, changed) = adopted;
     let warning = (how == "compact").then(|| compact::check(app, input)).flatten();
     let packet = rules::on_session_start(app, input, how).unwrap_or_else(log_rules);
     let text = app.read(|r, ctx| {
@@ -381,7 +436,9 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
         }
         parts.extend(warning);
         parts.extend(packet);
-        parts.push(shown(r, ctx.now, Some(sid))?.text());
+        if changed {
+            parts.push(shown(r, ctx, Some(sid))?.text(true));
+        }
         parts.push(named(b.mine)?);
         let at: usize = parts.iter().filter(|p| !p.is_empty()).map(|p| p.len() + 2).sum();
         let rows: Vec<_> = rows.into_iter().map(|(id, span)| (id, at + span.start..at + span.end)).collect();
@@ -530,13 +587,12 @@ fn resumable(r: &dyn Reader, ctx: &Ctx, sid: &str, items: &[String]) -> Result<(
 
 const REMINDER: &str = "reminder.";
 
-/// Whether the session was last shown exactly these owner items; the set it is shown now is remembered.
-fn remember_reminder(tx: &mut dyn Tx, sid: &str, decisions: &[Decision]) -> Result<bool> {
+/// Whether the session was last shown exactly this list (`Shown::fingerprint`); what it is shown now is remembered.
+fn remember_reminder(tx: &mut dyn Tx, sid: &str, now: &str) -> Result<bool> {
     let key = format!("{REMINDER}{sid}");
-    let now = text::fingerprint(decisions);
-    let same = tx.meta(&key)?.as_deref() == Some(now.as_str());
+    let same = tx.meta(&key)?.as_deref() == Some(now);
     if !same {
-        tx.set_meta(&key, &now)?;
+        tx.set_meta(&key, now)?;
     }
     Ok(same && !now.is_empty())
 }
@@ -579,9 +635,10 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             }
             None => Vec::new(),
         };
-        let decisions = shown(&*tx, ctx.now, input.session_id.as_deref())?;
+        ops::needs_you::sweep(tx, ctx)?;
+        let decisions = shown(&*tx, ctx, input.session_id.as_deref())?;
         let repeated = match input.session_id.as_deref() {
-            Some(sid) if input.agent_id.is_none() => remember_reminder(tx, sid, &decisions.mine)?,
+            Some(sid) if input.agent_id.is_none() => remember_reminder(tx, sid, &decisions.fingerprint())?,
             _ => false,
         };
         let mut named = match input.prompt.as_deref().filter(|p| ops::cockpit::is_loom_prompt(p)) {
@@ -631,7 +688,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             "reason": "loom: those messages were already shown in the last turn (after a tool call); nothing new",
         })));
     }
-    let reminder = if repeated { String::new() } else { decisions.own_text() };
+    let reminder = if repeated { String::new() } else { decisions.text(false) };
     // A prompt mid-turn closes no running call (P3): it only judges what the session's worktrees made so far.
     let claims = match commit_watch::member(input) {
         Some(me) => {
@@ -922,6 +979,12 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
         at: None,
         reserved: false,
     };
+    // The machine's room is measured before the write, never inside it: a start is let through against it.
+    if spawn.kind == RunKind::Builder
+        && let Err(e) = crate::cli::core::heavy::measure_room(app)
+    {
+        crate::errln!("loom: could not measure the machine for builders: {e}");
+    }
     let admitted = app.write(Source::Hook, |tx, ctx| {
         // The item its `Work:` line names, as its id now (an id `loom work rekey` moved names its item).
         let work_id = match &spawn.work_id {
@@ -1065,6 +1128,18 @@ fn topic_text(work: Option<&str>, headline: &str) -> String {
     }
 }
 
+/// The advice to run a loom built from source, when worktrees share a Cargo folder (`scheduler.target_root` is set):
+/// `cargo run` builds this worktree's own sources, while the shared folder's binary is whichever worktree built last.
+fn source_loom_advice(reason: String, shared: bool) -> String {
+    if !shared {
+        return reason;
+    }
+    reason.replace("./target/debug/loom ...", "cargo run --bin loom -- ...").replace(
+        "`loom doctor` shows",
+        "Never run a binary from the shared Cargo folder: another worktree may have built it last. `loom doctor` shows",
+    )
+}
+
 fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let Some(written) = input.tool_input.get("command").and_then(Value::as_str) else { return Ok(silent()) };
     let command = match input.session_id.as_deref() {
@@ -1075,7 +1150,10 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let paths = data_paths(app);
     let cwd = input.cwd.clone().unwrap_or_else(|| "/".to_string());
     let authors = std::cell::RefCell::new(PrAuthors { app, cwd: input.cwd.as_deref() });
-    if let Some(reason) = policy::deny(&cfg, command, &authors, &paths, &cwd) {
+    if let Some(mut reason) = policy::deny(&cfg, command, &authors, &paths, &cwd) {
+        let setting = app.read(|r, ctx| crate::domain::ops::settings::get(r, ctx.cfg, "scheduler.target_root"))?;
+        let shared = matches!(crate::cli::core::shared_target::root(&setting), Ok(Some(_)));
+        reason = source_loom_advice(reason, shared);
         return Ok(guard_block(app, input, reason));
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
@@ -1865,12 +1943,12 @@ fn stop(app: &mut App, input: &Input) -> Result<Out> {
 
 fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
-    // The reply after a block: a corrected "Needs you" block is recorded, and nothing blocks a second time.
+    // The reply after a block: the list counts as shown, and nothing blocks a second time.
     if input.stop_hook_active {
-        needs_you(app, input, sid)?;
+        needs_you(app, input, sid, true)?;
         return Ok(silent());
     }
-    let reason = match needs_you(app, input, sid)? {
+    let reason = match needs_you(app, input, sid, false)? {
         Some(r) => Some(r),
         None if input.agent_id.is_none() => handoff_nudge(app, sid)?,
         None => None,
@@ -2057,25 +2135,22 @@ fn limit_gate(
 
 /// A reply must carry the "Needs you" block when the owner items this session presents changed since its
 /// last reply that ended (the first reply included); the list it ends with is remembered. Why it must, or `None`.
-fn needs_you(app: &mut App, input: &Input, sid: &str) -> Result<Option<String>> {
+/// `retried`: the reply after a block, whose list counts as shown whatever it says.
+fn needs_you(app: &mut App, input: &Input, sid: &str, retried: bool) -> Result<Option<String>> {
     let key = format!("{NEEDS_YOU}{sid}");
-    let (open, briefs, last_shown) = app.read(|r, ctx| {
-        let s = shown(r, ctx.now, Some(sid))?;
-        let open: Vec<Decision> = text::owner_actionable(&s.mine).cloned().collect();
-        Ok((open, s.briefs, r.meta(&key)?))
-    })?;
-    let now_shown = text::fingerprint(&open);
+    let (list, last_shown) = app.read(|r, ctx| Ok((shown(r, ctx, Some(sid))?.list, r.meta(&key)?)))?;
+    let now_shown = ops::needs_you::fingerprint(&list);
     if last_shown.as_deref() == Some(now_shown.as_str()) {
         return Ok(None);
     }
-    if !open.is_empty() {
+    if list.count > 0 && !retried {
         let last = match &input.last_assistant_message {
             Some(m) => Some(m.clone()),
             None => input.transcript_path.as_deref().and_then(system::last_assistant_text),
         };
         let Some(last) = last.filter(|m| !m.is_empty()) else { return Ok(None) };
         if !last.to_ascii_lowercase().contains("needs you") {
-            return Ok(Some(text::stop_reason_for(&open, &briefs)));
+            return Ok(Some(ops::needs_you::stop_reason(&list)));
         }
     }
     app.write(Source::Hook, |tx, _| tx.set_meta(&key, &now_shown))?;
@@ -2113,7 +2188,7 @@ fn handoff_nudge(app: &mut App, sid: &str) -> Result<Option<String>> {
 const NUDGES_KEPT: usize = 50;
 const HANDOFF_NUDGED: &str = "handoff.nudged.";
 
-/// The owner items a session's last reply presented (`text::fingerprint`): a reply needs a "Needs you" block only
+/// The owner items a session's last reply presented (`needs_you::fingerprint`): a reply needs a "Needs you" block only
 /// when the list differs from it.
 const NEEDS_YOU: &str = "needs_you.";
 
@@ -2190,6 +2265,27 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With worktrees sharing a Cargo folder, the advice builds loom from the caller's own sources and never names a
+    /// binary in the shared folder, which another worktree may have built last.
+    #[test]
+    fn a_shared_folder_makes_the_advice_build_loom_from_its_own_sources() {
+        struct Nobody;
+        impl policy::Authors for Nobody {
+            fn is_mine(&self, _: &shell::PrRef) -> Option<(bool, String)> {
+                None
+            }
+        }
+        let paths = paths::Paths::new("/Users/me/.local/share/acme", "/Users/me")
+            .with_installed(&["/Users/me/.local/bin/loom"]);
+        let cfg = Config::parse(crate::config::TEST_CONFIG, "test").unwrap();
+        let reason = policy::deny(&cfg, "LOOM_DB=/x/loom.db loom status", &Nobody, &paths, "/").unwrap();
+        assert!(reason.contains("./target/debug/loom ..."), "{reason}");
+        assert_eq!(source_loom_advice(reason.clone(), false), reason, "a worktree's own folder: unchanged");
+        let shared = source_loom_advice(reason, true);
+        assert!(shared.contains("cargo run --bin loom -- ...") && !shared.contains("target/debug/loom"), "{shared}");
+        assert!(shared.contains("Never run a binary from the shared Cargo folder"), "{shared}");
+    }
 
     /// A stop whose message claims nothing reads no transcript; a hand-back read from it, or a settle, does.
     #[test]

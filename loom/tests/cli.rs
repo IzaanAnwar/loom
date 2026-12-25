@@ -72,7 +72,10 @@ impl Cli {
             .env_remove("LOOM_ACTOR")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
-            .env_remove("CODEX_THREAD_ID");
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_INCREMENTAL")
+            .env_remove("LOOM_TARGET_HELD");
         stand_in::apply(&mut c, &self.dir);
         c
     }
@@ -398,6 +401,20 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     assert!(e.data["program"].as_str().is_some_and(|p| p.ends_with("sh")), "{}", e.data);
     assert!(e.data["program_sha256"].as_str().is_some_and(|h| h.len() == 64), "{}", e.data);
     assert!(e.data["checks"].as_str().is_some_and(|d| !d.is_empty()), "bound to the checks the owner allowed");
+}
+
+/// A `CARGO_TARGET_DIR` a check names is handed to it as an absolute path, resolved from the check's folder, so Cargo
+/// and loom's turns name one folder.
+#[cfg(unix)] // sh scripts
+#[test]
+fn pr_prove_hands_a_check_its_target_folder_as_an_absolute_path() {
+    let p = Proving::new("cli-prove-target");
+    let check = "case \"$CARGO_TARGET_DIR\" in /*/app/t) exit 0;; *) echo \"got $CARGO_TARGET_DIR\" >&2; exit 1;; esac";
+    p.grant(&[format!(
+        "{{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {check:?}], env = {{ CARGO_TARGET_DIR = \"t\" }} }}"
+    )]);
+    let out = p.prove().output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// `pr prove`: whether a check changed the commit is judged on what loom wrote, kept outside anything the check can
@@ -1865,10 +1882,10 @@ fn db_query_says_when_it_cut_rows_and_db_schema_prints_the_tables() {
     assert!(v["rows"].as_array().is_some_and(|r| r.iter().any(|c| c["name"] == "id")), "{v}");
 }
 
-/// A build folder goes once its worktree is gone and it sat idle past `clean.build_idle`, however the
-/// worktree was added: new branch, existing branch, relative path, by a subagent, through a shell variable. Both
-/// `loom clean --apply` and the clean before a heavy run on a low disk remove it, and keep the folders of worktrees
-/// that still exist and of one written within the window.
+/// A build folder goes once its worktree is gone and nothing has it open, however the worktree was added: new
+/// branch, existing branch, relative path, by a subagent, through a shell variable. Both `loom clean --apply` and the
+/// clean before a heavy run the disk does not admit remove it, and keep the folders of worktrees that still exist.
+/// Never by age: a folder written a moment ago goes as soon as its worktree is gone.
 #[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added() {
@@ -1920,17 +1937,16 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
         std::fs::write(cli.facts(), facts.to_string()).unwrap();
         let script = "mkdir -p \"$CARGO_TARGET_DIR/debug/deps\" && touch \"$CARGO_TARGET_DIR/debug/deps/x\"";
         let out = cli
-            .cmd(T0, &["lock", "run", "heavy", "--fresh", "--", "sh", "-c", script])
+            .cmd(T0, &["lock", "run", "heavy", "--fresh", "--wait", "1s", "--", "sh", "-c", script])
             .current_dir(dir)
             .env("PATH", &path)
-            .env_remove("CARGO_TARGET_DIR")
+            .env("CARGO_TARGET_DIR", builds.join(dir.file_name().unwrap()))
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
-    let idle = || sh(&builds, "find . -exec touch -t 202001010000 {} +");
-    // Each form, added from the main checkout and recorded by the hook as a session would; `live` stays.
+    // Each form, added from the main checkout and recorded by the hook as a session would, each building into a folder
+    // of its own under the root (as every worktree did before the shared folder); `live` stays.
     let add = |round: &str| -> Vec<String> {
         let t = trees.display();
         sh(&repo, &format!("git branch {round}-existing"));
@@ -1947,7 +1963,8 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
             sh(&repo, &command);
             hook(&command, agent);
             let name = format!("{round}-{form}");
-            heavy(&trees.join(&name), 100);
+            let (code, err) = heavy(&trees.join(&name), 100);
+            assert_eq!(code, Some(0), "{err}");
             names.push(name);
         }
         for name in names.iter().filter(|n| !n.ends_with("-live")) {
@@ -1970,9 +1987,6 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
     std::fs::create_dir_all(builds.join("legacy/debug")).unwrap();
     std::fs::create_dir_all(builds.join("kept/debug")).unwrap();
     let names = add("a");
-    let v = clean(&[]);
-    assert_eq!(v["items"], json!([]), "written just now");
-    idle();
     let v = clean(&["--apply"]);
     assert!(v["items"].as_array().unwrap().iter().all(|i| i["error"].is_null()), "{v}");
     for name in &names {
@@ -1987,9 +2001,10 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
     assert!(!present("legacy") && present("kept"), "{v}");
 
     let names = add("b");
-    idle();
-    let err = heavy(&trees.join("a-live"), 5);
-    assert!(err.contains("free disk was low"), "{err}");
+    // Under the floor: the run frees what is provably unused, then still waits (the pinned disk does not move).
+    let (code, err) = heavy(&trees.join("a-live"), 0);
+    assert_eq!(code, Some(3), "{err}");
+    assert!(err.contains("the build did not fit"), "{err}");
     for name in &names {
         assert_eq!(present(name), name.ends_with("-live"), "{name}: {err}");
     }
@@ -2555,7 +2570,12 @@ fn a_queued_heavy_run_survives_a_busy_database_and_starts() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let queued = || Db::open(&cli.db()).unwrap().read(|r| r.lock_waits("heavy")).unwrap().len() == 1;
+    // Beside a run admitted unmeasured the waiter waits on the machine; either wait keeps its place.
+    let queued = || {
+        let waits =
+            |r: &dyn loom::store::Reader| Ok((r.lock_waits("heavy")?.len(), r.meta_prefix("heavy.waiting.")?.len()));
+        Db::open(&cli.db()).unwrap().read(waits).unwrap() != (0, 0)
+    };
     wait_until("the waiter to queue", Duration::from_secs(10), queued);
 
     let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
@@ -2570,7 +2590,10 @@ fn a_queued_heavy_run_survives_a_busy_database_and_starts() {
     assert!(ran.exists(), "the queued run started");
     let mut stderr = String::new();
     std::io::Read::read_to_string(&mut waiter.stderr.take().unwrap(), &mut stderr).unwrap();
-    assert!(stderr.contains("stayed busy") && stderr.contains("keeps its place in the queue"), "{stderr}");
+    // A queued waiter writes its place at every poll and says the database was busy; one waiting on the machine
+    // only reads, which a held write lock doesn't stop.
+    let queue = stderr.contains("stayed busy") && stderr.contains("keeps its place in the queue");
+    assert!(queue || stderr.contains("waiting for the machine"), "{stderr}");
 }
 
 /// `lock run` passes the command's exit code through even when its final lease release finds the database busy.

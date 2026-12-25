@@ -43,6 +43,27 @@ pub struct SupersedeArgs {
     pub reason: String,
 }
 
+/// `needs_you.merge`: the Merge button of a ready PR's row: the PR, and the head the row showed, so only that head
+/// merges.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedsYouMergeArgs {
+    pub pr: String,
+    pub head: String,
+}
+
+/// `needs_you.hold`: puts a row's decision or PR (`subject`) on hold with why, or takes it off (`on` false, the "Off
+/// hold" button).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedsYouHoldArgs {
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// `plan.approve`: "Approve and create" on a proposed plan: its parent item and the plan's approval decision.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -432,6 +453,9 @@ pub struct FeedArgs {
 pub struct CapacityArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builders: Option<u32>,
+    /// Drops the owner's builder ceiling: builders follow the machine again (the Settings page's "Follow the machine").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_builders: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

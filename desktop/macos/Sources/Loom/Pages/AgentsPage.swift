@@ -179,13 +179,16 @@ struct AgentsCoord: View {
 
     var body: some View {
         PageBody(data: data, title: "Coordination") { coord in
-            let builders = coord["builders"].double ?? 0, limit = coord["builders_limit"].double ?? 0
+            let builders = coord["builders"].double ?? 0, limit = coord["builders_limit"].double
             let queue = coord["queue"].array
             InsightsColumn {
-                PageHeadline(title: "\(Int(builders)) of \(Int(limit)) builders at work",
+                // No limit: no ceiling is set and no build was measured yet.
+                PageHeadline(title: limit.map { "\(Int(builders)) of \(Int($0)) builders at work" } ?? "\(Int(builders)) builders at work, no ceiling",
                              lead: (queue.isEmpty ? "Nothing waits in the queue." : "\(plural(queue.count, "builder")) waiting in the queue.")
                                  + (coord["typical_builder_secs"].double.map { " A build usually takes \(hours($0 / 3600))." } ?? ""))
-                Meter(load: builders, limit: limit, isFull: coord["builders_full"].bool).padding(.horizontal, 10).padding(.bottom, 8)
+                if let limit {
+                    Meter(load: builders, limit: limit, isFull: coord["builders_full"].bool).padding(.horizontal, 10).padding(.bottom, 8)
+                }
                 if !queue.isEmpty {
                     SectionLabel("Queue")
                     ForEach(Array(queue.enumerated()), id: \.offset) { _, row in

@@ -192,6 +192,29 @@ pub fn exe_name(name: &str) -> String {
 
 /// Starts the child in a group of its own, so signals (or Ctrl+C) aimed at loom don't reach it and it can be stopped
 /// as a whole.
+/// Lets the command inherit descriptor `fd` (it is close-on-exec in loom), so a lock on it lasts as long as any of the
+/// command's processes keeps it open.
+pub fn inherit_fd(cmd: &mut Command, fd: i32) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: runs in the forked child before exec and calls only fcntl, which is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            })
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fd;
+        cmd
+    }
+}
+
 pub fn own_group(cmd: &mut Command) -> &mut Command {
     #[cfg(unix)]
     {

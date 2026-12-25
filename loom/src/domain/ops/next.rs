@@ -138,7 +138,7 @@ pub fn next(r: &dyn Reader, ctx: &Ctx, n: usize) -> Result<Next> {
     items.truncate(n);
     let live =
         r.runs(&RunQuery { kind: Some(RunKind::Builder), states: live_states(), ..Default::default() })?.len() as u32;
-    let mut free = super::capacity::builders_limit(r, ctx.cfg)?.saturating_sub(live);
+    let mut free = super::capacity::Pool::Shared.limit(r, ctx)?.map_or(u32::MAX, |l| l.saturating_sub(live));
     let held = capacity::refusal(r, ctx, None, &[])?;
     let held_by = match &held {
         Some(e) if e.details.get("limit").and_then(|l| l.as_str()) != Some("review.owner") => {
