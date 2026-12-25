@@ -281,6 +281,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
                     "version": env!("CARGO_PKG_VERSION"),
                     "repo_prefixes": ctx.cfg.gh.name_prefixes,
                     "capacity": capacity_view(r, ctx)?,
+                    "grant": ops::grant::active(r, ctx.now)?,
+                    "yard": loom::domain::town::yard::budget(r, ctx)?,
                 }))
             })
         }),
@@ -293,7 +295,30 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SessionsRestore => arguments::<SessionsRestoreArgs>(args).and_then(|a| sessions_restore(app, &a.ids)),
         SessionDescribe => arguments::<SessionDescribeArgs>(args).and_then(|a| session_describe(app, a)),
 
+        // Full throttle.
+        ThrottleOn => arguments::<ThrottleOnArgs>(args).and_then(|a| throttle_on(app, a)),
+        ThrottleOff => empty(args).and_then(|()| {
+            owner_write(app, |tx, ctx| Ok(json!({"on": false, "was": ops::throttle::off(tx, ctx)?})))
+        }),
+
         _ => return None,
+    })
+}
+
+/// Full throttle on for `for` (24h when left out): the owner confirms loom's words, its end and the logins it
+/// covers, with one system check, as `loom throttle full` asks. The logins are checked again as it is written.
+fn throttle_on(app: &mut App, a: ThrottleOnArgs) -> Result<Value> {
+    let span = a.span.as_deref().map(loom::clock::parse_duration).transpose()?;
+    let (until, owners) = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        ops::throttle::terms(r, ctx, span.map(|d| ctx.now.plus(d)))
+    })?;
+    confirm(app, loom::owner::Act::FullThrottle, &ops::throttle::words(until, &owners))?;
+    owner_write(app, |tx, ctx| {
+        if ops::throttle::terms(&*tx, ctx, Some(until))?.1 != owners {
+            return Err(Error::refused("the logins full throttle covers changed. Turn it on again"));
+        }
+        Ok(json!({"on": true, "throttle": ops::throttle::on(tx, ctx, Some(until))?}))
     })
 }
 
@@ -1039,6 +1064,34 @@ mod tests {
         assert!(why.is_object());
         let promoted = call(&mut app, Operation::RoadmapPromote, json!({"id": id}));
         assert_eq!(promoted["planned"], json!([id]), "promote puts the epic on now");
+    }
+
+    /// The owner turns full throttle on for a span and off again from the app; a session's window may do neither.
+    #[test]
+    fn the_owner_turns_full_throttle_on_and_off() {
+        let mut app = scratch_with("throttle", "[self]\nid = \"sam\"\ngh_login = \"sam-gh\"\n");
+        let call = |app: &mut App, op: Operation, args: Value| dispatch(app, op, args).unwrap();
+        let on = call(&mut app, Operation::ThrottleOn, json!({"for": "4h"})).unwrap();
+        assert_eq!((&on["on"], &on["throttle"]["owners"]), (&json!(true), &json!(["sam-gh"])), "{on}");
+        let until: loom::clock::Ts = serde_json::from_value(on["throttle"]["until"].clone()).unwrap();
+        let now = app.clock.now();
+        assert!(until > now.plus(Duration::from_secs(3 * 3600)) && until <= now.plus(Duration::from_secs(4 * 3600)));
+        let too_long = call(&mut app, Operation::ThrottleOn, json!({"for": "8d"})).unwrap_err();
+        assert!(too_long.message.contains("at most 7 days"), "{}", too_long.message);
+
+        let path = app.db.path().to_path_buf();
+        let session = Caller { session_id: Some("s1".into()), ..Default::default() };
+        let mut agent = App::open_embedded(app.cfg.clone(), &path, session, Box::new(SystemClock)).unwrap();
+        for (op, args) in [(Operation::ThrottleOn, json!({})), (Operation::ThrottleOff, json!({}))] {
+            let refused = call(&mut agent, op, args).unwrap_err();
+            assert!(refused.message.contains("desktop owner"), "{}: {}", op.name(), refused.message);
+        }
+
+        let off = call(&mut app, Operation::ThrottleOff, json!({})).unwrap();
+        assert_eq!((&off["on"], &off["was"]["until"]), (&json!(false), &on["throttle"]["until"]), "{off}");
+        assert!(app.read(|r, ctx| ops::throttle::active(r, ctx.now)).unwrap().is_none());
+        let again = call(&mut app, Operation::ThrottleOff, json!({})).unwrap();
+        assert_eq!(again["was"], Value::Null, "off twice changes nothing");
     }
 
     /// An item the owner just wrote is found by the app's search at once, with no `loom serve`: the search brings

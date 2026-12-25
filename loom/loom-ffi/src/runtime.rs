@@ -479,7 +479,7 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 }
 
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
-    let edit = settings::Edit::To(Some(&args.value));
+    let edit = settings::Edit::To(args.value.as_deref());
     let repo_ids =
         |app: &mut App| app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, edit))?.complete(loom::gh::repo_id);
     let native = app.read(|r, ctx| {
@@ -637,7 +637,7 @@ mod tests {
         let release = gate(&mut app, GateFor::Release);
         answer(&mut app, DecisionAnswerArgs { id: release.clone(), answer: "Reject".into() }).unwrap();
         assert_eq!(dialogs(), 0, "turning a gate down");
-        set_setting(&mut app, SettingArgs { key: "room.page".into(), value: "40".into() }).unwrap();
+        set_setting(&mut app, SettingArgs { key: "room.page".into(), value: Some("40".into()) }).unwrap();
         assert_eq!(dialogs(), 0, "a setting");
         let rule = app
             .write(Source::Ui, |tx, ctx| {
@@ -665,12 +665,15 @@ mod tests {
         assert_eq!(dialogs(), 2, "dropping a release gate lets it through");
         let shown = SHOWN.lock().unwrap().clone();
         assert!(shown.contains(&format!("Let gate {dropped} through without approval: The release gate")), "{shown}");
-        set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
+        set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: Some("4h".into()) }).unwrap();
         assert_eq!(dialogs(), 3, "how the owner is proven");
-        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: String::new() });
+        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: Some(String::new()) });
         assert_eq!(dialogs(), 3, "a value that changes nothing asks nobody");
-        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: "*".into() });
+        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: Some("*".into()) });
         assert_eq!(dialogs(), 4, "who merges");
+        let reset = set_setting(&mut app, SettingArgs { key: "room.page".into(), value: None }).unwrap();
+        assert_eq!((reset.value.as_str(), reset.from.as_str()), ("50", "default"), "null goes back to the default");
+        assert_eq!(dialogs(), 4, "an ordinary reset asks nobody");
         let _ = std::fs::remove_dir_all(dir);
     }
 

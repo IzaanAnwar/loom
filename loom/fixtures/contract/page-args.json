@@ -90,5 +90,7 @@
   "sessions.list": {},
   "session.resume": {"id": "6f1c2d3e-0000-4000-8000-000000000001"},
   "sessions.restore": {"ids": ["6f1c2d3e-0000-4000-8000-000000000001"]},
-  "session.describe": {"id": "6f1c2d3e-0000-4000-8000-000000000001", "refresh": true}
+  "session.describe": {"id": "6f1c2d3e-0000-4000-8000-000000000001", "refresh": true},
+  "throttle.on": {"for": "12h"},
+  "throttle.off": {}
 }

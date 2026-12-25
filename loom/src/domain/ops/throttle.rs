@@ -63,9 +63,9 @@ fn own_logins(r: &dyn Reader, cfg: &Config) -> Result<Vec<String>> {
     Ok(if set.is_empty() { cfg.me.logins() } else { set })
 }
 
-/// Turns it on (or moves its end) until `until`, 24h from now by default and 7 days at most: the owner's own
-/// critical act.
-pub fn on(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Throttle> {
+/// What turning it on would confirm: its end, 24h from now by default and 7 days at most, and the logins it covers.
+/// Only the owner turns it on.
+pub fn terms(r: &dyn Reader, ctx: &Ctx, until: Option<Ts>) -> Result<(Ts, Vec<String>)> {
     if !ctx.is_human() {
         return Err(Error::refused(
             "only the owner turns on full throttle, from his own terminal (`loom throttle full`) or the board; an \
@@ -79,12 +79,19 @@ pub fn on(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Throttle> {
     if until > ctx.now.plus(MAX_FOR) {
         return Err(Error::usage("full throttle lasts at most 7 days: give a shorter --for"));
     }
-    let owners = own_logins(&*tx, ctx.cfg)?;
+    let owners = own_logins(r, ctx.cfg)?;
     if owners.is_empty() {
         return Err(Error::usage(
             "loom doesn't know your GitHub login: `loom setting set self.github_logins <login>`, then this again",
         ));
     }
+    Ok((until, owners))
+}
+
+/// Turns it on (or moves its end) until `until`, 24h from now by default and 7 days at most: the owner's own
+/// critical act.
+pub fn on(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Throttle> {
+    let (until, owners) = terms(&*tx, ctx, until)?;
     ctx.prove_owner_for(crate::owner::Act::FullThrottle, &words(until, &owners))?;
     let data = json!({"until": until, "owners": owners});
     emit(tx, ctx, ctx.event(ty::THROTTLE_ON).subject("full").data(data).notify(None))?;

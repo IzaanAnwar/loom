@@ -59,6 +59,14 @@ pub struct AwayArgs {
     pub away_for: Option<String>,
 }
 
+/// `throttle.on`: full throttle for a duration (`12h`), 24h when left out or null, 7 days at most.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThrottleOnArgs {
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub span: Option<String>,
+}
+
 /// `room.stream`: one channel's messages (`all` when left out), older than `before`; loom's notices only with
 /// `notices` (agent chatter stays muted by default).
 #[derive(Debug, Default, Serialize, Deserialize)]
