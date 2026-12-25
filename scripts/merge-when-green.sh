@@ -185,11 +185,27 @@ delete_branch() {
   fi
 }
 
+# loom exits 75 when its database stayed busy past its own wait: the gate is asked again after a pause that doubles,
+# a bounded number of times, before the merge gives up.
+busy_tries=0 busy_pause="${MWG_BUSY_PAUSE_SEC:-5}"
+busy_again() {
+  (( ++busy_tries <= ${MWG_BUSY_TRIES:-5} )) || {
+    echo "loom's database stayed busy through $((busy_tries - 1)) retries; not merging. Re-run to try again." >&2
+    exit 1
+  }
+  echo "loom's database is busy ($1); asking again in ${busy_pause}s." >&2
+  sleep "$busy_pause"
+  busy_pause=$(( busy_pause * 2 ))
+  gate_busy=true
+}
+
 # The other author's check, the readiness and who may merge all live in loom.
 gate() {
   local synced own synced_head synced_base code=0
-  stale_head=false local_proof=''
-  synced="$(loom --json sync gh --pr "$url")" || { echo "loom sync gh --pr $url failed; not merging." >&2; exit 1; }
+  stale_head=false gate_busy=false local_proof=''
+  synced="$(loom --json sync gh --pr "$url")" || code=$?
+  if (( code == 75 )); then busy_again "loom sync gh"; return; fi
+  (( code == 0 )) || { echo "loom sync gh --pr $url failed; not merging." >&2; exit 1; }
   # The readiness loom checks is for the head it just synced: one other than the head this loop checked (a push in
   # between) is never merged; the loop reads the PR again instead.
   synced_head="$(jq -r '.pr.head_sha // empty' <<<"$synced")"
@@ -220,6 +236,8 @@ gate() {
   if $no_ci; then waived+=(--no-ci); fi
   if $owner_skip; then waived+=(--early); fi
   checked="$(loom --json gate check --pr "$url" --before merge --head "$head" --base "$base" ${waived[@]+"${waived[@]}"})" || code=$?
+  if (( code == 75 )); then busy_again "loom gate check"; return; fi
+  busy_tries=0 busy_pause="${MWG_BUSY_PAUSE_SEC:-5}"
   case "$code" in
     0)
       gate_open=false
@@ -322,7 +340,7 @@ check_behind() {
   [[ "$behind" =~ ^[0-9]+$ ]] || { echo "Could not compare $head with $base; not merging." >&2; exit 1; }
 }
 
-gated=false gate_open=false stale_head=false shown_gate='' shown_notice='' local_proof=''
+gated=false gate_open=false gate_busy=false stale_head=false shown_gate='' shown_notice='' local_proof=''
 scoped_head='' unrelated_check_urls='[]'
 poll="${MWG_POLL_SEC:-30}"
 deadline=$(( $(date +%s) + ${MWG_TIMEOUT_SEC:-$(( ${MWG_TIMEOUT_MIN:-90} * 60 ))} ))
@@ -341,6 +359,7 @@ while (( $(date +%s) < deadline )); do
   fi
   if ! $gated || $gate_open; then
     gate
+    if $gate_busy; then continue; fi
     if $stale_head; then sleep 5; continue; fi
     gated=true
   fi
@@ -395,6 +414,7 @@ while (( $(date +%s) < deadline )); do
   check_behind
   (( behind == 0 )) || continue
   gate
+  if $gate_busy; then continue; fi
   if $stale_head || $gate_open; then sleep "$poll"; continue; fi
   # LOOM-654, the base race: the base can still move between check_behind above and this merge. --match-head-commit
   # pins only the PR's head, not its base; GitHub then merges the head into the newer base, unchecked against it.

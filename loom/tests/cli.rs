@@ -2553,6 +2553,30 @@ fn a_write_on_a_database_busy_past_its_budget_exits_75() {
     assert!(took < Duration::from_secs(4), "it gave up at its budget: {took:?}");
 }
 
+/// Evidence added while another write holds the database longer than an ordinary write waits (a CI wait or sync
+/// that held it for 30 s and more) is still recorded once the lock frees.
+#[test]
+fn evidence_added_through_a_long_hold_is_recorded() {
+    let cli = Cli::new("cli-busy-evidence");
+    let id = cli.work("Evidence through a long hold", "high");
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let mut add = cli
+        .cmd(T0, &["evidence", "add", "--work", &id, "--kind", "review", "--revision", "3f9a2c1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(33));
+    assert!(add.try_wait().unwrap().is_none(), "it gave up at an ordinary write's 30 s");
+    drop(lock);
+    let code = exited(&mut add, Duration::from_secs(20));
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut add.stderr.take().unwrap(), &mut err).unwrap();
+    assert_eq!(code, 0, "{err}");
+    let listed = cli.run(T0, &["evidence", "list", "--work", &id]);
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("3f9a2c1"), "the evidence was recorded");
+}
+
 /// A heavy run waiting in the queue keeps its place through polls that find the database busy, and starts once the
 /// slot frees.
 #[cfg(unix)]

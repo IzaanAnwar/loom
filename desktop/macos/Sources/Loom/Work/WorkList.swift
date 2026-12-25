@@ -18,6 +18,8 @@ struct WorkList<Footer: View>: View {
     @FocusState private var focused: Bool
 
     private var shown: [WorkGroup] { groups.filter { !$0.items.isEmpty || $0.lane != nil } }
+    /// The lines in the order shown, for ⇧-click.
+    private var order: [String] { shown.filter(isOpen).flatMap(\.items).map(\.id) }
 
     var body: some View {
         ScrollViewReader { reader in
@@ -31,7 +33,7 @@ struct WorkList<Footer: View>: View {
                                     ItemLine(model: model, item: item, selected: model.selection == item.selection,
                                              renaming: model.shell.renaming == item.selection, finished: group.isFinished,
                                              note: group.notes[item.id],
-                                             notesColumn: model.shell.grouping == .changes)
+                                             notesColumn: model.shell.grouping == .changes, order: order)
                                         .draggable(item.id) { DragCard(title: item.short) }
                                         .plansDrop(model, on: group.lane, before: item.id)
                                         .id(item.selection)
@@ -70,7 +72,16 @@ struct WorkList<Footer: View>: View {
                 model.openWindow(selection)
                 return .handled
             }
+            .onKeyPress(.space) {
+                guard let selection = model.selection else { return .ignored }
+                model.shell.picks.toggle(selection.itemID)
+                return .handled
+            }
             .onKeyPress(.escape) {
+                if !model.shell.picks.isEmpty {
+                    model.shell.picks.clear()
+                    return .handled
+                }
                 guard model.selection != nil else { return .ignored }
                 model.select(nil)
                 return .handled
@@ -104,8 +115,9 @@ struct WorkList<Footer: View>: View {
         .plansDrop(model, on: group.lane, before: nil)
     }
 
+    /// The Stale list is for triage, so none of its groups starts folded.
     private func isOpen(_ group: WorkGroup) -> Bool {
-        !group.folds || !model.shell.folded.contains(group.id)
+        !group.folds || model.shell.staleOnly || !model.shell.folded.contains(group.id)
     }
 
     /// Moves the open item up or down the visible lines; with none open, opens the first.
@@ -159,6 +171,19 @@ extension TodayModel {
 }
 
 extension TodayModel {
+    /// A click on Work: ⌘ picks or unpicks the item, ⇧ picks every item from the last one picked to it, and a plain
+    /// click drops the picks and opens it as `click` does.
+    func click(_ item: BoardItem, order: [String]) {
+        switch PickClick(NSApp.currentEvent?.modifierFlags ?? []) {
+        case .toggle: shell.picks.toggle(item.id)
+        case .extend: shell.picks.extend(to: item.id, in: order)
+        case .open:
+            shell.picks.restart(at: item.id)
+            shell.focus = item.id
+            click(item.selection)
+        }
+    }
+
     /// A click on an item opens it beside the page, or closes it when it is open; the second click of a double-click
     /// opens it in its own window instead, so only one of the two shows.
     func click(_ item: Selection) {

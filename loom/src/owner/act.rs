@@ -12,7 +12,8 @@
 //! - `Money`: a setting or config key about money, pricing or payments.
 //! - `Merge`: who merges, or the checks that guard a merge (`merge.*`, `[council]`, `[local_proof]`, `[deploy]`,
 //!   the `[domain]` paths that select checks, `agent.ancestors`), and handing the owner's PR to an agent.
-//! - `Delete`: deleting data or other people's work (`search forget`, `link leave`).
+//! - `Delete`: deleting data or other people's work (`search forget`, `link leave`), and stopping a running agent,
+//!   whose unsaved work goes with it.
 //! - `OwnerIdentity`: who the owner is (`[self]`) or how he is proven (`owner.*` settings).
 //! - `Script`: running a script an agent asked for, from Needs you.
 //! - `OwnerSetting`: applying an agent's ask to change an owner-only setting (`principles.*`, `team.*`).
@@ -104,6 +105,11 @@ impl Act {
         }
     }
 
+    /// Stopping a running session or helper: its unsaved work is lost, so it asks like a delete.
+    pub fn of_stop() -> Act {
+        Act::Delete
+    }
+
     /// Approving a proposed plan, which creates its items: ordinary.
     pub fn of_plan() -> Act {
         Act::Ordinary
@@ -165,6 +171,7 @@ mod tests {
         assert_eq!(Act::of_key("capacity.builders"), Act::Ordinary);
         assert_eq!(Act::of_keys(["capacity.builders", "self.name"]), Act::OwnerIdentity);
         assert!(!Act::of_plan().critical());
+        assert!(Act::of_stop().critical(), "stopping an agent loses its unsaved work");
         assert!(!Act::Ordinary.critical() && Act::Grant.critical());
     }
 }

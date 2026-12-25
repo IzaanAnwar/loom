@@ -203,7 +203,12 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
         }
         ty::SESSION_ENDED => {
             let Some(mut s) = session(tx, ev)? else { return Ok(a) };
-            let reason = data_str(ev, "reason").unwrap_or("ended").to_string();
+            let mut reason = data_str(ev, "reason").unwrap_or("ended").to_string();
+            // The process the owner stopped ends again on its own: the owner's stop stays the reason.
+            let stopped = crate::domain::ops::resume::STOPPED_BY_OWNER;
+            if s.ended_at.is_some() && s.end_reason.as_deref() == Some(stopped) {
+                reason = stopped.to_string();
+            }
             s.ended_at = Some(ev.ts);
             s.end_reason = Some(reason.clone());
             tx.upsert_session(&s)?;

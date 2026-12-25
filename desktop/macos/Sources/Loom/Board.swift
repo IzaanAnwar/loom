@@ -56,6 +56,12 @@ struct BoardItem: Identifiable, Hashable {
     let finishedAt: Date?
     /// The shared item an agent item carries out.
     let sharedID: String?
+    /// Started, no session on it, nothing moved for a week, and not snoozed: Work's Stale list.
+    var isStale = false
+    /// Snoozed until this day.
+    var snoozedUntil: String?
+    /// Blocked by hand: Unblock lifts it.
+    var isBlocked = false
     /// Its line's or card's one tooltip, made once with the item rather than on every draw.
     private(set) var tooltip = ""
 
@@ -119,6 +125,9 @@ struct BoardItem: Identifiable, Hashable {
         stageSince = card.stageSince?.loomDate
         finishedAt = card.finishedAt
         sharedID = card.sharedID
+        isStale = card.stale == true
+        snoozedUntil = card.snoozedUntil
+        isBlocked = card.blocked == true
         tooltip = tooltipWords
     }
 }
@@ -174,6 +183,16 @@ final class Shell {
     var showsArchived = false
     /// Work shows only the items with an ask waiting on the owner (⇧⌘A).
     var asksOnly = false
+    /// Work shows only the stale items, to triage them.
+    var staleOnly = false
+    /// The items picked for one act on them all.
+    var picks = WorkPicks()
+    /// The card the arrow keys are on, on the board.
+    var focus: String?
+    /// An agent or helper the owner asked to stop, waiting for him to confirm.
+    var stopping: StopRequest?
+    /// The small form an item lever opens: who to give it to, a reason, a day, a QA check.
+    var itemSheet: ItemSheet?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -208,7 +227,7 @@ final class Shell {
     var space: Space? { spaces.first { $0.key == spaceKey } }
 
     var hasFilters: Bool {
-        !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty || showsArchived || asksOnly
+        !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty || showsArchived || asksOnly || staleOnly
     }
 
     /// The filters that narrow the page, in words: "label vcs", "assigned to kai", "module ITEM-868", "in In review".
@@ -223,7 +242,7 @@ final class Shell {
 
     /// The Group menu's title: the repo, and how many filters narrow it, so an empty page never hides why.
     var filterSummary: String {
-        let count = filterWords.count + (showsArchived ? 1 : 0) + (asksOnly ? 1 : 0)
+        let count = filterWords.count + (showsArchived ? 1 : 0) + (asksOnly ? 1 : 0) + (staleOnly ? 1 : 0)
         return [space?.name ?? "All repos", count > 0 ? plural(count, "filter") : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -232,6 +251,7 @@ final class Shell {
         let place = space.map { " in \($0.name)" } ?? ""
         let filters = filterWords.joined(separator: ", ")
         let asks = asksOnly ? (filters.isEmpty ? " asks you" : " asks you and") : ""
+        if staleOnly { return "No stale item\(place): every started item moved in the last week or has a session on it." }
         return "No \(showsArchived ? "archived" : "open") item\(place)\(asks)\(filters.isEmpty ? "" : " matches \(filters)")."
     }
 
@@ -242,6 +262,7 @@ final class Shell {
         stageFilter = []
         showsArchived = false
         asksOnly = false
+        staleOnly = false
     }
 
     func inSpace(_ item: BoardItem) -> Bool {
@@ -256,6 +277,7 @@ final class Shell {
         if let moduleFilter, item.module != moduleFilter { return false }
         if !stageFilter.isEmpty, !stageFilter.contains(item.stage) { return false }
         if asksOnly, item.ask == nil { return false }
+        if staleOnly, !item.isStale { return false }
         return true
     }
 }

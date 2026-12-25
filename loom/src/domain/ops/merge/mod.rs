@@ -18,7 +18,7 @@ use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::Reader;
 
-pub use lines::{Line, LineMark, READY, line_mark, retire, settle};
+pub use lines::{Line, LineMark, READY, line_mark, retire, settle, warm};
 pub use look::{
     LOOK, LOOK_OPTIONS, LOOKS_GOOD, answer_look, guard_look, is_look, look_confirmation, look_needs_proof, looked,
     refuse_copy,

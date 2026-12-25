@@ -1,9 +1,11 @@
 //! A GraphQL PR node as loom's `pr` row plus the facts its events carry. Pure: no store access.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use super::ci::{self, CiFacts};
-use super::node::{CheckBranch, CheckContext, CheckWorkflowRun, PrNode};
+use super::node::{CheckBranch, CheckContext, CheckWorkflowRun, Commit, PrNode};
 use crate::clock::Ts;
 use crate::domain::model::*;
 use crate::domain::ops::local_proof::NOT_STARTED;
@@ -239,9 +241,15 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, facts: CiFacts) -> Sn
 pub(super) fn pr_checks<'a>(
     rollup: Option<&'a super::node::Rollup>,
     head_ref: &str,
+    newest: &NewestRuns,
 ) -> (CiState, Vec<&'a CheckContext>) {
     let Some(rollup) = rollup else { return (CiState::None, Vec::new()) };
-    let contexts: Vec<_> = rollup.contexts.checks.iter().filter(|check| !unrelated_push(check, head_ref)).collect();
+    let contexts: Vec<_> = rollup
+        .contexts
+        .checks
+        .iter()
+        .filter(|check| !unrelated_push(check, head_ref) && !newest.replaced_check(check))
+        .collect();
     let state = match rollup.state.as_str() {
         "SUCCESS" => CiState::Success,
         "FAILURE" | "ERROR" => CiState::Failure,
@@ -265,6 +273,74 @@ pub(super) fn pr_checks<'a>(
 fn unrelated_push(check: &CheckContext, head_ref: &str) -> bool {
     let suite = check.check_suite.as_ref();
     suite.is_some_and(|s| pushed_elsewhere(s.branch.as_ref(), s.workflow_run.as_ref(), head_ref))
+}
+
+/// The runs on a PR's head, by workflow, event and branch, for telling which ones a rerun replaced. Only runs that
+/// count as the PR's CI are read (a tag's push of the same commit is never a rerun of the branch's). A check of an
+/// older run no longer counts once a newer run of the same workflow reports a check of the same name that ran, so a
+/// newer run whose jobs skipped never hides a real failure; a check still named with an unexpanded `${{ }}` (a matrix
+/// cancelled before it expanded) gives way to any newer run of its workflow.
+#[derive(Debug, Default)]
+pub(super) struct NewestRuns {
+    newest: BTreeMap<RunKey, i64>,
+    names: BTreeMap<RunKey, Vec<(i64, String)>>,
+}
+
+/// A workflow's id, the event that started the run and the branch it ran for.
+type RunKey = (i64, String, String);
+
+impl NewestRuns {
+    pub(super) fn of(commit: Option<&Commit>, head_ref: &str) -> NewestRuns {
+        let mut runs = NewestRuns::default();
+        let suites = commit.and_then(|c| c.check_suites.as_ref()).into_iter().flat_map(|s| s.iter());
+        for suite in suites.filter(|s| !pushed_elsewhere(s.branch.as_ref(), s.workflow_run.as_ref(), head_ref)) {
+            runs.saw(run_key(suite.branch.as_ref(), suite.workflow_run.as_ref()), None);
+        }
+        let checks = commit.and_then(|c| c.status_check_rollup.as_ref()).into_iter();
+        for check in checks.flat_map(|r| r.contexts.checks.iter()).filter(|c| !unrelated_push(c, head_ref)) {
+            // A skipped job ran nothing: it replaces no earlier result of its name.
+            let ran = check.conclusion.as_deref() != Some("SKIPPED");
+            runs.saw(check_key(check), check.name.as_deref().filter(|_| ran));
+        }
+        runs
+    }
+
+    fn saw(&mut self, key: Option<(RunKey, i64)>, name: Option<&str>) {
+        let Some((key, id)) = key else { return };
+        if let Some(name) = name {
+            self.names.entry(key.clone()).or_default().push((id, name.to_string()));
+        }
+        let at = self.newest.entry(key).or_insert(id);
+        *at = id.max(*at);
+    }
+
+    /// A newer run of the suite's workflow, event and branch is on the head.
+    pub(super) fn replaced_suite(&self, branch: Option<&CheckBranch>, run: Option<&CheckWorkflowRun>) -> bool {
+        run_key(branch, run).is_some_and(|(key, id)| self.newest.get(&key).is_some_and(|newest| *newest > id))
+    }
+
+    /// A newer run of the check's workflow reports a check of its name, or any newer run does when its name was
+    /// never expanded.
+    pub(super) fn replaced_check(&self, check: &CheckContext) -> bool {
+        let (Some((key, id)), Some(name)) = (check_key(check), check.name.as_deref()) else { return false };
+        if name.contains("${{") {
+            return self.newest.get(&key).is_some_and(|newest| *newest > id);
+        }
+        self.names.get(&key).is_some_and(|seen| seen.iter().any(|(other, n)| *other > id && n == name))
+    }
+}
+
+fn check_key(check: &CheckContext) -> Option<(RunKey, i64)> {
+    let suite = check.check_suite.as_ref()?;
+    run_key(suite.branch.as_ref(), suite.workflow_run.as_ref())
+}
+
+/// A run's workflow, event and branch, and its id; None when GitHub named no workflow or run id.
+fn run_key(branch: Option<&CheckBranch>, run: Option<&CheckWorkflowRun>) -> Option<(RunKey, i64)> {
+    let run = run?;
+    let workflow = run.workflow.as_ref()?.database_id?;
+    let branch = branch.map(|b| b.name.clone()).unwrap_or_default();
+    Some(((workflow, run.event.clone().unwrap_or_default(), branch), run.database_id?))
 }
 
 /// A suite run by a push to a ref other than the PR's head branch (a tag's deploy).
@@ -507,8 +583,8 @@ fn a_tag_deploy_failure_does_not_count_as_pr_ci() {
         }]}
     }))
     .unwrap();
-    let (state, checks) = pr_checks(Some(&rollup), "feature");
+    let (state, checks) = pr_checks(Some(&rollup), "feature", &NewestRuns::default());
     assert_eq!(state, CiState::None);
     assert!(checks.is_empty());
-    assert_eq!(pr_checks(Some(&rollup), "v1.2.3").0, CiState::Failure);
+    assert_eq!(pr_checks(Some(&rollup), "v1.2.3", &NewestRuns::default()).0, CiState::Failure);
 }

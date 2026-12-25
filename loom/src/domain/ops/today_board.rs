@@ -60,7 +60,16 @@ pub struct Row {
     pub health: Option<Health>,
     /// When it finished (`finished_at`); null while it has not.
     pub finished_at: Option<Ts>,
+    /// Started, with no session on it and nothing moved for `STALE_FOR`: Work's Stale list, for triage.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
+    /// Snoozed (`work snooze`): out of Today and the Stale list until this day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<String>,
 }
+
+/// How long a started item may sit with no session and no change before it counts as stale.
+pub const STALE_FOR: std::time::Duration = super::digest::STALE_OWNED;
 
 impl std::ops::Deref for Row {
     type Target = Work;
@@ -105,7 +114,26 @@ fn row(r: &dyn Reader, ctx: &Ctx, doing: &Doing, work: Work) -> Result<Row> {
             ci: pr.ci,
         }),
         work,
+        stale: false,
+        snoozed_until: None,
     })
+}
+
+/// The days items are snoozed until, for those still snoozed today.
+fn snoozed(r: &dyn Reader, day: Date) -> Result<BTreeMap<String, Date>> {
+    Ok(r.meta_prefix(SNOOZE)?
+        .into_iter()
+        .filter_map(|(key, date)| Some((key.strip_prefix(SNOOZE)?.to_owned(), Date::parse(&date, DATE).ok()?)))
+        .filter(|(_, until)| day < *until)
+        .collect())
+}
+
+/// Whether a row is stale at `now`: open and started, no session on it, and its stage and state unchanged for
+/// `STALE_FOR`.
+pub fn is_stale(row: &Row, now: Ts) -> bool {
+    let open = !matches!(row.work.state, WorkState::Done | WorkState::Cancelled);
+    let last = [row.work.stage_since, row.work.state_since].into_iter().flatten().max().unwrap_or(row.work.created_at);
+    open && row.place.is_some() && row.health.is_none() && now.secs_since(last) >= STALE_FOR.as_secs() as i64
 }
 
 /// When an item finished: when it became done, else when its stage shipped (verified on QA or in prod, as Home's
@@ -226,14 +254,9 @@ pub fn read_with(r: &dyn Reader, ctx: &Ctx, doing: &Doing) -> Result<TodayBoard>
         .into_iter()
         .filter_map(|event| event.work_id)
         .collect();
-    let snoozed: BTreeSet<String> = r
-        .meta_prefix(SNOOZE)?
-        .into_iter()
-        .filter(|(_, date)| Date::parse(date, DATE).is_ok_and(|until| day < until))
-        .filter_map(|(key, _)| key.strip_prefix(SNOOZE).map(str::to_owned))
-        .collect();
+    let snoozed = snoozed(r, day)?;
     for work in r.works(&WorkQuery { horizons: vec![Horizon::Now], done_since: Some(start), ..Default::default() })? {
-        if snoozed.contains(&work.id) {
+        if snoozed.contains_key(&work.id) {
             continue;
         }
         let touched = touched.contains(&work.id) || (start..=ctx.now).contains(&work.created_at);
@@ -281,13 +304,25 @@ pub fn agent_board(r: &dyn Reader, ctx: &Ctx, doing: &Doing, filter: AgentFilter
     if filter == AgentFilter::Done {
         works.truncate(DONE_SHOWN);
     }
-    works.into_iter().map(|work| row(r, ctx, doing, work)).collect()
+    let snoozed = snoozed(r, day_start(ctx.now, offset_at(ctx.cfg.today.utc_offset_minutes)).0)?;
+    let mut rows = Vec::with_capacity(works.len());
+    for work in works {
+        let mut row = row(r, ctx, doing, work)?;
+        row.snoozed_until = snoozed.get(&row.work.id).map(Date::to_string);
+        row.stale = row.snoozed_until.is_none() && is_stale(&row, ctx.now);
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 pub fn snooze(tx: &mut dyn Tx, ctx: &Ctx, id: &str, until: &str) -> Result<Date> {
     ctx.as_owner("only the owner can snooze an item")?;
     let work = need_work(tx, id)?;
     let date = Date::parse(until, DATE).map_err(|_| Error::usage("use a date in YYYY-MM-DD form"))?;
+    let today = day_start(ctx.now, offset_at(ctx.cfg.today.utc_offset_minutes)).0;
+    if date <= today {
+        return Err(Error::usage(format!("snooze until a day after today ({today}), not {date}")));
+    }
     tx.set_meta(&format!("{SNOOZE}{}", work.id), &date.to_string())?;
     Ok(date)
 }

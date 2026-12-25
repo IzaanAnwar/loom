@@ -145,5 +145,21 @@
   "sessions.restore",
   "session.describe",
   "throttle.on",
-  "throttle.off"
+  "throttle.off",
+  "session.rest",
+  "session.wake",
+  "session.stop",
+  "run.stop",
+  "run.resume",
+  "work.new",
+  "work.start",
+  "work.cancel",
+  "work.snooze",
+  "work.horizon",
+  "work.block",
+  "work.unblock",
+  "work.done",
+  "work.done.check",
+  "evidence.qa",
+  "shared.archive.many"
 ]
