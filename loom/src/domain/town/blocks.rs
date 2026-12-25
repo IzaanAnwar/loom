@@ -16,10 +16,36 @@ use crate::domain::model::{DecisionState, ExecState, GateFor, PrState};
 use crate::domain::ops::local_proof::{CiStart, ci_start};
 use crate::domain::ops::msg::Member;
 use crate::domain::ops::room::{Room, Waiting};
-use crate::domain::ops::{Ctx, lock, queue};
+use crate::domain::ops::{Ctx, law, lock, queue};
 use crate::error::Result;
 use crate::owner::Act;
 use crate::store::{EventQuery, PrQuery, Reader};
+
+/// The builder slots' roadblock in words: how many wait, and for what.
+fn slot_title(b: &Builders, queued: usize) -> String {
+    let wait = if queued == 1 { "1 builder waits".to_string() } else { format!("{queued} builders wait") };
+    if b.limit == 0 {
+        format!("{wait} for room on this machine · {} running", b.live)
+    } else {
+        format!("{wait} for a free slot · {} of {} in use", b.live, b.limit)
+    }
+}
+
+/// The most builders the town may ask for in one clear.
+const BUILDERS_MAX: u32 = 64;
+
+/// What frees a builder: one more under the owner's ceiling when that ceiling is what's full; otherwise the machine
+/// is full, and a ceiling would not help, so the queue opens.
+fn slot_clear(b: &Builders) -> Clear {
+    match b.ceiling {
+        Some(c) if b.live >= c && c < BUILDERS_MAX => {
+            let args = json!({"builders": c + 1, "why": "from the town: builders queued"});
+            let effect = Some(format!("builders {} → {}", c, c + 1));
+            clear("Allow one more builder", "capacity.set", args, Act::Ordinary, Clearer::Owner, effect)
+        }
+        _ => clear("Open the queue", "coord.get", json!({}), Act::Ordinary, Clearer::Owner, None),
+    }
+}
 
 /// A refused claim stands as a block for this long unless it is taken again.
 const HOLD_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
@@ -144,21 +170,14 @@ pub fn derive(
             d.b.since = d.b.since.min(run.started_at);
         }
         let b = &st.hall.builders;
-        d.b.title = format!("Builders {}/{} · {} queued", b.live, b.limit, queued.len());
+        d.b.title = slot_title(b, queued.len());
         // Live builders stuck behind the heavy lock hold their slots: the slot block is that lock's.
         if out.get("lock:heavy").is_some_and(|l| {
             l.stops.iter().any(|x| st.residents.get(x).is_some_and(|v| v.role.as_deref() == Some("builder")))
         }) {
             d.b.caused_by = Some("lock:heavy".into());
         }
-        d.b.clears.push(clear(
-            "Allow one more builder",
-            "capacity.set",
-            json!({"builders": b.limit + 1, "why": "from the town: builders queued"}),
-            Act::Ordinary,
-            Clearer::Owner,
-            Some(format!("builders {} → {}", b.limit, b.limit + 1)),
-        ));
+        d.b.clears.push(slot_clear(b));
         out.insert(d.b.id.clone(), d.b);
     }
 
@@ -187,6 +206,12 @@ pub fn derive(
             _ => format!("Answer {id}"),
         };
         d.b.clears.push(clear(&label, "decision.card", json!({"id": id}), act, Clearer::Owner, None));
+        // an ask of a kind a law may cover offers that law: this ask and the next ones of its kind need no answer
+        if let Some(kind) = law::kind_of(r, &id)? {
+            let args = json!({"kind": kind.as_string(), "from": [id]});
+            let law = clear("Make it a law", "town.law.make", args, Act::Grant, Clearer::Owner, Some(kind.label()));
+            d.b.clears.push(law);
+        }
         out.insert(key, d.b);
     }
 
@@ -399,6 +424,21 @@ mod tests {
             .collect();
         chain(&mut out, &State::default());
         assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn with_no_builder_ceiling_the_slot_clear_opens_the_queue() {
+        let none = Builders { live: 4, limit: 0, queued: 2, ceiling: None };
+        let c = slot_clear(&none);
+        assert_eq!((c.op.as_str(), c.args.clone()), ("coord.get", json!({})), "never a ceiling of 1");
+        assert_eq!(slot_title(&none, 2), "2 builders wait for room on this machine · 4 running");
+        let measured = Builders { live: 5, limit: 5, queued: 1, ceiling: None };
+        assert_eq!(slot_clear(&measured).op, "coord.get", "the machine is full: a ceiling would not start one");
+        let roomy = Builders { live: 3, limit: 3, queued: 1, ceiling: Some(8) };
+        assert_eq!(slot_clear(&roomy).op, "coord.get", "under its ceiling the machine is what is full");
+        let six = Builders { live: 6, limit: 6, queued: 1, ceiling: Some(6) };
+        assert_eq!(slot_clear(&six).args["builders"], 7);
+        assert_eq!(slot_title(&six, 1), "1 builder waits for a free slot · 6 of 6 in use");
     }
 
     #[test]
