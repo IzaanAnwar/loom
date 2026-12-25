@@ -254,6 +254,8 @@ mod tests {
     #[test]
     fn a_stepped_sync_that_cannot_open_its_connection_is_recorded() {
         let (dir, mut app) = app_at("sync-open");
+        // A sync plans only with a repo to read.
+        (app.cfg.gh.owner, app.cfg.gh.repos) = ("acme".into(), [("app".into(), "acme-app".into())].into());
         let (cfg, now) = (app.cfg.clone(), app.clock.now());
         let plan = app.db.read(|r| pipeline::plan(r, &cfg, now)).unwrap();
         let fetched = pipeline::Fetched {
