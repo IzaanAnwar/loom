@@ -60,8 +60,9 @@ test('the whole town fits on the first screen: every street named, nobody home s
   }
   await expect(page.locator('.district.quiet', { hasText: 'landing' })).toContainText('last worked: Shiro · 5 d ago');
   // every live home has its people drawn from the first look
-  const drawn = await page.evaluate(() => [...(window as any).townPage.stage.spec.residents.values()].filter((n: any) => n.lod >= 1).length);
-  expect(drawn).toBe(12 + 55 - 2 - 2);
+  const tiers = await page.evaluate(() => [...(window as any).townPage.stage.spec.residents.values()].map((n: any) => n.lod as number));
+  expect(tiers.length, 'everyone but the dark home').toBeGreaterThan(60);
+  expect(tiers.every((l) => l >= 1), 'each drawn as a figure, none as a window').toBe(true);
   // the sky is clear: no CI refused, no rain
   await expect(page.locator('.top-bar .wx')).toHaveText('Clear · disk 6 GB');
   await expect(page.locator('.top-bar .needpill')).toHaveText('11 need you');

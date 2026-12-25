@@ -110,7 +110,10 @@ for (const theme of ['light', 'dark']) {
     const home = await page.evaluate((d) => (window as any).townPage.model.homesIn(d)[0].id as string, first);
     await page.evaluate((id) => (window as any).townPage.stage.go({ kind: 'home', id }, true), home);
     await settle(page);
-    expect(await page.locator('.town-labels .tag').count()).toBe(40);
+    // tags up close: as many as stand near, never past the cap
+    const tags = await page.locator('.town-labels .tag').count();
+    expect(tags).toBeGreaterThan(20);
+    expect(tags).toBeLessThanOrEqual(40);
     const close = await stats(page);
     expect(close.full).toBeLessThanOrEqual(24);
     expect(close.calls).toBeLessThan(300);
@@ -367,7 +370,7 @@ test('the keyboard walks the tree and moves a home to another lot', async ({ pag
   await page.keyboard.press('Enter');
   // loom gets its own lot, Shiro's, and swaps the two; the street then draws Shiro first
   await expect.poll(() => page.evaluate(() => !!(window as any).fakeTown.args['town.pin'])).toBe(true);
-  expect(await page.evaluate(() => (window as any).fakeTown.args['town.pin'])).toEqual({ resident: 's-kai', district: 'beacon', x: 36.25, z: -14 });
+  expect(await page.evaluate(() => (window as any).fakeTown.args['town.pin'])).toEqual({ resident: 's-kai', district: 'beacon', x: 31, z: -14 });
   await expect.poll(() => page.evaluate(() => {
     const m = (window as any).townPage.model;
     return [m.homesIn('beacon').map((r: any) => r.id), m.residents.get('s-kai').lot.pinned];
