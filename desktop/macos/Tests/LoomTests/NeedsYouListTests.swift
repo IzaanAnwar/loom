@@ -3,7 +3,7 @@ import Testing
 @testable import Loom
 
 /// Today lists each thing once: an ask a Needs-you row stands for is left out, and only when that read came in.
-@Suite struct NeedsYouListTests {
+@MainActor @Suite struct NeedsYouListTests {
     private func board() throws -> TodaySnapshot {
         let json = """
         {"date": "2026-12-25", "owner": true, "decisions": [], "asks": [], "reviews": [], "blocked": [], "today": [],
