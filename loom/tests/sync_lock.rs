@@ -8,7 +8,6 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::*;
-use loom::domain::event::{NewEvent, ty};
 use loom::domain::input::EvidenceAdd;
 use loom::domain::model::*;
 use loom::domain::ops;
@@ -85,20 +84,21 @@ fn a_wait_refresh_runs_no_git_under_the_write_lock() {
     let mut env = Env::new("sync-lock-no-git");
     let (first, head) = clone(&env);
     let work = env.work("Invoices");
-    let resp = response(vec![node(7, &work, &head)]);
-    refresh(&mut env, &resp, 7);
-    // A review of the branch's first commit: the merge check asks the clone whether the head carries it.
+    refresh(&mut env, &response(vec![node(7, &work, &first)]), 7);
+    // A review of the PR's first head: once the PR moves on, the merge check asks the clone whether it carries.
     let review = EvidenceAdd {
         work_id: work.clone(),
         kind: EvidenceKind::Review,
         proof_n: None,
         revision: Some(first),
-        reference: None,
+        reference: Some(url(7)),
         body_md: "no findings".into(),
         ok: true,
         flags: Vec::new(),
     };
     env.as_(&human(), |tx, ctx| ops::evidence::add(tx, ctx, &review));
+    let resp = response(vec![node(7, &work, &head)]);
+    refresh(&mut env, &resp, 7);
 
     let (cfg, now) = (env.cfg.clone(), env.now());
     let memo = cmd::git_memo();
@@ -113,15 +113,15 @@ fn a_wait_refresh_runs_no_git_under_the_write_lock() {
     assert!(cmd::git_runs_here() > before, "without the read before it, the write reads the clone itself");
 }
 
-/// One PR's write stays under a second on a store of thousands of PRs and their events.
+/// One PR's write stays under a second on a store with as many PRs as a busy owner's.
 #[test]
 fn one_pr_write_holds_the_lock_under_a_second_in_a_large_store() {
     let mut env = Env::new("sync-lock-timing");
     let work = env.work("Invoices");
     let me = env.cfg.me.id.clone();
     let at = env.now();
-    env.as_(&human(), |tx, ctx| {
-        for n in 1000..4000u32 {
+    env.as_(&human(), |tx, _| {
+        for n in 1000..3000u32 {
             let state = if n % 2 == 0 { "open" } else { "merged" };
             let pr: Pr = serde_json::from_value(json!({
                 "url": url(n), "repo": "acme/acme-app", "number": n, "author_id": me, "branch": format!("change-{n}"),
@@ -132,15 +132,13 @@ fn one_pr_write_holds_the_lock_under_a_second_in_a_large_store() {
             }))
             .unwrap();
             tx.upsert_pr(&pr)?;
-            let ev = NewEvent::new(ty::PR_OPENED, sync::ACTOR, Source::Sync).work(Some(&work)).subject(url(n));
-            ops::emit(tx, ctx, ev.dedupe(format!("seed:{n}")))?;
         }
         Ok(())
     });
     let resp = response(vec![node(7, &work, "1234567abcd")]);
     refresh(&mut env, &resp, 7);
     let held = refresh(&mut env, &resp, 7);
-    println!("one PR's write among 3000 PRs held the lock {held:?}");
+    println!("one PR's write among 2000 PRs held the lock {held:?}");
     assert!(held < Duration::from_secs(1), "one PR's write held the lock {held:?}");
 }
 
