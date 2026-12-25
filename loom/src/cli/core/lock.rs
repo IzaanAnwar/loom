@@ -185,9 +185,9 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
             });
             let how = Hold { ttl, wait, release, local };
             let code = match hold(app, &domain, how, &command.join(" "), cmd, build) {
-                Err(e) if let Some(sig) = stopped_by(&e) => {
+                Err(e) if stopped_by(&e).is_some() => {
                     crate::errln!("loom: {}", e.message);
-                    128 + sig
+                    128 + stopped_by(&e).unwrap_or_default()
                 }
                 other => other?,
             };
