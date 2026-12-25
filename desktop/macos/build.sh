@@ -19,7 +19,7 @@ trap 'rm -rf "$generated"' EXIT
     cd "$root/loom"
     cargo build --locked --release -p loom-ffi --features bindgen
 )
-(cd "$root/loom" && "$CARGO_TARGET_DIR/release/loom-bindgen" generate \
+(cd "$root/loom" && "$CARGO_TARGET_DIR/release/loom-bindgen" generate --no-format \
     --library "$CARGO_TARGET_DIR/release/libloom_ffi.dylib" \
     --crate loom_ffi \
     --language swift --out-dir "$generated")

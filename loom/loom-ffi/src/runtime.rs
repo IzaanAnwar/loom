@@ -38,6 +38,10 @@ pub(crate) struct Paths {
     /// Opened from `--db` (and `--config`): nothing falls back to the user's files, not even the repo picker's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
+    /// A second instance for calls that take long (a clean, a stop): only the database, with no hub link, change
+    /// poller or search keeper, which the window's own instance already runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    worker: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -71,6 +75,7 @@ impl Paths {
                     acli: find_tool("acli"),
                     caller: Identity::Owner,
                     pinned: true,
+                    worker: false,
                 };
                 paths.config()?;
                 Ok(paths)
@@ -90,6 +95,7 @@ impl Paths {
             acli: find_tool("acli"),
             caller: Identity::Owner,
             pinned: false,
+            worker: false,
         })
     }
 
@@ -165,7 +171,8 @@ fn agent_started(cfg: &Config) -> bool {
 
 pub(crate) struct Runtime {
     app: App,
-    poller: ChangePoller,
+    /// None in a worker instance (`Paths::worker`), as are the link and the keeper.
+    poller: Option<ChangePoller>,
     /// The background link; its refusal of a secret is what `shared.list` answers while it stands.
     live_link: Option<desktop::LiveLink>,
     /// The config file this instance runs on, which the repo picker writes; with none (loom's built-in defaults) the
@@ -175,7 +182,7 @@ pub(crate) struct Runtime {
     sign_in: Option<(Endpoints, DeviceCode)>,
     /// This app's bid to keep the search index; closing the runtime stops it.
     #[allow(dead_code)]
-    keeper: std::sync::Arc<loom::search::fresh::Keeper>,
+    keeper: Option<std::sync::Arc<loom::search::fresh::Keeper>>,
     /// The town the page reads, kept between its reads.
     place: crate::town::Place,
 }
@@ -207,12 +214,24 @@ impl Runtime {
         if paths.pinned {
             github::isolate_thread(&app.cfg.gh);
         }
+        // A worker opens the database only; the window's instance follows changes and keeps the index.
+        if paths.worker {
+            return Ok(Self {
+                app,
+                poller: None,
+                live_link: None,
+                config_file,
+                sign_in: None,
+                keeper: None,
+                place: Default::default(),
+            });
+        }
         // The app keeps the search index fresh and embedded while it runs, unless `loom serve` already does; a
         // launch pinned to its own files indexes loom's rows only, never the owner's transcripts and docs.
         let embedder = loom::search::fresh::embedder(&paths.database);
         let keeper =
-            loom::search::fresh::start_keeper(paths.database.clone(), app.cfg.clone(), !paths.pinned, embedder)?;
-        let poller = ChangePoller::new(&app, &paths.database)?;
+            Some(loom::search::fresh::start_keeper(paths.database.clone(), app.cfg.clone(), !paths.pinned, embedder)?);
+        let poller = Some(ChangePoller::new(&app, &paths.database)?);
         let live_link = if app.caller.has_env_signal() {
             None
         } else {
@@ -346,7 +365,9 @@ impl Runtime {
             }
             Operation::ChangesPoll => {
                 let denied = self.live_link.as_ref().and_then(desktop::LiveLink::denied);
-                value(self.poller.poll(arguments(args)?, denied)?)
+                let poller =
+                    self.poller.as_mut().ok_or_else(|| Error::usage("a worker instance follows no changes"))?;
+                value(poller.poll(arguments(args)?, denied)?)
             }
             Operation::GithubStatus => {
                 empty(args)?;
@@ -812,6 +833,21 @@ mod tests {
         assert_eq!(github::status(&gh).via, "none");
         github::configure_thread(&gh, true);
         assert!(github::repos(&gh).is_err() && !github::keychain_allowed(), "a later setup never undoes the isolation");
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A worker instance opens the database only: no hub link, change poller or search keeper beside the window's.
+    #[test]
+    fn a_worker_instance_runs_no_link_poller_or_keeper() {
+        let dir = scratch("worker");
+        let database = dir.join("loom.db");
+        let mut paths = Paths::launch(None, Some(database.display().to_string())).unwrap();
+        paths.worker = true;
+        let mut runtime = Runtime::open(paths).unwrap();
+        assert!(runtime.live_link.is_none() && runtime.poller.is_none() && runtime.keeper.is_none());
+        assert!(runtime.dispatch("health.get", "{}").is_ok(), "it answers page calls");
+        assert!(runtime.dispatch("changes.poll", r#"{"after_seq": -1, "limit": 1}"#).is_err());
         drop(runtime);
         let _ = std::fs::remove_dir_all(dir);
     }
