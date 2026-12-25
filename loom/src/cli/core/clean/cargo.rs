@@ -223,9 +223,10 @@ pub(in crate::cli::core) fn unit_id(target: &Path, r: &units::Reclaimable) -> St
     format!("units {} {} {}", target.display(), r.worktree, unit_why(r))
 }
 
-/// The item `clean` lists a shared folder under, whether it goes whole or is trimmed.
-pub(in crate::cli::core) fn folder_id(target: &Path) -> String {
-    format!("shared {}", target.display())
+/// The item `clean` lists a shared folder under. The id carries how it goes, whole or trimmed, so a folder picked to
+/// be trimmed is never removed whole because it went stale after the preview, nor the other way round.
+pub(in crate::cli::core) fn folder_id(target: &Path, whole: bool) -> String {
+    format!("shared {} {}", if whole { "whole" } else { "trim" }, target.display())
 }
 
 /// Frees provably unused units, the gone and merged worktrees' first, then the shared folders that go whole, then
@@ -309,7 +310,9 @@ fn free_scanned(
     // Each shared folder is changed only while loom holds it as a heavy run would, so no run takes it meanwhile.
     let who = format!("loom's cleanup (pid {})", std::process::id());
     let mut holds: Vec<super::super::heavy::TargetHold> = Vec::new();
-    for t in scans.iter().filter(|t| t.shared && picked(&folder_id(&t.target))) {
+    let whole = |t: &TargetScan| picked(&folder_id(&t.target, true));
+    let trim = |t: &TargetScan| picked(&folder_id(&t.target, false));
+    for t in scans.iter().filter(|t| t.shared && (whole(t) || trim(t))) {
         let Some(hold) = super::super::heavy::take_hold(&t.target, &who) else {
             crate::errln!("loom: {} is not trimmed: a heavy run holds it", t.target.display());
             continue;
@@ -318,13 +321,13 @@ fn free_scanned(
             crate::errln!("loom: {} is not trimmed: {why}", t.target.display());
         } else if t.stale.is_some() && hold.last_used() != t.used {
             crate::errln!("loom: {} is kept: a run used it since it was scanned", t.target.display());
-        } else if t.stale.is_some() && freed.bytes < enough {
+        } else if t.stale.is_some() && freed.bytes < enough && whole(t) {
             let bytes = crate::host::usage::dir_bytes(&t.target);
             match hold.remove() {
-                Ok(()) => freed.take_for(folder_id(&t.target), &t.target, (vec!["(whole folder)".into()], bytes)),
+                Ok(()) => freed.take_for(folder_id(&t.target, true), &t.target, (vec!["(whole folder)".into()], bytes)),
                 Err(e) => crate::errln!("loom: {} was not removed: {e}", t.target.display()),
             }
-        } else {
+        } else if trim(t) {
             holds.push(hold);
         }
     }
@@ -333,7 +336,7 @@ fn free_scanned(
     let free = |o: &units::Over| holds.iter().any(|h| h.folder() == o.target);
     let over: Vec<units::Over> = units::over_cap(&all, cap).into_iter().filter(free).collect();
     for (target, removed, bytes) in units::trim(&over, enough.saturating_sub(freed.bytes)) {
-        freed.take_for(folder_id(&target), &target, (removed, bytes));
+        freed.take_for(folder_id(&target, false), &target, (removed, bytes));
     }
     drop(holds);
     freed
@@ -502,6 +505,41 @@ mod tests {
         assert_eq!(freed.by_item.keys().collect::<Vec<_>>(), picked.iter().collect::<Vec<_>>());
         assert!(freed.by_item[&unit_id(&target, a)] >= 4096, "{:?}", freed.by_item);
         assert_eq!(freed.bytes, freed.by_item.values().sum::<u64>());
+        let _ = std::fs::remove_dir_all(target);
+    }
+
+    /// A stale shared folder picked to be trimmed is never removed whole; picked whole, it goes and says so.
+    #[test]
+    fn a_folder_goes_only_the_way_it_was_picked() {
+        let target = std::env::temp_dir().join(format!("loom-cargo-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(target.join("debug")).unwrap();
+        std::fs::write(target.join("debug/big"), vec![0u8; 4096]).unwrap();
+        let scan = units::scan(&target, &BTreeSet::new(), &|_| Owner::Gone, false);
+        let stale = || Some("unused for 21 days".to_string());
+        let scans = [TargetScan {
+            target: target.clone(),
+            scan: scan.clone(),
+            shared: true,
+            stale: stale(),
+            used: units::last_held(&target),
+        }];
+        let nothing_open = || Ok(crate::host::usage::OpenFiles::default());
+        let trim = BTreeSet::from([folder_id(&target, false)]);
+        let freed = free_scanned(&scans, u64::MAX, u64::MAX, Some(&trim), &nothing_open);
+        assert!(target.join("debug/big").exists() && freed.bytes == 0, "picked to trim, the folder stays");
+        // The first pass held the folder, so it was used since: scan it again.
+        let scans = [TargetScan {
+            target: target.clone(),
+            scan,
+            shared: true,
+            stale: stale(),
+            used: units::last_held(&target),
+        }];
+        let whole = BTreeSet::from([folder_id(&target, true)]);
+        let freed = free_scanned(&scans, u64::MAX, u64::MAX, Some(&whole), &nothing_open);
+        assert!(!target.exists(), "picked whole, it goes");
+        assert!(freed.by_item[&folder_id(&target, true)] >= 4096, "{:?}", freed.by_item);
         let _ = std::fs::remove_dir_all(target);
     }
 
