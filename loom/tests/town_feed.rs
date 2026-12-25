@@ -412,6 +412,33 @@ fn a_law_covers_its_kind_until_revoked() {
     assert!(!covers(&mut env, vec![repo_line("weft", "weftco")]), "a revoked law covers nothing");
 }
 
+/// An ask of a kind a law may cover offers "Make it a law" on its roadblock, with the owner's proof; another ask
+/// offers only its answer.
+#[test]
+fn an_ask_of_a_law_kind_offers_the_law() {
+    let (mut env, mut t) = town("town-ask-law", 2);
+    let ask = DecisionAsk {
+        kind: DecisionKind::Command,
+        what: "Config change to gh.repos.weft (owner keys)".into(),
+        ask: "add the repo line".into(),
+        unblocks: "the agent's config change".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: None,
+    };
+    let kind = "config:gh.repos@weftco";
+    let lawful = env.as_(&session("sa"), |tx, ctx| {
+        ops::decide::ask_with(tx, ctx, &ask, serde_json::json!({"command": "loom config set …", "law_kind": kind}))
+    });
+    let plain = ask_owner(&mut env, &session("sb"), "Ship the cache?");
+    let page = snapshot(&mut env, &mut t).state();
+    let clears = |id: &str| page.blocks[&format!("ask:{id}")].clears.clone();
+    let law = clears(&lawful.id).into_iter().find(|c| c.op == "town.law.make").expect("the ask offers its law");
+    assert_eq!(law.args, serde_json::json!({"kind": kind, "from": [lawful.id]}));
+    assert!(law.proof && law.act == "grant", "making a law is the owner's critical act: {law:?}");
+    assert!(clears(&plain.id).iter().all(|c| c.op != "town.law.make"), "an ask with no law kind offers no law");
+}
+
 /// While agents merge every repo, a repo they add would be theirs to merge too: a repo law is neither made nor
 /// honoured then.
 #[test]

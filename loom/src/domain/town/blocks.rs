@@ -16,7 +16,7 @@ use crate::domain::model::{DecisionState, ExecState, GateFor, PrState};
 use crate::domain::ops::local_proof::{CiStart, ci_start};
 use crate::domain::ops::msg::Member;
 use crate::domain::ops::room::{Room, Waiting};
-use crate::domain::ops::{Ctx, lock, queue};
+use crate::domain::ops::{Ctx, law, lock, queue};
 use crate::error::Result;
 use crate::owner::Act;
 use crate::store::{EventQuery, PrQuery, Reader};
@@ -187,6 +187,11 @@ pub fn derive(
             _ => format!("Answer {id}"),
         };
         d.b.clears.push(clear(&label, "decision.card", json!({"id": id}), act, Clearer::Owner, None));
+        // an ask of a kind a law may cover offers that law: this ask and the next ones of its kind need no answer
+        if let Some(kind) = law::kind_of(r, &id)? {
+            let args = json!({"kind": kind.as_string(), "from": [id]});
+            d.b.clears.push(clear("Make it a law", "town.law.make", args, Act::Grant, Clearer::Owner, Some(kind.label())));
+        }
         out.insert(key, d.b);
     }
 
