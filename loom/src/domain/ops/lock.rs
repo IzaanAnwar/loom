@@ -101,13 +101,36 @@ pub fn held(r: &dyn Reader, domain: &str, now: crate::clock::Ts) -> Result<Vec<L
     Ok(r.locks()?.into_iter().filter(|l| is_slot(&l.domain, domain) && l.lease_until > now).collect())
 }
 
+/// A lease that ran out is kept for its running command at most this long after it was taken: a daemon left in the
+/// command's process group never holds a slot for good.
+pub const COMMAND_CEILING: Duration = Duration::from_secs(6 * 3600);
+
+/// Whether a lease that ran out is still in use: its loom was killed and nothing renews it, but `running` says its
+/// command goes on, and it was taken less than `COMMAND_CEILING` ago.
+pub fn kept_for_command(l: &Lock, now: crate::clock::Ts, running: &dyn Fn(&Lock) -> bool) -> bool {
+    l.child_pid.is_some() && now < l.acquired_at.plus(COMMAND_CEILING) && running(l)
+}
+
+/// The domain's leases still in use: unexpired, or run out and `kept_for_command`.
+pub fn held_live(
+    r: &dyn Reader,
+    domain: &str,
+    now: crate::clock::Ts,
+    running: &dyn Fn(&Lock) -> bool,
+) -> Result<Vec<Lock>> {
+    Ok(r.locks()?
+        .into_iter()
+        .filter(|l| is_slot(&l.domain, domain) && (l.lease_until > now || kept_for_command(l, now, running)))
+        .collect())
+}
+
 /// The lease `pid` on `host` holds in the domain.
 fn mine(r: &dyn Reader, domain: &str, pid: i64, host: &str) -> Result<Option<Lock>> {
     Ok(r.locks()?.into_iter().find(|l| is_slot(&l.domain, domain) && l.pid == pid && l.host == host))
 }
 
-/// Takes a lease when one of the domain's `holders` is free, expired, or on this host with neither its holder nor
-/// its command's process group alive (`lock.reclaimed`).
+/// Takes a lease when one of the domain's `holders` is free, expired with no command of it running here, or on this
+/// host with neither its holder nor its command's process group alive (`lock.reclaimed`).
 pub fn try_acquire(tx: &mut dyn Tx, ctx: &Ctx, claim: &Claim, alive: &dyn Fn(&Lock) -> bool) -> Result<Acquire> {
     if !claim.domain.starts_with(RELEASE)
         && ctx.cfg.domain.get(claim.domain).map(|d| d.mode) != Some(DomainMode::Exclusive)
@@ -130,7 +153,13 @@ pub fn try_acquire(tx: &mut dyn Tx, ctx: &Ctx, claim: &Claim, alive: &dyn Fn(&Lo
         let reclaimed = match tx.lock(&slot)? {
             None => None,
             Some(held) if held.pid == claim.pid && held.host == claim.host => Some((held, "same holder")),
-            Some(held) if held.lease_until < ctx.now => Some((held, "lease expired")),
+            // A lease whose command still runs here is in use, whatever happened to its loom, up to the ceiling.
+            Some(held)
+                if held.lease_until < ctx.now
+                    && !(held.host == claim.host && kept_for_command(&held, ctx.now, alive)) =>
+            {
+                Some((held, "lease expired"))
+            }
             Some(held) if held.pr.is_none() && held.host == claim.host && !alive(&held) => {
                 Some((held, "holder and its command are gone"))
             }
@@ -192,12 +221,25 @@ pub fn renew(tx: &mut dyn Tx, ctx: &Ctx, domain: &str, ttl: Duration, pid: i64, 
     }
 }
 
-pub fn release(tx: &mut dyn Tx, ctx: &Ctx, domain: &str, pid: i64, host: &str, exit: Option<i32>) -> Result<bool> {
+/// Gives the lease back; `usage` is what a heavy command measurably cost (`build_cost::Sample`), learned from by the
+/// next run of its kind.
+pub fn release(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    domain: &str,
+    pid: i64,
+    host: &str,
+    exit: Option<i32>,
+    usage: Option<serde_json::Value>,
+) -> Result<bool> {
     let Some(l) = mine(&*tx, domain, pid, host)? else { return Ok(false) };
     let released = tx.delete_lock(&l.domain, pid, host)?;
     if released {
         let held_ms = ctx.now.unix_ms() - l.acquired_at.unix_ms();
-        let data = json!({"pid": pid, "host": host, "exit": exit, "held_ms": held_ms});
+        let mut data = json!({"pid": pid, "host": host, "exit": exit, "held_ms": held_ms});
+        if let Some(u) = usage {
+            data["usage"] = u;
+        }
         emit(tx, ctx, ctx.event(ty::LOCK_RELEASED).subject(domain).data(data))?;
     }
     Ok(released)
@@ -371,25 +413,7 @@ pub fn acquire_in_turn(
     alive: &dyn Fn(&Lock) -> bool,
 ) -> Result<std::result::Result<Lock, (Lock, Place)>> {
     stay_queued(tx, ctx, claim, priority)?;
-    for w in tx.lock_waits(claim.domain)? {
-        let gone = w.seen_at < ctx.now.minus(WAIT_STALE)
-            || (w.host == claim.host
-                && w.pid != claim.pid
-                && !alive(&Lock {
-                    domain: w.domain.clone(),
-                    run_id: None,
-                    pid: w.pid,
-                    child_pid: None,
-                    host: w.host.clone(),
-                    command: None,
-                    acquired_at: w.queued_at,
-                    lease_until: ctx.now,
-                    pr: None,
-                }));
-        if gone {
-            tx.delete_lock_wait(&w.domain, w.pid, &w.host)?;
-        }
-    }
+    drop_gone_waiters(tx, ctx, claim, alive)?;
     let queue = tx.lock_waits(claim.domain)?;
     let position = queue.iter().position(|w| w.pid == claim.pid && w.host == claim.host).unwrap_or(0);
     let slots = holders(&*tx, ctx.cfg, claim.domain)? as usize;
@@ -419,6 +443,50 @@ pub fn acquire_in_turn(
     }
     let first = held(&*tx, claim.domain, ctx.now)?.into_iter().next().ok_or_else(|| Error::internal("no holder"))?;
     Ok(Err((first, place(&*tx, claim.domain, position, queue.len(), slots, priority)?)))
+}
+
+/// The queue heavy runs wait in for one Cargo target folder.
+pub fn target_queue(folder: &str) -> String {
+    format!("target:{folder}")
+}
+
+/// Keeps `claim`'s place in its queue (`claim.domain`, such as a `target_queue`) and says how many live waiters are
+/// ahead of it: release-blocking work first, then first come. Waiters gone quiet, or dead here, leave it.
+pub fn ahead_in_queue(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    claim: &Claim,
+    priority: i64,
+    alive: &dyn Fn(&Lock) -> bool,
+) -> Result<usize> {
+    stay_queued(tx, ctx, claim, priority)?;
+    drop_gone_waiters(tx, ctx, claim, alive)?;
+    let queue = tx.lock_waits(claim.domain)?;
+    Ok(queue.iter().position(|w| w.pid == claim.pid && w.host == claim.host).unwrap_or(0))
+}
+
+/// Takes out of `claim`'s queue the waiters that stopped asking, or whose process here is gone.
+fn drop_gone_waiters(tx: &mut dyn Tx, ctx: &Ctx, claim: &Claim, alive: &dyn Fn(&Lock) -> bool) -> Result<()> {
+    for w in tx.lock_waits(claim.domain)? {
+        let gone = w.seen_at < ctx.now.minus(WAIT_STALE)
+            || (w.host == claim.host
+                && w.pid != claim.pid
+                && !alive(&Lock {
+                    domain: w.domain.clone(),
+                    run_id: None,
+                    pid: w.pid,
+                    child_pid: None,
+                    host: w.host.clone(),
+                    command: None,
+                    acquired_at: w.queued_at,
+                    lease_until: ctx.now,
+                    pr: None,
+                }));
+        if gone {
+            tx.delete_lock_wait(&w.domain, w.pid, &w.host)?;
+        }
+    }
+    Ok(())
 }
 
 fn place(r: &dyn Reader, domain: &str, position: usize, of: usize, slots: usize, priority: i64) -> Result<Place> {

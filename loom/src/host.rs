@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::health::Facts;
 
-fn run(program: &str, args: &[&str]) -> Option<String> {
+pub mod usage;
+
+pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(program).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -32,7 +34,17 @@ pub fn facts(disk: &Path) -> Facts {
         disk_path: Some(disk.display().to_string()),
         load_1m: load_1m(),
         cpus: std::thread::available_parallelism().ok().map(|n| n.get() as u32),
+        memory_total_bytes: memory_total(),
     }
+}
+
+fn memory_total() -> Option<u64> {
+    if let Some(t) = run("sysctl", &["-n", "hw.memsize"]) {
+        return t.trim().parse().ok();
+    }
+    let t = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb: u64 = t.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
 }
 
 fn free_memory_pct() -> Option<f64> {
@@ -58,9 +70,26 @@ fn swap_used() -> Option<u64> {
     Some((kb("SwapTotal:")? - kb("SwapFree:")?) * 1024)
 }
 
+/// The swap files' total size on macOS (`vm.swapusage` total): what swap takes of the disk. None elsewhere, where
+/// swap is usually a partition of its own.
+pub(crate) fn swap_files() -> Option<u64> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    parse_swap_files(&run("sysctl", &["-n", "vm.swapusage"])?)
+}
+
+pub(crate) fn parse_swap_files(t: &str) -> Option<u64> {
+    swapusage_field(t, "total =")
+}
+
 /// `total = 4096.00M  used = 3155.25M  free = 940.75M  (encrypted)`.
 fn parse_swapusage(t: &str) -> Option<u64> {
-    let v = t.split("used =").nth(1)?.split_whitespace().next()?;
+    swapusage_field(t, "used =")
+}
+
+fn swapusage_field(t: &str, field: &str) -> Option<u64> {
+    let v = t.split(field).nth(1)?.split_whitespace().next()?;
     let (num, unit) = v.split_at(v.find(|c: char| c.is_ascii_alphabetic())?);
     let n: f64 = num.parse().ok()?;
     let mult = match unit {

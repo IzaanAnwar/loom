@@ -1448,7 +1448,7 @@ pub struct Lock {
     pub domain: String,
     pub run_id: Option<String>,
     pub pid: i64,
-    /// The command's process group; the lease is held while it or `pid` is alive.
+    /// The command's process group; once it is set, the lease is held while the group is alive.
     pub child_pid: Option<i64>,
     pub host: String,
     pub command: Option<String>,
@@ -1688,7 +1688,8 @@ pub struct ClaimsVerdict {
 pub struct Status {
     pub at: Ts,
     pub builders_live: u32,
-    pub builders_limit: u32,
+    /// None: no owner ceiling and no fresh measurement of the machine.
+    pub builders_limit: Option<u32>,
     pub queued: u32,
     /// Open decisions the owner can act on.
     pub decisions_open: u32,

@@ -88,6 +88,24 @@ pub struct Facts {
     pub disk_path: Option<String>,
     pub load_1m: Option<f64>,
     pub cpus: Option<u32>,
+    /// Physical memory, so free memory in percent becomes bytes a build's measured peak can be held against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_total_bytes: Option<u64>,
+}
+
+impl Facts {
+    /// Free memory in bytes, when both the percentage and the total were read.
+    pub fn memory_free_bytes(&self) -> Option<u64> {
+        Some((self.free_memory_pct? / 100.0 * self.memory_total_bytes? as f64) as u64)
+    }
+}
+
+/// What the builds about to run still need on top of what the machine shows now: the candidate's measured peaks plus
+/// what the running builds have yet to take (`admission`). Zero is today's question: is the machine past a limit now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Need {
+    pub disk: u64,
+    pub memory: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -118,18 +136,23 @@ pub fn verdict(f: &Facts, g: &GuardConfig) -> Verdict {
     admit(f, g, 0)
 }
 
-/// Whether a heavy run may start while `others` already run. A lone run gets `verdict`'s limits; one that
-/// would join another must also find swap under its limit however much memory is free, and the 1-minute load under
-/// the number of cores: two runs that each fit once grew together into a crash (load 70, swap near 6 GB, 2026-11-21).
-pub fn admit(f: &Facts, g: &GuardConfig, others: u32) -> Verdict {
-    let mut v = checks(f, g, others > 0);
+/// `admit` with what the builds about to run still need held against free disk and memory (`admission`).
+pub fn admit_needing(f: &Facts, g: &GuardConfig, others: u32, need: Need) -> Verdict {
+    let mut v = checks(f, g, others > 0, need);
     if others > 0 && !v.ok {
         v.why = format!("{} (another heavy run is going: a second starts only with room for both)", v.why);
     }
     v
 }
 
-fn checks(f: &Facts, g: &GuardConfig, joining: bool) -> Verdict {
+/// Whether a heavy run may start while `others` already run. A lone run gets `verdict`'s limits; one that
+/// would join another must also find swap under its limit however much memory is free, and the 1-minute load under
+/// the number of cores: two runs that each fit once grew together into a crash (load 70, swap near 6 GB, 2026-11-21).
+pub fn admit(f: &Facts, g: &GuardConfig, others: u32) -> Verdict {
+    admit_needing(f, g, others, Need::default())
+}
+
+fn checks(f: &Facts, g: &GuardConfig, joining: bool, need: Need) -> Verdict {
     let max_load = match (joining, f.cpus) {
         (true, Some(n)) => g.max_load_1m.min(f64::from(n)),
         _ => g.max_load_1m,
@@ -141,7 +164,7 @@ fn checks(f: &Facts, g: &GuardConfig, joining: bool) -> Verdict {
         ("disk", gb(f.disk_free_bytes), g.min_disk_gb, true, "free disk", " GB"),
         ("load", f.load_1m, max_load, false, "1-min load", ""),
     ];
-    let checks: Vec<Check> = rows
+    let mut checks: Vec<Check> = rows
         .into_iter()
         .map(|(name, value, limit, at_least, label, unit)| {
             let roomy =
@@ -155,8 +178,45 @@ fn checks(f: &Facts, g: &GuardConfig, joining: bool) -> Verdict {
             Check { name: name.into(), value: value.map(|v| (v * 10.0).round() / 10.0), limit, ok, text }
         })
         .collect();
+    if need.disk > 0 {
+        checks[2] = disk_after_builds(f.disk_free_bytes, need.disk, g.min_disk_gb);
+    }
+    if need.memory > 0 {
+        checks.push(memory_for_builds(f.memory_free_bytes(), need.memory));
+    }
     let why = checks.iter().filter(|c| !c.ok).map(|c| c.text.clone()).collect::<Vec<_>>().join(", ");
     Verdict { ok: checks.iter().all(|c| c.ok), checks, why }
+}
+
+/// The owner's disk floor is what must stay free once the builds took their measured peak, not what is free now: the
+/// floor is there so the volume never fills, and it fills at the build's peak (a growing swap file takes it too).
+fn disk_after_builds(free: Option<u64>, need: u64, floor_gb: f64) -> Check {
+    let left = free.map(|f| (f as f64 - need as f64) / GB);
+    let ok = left.is_none_or(|l| l >= floor_gb);
+    let text = match free {
+        Some(f) => format!(
+            "free disk {} GB less {} GB for builds leaves {} GB (needs {} GB)",
+            one(f as f64 / GB),
+            one(need as f64 / GB),
+            one(left.unwrap_or_default()),
+            one(floor_gb)
+        ),
+        None => "free disk unknown".into(),
+    };
+    Check { name: "disk".into(), value: left.map(|l| (l * 10.0).round() / 10.0), limit: floor_gb, ok, text }
+}
+
+/// Free memory must cover the measured peaks of the builds about to run: rustc alone peaked at 3.3 GB, and two
+/// builds that fit the percentage each pushed the laptop into swap together.
+fn memory_for_builds(free: Option<u64>, need: u64) -> Check {
+    let need_gb = need as f64 / GB;
+    let ok = free.is_none_or(|f| f >= need);
+    let text = match free {
+        Some(f) => format!("free memory {} GB (builds need {} GB)", one(f as f64 / GB), one(need_gb)),
+        None => "free memory in bytes unknown".into(),
+    };
+    let value = free.map(|f| ((f as f64 / GB) * 10.0).round() / 10.0);
+    Check { name: "memory_room".into(), value, limit: (need_gb * 10.0).round() / 10.0, ok, text }
 }
 
 #[cfg(test)]
@@ -171,6 +231,7 @@ mod tests {
             disk_path: None,
             load_1m: Some(load),
             cpus: Some(10),
+            memory_total_bytes: None,
         }
     }
 
