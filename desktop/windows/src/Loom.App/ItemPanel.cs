@@ -1,4 +1,3 @@
-// The item panel, adapted from OpenBoard's TaskPanel.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Text.Json;
 using Loom.Core;
 using Microsoft.UI.Xaml;
@@ -6,13 +5,15 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Loom.App;
 
-/// <summary>The selected item beside the page: details, history (field: old to new, with the time), links between a
-/// shared item and its agent items, PRs, and the item's room thread.</summary>
+/// <summary>The selected item beside the page, as the Mac app's ItemPanel: copy, copy for an agent, open in its own
+/// page and close; the title; the stage block (track, the fact that moved it, what it waits on); what people own;
+/// and Overview, Activity and Thread.</summary>
 public sealed class ItemPanel
 {
     private readonly MainWindow shell;
-    private readonly Grid root = new() { Padding = new Thickness(16), RowSpacing = 12 };
-    private readonly Segmented tab = new("panel-tab", ["Details", "History", "Thread"]);
+    private readonly Grid root = new() { Padding = new Thickness(16, 8, 16, 16), RowSpacing = 12 };
+    private readonly Segmented tab = new("panel-tab", ["Overview", "Activity", "Thread"]);
+    private readonly StackPanel head = new() { Spacing = 12 };
     private readonly ContentControl body = new()
     {
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -29,10 +30,10 @@ public sealed class ItemPanel
     {
         this.shell = shell;
         tab.Changed += Render;
-        var close = Ui.IconButton(Ui.GlyphClose, "Close item (Esc)", () => shell.Model.Select(null)).Id("panel-close");
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.Children.Add(Ui.Columns("*, auto", tab.Element, close));
+        root.Children.Add(head);
+        root.Background = Ui.SubtleFill;
         Grid.SetRow(body, 1);
         root.Children.Add(body);
         root.BorderBrush = Ui.Divider;
@@ -67,15 +68,78 @@ public sealed class ItemPanel
         };
         if (tab.Value == "Thread" && threadFor != id && Model.Selected is AppModel.Selection.Agent) _ = LoadThreadAsync(id);
         if (Model.Selected is AppModel.Selection.Shared) threadFor = id;
-        body.Content = Model.SelectedShared is { } item ? Shared(item)
+        var item = Model.Selected switch
+        {
+            AppModel.Selection.Shared => Model.SharedItems.FirstOrDefault(i => i.Id == id),
+            _ => Model.AgentItems.FirstOrDefault(i => i.Id == id) ?? (Model.AgentDetail is { } d ? new BoardItem
+            {
+                Kind = BoardItem.Kinds.Agent, Id = d.Detail.Work.Id, Title = d.Detail.Work.Title, Stage = d.Detail.Work.Stage,
+                Lane = d.Detail.Work.Horizon ?? "now", SharedId = d.SharedId,
+            } : null),
+        };
+        Head(item);
+        body.Content = Model.SelectedShared is { } card ? Shared(card)
             : Model.AgentDetail is { } detail ? Agent(detail)
             : new ProgressRing { IsActive = true, Width = 24, Height = 24 }.Center();
     }
 
+    /// <summary>The header, title, stage block and properties above the tabs.</summary>
+    private void Head(BoardItem? item)
+    {
+        head.Children.Clear();
+        if (item is null) return;
+        var close = Ui.IconButton(Ui.GlyphClose, "Close (Esc)", () => shell.Model.Select(null), 12).Id("panel-close");
+        head.Children.Add(Ui.Columns("auto, auto, *, auto, auto, auto",
+            Ui.Mono(item.ShortId, Ui.TextTertiary),
+            Ui.IconButton("\uE8C8", "Copy ID", () => BoardPage.Copy(item.Id), 12).Id("panel-copy-id"),
+            new Grid(),
+            Ui.IconButton("\uF0E3", "Copy for an agent: ID, title, stage, next step and links as Markdown", () => BoardPage.Copy(item.AgentBrief()), 12).Id("panel-copy-brief"),
+            Ui.IconButton("\uE8A7", "Open on its own page (Ctrl+O)", () => shell.OpenWindow(item), 12).Id("panel-open-page"),
+            close));
+        head.Children.Add(Ui.Text(item.Title, 20, Microsoft.UI.Text.FontWeights.SemiBold, wrap: true).Id("panel-title"));
+        head.Children.Add(StageBlock(item));
+        head.Children.Add(tab.Element);
+    }
+
+    private FrameworkElement StageBlock(BoardItem item)
+    {
+        var work = Model.AgentDetail?.Detail.Work;
+        var since = work?.StageSince is { } at && DateTimeOffset.TryParse(at, out var when) ? $"since {when.ToLocalTime():HH:mm}" : null;
+        var cause = StageWords.Cause(work?.StageCause, item.Pr?.Number);
+        var line = string.Join(", ", new[] { since, cause }.Where(part => part is not null));
+        var names = new Grid();
+        for (var index = 0; index < Ui.StageNames.Length; index++)
+        {
+            names.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var label = Ui.Text(Ui.StageNames[index], 11, Ui.Stages[index] == item.Stage ? Microsoft.UI.Text.FontWeights.SemiBold : null,
+                Ui.Stages[index] == item.Stage ? Ui.TextPrimary : Ui.TextTertiary);
+            label.HorizontalAlignment = HorizontalAlignment.Center;
+            Grid.SetColumn(label, index);
+            names.Children.Add(label);
+        }
+        FrameworkElement next = item.Ask is { } ask
+            ? Ui.Columns("auto, *, auto", Ui.Dot("waits"), Ui.Caption(ask == "merge_gate" ? "Waits on your merge approval" : "Waits on your answer", Ui.TextPrimary).Margin(8, 0, 0, 0),
+                Ui.Button("Open ask", () => shell.Navigate(Destination.Today)).Id("panel-open-ask"))
+            : item.Health is { } health ? Ui.Row(8, Ui.Dot(health.State), Ui.Caption(health.State == "quiet" ? $"{health.Session} has been quiet for {health.Minutes} min" : $"{health.Session} is working on it"))
+            : Ui.Caption(StageWords.WaitsFor(item.Stage));
+        return Ui.Card(Ui.Column(10,
+            Ui.Row(8, Ui.BodyStrong(item.Ended?.Capitalized() ?? Ui.StageName(item.Stage)), line.Length > 0 ? Ui.Caption(line, Ui.TextTertiary) : null),
+            Ui.StageTrack(item.Stage, large: true), names, new Border { Height = 1, Background = Ui.Divider }, next), 14, 12)
+            .Id("panel-stage").Tip("The stage comes from PRs, CI, QA and releases; a drag never moves it");
+    }
+
     private FrameworkElement Shared(SharedCard item)
     {
-        var column = Ui.Column(12, Ui.Subtitle(item.Title).Id("panel-title"));
-        if (tab.Value == "History") return Scrolled(column, History(item.History));
+        var column = Ui.Column(12);
+        if (tab.Value == "Activity")
+        {
+            var entries = item.History.Select(change => new TimelineEntry
+            {
+                At = change.At, Kind = change.Field == "stage" ? "stage" : "edit", Tone = change.Field == "stage" ? "stage" : "plain",
+                Title = $"{change.Field.Words().Capitalized()}: {Json.Text(change.Old)} → {Json.Text(change.New)}", Detail = change.Actor,
+            }).Concat(item.Comments.Select(comment => new TimelineEntry { At = comment.At, Kind = "message", Tone = "plain", Title = comment.Body, Detail = comment.Author }));
+            return Scrolled(column, Activity(entries.OrderByDescending(e => e.At, StringComparer.Ordinal).ToList()));
+        }
         if (tab.Value == "Thread")
         {
             // A shared item's thread is its comments, held on the hub with the item.
@@ -85,10 +149,13 @@ public sealed class ItemPanel
             threadMessages.Content = column;
             return threadView;
         }
-        column.Children.Add(Ui.Prose(item.Body));
-        if (item.Assignee is { } assignee) column.Children.Add(Ui.Columns("90, *", Ui.Caption("Assignee"), Ui.Text(assignee)));
-        column.Children.Add(Ui.Caption(item.Ended is { } ended ? $"{ended.Capitalized()} · was {item.Stage.Words()}" : item.Stage.Words()).Id("panel-stage"));
-        foreach (var label in item.Labels) column.Children.Add(Ui.Chip(label));
+        column.Children.Add(Ui.Columns("90, *", Ui.Caption("Assignee", Ui.TextTertiary),
+            item.Assignee is { } assignee ? Ui.Row(6, Ui.Avatar(assignee), Ui.Text(assignee)) : Ui.Caption("No one", Ui.TextTertiary)));
+        column.Children.Add(Ui.Columns("90, *", Ui.Caption("Plan", Ui.TextTertiary), Ui.Text(item.Horizon.Capitalized())));
+        if (item.Labels.Count > 0) column.Children.Add(Ui.Columns("90, *", Ui.Caption("Labels", Ui.TextTertiary), Ui.Row(4, [.. item.Labels.Select(l => Ui.ToneChip(l))])));
+        column.Children.Add(Ui.Group(Ui.Column(8, Ui.BodyStrong("Description"),
+            Ui.Prose(string.IsNullOrWhiteSpace(item.Body) ? "No description yet. Add why it matters and when it’s done." : item.Body,
+                string.IsNullOrWhiteSpace(item.Body) ? Ui.TextTertiary : null)), 14));
         if (item.Parent is { } parent && Model.Shared.FirstOrDefault(card => card.Id == parent) is { } up)
         {
             column.Children.Add(Ui.Button($"Parent: {up.Title}", () => shell.Open(new AppModel.Selection.Shared(up.Id))));
@@ -102,7 +169,7 @@ public sealed class ItemPanel
             column.Children.Add(Ui.Row(6, Ui.Icon(Ui.GlyphAgent, 12, Ui.TextSecondary),
                 Ui.Caption($"{part.Link.LocalId} · {part.Link.Laptop} · {part.Stage.Words()}")));
         }
-        if (Model.Links.Count > 0) column.Children.Add(Ui.Heading("On this laptop", Model.Links.Count));
+        column.Children.Add(Ui.MiniHead("Carried out by", Model.Links.Count + item.Parts.Count));
         foreach (var linked in Model.Links)
         {
             var row = Ui.Column(2, Ui.Button($"{linked.Title} · {linked.Id}", () => shell.Open(new AppModel.Selection.Agent(linked.Id))),
@@ -117,7 +184,6 @@ public sealed class ItemPanel
             if (linked.Handoff is { } handoff && handoff.First("body_md", "text") is { } note) row.Children.Add(Ui.Prose(note, Ui.TextSecondary, 12));
             column.Children.Add(row.Id($"linked-{linked.Id}"));
         }
-        foreach (var comment in item.Comments) column.Children.Add(Comment(comment.Author, comment.Body, comment.At));
         var board = BoardItem.From(item);
         column.Children.Add(Ui.Row(8,
             Ui.Button("Edit…", () => _ = EditDialog.ShowAsync(shell, item)).Id("panel-edit"),
@@ -128,14 +194,22 @@ public sealed class ItemPanel
 
     private FrameworkElement Agent(AgentDetail item)
     {
-        var column = Ui.Column(12, Ui.Subtitle(item.Detail.Work.Title).Id("panel-title"));
-        if (tab.Value == "History") return Scrolled(column, History(item.History));
+        var column = Ui.Column(12);
+        if (tab.Value == "Activity") return Scrolled(column, Activity(item.Timeline));
         if (tab.Value == "Thread") return Thread(column);
-        if (item.Detail.Work.BodyMd is { } text) column.Children.Add(Ui.Prose(text));
-        column.Children.Add(Ui.Caption(item.Detail.Work.Stage.Words()).Id("panel-stage"));
+        var card = Model.Agents.FirstOrDefault(a => a.Id == item.Detail.Work.Id);
+        column.Children.Add(Ui.Columns("90, *", Ui.Caption("Session", Ui.TextTertiary),
+            card?.Health is { } health ? Ui.Row(6, Ui.Dot(health.State), Ui.Text(health.Words)) : Ui.Caption("None live", Ui.TextTertiary)));
+        column.Children.Add(Ui.Columns("90, *", Ui.Caption("Repo", Ui.TextTertiary), Ui.Text(item.Detail.Work.Repo ?? "None")));
+        column.Children.Add(Ui.Group(Ui.Column(8, Ui.BodyStrong("Description"),
+            Ui.Prose(string.IsNullOrWhiteSpace(item.Detail.Work.BodyMd) ? "No description." : item.Detail.Work.BodyMd!, string.IsNullOrWhiteSpace(item.Detail.Work.BodyMd) ? Ui.TextTertiary : null)), 14));
         if (item.SharedId is { } sharedId && Model.Shared.FirstOrDefault(card => card.Id == sharedId) is { } shared)
         {
-            column.Children.Add(Ui.Button($"Shared item: {shared.Title}", () => shell.Open(new AppModel.Selection.Shared(sharedId))));
+            column.Children.Add(Ui.Button($"Carries out: {shared.Title}", () => shell.Open(new AppModel.Selection.Shared(sharedId))));
+        }
+        else if (item.SharedId is null)
+        {
+            column.Children.Add(Ui.Caption("Not linked to a shared item. Link it from Agents.", Ui.TextTertiary));
         }
         foreach (var pr in item.Detail.Prs)
         {
@@ -143,12 +217,28 @@ public sealed class ItemPanel
             link.Click += (_, _) => Ui.Open(pr.Url);
             column.Children.Add(link);
         }
-        if (Model.Agents.FirstOrDefault(a => a.Id == item.Detail.Work.Id) is { } card)
+        if (card is not null)
         {
             column.Children.Add(Ui.Button("Rename…", () => _ = ItemMenu.Rename(shell, BoardItem.From(card))).Id("panel-rename"));
         }
-        column.Children.Add(Ui.Button("Open the item page", () => shell.ShowItemPage(item.Detail.Work.Id), accent: true).Id("panel-open-page"));
         return Scrolled(column);
+    }
+
+    /// <summary>One timeline, newest first: each stage change names the fact that moved it; edits are marked.</summary>
+    private static List<UIElement> Activity(IReadOnlyList<TimelineEntry> entries)
+    {
+        var rows = new List<UIElement>();
+        if (entries.Count == 0) rows.Add(Ui.Caption("Nothing has happened to it yet.", Ui.TextTertiary));
+        foreach (var entry in entries)
+        {
+            var time = DateTimeOffset.TryParse(entry.At, out var at) ? at.ToLocalTime().ToString("d MMM HH:mm") : "";
+            var text = Ui.Column(3, Ui.Text(entry.Title, 14, entry.Kind == "stage" ? Microsoft.UI.Text.FontWeights.SemiBold : null, wrap: true));
+            if (entry.Detail is { } detail) text.Children.Add(Ui.Prose(detail, Ui.TextSecondary, 12));
+            if (entry.Kind == "stage") text.Children.Add(Ui.ToneChip("From a fact", Ui.Tone.Accent));
+            if (entry.Kind == "edit") text.Children.Add(Ui.Caption("A person’s edit", Ui.TextTertiary));
+            rows.Add(Ui.Columns("74, 18, *", Ui.Caption(time, Ui.TextTertiary), TodayPage.Mark(entry.Tone), text));
+        }
+        return rows;
     }
 
     private FrameworkElement Thread(StackPanel column)
@@ -247,19 +337,6 @@ public sealed class ItemPanel
 
     private static FrameworkElement Comment(string author, string text, string? at) =>
         Ui.Column(2, Ui.Columns("*, auto", Ui.BodyStrong(author), Ui.Caption(Ui.Ago(at))), Ui.Prose(text));
-
-    private static List<UIElement> History(IReadOnlyList<FieldChange> history)
-    {
-        var rows = new List<UIElement>();
-        if (history.Count == 0) rows.Add(Ui.Caption("No changes recorded."));
-        foreach (var change in history)
-        {
-            rows.Add(Ui.Column(4, Ui.BodyStrong(change.Field.Words().Capitalized()),
-                Ui.Prose($"{Json.Text(change.Old)} → {Json.Text(change.New)}"),
-                Ui.Caption($"{change.At} · {change.Actor}")));
-        }
-        return rows;
-    }
 
     private static FrameworkElement Scrolled(StackPanel column, IEnumerable<UIElement>? more = null)
     {

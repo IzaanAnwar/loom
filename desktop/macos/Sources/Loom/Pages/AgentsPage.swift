@@ -1,124 +1,119 @@
-// Adapted from loom's web board pages (routes/agents, routes/runs, routes/sessions, routes/coord, routes/team);
-// layout after OpenBoard (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
-/// The agents at work: live sessions and their subagents as a tree, each run with its stage and heartbeat, the
-/// machine's capacity, locks and claims, and each person's merged work.
-struct AgentsPage: View {
+/// The agents at work: each session's runs as a tree, with their state and heartbeat; a run opens in place.
+struct AgentTree: View {
     let model: TodayModel
-    @State private var tab = Tab.live
+    @State private var data: PageData
 
-    enum Tab: String, CaseIterable {
-        case live = "Sessions and runs"
-        case coord = "Coordination"
-        case capacity = "Capacity"
-        case team = "Team"
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static let reading = PageRead(.agentsList)
+
+    init(model: TodayModel) {
+        self.model = model
+        _data = State(initialValue: PageData(Self.reading, answered: model))
     }
+    @State private var open: String?
 
     var body: some View {
-        ItemHost(model: model) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack { PageTabs(tab: $tab); Spacer() }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                Divider()
-                switch tab {
-                case .live: AgentTree(model: model)
-                case .coord: AgentsCoord(model: model)
-                case .capacity: AgentsCapacity(model: model)
-                case .team: AgentsTeam(model: model)
-                }
-            }
-            .navigationTitle("Agents")
-        }
-    }
-}
-
-private enum AgentPick: Hashable {
-    case run(String)
-    case session(String)
-}
-
-private struct AgentTree: View {
-    let model: TodayModel
-    @State private var data = PageData("agents.list")
-    @State private var pick: AgentPick?
-
-    var body: some View {
-        HSplitView {
-            PageBody(data: data, title: "Agents") { rows in
-                let runs = rows.array
-                let sessions = Dictionary(grouping: runs) { $0["session_id"].string ?? "" }
-                List(selection: $pick) {
-                    if runs.isEmpty { EmptyLine("No agent runs are live.") }
-                    ForEach(sessions.keys.sorted(), id: \.self) { session in
-                        let inSession = sessions[session] ?? []
-                        let ids = Set(inSession.compactMap { $0["id"].string })
-                        let roots = inSession.filter { run in run["parent_run_id"].string.map { !ids.contains($0) } ?? true }
-                        Section {
-                            ForEach(roots, id: \.self) { run in
-                                runRow(run, all: inSession, depth: 0)
-                            }
-                        } header: {
-                            HStack {
-                                Text(session.isEmpty ? "No session" : String(session.prefix(8)))
-                                Spacer()
-                                if !session.isEmpty {
-                                    Button("Session") { pick = .session(session) }.buttonStyle(.link).font(.caption)
-                                }
-                            }
+        PageBody(data: data, title: "Agents") { rows in
+            let runs = rows.array
+            let working = runs.filter { SessionState(run: $0) == .working }
+            let sessions = Dictionary(grouping: runs) { $0["session_id"].string ?? "" }
+            let order = sessions.keys.sorted { name(sessions[$0] ?? []) < name(sessions[$1] ?? []) }
+            InsightsColumn {
+                PageHeadline(title: working.isEmpty ? "No helper is at work" : "\(plural(working.count, "helper")) at work",
+                             lead: runs.isEmpty ? "Helpers show here while sessions start them."
+                                 : "Open one to see what it is on and what it used.")
+                ForEach(order, id: \.self) { session in
+                    let inSession = sessions[session] ?? []
+                    let ids = Set(inSession.compactMap { $0["id"].string })
+                    let roots = inSession.filter { run in run["parent_run_id"].string.map { !ids.contains($0) } ?? true }
+                    HStack {
+                        SectionLabel(name(inSession), top: session == order.first ? 0 : 24)
+                        if !session.isEmpty {
+                            IconButton("bubble.left", help: "Message \(name(inSession))") { model.showSession(session) }
+                                .padding(.top, session == order.first ? 0 : 24)
+                                .padding(.trailing, 4)
+                        }
+                    }
+                    ForEach(flatten(roots, all: inSession), id: \.run["id"]) { entry in
+                        RunRow(model: model, run: entry.run, depth: entry.depth, isOpen: open == entry.run["id"].string) {
+                            withMotion(open == entry.run["id"].string ? Motion.shut : Motion.fold) { open = open == entry.run["id"].string ? nil : entry.run["id"].string }
                         }
                     }
                 }
             }
-            .frame(minWidth: 340, idealWidth: 420)
-            Group {
-                switch pick {
-                case .run(let id)?: AgentsRunDetail(model: model, id: id)
-                case .session(let id)?: AgentsSessionDetail(model: model, id: id)
-                case nil: ContentUnavailableView("Pick a run or a session", systemImage: "cpu")
-                }
-            }
-            .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
         }
         .keepsFresh(data, model, every: 5)
     }
 
-    private func runRow(_ run: JSON, all: [JSON], depth: Int) -> AnyView {
-        let children = all.filter { $0["parent_run_id"].string == run["id"].string }
-        return AnyView(Group {
-            HStack(spacing: 6) {
-                Image(systemName: depth == 0 ? "cpu" : "arrow.turn.down.right").foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(run["work"]["title"].string ?? run["kind"].text).lineLimit(1)
-                    Text([run["kind"].string, run["work"]["id"].string, run["last"]["type"].string].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
-                StateChip.stage(run["exec_state"].string)
-                AgentsHeartbeat(at: run["last_seen_at"])
-            }
-            .padding(.leading, CGFloat(depth) * 14)
-            .tag(AgentPick.run(run["id"].text))
-            ForEach(children, id: \.self) { child in runRow(child, all: all, depth: depth + 1) }
-        })
+    private func name(_ runs: [JSON]) -> String { runs.lazy.compactMap { $0["session_name"].string }.first.map { PlainWords.session($0) } ?? "No session" }
+
+    private func flatten(_ runs: [JSON], all: [JSON], depth: Int = 0) -> [(run: JSON, depth: Int)] {
+        runs.flatMap { run in
+            [(run, depth)] + flatten(all.filter { $0["parent_run_id"].string == run["id"].string }, all: all, depth: depth + 1)
+        }
     }
 }
 
-/// A run's heartbeat: green while it reported in the last two minutes, orange after, grey once old.
-private struct AgentsHeartbeat: View {
-    let at: JSON
+/// One run: what it works on, its kind and state, and whether it reported lately; open, the run's facts.
+private struct RunRow: View {
+    let model: TodayModel
+    let run: JSON
+    let depth: Int
+    let isOpen: Bool
+    let toggle: () -> Void
 
     var body: some View {
-        let age = at.date.map { Date().timeIntervalSince($0) } ?? .infinity
-        Circle()
-            .fill(age < 120 ? Color.green : age < 900 ? Color.orange : Color.secondary.opacity(0.4))
-            .frame(width: 8, height: 8)
-            .help(at.date.map { "Last heard \($0.formatted(.relative(presentation: .named)))" } ?? "Never heard")
+        let work = run["work"]["id"].string ?? run["work_id"].string
+        let state = SessionState(run: run)
+        FoldRow(isOpen: isOpen) {
+            Button(action: toggle) {
+                HStack(spacing: 10) {
+                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    HealthDot(state).frame(width: 12).help(run["last_seen_at"].date.map { "Last heard \(ago($0))" } ?? "Never heard")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(work.flatMap { id in model.agents.first { $0.id == id }?.short } ?? run["work"]["title"].string ?? work ?? run["kind"].text.sentence)
+                            .font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
+                        Text(detail(work)).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if state == .quiet {
+                        StateWord(run["last_seen_at"].date.map { "Quiet \(age($0))" } ?? "Quiet")
+                    } else if let word = StateWord(state: run["exec_state"].string) {
+                        // A live run says how long since it last reported, so one silent for hours never reads as
+                        // one that wrote a minute ago.
+                        if state == .working, let seen = run["last_seen_at"].date {
+                            StateWord("\(word.text) · \(age(seen))")
+                        } else {
+                            word
+                        }
+                    }
+                }
+                .padding(.leading, 10 + CGFloat(depth) * 18)
+                .padding(.trailing, 10)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.row())
+            .accessibilityValue(isOpen ? "open" : "folded")
+        } content: {
+            RunFacts(model: model, id: run["id"].text).padding(.leading, 46 + CGFloat(depth) * 18)
+        }
     }
 }
 
-private struct AgentsRunDetail: View {
+extension RunRow {
+    /// What tells one helper from another on the same item: its kind, branch and the minute it started.
+    fileprivate func detail(_ work: String?) -> String {
+        [run["kind"].string?.sentence, run["branch"].string, run["started_at"].date.map { "started \(Calendar.current.isDateInToday($0) ? Clock.time($0) : Clock.dayAndTime($0))" },
+         work].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// What a run is: when it started, its model, branch and folder, what it used, how it ended, and its summary.
+private struct RunFacts: View {
     let model: TodayModel
     let id: String
     @State private var data: PageData
@@ -126,282 +121,230 @@ private struct AgentsRunDetail: View {
     init(model: TodayModel, id: String) {
         self.model = model
         self.id = id
-        _data = State(initialValue: PageData("run.get", args: ["id": .string(id)]))
+        _data = State(initialValue: PageData(.runGet, args: ["id": .string(id)]))
     }
 
     var body: some View {
-        PageBody(data: data, title: "Run") { view in
-            let run = view["run"]
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(view["names"][id].string ?? run["kind"].text).font(.title3.weight(.semibold))
-                        StateChip.stage(run["exec_state"].string)
-                        Spacer()
-                        AgentsHeartbeat(at: run["last_seen_at"])
-                    }
-                    if let work = view["work"]["id"].string { ItemLink(id: work, title: view["work"]["title"].string) }
-                    Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
-                        GridRow { Text("Started").foregroundStyle(.secondary); Ago(value: run["started_at"]) }
-                        GridRow { Text("Model").foregroundStyle(.secondary); Text(run["model"].text) }
-                        GridRow { Text("Branch").foregroundStyle(.secondary); Text(run["branch"].text) }
-                        GridRow { Text("Folder").foregroundStyle(.secondary); Text(run["cwd"].text).lineLimit(1).truncationMode(.middle) }
-                        GridRow {
-                            Text("Tokens").foregroundStyle(.secondary)
-                            Text("\(run["tokens_in"].text) in · \(run["tokens_out"].text) out · \(run["cache_read"].text) cached")
+        Group {
+            if let view = data.value {
+                let run = view["run"]
+                VStack(alignment: .leading, spacing: 8) {
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+                        fact("Started") { Ago(value: run["started_at"]) }
+                        fact("Model") { Text(run["model"].text) }
+                        if let branch = run["branch"].string { fact("Branch") { Text(branch).font(TextStyle.mono) } }
+                        fact("Folder") { Text(run["cwd"].text).lineLimit(1).truncationMode(.middle) }
+                        fact("Used") {
+                            Text("\(short(run["tokens_out"].double)) written, \(short(run["cache_read"].double)) read from cache, \(short(run["tokens_in"].double)) new")
                         }
-                        if let ended = run["end_reason"].string { GridRow { Text("Ended").foregroundStyle(.secondary); Text(ended) } }
+                        if let ended = run["end_reason"].string { fact("Ended") { Text(ended.sentence) } }
                     }
-                    if let summary = run["summary"].string { Text(summary).pagePanel() }
-                    if !view["parent"].isNull {
-                        Text("Parent: \(view["names"][view["parent"]["id"].text].string ?? view["parent"]["id"].text)").foregroundStyle(.secondary)
-                    }
-                    if !view["children"].array.isEmpty {
-                        PageHeading(title: "Subagents", count: view["children"].count)
-                        ForEach(view["children"].array, id: \.self) { child in
-                            FactRow(title: view["names"][child["id"].text].string ?? child["kind"].text, subtitle: child["summary"].string) {
-                                StateChip.stage(child["exec_state"].string)
-                            }
-                        }
-                    }
-                    PageHeading(title: "Timeline", count: view["events"].count)
-                    ForEach(Array(view["events"].array.suffix(200).reversed().enumerated()), id: \.offset) { _, event in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(event["type"].string ?? event["kind"].text).font(.callout.monospaced())
-                            Text(eventLine(event)).foregroundStyle(.secondary).lineLimit(1)
-                            Spacer()
-                            Ago(value: event["ts"])
-                        }
+                    if let summary = run["summary"].string {
+                        Text(summary).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(20)
+                .font(TextStyle.callout)
+                .padding(.vertical, 8)
+                .padding(.trailing, 10)
+            } else if let error = data.loadError {
+                Text(error).font(TextStyle.callout).foregroundStyle(Ink.secondary).padding(.vertical, 8)
+            } else {
+                LoadingMark().frame(height: 40)
             }
         }
         .keepsFresh(data, model, every: 5, key: id)
     }
 
-    private func eventLine(_ event: JSON) -> String {
-        let data = event["data"]
-        return data["summary"].string ?? data["tool"].string ?? data["text"].string ?? data["command"].string ?? ""
-    }
-}
-
-private struct AgentsSessionDetail: View {
-    let model: TodayModel
-    let id: String
-    @State private var data: PageData
-    @State private var message = ""
-    @State private var name = ""
-
-    init(model: TodayModel, id: String) {
-        self.model = model
-        self.id = id
-        _data = State(initialValue: PageData("session.get", args: ["id": .string(id)]))
-    }
-
-    var body: some View {
-        PageBody(data: data, title: "Session") { view in
-            let session = view["session"]
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(session["name"].string ?? String(id.prefix(8))).font(.title3.weight(.semibold))
-                        if let status = view["lane"]["status"].string { StateChip.stage(status) }
-                        Spacer()
-                        AgentsHeartbeat(at: session["last_seen_at"])
-                    }
-                    Text(session["cwd"].text).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    HStack {
-                        TextField("Name", text: $name)
-                        Button("Rename") {
-                            Task { await data.act(model, "session.name", ["id": .string(id), "name": .string(name)], done: "Renamed") }
-                        }
-                        .disabled(name.isEmpty || data.acting)
-                    }
-                    if !view["repos"].array.isEmpty {
-                        Text("Repos: \(view["repos"].array.compactMap(\.string).joined(separator: ", "))").foregroundStyle(.secondary)
-                    }
-                    PageHeading(title: "Claims", count: view["claims"].count)
-                    ForEach(view["claims"].array, id: \.self) { claim in
-                        FactRow(title: claim["target"].text, subtitle: claim["kind"].string) {
-                            Button("Release") {
-                                Task { await data.act(model, "claim.release", ["kind": claim["kind"], "target": claim["target"]], done: "Released") }
-                            }
-                        }
-                    }
-                    PageHeading(title: "Areas", count: view["areas"].count)
-                    ForEach(view["areas"].array, id: \.self) { area in
-                        FactRow(title: "\(area["repo"].text) \(area["glob"].string ?? "")", subtitle: area["live"].bool ? "live" : "lapses soon") {
-                            Button("Release") {
-                                Task { await data.act(model, "area.release", JSON.args(["repo": area["repo"], "glob": area["glob"].isNull ? nil : area["glob"]]), done: "Released") }
-                            }
-                        }
-                    }
-                    PageHeading(title: "Messages", count: view["messages"].count)
-                    ForEach(view["messages"].array, id: \.self) { message in
-                        FactRow(title: message["text"].text, subtitle: "\(message["from_name"].string ?? message["from_actor"].text) → \(message["to"].text)") {
-                            Ago(value: message["at"])
-                        }
-                    }
-                    HStack {
-                        TextField("Message this session (it reads it on its next turn)", text: $message)
-                        Button("Send") {
-                            let text = message
-                            Task { if await data.act(model, "session.message", ["id": .string(id), "text": .string(text)], done: "Sent") { message = "" } }
-                        }
-                        .disabled(message.isEmpty || data.acting)
-                    }
-                }
-                .padding(20)
-            }
+    private func fact<Value: View>(_ name: String, @ViewBuilder _ value: () -> Value) -> some View {
+        GridRow {
+            Text(name).foregroundStyle(Ink.tertiary)
+            value().foregroundStyle(Ink.label)
         }
-        .keepsFresh(data, model, every: 6, key: id)
     }
 }
 
-private struct AgentsCoord: View {
+/// What agents share on this Mac: builders against their limit, the queue, the QA slot, held topics, overlaps and
+/// long-lived processes.
+struct AgentsCoord: View {
     let model: TodayModel
-    @State private var data = PageData("coord.get")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static let reading = PageRead(.coordGet)
+
+    init(model: TodayModel) {
+        self.model = model
+        _data = State(initialValue: PageData(Self.reading, answered: model))
+    }
 
     var body: some View {
         PageBody(data: data, title: "Coordination") { coord in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        PageStat(label: "builders", value: "\(coord["builders"].text) of \(coord["builders_limit"].text)")
-                        PageStat(label: "queued", value: "\(coord["queue"].count)")
-                        PageStat(label: "processes", value: "\(coord["processes"].count)")
-                        PageStat(label: "typical build", value: hours(coord["typical_builder_secs"].double.map { $0 / 3600 }))
-                    }
-                    PageHeading(title: "Machine")
-                    Text(coord["health"].entries.map { "\($0.key.words): \($0.value.string ?? "")" }.joined(separator: " · "))
-                        .foregroundStyle(.secondary)
-                    Text(coord["facts"].entries.filter { $0.value.string != nil }.map { "\($0.key.words): \($0.value.text)" }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
-                    if !coord["qa"].isNull {
-                        PageHeading(title: "QA slot")
-                        Text("Held by \(coord["qa"]["session_name"].string ?? "a session") for \(coord["qa"]["pr_label"].string ?? "its work")")
-                    }
-                    list("Queue", coord["queue"]) { row in
-                        FactRow(title: row["session"].string ?? row["run_id"].text, subtitle: row["work_id"].string) {
-                            Text("#\(row["position"].text)").monospacedDigit()
+            let builders = coord["builders"].double ?? 0, limit = coord["builders_limit"].double ?? 0
+            let queue = coord["queue"].array
+            InsightsColumn {
+                PageHeadline(title: "\(Int(builders)) of \(Int(limit)) builders at work",
+                             lead: (queue.isEmpty ? "Nothing waits in the queue." : "\(plural(queue.count, "builder")) waiting in the queue.")
+                                 + (coord["typical_builder_secs"].double.map { " A build usually takes \(hours($0 / 3600))." } ?? ""))
+                Meter(load: builders, limit: limit, isFull: coord["builders_full"].bool).padding(.horizontal, 10).padding(.bottom, 8)
+                if !queue.isEmpty {
+                    SectionLabel("Queue")
+                    ForEach(Array(queue.enumerated()), id: \.offset) { _, row in
+                        ReportRow(title: row["session"].string ?? "A session", detail: row["work_id"].string.map(model.named)) {
+                            Text("#\(row["position"].text)")
                             Ago(value: row["since"])
                         }
                     }
-                    list("Holds", JSON.array(coord["topics"].array + coord["reservations"].array)) { hold in
-                        FactRow(title: hold["topic"].string ?? hold["domain"].string ?? hold["name"].text, subtitle: hold["holder"].string ?? hold["session_name"].string) {
-                            Ago(value: hold["since"].isNull ? hold["acquired_at"] : hold["since"])
+                }
+                if !coord["qa"].isNull {
+                    SectionLabel("QA slot")
+                    ReportRow(title: "Held by \(coord["qa"]["session_name"].string ?? "a session")", detail: coord["qa"]["pr_label"].string)
+                }
+                let holds = coord["topics"].array + coord["reservations"].array
+                if !holds.isEmpty {
+                    SectionLabel("Held")
+                    ForEach(Array(holds.enumerated()), id: \.offset) { _, hold in
+                        // A topic held for an item goes by the item; the words it was held with (often a prompt) are in
+                        // the tooltip.
+                        let words = (hold["label"].string.map { "\($0) \(hold["value"].text)" } ?? hold["value"].text).plainLine
+                        ReportRow(title: hold["work_id"].string.map(model.named) ?? PlainWords.clipped(words),
+                                  detail: [hold["holder"].string.map { PlainWords.session($0) }, hold["repo"].string].compactMap { $0 }.joined(separator: " · ")) {
+                            Ago(value: hold["held_at"])
                         }
+                        .help(words)
                     }
-                    list("Overlaps", coord["overlaps"]) { overlap in
-                        FactRow(title: overlap["what"].string ?? overlap["repo"].text, subtitle: overlap["items"].array.compactMap(\.string).joined(separator: ", ")) {
-                            EmptyView()
+                }
+                let overlaps = coord["overlaps"].array
+                if !overlaps.isEmpty {
+                    SectionLabel("Working on the same files")
+                    ForEach(Array(overlaps.enumerated()), id: \.offset) { _, overlap in
+                        // The files both touch, then where and who: each holder with its PR.
+                        let files = overlap["files"].array.compactMap(\.string)
+                        let sides = [overlap["a"], overlap["b"]].map { side in
+                            [side["holder"].string, side["pr_label"].string].compactMap { $0 }.joined(separator: " ")
                         }
+                        ReportRow(title: files.first.map { ($0 as NSString).lastPathComponent + (files.count > 1 ? " and \(files.count - 1) more" : "") }
+                                      ?? overlap["repo"].text,
+                                  detail: ([model.repoNames[overlap["repo"].text] ?? overlap["repo"].text] + sides.filter { !$0.isEmpty })
+                                      .joined(separator: " · "))
+                        .help(files.joined(separator: "\n"))
                     }
-                    list("Processes", coord["processes"]) { process in
-                        FactRow(title: "\(process["name"].text) (\(process["pid"].text))",
-                                subtitle: [process["holder"].string, process["cwd"].string, process["stop_hint"].string].compactMap { $0 }.joined(separator: " · ")) {
-                            if !process["ports"].array.isEmpty { Text(process["ports"].array.compactMap(\.string).joined(separator: ", ")).monospaced() }
-                            if let rss = process["rss_bytes"].double { Text(String(format: "%.0f MB", rss / 1_048_576)).foregroundStyle(.secondary) }
+                }
+                if !SessionHolds(coord).isEmpty {
+                    HoldsSection(model: model, data: data, holds: SessionHolds(coord), namesHolder: true)
+                }
+                let processes = coord["processes"].array
+                if !processes.isEmpty {
+                    SectionLabel("Long-lived processes")
+                    ForEach(Array(processes.enumerated()), id: \.offset) { _, process in
+                        ReportRow(title: process["name"].text,
+                                  detail: process["holder"].string.map { "Started by \(PlainWords.session($0))" + (process["stop_hint"].isNull ? "" : ", which has gone quiet") }
+                                      ?? "No session started it") {
+                            if let rss = process["rss_bytes"].double { Text(String(format: "%.0f MB of memory", rss / 1_048_576)) }
                         }
                     }
                 }
-                .padding(20)
             }
         }
         .keepsFresh(data, model, every: 6)
     }
-
-    @ViewBuilder
-    private func list<Row: View>(_ title: String, _ rows: JSON, @ViewBuilder row: @escaping (JSON) -> Row) -> some View {
-        PageHeading(title: title, count: rows.count)
-        if rows.array.isEmpty { EmptyLine("None.") }
-        ForEach(Array(rows.array.enumerated()), id: \.offset) { _, value in row(value) }
-    }
 }
 
-private struct AgentsCapacity: View {
+/// This machine's limits against their load, how much of each model account is used, its locks and what waits.
+struct AgentsCapacity: View {
     let model: TodayModel
-    @State private var data = PageData("capacity.get")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static let reading = PageRead(.capacityGet)
+
+    init(model: TodayModel) {
+        self.model = model
+        _data = State(initialValue: PageData(Self.reading, answered: model))
+    }
+
+    /// loom's people list, so a pool or account goes by its person's name as on every other page.
+    @State private var team = PageData(.teamGet)
+
+    private var people: [String: String] {
+        (team.value?["people"].array ?? []).reduce(into: [:]) { names, person in
+            if let id = person["id"].string { names[id.lowercased()] = person["name"].string ?? id }
+        }
+    }
+
+    /// A limit's name inside the headline: lower case, but a person's name keeps its capital.
+    private func inLine(_ key: String) -> String {
+        let name = PlainWords.limit(key, people: people)
+        return key.hasPrefix("pool:") ? name : name.lowercased()
+    }
 
     var body: some View {
         PageBody(data: data, title: "Capacity") { capacity in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(capacity["line"].text).foregroundStyle(.secondary)
-                    PageHeading(title: "Limits", count: capacity["limits"].count)
-                    ForEach(capacity["limits"].array, id: \.self) { limit in
-                        VStack(alignment: .leading, spacing: 3) {
+            let limits = capacity["limits"].array
+            let full = limits.filter { $0["status"].string == "full" }
+            InsightsColumn {
+                PageHeadline(title: full.isEmpty ? "There is room for more work"
+                                 : "No room left: \(full.map { inLine($0["name"].text) }.joined(separator: " and "))",
+                             lead: "New builders wait while a limit is full; heavy runs go one at a time.")
+                SectionLabel("Limits", top: 0)
+                ForEach(limits, id: \.["name"]) { limit in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(PlainWords.limit(limit["name"].text, people: people)).foregroundStyle(Ink.label)
+                            Spacer()
+                            Text(limit["limit"].isNull ? "\(limit["load"].text), no limit" : "\(limit["load"].text) of \(limit["limit"].text)")
+                                .monospacedDigit().foregroundStyle(limit["status"].string == "full" ? Ink.label : Ink.secondary)
+                        }
+                        if let total = limit["limit"].double, total > 0 { Meter(load: limit["load"].double ?? 0, limit: total, isFull: ["full", "warn"].contains(limit["status"].string ?? "")) }
+                        if let note = PlainWords.limitNote(limit["name"].text, limit["detail"].string, load: limit["load"].double, limit: limit["limit"].double) {
+                            Text(note).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                        }
+                    }
+                    .font(TextStyle.body)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .accessibilityElement(children: .combine)
+                }
+                let accounts = capacity["accounts"].array
+                if !accounts.isEmpty {
+                    SectionLabel("Model accounts this week")
+                    ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(limit["name"].text.words.capitalized)
+                                Text(PlainWords.account(account["account"].text == "—" ? "" : account["account"].text, people: people)).foregroundStyle(Ink.label)
                                 Spacer()
-                                Text("\(limit["load"].text) of \(limit["limit"].string ?? "no limit")").monospacedDigit()
-                                StateChip.stage(limit["status"].string)
+                                Text("\(Int(account["pct"].double ?? 0))% used").monospacedDigit().foregroundStyle(Ink.secondary)
+                                if let resets = account["resets_at"].date, resets > Date() {
+                                    Text("starts again \(Clock.dayAndTime(resets))").foregroundStyle(Ink.tertiary)
+                                } else if let read = account["at"].date, !account["fresh"].bool {
+                                    Text("last read \(ago(read))").foregroundStyle(Ink.tertiary)
+                                }
                             }
-                            if let total = limit["limit"].double, total > 0 {
-                                ProgressView(value: min(limit["load"].double ?? 0, total), total: total)
-                            }
-                            if let detail = limit["detail"].string { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                            Meter(load: account["pct"].double ?? 0, limit: 100, isFull: account["stopped"].bool, word: "Stopped")
                         }
-                    }
-                    PageHeading(title: "Locks", count: capacity["domains"].count)
-                    ForEach(capacity["domains"].array, id: \.self) { domain in
-                        FactRow(title: domain["name"].text, subtitle: domain["lock"].isNull ? "free" : "held by pid \(domain["lock"]["pid"].text) on \(domain["lock"]["host"].text)") {
-                            Text(domain["mode"].text).foregroundStyle(.secondary)
-                            if domain["conflict"].bool { StateChip("conflict", tint: .red) }
-                        }
-                    }
-                    PageHeading(title: "Queued", count: capacity["queued"].count)
-                    ForEach(capacity["queued"].array, id: \.self) { row in
-                        FactRow(title: row["run_id"].text, subtitle: row["work_id"].string) { Ago(value: row["since"]) }
+                        .font(TextStyle.body)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .accessibilityElement(children: .combine)
                     }
                 }
-                .padding(20)
+                SectionLabel("Locks")
+                ForEach(capacity["domains"].array, id: \.["name"]) { domain in
+                    ReportRow(title: PlainWords.lock(domain["name"].text),
+                              detail: domain["lock"].isNull ? "Free" : "Held for \(domain["lock"]["acquired_at"].date.map { age($0) } ?? "a moment")") {
+                        Text(PlainWords.lockMode(domain["mode"].string))
+                        if domain["conflict"].bool { StateWord("Conflict", isBad: true) }
+                    }
+                }
+                let queued = capacity["queued"].array
+                if !queued.isEmpty {
+                    SectionLabel("Waiting for room")
+                    ForEach(Array(queued.enumerated()), id: \.offset) { _, row in
+                        ReportRow(title: row["session_name"].string ?? "A run", detail: row["work_id"].string.map(model.named)) { Ago(value: row["since"]) }
+                    }
+                }
             }
         }
         .keepsFresh(data, model, every: 6)
-    }
-}
-
-private struct AgentsTeam: View {
-    let model: TodayModel
-    @State private var data = PageData("team.get")
-
-    var body: some View {
-        PageBody(data: data, title: "Team") { team in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Merged and open PRs over the last \(team["days"].text) days, counted from GitHub facts.").foregroundStyle(.secondary)
-                    if team["people"].array.isEmpty { EmptyLine("No merged or open PRs in this window.") }
-                    ForEach(team["people"].array, id: \.self) { person in
-                        DisclosureGroup {
-                            ForEach(person["merged"].array, id: \.self) { pr in
-                                HStack {
-                                    if let url = URL(string: pr["url"].string ?? "") { Link("\(pr["repo"].text)#\(pr["number"].text)", destination: url) }
-                                    Text(pr["title"].text).lineLimit(1)
-                                    Spacer()
-                                    Ago(value: pr["merged_at"])
-                                }
-                            }
-                        } label: {
-                            HStack {
-                                Text(person["name"].text + (person["self"].bool ? " (you)" : ""))
-                                Spacer()
-                                Text("\(person["merged_count"].text) merged · \(person["open_count"].text) open").foregroundStyle(.secondary).monospacedDigit()
-                            }
-                        }
-                    }
-                    let sessions = team["sessions"].array
-                    if !sessions.isEmpty {
-                        PageHeading(title: "By session", count: sessions.count)
-                        ForEach(sessions, id: \.self) { session in
-                            FactRow(title: session["name"].text) { Text("\(session["merged_count"].text) merged").monospacedDigit() }
-                        }
-                    }
-                }
-                .padding(20)
-            }
-        }
-        .keepsFresh(data, model, every: 30)
+        .keepsFresh(team, model, every: 300)
     }
 }

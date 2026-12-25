@@ -209,10 +209,14 @@ pub fn room_join(room: &crate::domain::ops::room::Room, reopened: bool) -> Strin
     )
 }
 
-/// What a subagent is told when it starts: that it is in the room and how to talk.
-pub fn subagent_join(handle: &str, parent: &str) -> String {
+/// What a subagent is told when it starts: its name, that it is in the room and how to talk.
+pub fn subagent_join(me: Option<&str>, handle: &str, parent: &str) -> String {
+    let who = match me {
+        Some(me) => format!("{me} (\"{handle}\"); \"{parent}\" is the orchestrator you report to."),
+        None => format!("\"{handle}\". Your parent session is \"{parent}\", the orchestrator you report to."),
+    };
     format!(
-        "loom room: you are \"{handle}\". Your parent session is \"{parent}\", the orchestrator you report to. \
+        "loom room: you are {who} \
          Other sessions and the owner can message you. Messages arrive after your tool calls. \
          `loom room say|ask \"...\"` with no --to reaches your parent. Use `loom room ask --to <name> --wait 10m \"...\"` \
          to ask another session, its subagent (`Name/builder-1`), or `owner` and get the reply directly. Answer with \
@@ -413,7 +417,7 @@ mod tests {
 
     #[test]
     fn subagent_join_names_its_parent_as_the_orchestrator() {
-        let text = subagent_join("session-a/builder-1", "session-a");
+        let text = subagent_join(None, "session-a/builder-1", "session-a");
         assert!(
             text.starts_with(
                 "loom room: you are \"session-a/builder-1\". Your parent session is \"session-a\", the orchestrator you \
@@ -421,6 +425,15 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_named_subagent_is_told_its_name_in_no_more_words() {
+        let before = subagent_join(None, "Haru/builder-22", "Haru");
+        let named = subagent_join(Some("Mika, Haru's builder"), "Haru/Mika", "Haru");
+        let start = "loom room: you are Mika, Haru's builder (\"Haru/Mika\"); \"Haru\" is the";
+        assert!(named.starts_with(start), "{named}");
+        assert!(named.len() <= before.len(), "the name replaces the handle line: {} > {}", named.len(), before.len());
     }
 
     #[test]

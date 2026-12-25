@@ -29,6 +29,8 @@ pub struct FeedFilter {
     pub kind: Option<String>,
     /// The `next` of the previous page.
     pub before: Option<String>,
+    /// Only lines at or after this.
+    pub since: Option<Ts>,
     /// Only lines changed by an event after this seq (a live client's refresh).
     pub changed_after: Option<i64>,
     pub limit: Option<usize>,
@@ -77,9 +79,15 @@ fn filters(r: &dyn Reader, ctx: &Ctx) -> Result<Filters> {
 pub struct FeedLine {
     pub id: String,
     pub at: Ts,
+    /// The event that made the line.
+    pub seq: i64,
+    /// The newest event that changed it: for a stage line, the change that moved the item to where the line ends.
     pub upd_seq: i64,
     pub kind: String,
     pub verb: String,
+    /// For a stage line, the stage the item came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// The line in plain words.
     pub text: String,
     pub outcome: Option<String>,
@@ -144,6 +152,7 @@ pub fn query(ctx: &Ctx, f: &FeedFilter) -> Result<FeedQuery> {
         .collect::<Result<_>>()?;
     Ok(FeedQuery {
         before: f.before.as_deref().map(parse_cursor).transpose()?,
+        since: f.since,
         changed_after: f.changed_after,
         kinds,
         work_id: f.work.clone().filter(|s| !s.is_empty()),
@@ -168,10 +177,13 @@ pub fn page(r: &dyn Reader, ctx: &Ctx, f: &FeedFilter) -> Result<Feed> {
 
 /// The lines of one query without the page's filters and cursor: a status card's "what changed".
 pub fn lines(r: &dyn Reader, ctx: &Ctx, f: &FeedFilter) -> Result<Vec<FeedLine>> {
-    let q = query(ctx, f)?;
-    let rows = r.feed(&q)?;
+    query_lines(r, ctx, &query(ctx, f)?)
+}
+
+/// The lines of one store query, for a read the page's filters cannot say.
+pub fn query_lines(r: &dyn Reader, ctx: &Ctx, q: &FeedQuery) -> Result<Vec<FeedLine>> {
     let mut names = Names { r, ctx, who: BTreeMap::new(), works: BTreeMap::new() };
-    rows.iter().map(|row| names.line(row)).collect()
+    r.feed(q)?.iter().map(|row| names.line(row)).collect()
 }
 
 struct Names<'a, 'c> {
@@ -428,9 +440,11 @@ impl Names<'_, '_> {
         Ok(FeedLine {
             id: row.id.clone(),
             at: row.at,
+            seq: row.seq,
             upd_seq: row.upd_seq,
             kind: row.kind.clone(),
             verb: row.verb.clone(),
+            from: s(d, "from").filter(|_| row.kind == "stage").map(str::to_owned),
             text,
             outcome: row.outcome.clone(),
             repo,

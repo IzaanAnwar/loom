@@ -25,6 +25,7 @@ pub mod desk;
 pub mod digest;
 pub mod directory;
 pub mod doc;
+pub mod doing;
 pub mod epic_rows;
 pub mod evidence;
 pub mod feed;
@@ -40,11 +41,13 @@ pub mod handoff;
 pub mod hold;
 pub mod home;
 pub mod improve;
+pub mod in_flight;
 pub mod inbox;
 pub mod issue;
 pub mod item_facts;
 pub mod item_reach;
 pub mod lanes;
+pub mod law;
 pub mod learning;
 pub mod lineage;
 pub mod load;
@@ -52,8 +55,11 @@ pub mod local_proof;
 pub mod lock;
 pub mod merge;
 pub mod mistake;
+pub mod moved_since;
+pub mod moved_today;
 pub mod msg;
 pub mod names;
+pub mod near;
 pub mod next;
 pub mod next_step;
 pub mod overlap;
@@ -63,6 +69,7 @@ pub mod pin;
 pub mod owner_proof;
 pub mod plan;
 pub mod plan_facts;
+pub mod principles;
 pub mod process;
 pub mod progress;
 pub mod prompt_answer;
@@ -76,6 +83,7 @@ pub mod reask;
 pub mod rebuild;
 pub mod rekey;
 pub mod describe;
+pub mod resident;
 pub mod resume;
 pub mod repo_rules;
 pub mod report;
@@ -102,6 +110,7 @@ pub mod team_handoff;
 pub mod team_reach;
 pub mod team_receipts;
 pub mod thread;
+pub mod timeline;
 pub mod today;
 pub mod today_board;
 pub mod topic;
@@ -112,6 +121,7 @@ pub mod views;
 pub mod wait;
 pub mod why;
 pub mod work;
+pub mod yard;
 
 use std::collections::BTreeSet;
 use std::time::{Duration, UNIX_EPOCH};
@@ -357,6 +367,25 @@ fn route(r: &dyn Reader, ev: &NewEvent) -> Result<Option<String>> {
 pub(super) fn orchestrator_or_latest(r: &dyn Reader) -> Result<Option<String>> {
     let live: Vec<Session> = r.live_sessions()?.into_iter().filter(|s| !s.is_guest()).collect();
     Ok(live.iter().find(|s| s.is_orchestrator).or(live.first()).map(|s| s.id.clone()))
+}
+
+/// Silent past `runs.lost_after`: a session or run that is quiet, not at work. The room, the lanes, the session list,
+/// the agent rows and the inbox (whose mail a quiet session's peers adopt) all ask this one rule, and the apps show its
+/// answer rather than keeping a threshold of their own.
+#[derive(Clone, Copy)]
+pub struct Quiet {
+    after_ms: i64,
+}
+
+impl Quiet {
+    pub fn of(ctx: &Ctx) -> Result<Self> {
+        Ok(Self { after_ms: ctx.cfg.lost_after()?.as_millis() as i64 })
+    }
+
+    /// Whether something last seen at `last_seen` is quiet at `now`.
+    pub fn holds(self, now: Ts, last_seen: Ts) -> bool {
+        now.unix_ms() - last_seen.unix_ms() >= self.after_ms
+    }
 }
 
 /// The live runs, i.e. those holding a capacity slot.

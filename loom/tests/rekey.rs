@@ -454,7 +454,13 @@ fn the_app_board_lists_ids_of_two_keys_as_given() {
     project(&mut env, "ops", "OPS", &["infra"]);
     item(&mut env, "App", "acme-app");
     item(&mut env, "Infra", "acme-infra");
-    let rows = env.db_read(|r| ops::today_board::agent_board(r, false));
+    let now = env.now();
+    let cfg = env.cfg.clone();
+    let rows = env.db_read(|r| {
+        let ctx = human().resolve(r, &cfg, now, Source::Ui)?;
+        let doing = ops::doing::Doing::read(r, &ctx, true)?;
+        ops::today_board::agent_board(r, &ctx, &doing, ops::today_board::AgentFilter::Open)
+    });
     let mut ids: Vec<String> = rows.iter().map(|row| row.work.id.clone()).collect();
     ids.sort();
     assert_eq!(ids, ["ITEM-1", "OPS-1"]);

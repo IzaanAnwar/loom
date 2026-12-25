@@ -9,7 +9,7 @@ use std::time::Duration;
 use loom::cli::app::App;
 use loom::contract::*;
 use loom::domain::model::{
-    DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState,
+    Decision, DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState,
 };
 use loom::domain::ops::{self, Ctx, decide, need_decision, proven};
 use loom::error::{Error, Result};
@@ -50,7 +50,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         }),
         DecisionList => arguments::<DecisionListArgs>(args).and_then(|a| {
             let query = DecisionQuery { states: vec![a.state.unwrap_or(DecisionState::Open)], ..Default::default() };
-            read(app, &|r, _| value(decide::list(r, &query)?))
+            read(app, &|r, ctx| value(decision_rows(r, ctx, decide::latest(decide::list(r, &query)?, a.limit))?))
         }),
         DecisionGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| decision_view(r, ctx, &a.id))),
         DecisionCard => {
@@ -100,6 +100,18 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             read(app, &|r, ctx| value(ops::room::search(r, ctx, &a.q, a.work.as_deref(), ops::room::SEARCH_LIMIT)?))
         }),
         RoomOwner => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::owner_room::overview(r, ctx)?))),
+        RoomSnapshot => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::near::view::snapshot(r, ctx)?))),
+        RoomEvents => arguments::<RoomEventsArgs>(args).and_then(|a| {
+            let limit = a.limit.unwrap_or(ops::near::view::EVENTS_MAX);
+            read(app, &|r, ctx| value(ops::near::view::events(r, ctx, a.since_seq, limit)?))
+        }),
+        RoomDeskPin => arguments::<DeskPinArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::near::pin(tx, ctx, &a.session, a.x, a.z)?))),
+        RoomDeskUnpin => arguments::<DeskArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::near::unpin(tx, ctx, &a.session)?))),
+        RoomDeskHold => arguments::<DeskHoldArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| value(ops::near::hold(tx, ctx, Duration::from_secs(a.secs))?))
+        }),
         SecretSend => arguments::<SecretSendArgs>(args).and_then(|a| secret_send(app, a)),
         SecretWaiting => {
             empty(args).and_then(|()| read(app, &|r, ctx| value(loom::link::sealed::waiting(r, ctx.now)?)))
@@ -116,7 +128,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             owner_write(app, |tx, ctx| value(ops::claim::name_session(tx, ctx, Some(&a.id), &a.name)?))
         }),
         CoordGet => empty(args).and_then(|()| coord(app)),
-        TeamGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::progress::team(r, ctx)?))),
+        TeamGet => arguments::<DaysArgs>(args)
+            .and_then(|a| read(app, &|r, ctx| value(ops::progress::team(r, ctx, a.days)?))),
         CapacityGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::capacity::compute(r, ctx)?))),
         ClaimRelease => arguments::<ClaimArgs>(args).and_then(|a| {
             owner_write(app, |tx, ctx| Ok(json!({"released": ops::claim::release(tx, ctx, a.kind, &a.target)?})))
@@ -251,6 +264,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
                 session: a.session,
                 kind: a.kind,
                 before: a.before,
+                since: None,
                 changed_after: None,
                 limit: a.limit,
             };
@@ -338,7 +352,7 @@ fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> 
 /// The owner confirms an act with loom's words: one system check (Touch ID or the password) for a critical act
 /// (`owner::Act`), none for an ordinary one (the signed-in owner, as on the board), never for a test database.
 /// Nothing is written when it is declined.
-fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Result<()> {
+pub(crate) fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Result<()> {
     let ask = app.read(|r, ctx| {
         require_owner(ctx)?;
         ask_native(r)
@@ -411,10 +425,11 @@ fn close_decision(app: &mut App, operation: Operation, id: &str) -> Result<Value
         require_owner(ctx)?;
         need_decision(r, id)
     })?;
-    let verb = if operation == Operation::DecisionDone { "Close" } else { "Drop" };
     if decision.gate_for.is_some() {
+        // Closing or dropping a gate lets what it holds through, unapproved: the dialog says so.
         let act = loom::owner::Act::of_gate(decision.gate_for);
-        confirm(app, act, &format!("{verb} gate {}: {}", decision.id, line(&decision.what)))?;
+        let words = format!("Let gate {} through without approval: {}", decision.id, line(&decision.what));
+        confirm(app, act, &words)?;
     }
     owner_write(app, |tx, ctx| {
         if need_decision(&*tx, id)? != decision {
@@ -466,7 +481,7 @@ fn approve_plan(app: &mut App, a: PlanApproveArgs) -> Result<Value> {
         return Err(Error::usage(format!("{} is not the plan approval of {}", decision.id, parent.id)));
     }
     let words = format!("Approve plan {} and create its items under {}: {}", decision.id, parent.id, line(&parent.title));
-    confirm(app, loom::owner::Act::Ordinary, &words)?;
+    confirm(app, loom::owner::Act::of_plan(), &words)?;
     owner_write(app, |tx, ctx| {
         if need_decision(&*tx, &a.decision)? != decision {
             return Err(Error::refused("this plan changed. Review the current proposal first"));
@@ -565,6 +580,7 @@ fn session_view(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Value> {
         "claims": r.claims(Some(id))?,
         "repos": ops::area::session_repos(r, ctx.cfg, &session)?,
         "messages": ops::msg::thread(r, ctx.now, id)?,
+        "finished": ops::session::finished(r, id, ctx.now)?,
         "session": session,
     }))
 }
@@ -591,6 +607,10 @@ fn coord(app: &mut App) -> Result<Value> {
         ops::coord::view(r, ctx, procs)
     })?;
     let mut view = value(coord)?;
+    // Every session's claims and areas, each with who holds it: the owner frees one a stopped session left.
+    let (claims, areas) = app.read(|r, ctx| Ok((ops::coord::held_claims(r)?, ops::area::active(r, ctx.now, None)?)))?;
+    view["claims"] = value(claims)?;
+    view["areas"] = value(areas)?;
     view["facts"] = value(facts)?;
     view["health"] = value(health)?;
     view["guard"] = value(&cfg.guard)?;
@@ -603,13 +623,20 @@ fn work_view(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Value> {
     let mut detail = ops::work::show(r, id)?;
     ops::proof::fill(r, ctx.cfg, ctx.now, &mut detail)?;
     let lineage = ops::lineage::for_work(r, ctx.cfg, ctx.now, &detail.work)?;
+    let decisions = decision_rows(r, ctx, std::mem::take(&mut detail.decisions))?;
     let mut view = value(&detail)?;
+    view["decisions"] = value(decisions)?;
     view["lineage"] = value(lineage)?;
     view["thread"] = value(ops::thread::for_work(r, id)?)?;
     view["handoff"] = value(ops::handoff::get(r, id)?)?;
     view["progress"] = value(ops::roadmap::progress_of(r, ctx, id)?)?;
     view["facts"] = value(ops::item_facts::for_work(r, ctx, id)?)?;
     Ok(view)
+}
+
+/// Decisions as the apps list them, each saying who answered it.
+fn decision_rows(r: &dyn Reader, ctx: &Ctx, decisions: Vec<Decision>) -> Result<Vec<DecisionRow>> {
+    decisions.into_iter().map(|d| decide::answered_row(r, &ctx.cfg.me.id, d)).collect()
 }
 
 fn pr_link(app: &mut App, operation: Operation, a: PrLinkArgs) -> Result<Value> {
@@ -906,6 +933,8 @@ mod tests {
             ("room.threads", ""),
             ("room.digest", ""),
             ("room.owner", ""),
+            ("room.snapshot", "spots"),
+            ("room.events", "presence"),
             ("secret.waiting", ""),
             ("agents.list", ""),
             ("team.get", ""),
@@ -1062,6 +1091,37 @@ mod tests {
         assert_eq!(only_prs["total"], 0, "a kind filter keeps that kind only: {only_prs}");
         let logged = dispatch(&mut app, Operation::SearchLog, json!({"q": "quokka", "results": 1, "clicked_rank": 1}));
         assert_eq!(logged.unwrap().unwrap()["logged"], true);
+    }
+
+    /// The map's first read has desks and spots; a drop pins the desk and the feed carries it after the seq.
+    #[test]
+    fn room_map_pins_a_dropped_roommate_and_feeds_it() {
+        let mut app = scratch("room-map");
+        app.write(Source::Ui, |tx, ctx| {
+            for (sid, name) in [("s-map-1", "kai"), ("s-map-2", "shiro")] {
+                ops::session::start(tx, ctx, sid, Some("/tmp"), "startup", None)?;
+                ops::claim::name_session(tx, ctx, Some(sid), name)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let call = |app: &mut App, op: Operation, args: Value| dispatch(app, op, args).unwrap().unwrap();
+        let snap = call(&mut app, Operation::RoomSnapshot, json!({}));
+        assert_eq!(snap["spots"].as_array().unwrap().len(), 6);
+        let kai = snap["members"].as_array().unwrap().iter().find(|m| m["handle"] == "kai").unwrap().clone();
+        assert_eq!(kai["desk"]["pinned"], false, "seated by loom: {kai}");
+        assert_eq!(kai["near"], json!(["shiro"]));
+        let seq = snap["seq"].as_i64().unwrap();
+        let pinned = call(&mut app, Operation::RoomDeskPin, json!({"session": "kai", "x": 13.2, "z": 6.6}));
+        assert_eq!(pinned["desk"], json!({"x": 13.2, "z": 6.6, "pinned": true}));
+        let feed = call(&mut app, Operation::RoomEvents, json!({"since_seq": seq}));
+        let ev = &feed["events"][0];
+        assert_eq!((ev["kind"].as_str(), ev["who"].as_str()), (Some("room.desk_pinned"), Some("kai")));
+        assert!(feed["next_seq"].as_i64().unwrap() > seq);
+        assert_eq!(feed["presence"].as_array().unwrap().len(), 2);
+        call(&mut app, Operation::RoomDeskHold, json!({"secs": 30}));
+        let back = call(&mut app, Operation::RoomDeskUnpin, json!({"session": "kai"}));
+        assert_eq!(back["pinned"], false);
     }
 
     /// The owner posts in an item's channel, reads the message with its receipts, and marks the channel
@@ -1245,5 +1305,260 @@ mod tests {
         let error = dispatch(&mut app, Operation::DocView, json!({"path": outside})).unwrap().unwrap_err();
         assert!(!error.message.is_empty(), "a file outside the allowed folders is refused");
         let _ = std::fs::remove_dir_all(docs);
+    }
+
+    fn new_item(app: &mut App, title: &str) -> String {
+        let input = loom::domain::input::WorkCreate {
+            title: title.into(),
+            kind: Some(loom::domain::model::WorkType::Feature),
+            ..Default::default()
+        };
+        app.write(Source::Ui, |tx, ctx| ops::work::create(tx, ctx, &input)).unwrap().work.id
+    }
+
+    fn open_pr(url: &str, number: i64, work: Option<&str>, now: loom::clock::Ts) -> Pr {
+        use loom::domain::model::*;
+        Pr {
+            also_work: vec![],
+            url: url.into(),
+            repo: "acme/acme-app".into(),
+            number,
+            author_id: Some("teammate".into()),
+            branch: Some(format!("item-{number}")),
+            base: Some("main".into()),
+            work_id: work.map(str::to_string),
+            title: Some("Invoices".into()),
+            state: PrState::Open,
+            review: PrReview::None,
+            awaiting: PrAwaiting::None,
+            review_rounds: 0,
+            ci: CiState::Success,
+            checks: json!([]),
+            head_sha: Some("abcdef1234567".into()),
+            merge_sha: None,
+            opened_at: None,
+            merged_at: None,
+            synced_at: now,
+            detail: PrDetail::default(),
+        }
+    }
+
+    fn call(app: &mut App, op: Operation, args: Value) -> Value {
+        dispatch(app, op, args).unwrap().unwrap_or_else(|e| panic!("{}: {}", op.name(), e.message))
+    }
+
+    /// The owner says he is away for a while, and back: Today's `presence` says each, with until when.
+    #[test]
+    fn the_owner_goes_away_and_comes_back() {
+        let mut app = scratch("presence");
+        let presence = |app: &mut App| crate::views::today(app, Default::default(), false).unwrap()["presence"].clone();
+        call(&mut app, Operation::PresenceSet, json!({"away_for": "12h"}));
+        let away = presence(&mut app);
+        assert_eq!(away["away"], true, "{away}");
+        assert!(away["away_until"].is_string(), "{away}");
+        call(&mut app, Operation::PresenceSet, json!({}));
+        assert_eq!(presence(&mut app), json!({"away": false, "away_until": null}));
+    }
+
+    /// A comment asked to post on GitHub waits for the item's PR; with nothing to post to it is refused and adds
+    /// nothing. `agent.get` names the target the app offers.
+    #[test]
+    fn a_mirrored_comment_goes_to_the_items_pr() {
+        let mut app = scratch("mirror");
+        let id = new_item(&mut app, "Invoices");
+        let args = json!({"id": id, "body_md": "QA passed", "mirror": true});
+        let refused = dispatch(&mut app, Operation::WorkComment, args.clone()).unwrap().unwrap_err();
+        assert!(refused.message.contains("no linked issue or PR"), "{}", refused.message);
+        let url = "https://github.com/acme/acme-app/pull/77";
+        app.write(Source::Ui, |tx, ctx| tx.upsert_pr(&open_pr(url, 77, Some(&id), ctx.now))).unwrap();
+        let work = app.read(|r, _| ops::need_work(r, &id)).unwrap();
+        let target = app.read(|r, _| ops::comment::mirror_target(r, &work)).unwrap();
+        assert_eq!(target.as_deref(), Some(url));
+        // The item panel reads the same target from `agent.get`, which the app's own runtime answers.
+        let dir = scratch_dir("mirror");
+        std::fs::write(dir.join("loom.toml"), "").unwrap();
+        let text = |path: std::path::PathBuf| Some(path.display().to_string());
+        let paths = crate::runtime::Paths::launch(text(dir.join("loom.toml")), text(dir.join("loom.db"))).unwrap();
+        let detail = crate::runtime::Runtime::open(paths).unwrap().dispatch("agent.get", &json!({"id": id}).to_string()).unwrap();
+        assert_eq!(detail["mirror_to"], url, "{detail}");
+        call(&mut app, Operation::WorkComment, args);
+        let view = call(&mut app, Operation::WorkGet, json!({"id": id}));
+        let comments = view["comments"].as_array().unwrap();
+        assert_eq!(comments.len(), 1, "the refused one added nothing: {view}");
+        assert_eq!((&comments[0]["mirror"]["target"], &comments[0]["mirror"]["state"]), (&json!(url), &json!("pending")));
+    }
+
+    /// The owner links one PR that names an item and dismisses another: neither is proposed any more, and only the
+    /// linked one is the item's.
+    #[test]
+    fn a_proposed_pr_is_linked_or_dismissed() {
+        let mut app = scratch("proposed");
+        let id = new_item(&mut app, "Invoices");
+        let (kept, dropped) = ("https://github.com/acme/acme-app/pull/7", "https://github.com/acme/acme-app/pull/8");
+        app.write(Source::Ui, |tx, ctx| {
+            for (number, url) in [(7, kept), (8, dropped)] {
+                tx.upsert_pr(&open_pr(url, number, None, ctx.now))?;
+                let data = json!({"repo": "acme/acme-app", "number": number, "author": "teammate"});
+                let event = ctx.event(loom::domain::event::ty::PR_LINK_PROPOSED).work(Some(&id)).subject(url).data(data);
+                ops::emit(tx, ctx, event)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let proposed = |app: &mut App| {
+            let view = call(app, Operation::WorkGet, json!({"id": id}));
+            view["proposed_prs"].as_array().into_iter().flatten().map(|p| p["url"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(proposed(&mut app), [kept, dropped]);
+        call(&mut app, Operation::WorkPrLink, json!({"id": id, "pr": kept}));
+        call(&mut app, Operation::WorkPrDismiss, json!({"id": id, "pr": dropped}));
+        assert!(proposed(&mut app).is_empty());
+        let prs: Vec<String> = app
+            .read(|r, _| ops::work::show(r, &id))
+            .unwrap()
+            .prs
+            .into_iter()
+            .map(|p| p.url)
+            .collect();
+        assert_eq!(prs, [kept], "only the linked one delivers it");
+    }
+
+    /// The owner renames a session and frees its claim and its area. Coordination lists both with who holds them,
+    /// so one a stopped session left can be freed too.
+    #[test]
+    fn the_owner_renames_a_session_and_frees_what_it_holds() {
+        use loom::domain::model::{ClaimHow, ClaimKind};
+        let mut app = scratch_with("holds", "[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"acme-app\"\n");
+        let sid = "6f1c2d3e-0000-4000-8000-000000000001";
+        let pr = "https://github.com/acme/acme-app/pull/7";
+        app.write(Source::Cli, |tx, ctx| {
+            let ctx = Ctx { session_id: Some(sid.into()), ..ctx.clone() };
+            ops::session::start(tx, &ctx, sid, Some("/tmp"), "startup", None)?;
+            ops::claim::claim(tx, &ctx, ClaimKind::Pr, pr, ClaimHow::Explicit, Some(sid))?;
+            ops::area::claim(tx, &ctx, "app", Some("src/billing/**"), Some(sid))?;
+            Ok(())
+        })
+        .unwrap();
+        call(&mut app, Operation::SessionName, json!({"id": sid, "name": "Builder"}));
+        let coord = call(&mut app, Operation::CoordGet, json!({}));
+        assert_eq!((&coord["claims"][0]["target"], &coord["claims"][0]["session_name"]), (&json!(pr), &json!("Builder")));
+        assert_eq!(coord["areas"][0]["glob"], "src/billing/**", "{coord}");
+        let held = call(&mut app, Operation::SessionGet, json!({"id": sid}));
+        assert_eq!((held["claims"].as_array().unwrap().len(), held["areas"].as_array().unwrap().len()), (1, 1));
+        let freed = call(&mut app, Operation::ClaimRelease, json!({"kind": "pr", "target": pr}));
+        assert_eq!(freed["released"], true);
+        let freed = call(&mut app, Operation::AreaRelease, json!({"repo": "app", "glob": "src/billing/**"}));
+        assert_eq!(freed["released"], true);
+        let coord = call(&mut app, Operation::CoordGet, json!({}));
+        assert_eq!((&coord["claims"], &coord["areas"]), (&json!([]), &json!([])));
+        let session = call(&mut app, Operation::SessionGet, json!({"id": sid}));
+        assert_eq!(session["session"]["name"], "Builder");
+    }
+
+    /// The owner plans one GitHub issue as an item and parks another: neither waits to be triaged any more.
+    #[test]
+    fn the_owner_plans_one_issue_and_parks_another() {
+        use loom::domain::model::{GhIssue, IssueState};
+        let mut app = scratch_with("issues", "[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"acme-app\"\n");
+        app.write(Source::Ui, |tx, ctx| {
+            for (number, title) in [(12, "Footer overlaps"), (13, "Old idea")] {
+                tx.upsert_issue(&GhIssue {
+                    reference: format!("acme/acme-app#{number}"),
+                    url: format!("https://github.com/acme/acme-app/issues/{number}"),
+                    repo: "acme/acme-app".into(),
+                    number,
+                    title: title.into(),
+                    state: IssueState::Open,
+                    author: Some("someone".into()),
+                    assignees: vec![],
+                    labels: vec![],
+                    work_id: None,
+                    updated_at: ctx.now,
+                    synced_at: ctx.now,
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let untriaged = |app: &mut App| call(app, Operation::PlannedGet, json!({}))["issues"].as_array().unwrap().len();
+        assert_eq!(untriaged(&mut app), 2);
+        let created = call(&mut app, Operation::PlannedIssue, json!({"issue": "acme/acme-app#12", "horizon": "later"}));
+        assert_eq!(created["work"]["horizon"], "later", "{created}");
+        let parked = call(&mut app, Operation::PlannedPark, json!({"refs": ["acme/acme-app#13"]}));
+        assert_eq!(parked["parked"], json!(["acme/acme-app#13"]));
+        assert_eq!(untriaged(&mut app), 0);
+    }
+
+    /// The owner marks the plan's changes seen: the cursor moves to what he saw and never back.
+    #[test]
+    fn the_owner_marks_plan_changes_seen() {
+        let mut app = scratch("seen");
+        new_item(&mut app, "Billing");
+        let seq = call(&mut app, Operation::RoadmapGet, json!({}))["seq"].as_i64().unwrap();
+        assert!(seq > 0);
+        assert_eq!(call(&mut app, Operation::RoadmapSeen, json!({"seq": seq}))["seen_seq"], seq);
+        assert_eq!(call(&mut app, Operation::RoadmapSeen, json!({"seq": 0}))["seen_seq"], seq, "never back");
+        assert_eq!(call(&mut app, Operation::RoadmapGet, json!({}))["seen_seq"], seq);
+    }
+
+    /// Decision rows, listed or on their item's page, carry loom's words for who answered each.
+    #[test]
+    fn decisions_say_who_answered_them() {
+        use loom::domain::model::DecisionKind;
+        let mut app = scratch("answered-words");
+        let id = new_item(&mut app, "Expiry reminders");
+        let ask = loom::domain::input::DecisionAsk {
+            kind: DecisionKind::Decision,
+            what: "Remind a week ahead?".into(),
+            ask: "Send the reminder a week ahead?".into(),
+            unblocks: "The reminder".into(),
+            options: vec!["Yes".into(), "No".into()],
+            gate_for: None,
+            work_id: Some(id.clone()),
+        };
+        let d = app.write(Source::Cli, |tx, ctx| decide::ask(tx, ctx, &ask)).unwrap().id;
+        app.write(Source::Ui, |tx, ctx| decide::answer(tx, ctx, &d, "Yes")).unwrap();
+        let listed = call(&mut app, Operation::DecisionList, json!({"state": "answered"}));
+        assert_eq!(listed[0]["answered_words"], "You said “Yes”", "{listed}");
+        let page = call(&mut app, Operation::WorkGet, json!({"id": id}));
+        assert_eq!(page["decisions"][0]["answered_words"], "You said “Yes”", "{}", page["decisions"]);
+        assert_eq!(page["decisions"][0]["id"], d.as_str(), "the record itself is kept");
+    }
+
+    /// An item with no approved plan reads no live plan and has no report; answered history comes latest first, as
+    /// many as asked.
+    #[test]
+    fn plan_and_history_reads_answer_what_is_asked() {
+        use loom::domain::model::DecisionKind;
+        let mut app = scratch("plan-history");
+        let id = new_item(&mut app, "Expiry reminders");
+        assert_eq!(call(&mut app, Operation::WorkPlanLive, json!({"id": id})), Value::Null);
+        let none = dispatch(&mut app, Operation::WorkPlanReport, json!({"id": id})).unwrap().unwrap_err();
+        assert!(none.message.contains("approved plan"), "{}", none.message);
+        let asked = app
+            .write(Source::Cli, |tx, ctx| {
+                let mut ids = Vec::new();
+                for what in ["First", "Second", "Third"] {
+                    let ask = loom::domain::input::DecisionAsk {
+                        kind: DecisionKind::Decision,
+                        what: format!("{what} question about the export"),
+                        ask: "Keep hidden columns out?".into(),
+                        unblocks: "The export".into(),
+                        options: vec!["Yes".into(), "No".into()],
+                        gate_for: None,
+                        work_id: None,
+                    };
+                    ids.push(decide::ask(tx, ctx, &ask)?.id);
+                }
+                Ok(ids)
+            })
+            .unwrap();
+        for id in &asked[..2] {
+            call(&mut app, Operation::DecisionDrop, json!({"id": id}));
+        }
+        let all = call(&mut app, Operation::DecisionList, json!({"state": "dropped"}));
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        let latest = call(&mut app, Operation::DecisionList, json!({"state": "dropped", "limit": 1}));
+        assert_eq!(latest.as_array().unwrap().len(), 1, "{latest}");
     }
 }

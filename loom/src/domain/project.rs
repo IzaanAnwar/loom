@@ -67,6 +67,7 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
             let horizon = data_str(ev, "horizon").map(str::parse).transpose()?.unwrap_or(Horizon::Now);
             set_horizon(tx, work_id(ev)?, horizon, None)?;
         }
+        ty::RESIDENT_NAMED => crate::domain::ops::resident::project(tx, ev)?,
         ty::WORK_REKEYED => {
             // The label the item is shown with from now on and its number under its key: the log keeps every label,
             // so a rebuild gives back the table, numbers held by earlier labels included.

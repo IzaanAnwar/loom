@@ -380,6 +380,10 @@ pub fn reword(tx: &mut dyn Tx, ctx: &Ctx, id: &str, w: &Reword) -> Result<Decisi
         )));
     }
     let set = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let flags = [("--what", &w.what), ("--ask", &w.ask), ("--why", &w.why), ("--situation", &w.situation)];
+    let mut said: Vec<(&str, &str)> = flags.into_iter().filter_map(|(f, t)| t.as_deref().map(|t| (f, t))).collect();
+    said.extend(w.does.iter().map(|x| ("--does", x.as_str())));
+    super::decide::check_said(&said)?;
     if !w.does.is_empty() && w.does.len() != d.options.len() {
         return Err(Error::usage(format!(
             "{id} has {} options ({}); give one --does per option, in that order",

@@ -362,7 +362,7 @@ export interface DecisionRow extends Decision {
 
 export interface SessionLane {
   session: Session;
-  /** live, or idle (quiet past runs.lost_after). */
+  /** live, or quiet (silent past runs.lost_after). */
   status: string;
   runs: AgentRow[];
   claims: Claim[];
@@ -515,6 +515,8 @@ export interface Coord {
   queue: Waiting[];
   builders: number;
   builders_limit: number;
+  /** The pool takes no more: a new builder waits in the queue. */
+  builders_full: boolean;
   typical_builder_secs: number | null;
   /** LOOM-232: who holds the shared QA slot, and for which PR when it is lent. */
   qa: QaSlot | null;
@@ -1598,6 +1600,15 @@ export interface RoomMember {
   owes: string[];
   unread: number;
   claims: number;
+  /** What it is doing in plain words, and since when. */
+  action?: string;
+  action_at?: string;
+  /** The agent runtime it runs under (`claude`, `codex`). */
+  runtime?: string;
+  /** Its desk on the room map. */
+  desk?: { x: number; z: number; pinned: boolean };
+  /** Its room mates, the one it hears first first. */
+  near?: string[];
 }
 
 export interface Supervisor {
@@ -1940,6 +1951,8 @@ export interface FeedPr {
 export interface FeedLine {
   id: string;
   at: string;
+  /** The event that made the line. */
+  seq: number;
   upd_seq: number;
   kind: FeedKind;
   verb: string;
@@ -2065,6 +2078,10 @@ export interface TeamSession {
 export interface Team {
   at: string;
   days: number;
+  /** Every PR merged in those days, whoever wrote it: the same total insights count. */
+  merged_count?: number;
+  /** The merges no person or session holds (bots, outsiders): people, sessions and others add up to merged_count. */
+  others_count?: number;
   people: TeamPerson[];
   /** Merges credited to the session that claimed them, not to the person its agents write as. */
   sessions?: TeamSession[];
@@ -2290,6 +2307,8 @@ export interface NowCard extends DecisionRow {
   liveness?: string;
   /** Open three days or more: still needed? Never a gate. */
   still_needed: boolean;
+  /** Which acts ask for the owner's system check: approving or dropping a release or prod gate. */
+  needs_proof: { approve: boolean; drop: boolean };
 }
 
 /** What the PR on a merge line gives the owner to judge. */
@@ -2305,7 +2324,9 @@ export interface MergeFacts {
   ci: 'green' | 'red' | 'running' | 'none';
   summary?: string[];
   screenshots?: string[];
-  /** The owner looks at its screenshots before it merges. */
+  /** Which line: 'ready' (the owner merges it) or 'look' (its agent merges it once he says it looks good). */
+  line: 'ready' | 'look';
+  /** The owner looks at its screenshots before it merges, on either line. */
   look: boolean;
   /** A "Ready to merge" line whose base doesn't require branches to be up to date: what a last-second push does. */
   base_warning?: string;
@@ -2371,6 +2392,8 @@ export interface RuntimeSetting {
   set_by?: string;
   set_at?: string;
   why?: string;
+  /** A change asks for the owner's system check: who the owner is, money, who merges. */
+  needs_proof: boolean;
 }
 
 /** LOOM-351: the doc reader. */

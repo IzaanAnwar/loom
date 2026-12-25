@@ -393,6 +393,24 @@ fn dead_sessions_items_are_adopted() {
     assert!(again.adopted.is_empty(), "a delivered item is never adopted again");
 }
 
+/// Mail waits for its session until the session has been silent for `runs.lost_after`, to the millisecond (the rule the
+/// room and the lanes use); from then a peer adopts it.
+#[test]
+fn a_quiet_sessions_mail_is_adopted_from_lost_after_on() {
+    let mut env = Env::new("golden-adopt-quiet");
+    env.start_session("s1");
+    let w = env.work("Comment target");
+    env.as_(&human(), |tx, ctx| ops::work::comment(tx, ctx, &w, "Use the existing template"));
+    env.start_session("s2");
+    let one_ms = std::time::Duration::from_millis(1);
+    env.clock.advance(env.cfg.lost_after().unwrap() - one_ms);
+    let early = env.as_(&session("s2"), |tx, ctx| ops::inbox::adopt(tx, ctx, "s2"));
+    assert!(early.adopted.is_empty(), "a millisecond short of lost_after, s1 keeps its mail");
+    env.clock.advance(one_ms);
+    let adopted = env.as_(&session("s2"), |tx, ctx| ops::inbox::adopt(tx, ctx, "s2"));
+    assert_eq!(adopted.adopted.len(), 1, "at lost_after s1 is quiet");
+}
+
 #[test]
 fn a_linear_import_keeps_its_number() {
     let mut env = Env::new("golden-import");

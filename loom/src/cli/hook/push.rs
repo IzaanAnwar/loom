@@ -46,7 +46,7 @@ struct Repo {
 pub fn deny(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) -> Option<String> {
     let (prog, _) = shell::split_program(words)?;
     match prog {
-        "git" => git_push(cfg, words, dir, authors),
+        "git" => super::yard_push::deny(words, dir).or_else(|| git_push(cfg, words, dir, authors)),
         "gh" => gh_write(cfg, words, dir, authors),
         "curl" | "wget" | "http" | "https" | "xh" => net_write(cfg, words, dir, authors),
         _ => None,

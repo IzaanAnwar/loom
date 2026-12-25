@@ -1,0 +1,12 @@
+{
+  "id": "01JS0SESSION0000000000000",
+  "name": "Kaminari",
+  "state": "waits",
+  "minutes": 120,
+  "line": "Pick the plan page's look",
+  "ask_id": "D-1",
+  "ask": "decision",
+  "ask_name": "Pick the plan page's look",
+  "work": { "id": "ITEM-868", "title": "loom vcs: a better git for agents", "short": "loom vcs", "stage": "building" },
+  "ended_at": "2026-12-18T22:00:00.000Z"
+}

@@ -10,91 +10,6 @@ namespace Loom.App;
 // loom's other pages, one operation each (loom/fixtures/contract/page-args.json). Answers are the domain JSON the web
 // board's API returned, read tolerantly, so a field loom adds later never breaks a page.
 
-public sealed class OverviewPage(MainWindow shell) : RemotePage(shell, "overview-page")
-{
-    protected override (string, object?) Source => ("overview.get", null);
-
-    protected override FrameworkElement Build(JsonElement data)
-    {
-        var counts = Ui.Row(24);
-        if (data.Field("counts") is { ValueKind: JsonValueKind.Object } numbers)
-        {
-            foreach (var count in numbers.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number))
-            {
-                counts.Children.Add(Ui.Column(0, Ui.Text(count.Value.GetRawText(), 22, FontWeights.SemiBold), Ui.Caption(count.Name.Words())));
-            }
-        }
-        var ships = data.Field("ships");
-        var ready = ships?.List("ready_to_merge").Select(s => (UIElement)Line(
-            s.Field("pr")?.Str("title") ?? s.Field("pr")?.Str("url") ?? "", s.Field("work")?.Str("id"))).ToList() ?? [];
-        var unreleased = ships?.List("done_unreleased").Select(w => (UIElement)Line(w.Str("title") ?? "", w.Str("id"))).ToList() ?? [];
-        var epics = data.List("epics").Select(Epics.Row).ToList();
-        var moved = data.List("moved").Take(30).Select(e => (UIElement)Line(e.First("kind", "type") ?? "", e.Str("work_id"), Ui.Ago(e.Str("ts")))).ToList();
-        return Paged("Overview", Section("This week", [counts]), Section("Ready to merge", ready),
-            Section("Done, not released", unreleased), Section("Epics", epics), Section("Moved this week", moved));
-    }
-}
-
-/// <summary>Epic rows the overview and roadmap share: title, stage, progress.</summary>
-internal static class Epics
-{
-    public static UIElement Row(JsonElement epic)
-    {
-        var card = epic.Field("card") ?? epic;
-        var progress = epic.Field("progress");
-        var done = progress?.Num("done") ?? 0;
-        var total = progress?.Num("total") ?? 0;
-        var bar = new ProgressBar { Maximum = Math.Max(1, total), Value = done, Width = 120 };
-        return Ui.Columns("*, auto, auto", Ui.Text(card.Str("title") ?? ""), Ui.Caption($"{card.Str("stage")?.Words()} · {done}/{total}"), bar)
-            .Margin(8, 4, 8, 4).Id($"epic-{card.Str("id")}");
-    }
-}
-
-public sealed class RoadmapPage(MainWindow shell) : RemotePage(shell, "roadmap-page")
-{
-    protected override (string, object?) Source => ("roadmap.get", new { });
-
-    protected override FrameworkElement Build(JsonElement data)
-    {
-        var groups = data.List("epics").GroupBy(e => (e.Field("card") ?? e).Str("horizon") ?? "now");
-        var parts = new List<UIElement>();
-        foreach (var horizon in new[] { "now", "next", "later" })
-        {
-            var rows = groups.FirstOrDefault(g => g.Key == horizon)?.Select(epic => Row(epic, horizon)).ToList() ?? [];
-            parts.Add(Section(horizon.Capitalized(), rows));
-        }
-        var changes = data.List("changes").Take(20).Select(e => (UIElement)Line(e.First("kind", "type") ?? "", e.Str("work_id"), Ui.Ago(e.Str("ts")))).ToList();
-        if (changes.Count > 0 && data.Num("seq") is { } seq)
-        {
-            parts.Add(Section("Plan changes since you last looked", changes));
-            parts.Add(Ui.Button("Mark as seen", () => _ = Seen(seq)).Id("roadmap-seen"));
-        }
-        return Paged("Roadmap", parts.ToArray());
-    }
-
-    private UIElement Row(JsonElement epic, string horizon)
-    {
-        var id = (epic.Field("card") ?? epic).Str("id") ?? "";
-        var row = Epics.Row(epic);
-        if (horizon == "now") return row;
-        return Ui.Columns("*, auto", row, Ui.Button("Promote to now", () => _ = Promote(id)).Id($"promote-{id}"));
-    }
-
-    private async Task Promote(string id)
-    {
-        try { await Model.CallAsync("roadmap.promote", new { id }); }
-        catch (LoomException error) { Shell.ShowError(error.Message); }
-        Reload();
-    }
-
-    private async Task Seen(long seq)
-    {
-        try { await Model.CallAsync("roadmap.seen", new { seq }); }
-        catch (LoomException error) { Shell.ShowError(error.Message); }
-        Reload();
-    }
-}
-
 public sealed class InsightsPage : RemotePage
 {
     private readonly Segmented scope = new("insights", ["This laptop", "Team"]);
@@ -439,4 +354,65 @@ public static class JsonView
                 return Ui.Prose(Json.Text(value));
         }
     }
+}
+
+/// <summary>Insights, as the Mac app's: Team (the hub's and this PC's insights), Releases, and Quality (review
+/// findings, rules, mistakes and learning). The old Releases, Reviews and Learning pages live here.</summary>
+public sealed class InsightsHub : Page
+{
+    private readonly Grid root = new();
+    private readonly ContentControl body = new()
+    {
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        VerticalContentAlignment = VerticalAlignment.Stretch,
+    };
+    private readonly Segmented tab = new("insights-tab", ["Team", "Releases", "Quality"]);
+    private readonly Segmented quality = new("quality-tab", ["Review findings", "Rules and learning"]);
+    private readonly InsightsPage team;
+    private readonly ReleasesPage releases;
+    private readonly ReviewsPage reviews;
+    private readonly LearningPage learning;
+
+    public InsightsHub(MainWindow shell) : base(shell)
+    {
+        team = new InsightsPage(shell);
+        releases = new ReleasesPage(shell);
+        reviews = new ReviewsPage(shell);
+        learning = new LearningPage(shell);
+        tab.Changed += Shown;
+        quality.Changed += Shown;
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var bar = Ui.Row(12, Ui.Text("Insights", 18, FontWeights.SemiBold), tab.Element, quality.Element);
+        root.Children.Add(bar.Margin(20, 12, 20, 8));
+        Grid.SetRow(body, 1);
+        root.Children.Add(body);
+        root.Id("insights-hub");
+    }
+
+    public override FrameworkElement Element => root;
+
+    /// <summary>Opens one tab: Ctrl+K reaches Releases, Reviews and Learning by their old names.</summary>
+    public void Show(string name)
+    {
+        tab.Pick(name is "Releases" ? "Releases" : name is "Team" ? "Team" : "Quality");
+        if (name is "Learning" or "Rules" or "Mistakes") quality.Pick("Rules and learning");
+        else if (name is "Reviews") quality.Pick("Review findings");
+    }
+
+    private Page Current => tab.Value switch
+    {
+        "Releases" => releases,
+        "Quality" => quality.Value == "Rules and learning" ? learning : reviews,
+        _ => team,
+    };
+
+    public override void Shown()
+    {
+        quality.Element.Visibility = tab.Value == "Quality" ? Visibility.Visible : Visibility.Collapsed;
+        body.Content = Current.Element;
+        Current.Shown();
+    }
+
+    public override void Render() => Current.Render();
 }

@@ -4,7 +4,7 @@ mod common;
 
 use std::process::{Command, Stdio};
 
-use common::{T0, temp_dir};
+use common::{T0, stand_in, temp_dir};
 
 #[test]
 fn processes_opening_a_new_database_at_once_never_see_locked() {
@@ -24,6 +24,7 @@ fn processes_opening_a_new_database_at_once_never_see_locked() {
                     .env_remove("CLAUDE_CODE_SESSION_ID")
                     .env_remove("CLAUDECODE")
                     .env_remove("CODEX_THREAD_ID")
+                    .envs(stand_in::envs(&dir))
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped())
                     .spawn()
@@ -64,6 +65,7 @@ fn many_writers_at_once_all_land_with_distinct_ids() {
     let loom = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
         c.args(args).env("LOOM_DB", &db).env("LOOM_NOW", T0).env("LOOM_SESSION", "s-race");
+        stand_in::apply(&mut c, &dir);
         c
     };
     for round in 0..3 {

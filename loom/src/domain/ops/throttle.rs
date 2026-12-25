@@ -106,6 +106,20 @@ pub fn off(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Option<Throttle>> {
     Ok(Some(t))
 }
 
+/// The line the owner reads in the apps: what agents do without him while it is on and what still waits for him.
+/// When it ends comes apart (`Throttle::until`), for the app to say by its own clock.
+pub fn owner_line(t: &Throttle) -> String {
+    let repos = match t.owners.as_slice() {
+        [] => "your repos".to_string(),
+        [one] => format!("repos under {one}"),
+        [rest @ .., last] => format!("repos under {} and {last}", rest.join(", ")),
+    };
+    format!(
+        "Agents merge their own ready PRs and deploy to QA in {repos} without asking you. Prod, money, secrets, \
+         deletes, access and failing checks still wait for you."
+    )
+}
+
 /// One line for the brief, the status line and the hooks' context.
 pub fn line(t: &Throttle) -> String {
     let until = t.until.map(|u| format!(" until {u}")).unwrap_or_default();
