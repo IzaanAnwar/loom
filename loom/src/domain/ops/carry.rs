@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;

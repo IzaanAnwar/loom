@@ -1000,7 +1000,7 @@ fn post_marked(tx: &mut dyn Tx, ctx: &Ctx, p: &Post, needs: Needs) -> Result<Sen
     if let Some(To::Mailbox(name)) = &to {
         tx.hold_mail(sent.seq, name, ctx.now)?;
     }
-    if let Some(name) = held_for_ended.map(|id| ended_box(&id)).or(held_for_item) {
+    if let Some(name) = held_for_ended.as_deref().map(ended_box).or_else(|| held_for_item.clone()) {
         tx.hold_mail(sent.seq, &name, ctx.now)?;
     }
     if let (Some(sup), Some(m)) = (tell_supervisor, &from) {
