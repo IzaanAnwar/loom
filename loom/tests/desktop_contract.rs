@@ -237,8 +237,6 @@ fn town_operation_args_round_trip() {
 /// Reads only the web board used; the Mac app never called them.
 const NEVER_CALLED: &str = "never called by the Mac app";
 
-/// Search ops the palette calls; it lands with the palette.
-const PALETTE: &str = "the palette calls it; it lands with the palette";
 
 /// Operations the Mac app no longer calls, each with what does its job now. Anything else loom offers the app must
 /// be called from it, so no owner act goes missing in a redesign.
@@ -263,11 +261,6 @@ const REPLACED: &[(&str, &str)] = &[
     ("room.search", NEVER_CALLED),
     ("room.owner", NEVER_CALLED),
     ("shared.jira", NEVER_CALLED),
-    ("search.query", PALETTE),
-    ("search.preview", PALETTE),
-    ("search.chat", PALETTE),
-    ("search.recent", PALETTE),
-    ("search.log", PALETTE),
 ];
 
 /// The Mac app's typed operation names, generated from `Operation::ALL`.
