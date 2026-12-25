@@ -1900,6 +1900,26 @@ fn full_throttle_ends_when_its_time_runs_out() {
     assert_eq!(refused.unwrap_err().code, ErrorCode::Usage, "at most 7 days");
 }
 
+/// With the first-principles switch on, a review recorded before it was turned on still counts; one recorded after
+/// must answer the question.
+#[test]
+fn a_review_from_before_the_first_principles_switch_still_counts() {
+    let mut env = Env::new("merge-first-principles-before");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    ready_pr(&mut env, &w);
+    env.advance(1);
+    let key = ops::principles::FIRST_PRINCIPLES;
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, key, Some("on"), None));
+    assert!(check_as(&mut env, &human(), PR).ok, "recorded before the switch: it counts as it is");
+
+    env.advance(1);
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &review(&w)));
+    let c = check_as(&mut env, &human(), PR);
+    let missing = c.ready.as_ref().unwrap().missing.join("\n");
+    assert!(!c.ok && missing.contains("First principles"), "recorded after: it must answer: {missing}");
+}
+
 /// A full 40-character head, for review reports.
 const FULL: &str = "1234567abcdef0123456789abcdef0123456789a";
 
