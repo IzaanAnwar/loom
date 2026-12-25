@@ -5,7 +5,8 @@
 import type { BridgeReply } from '../src/transport';
 import type { Snapshot } from '../src/types';
 import { lotsOf } from '../src/town/layout';
-import type { TownCursor, TownDelta, TownOp, TownSnapshot } from '../src/town/types';
+import type { HallLaw } from '../src/town/transport';
+import type { LetterView, PlaqueDetail, RoutePlan, TownCursor, TownDelta, TownOp, TownSnapshot } from '../src/town/types';
 import { answer as officeAnswer } from './fake-bridge';
 
 interface Call {
@@ -23,6 +24,10 @@ export interface FakeTown {
   prefs?: Record<string, unknown>;
   /** Calls the page made, by op. */
   calls: Record<string, number>;
+  /** The last arguments of each op. */
+  args: Record<string, Record<string, unknown>>;
+  /** The town hall's laws, as `town.laws` answers them. */
+  laws: HallLaw[];
 }
 
 export function installFakeTown(win: Window, town: TownSnapshot, office: Snapshot, opts: { oldLoom?: boolean } = {}): FakeTown {
@@ -31,11 +36,18 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
   // every change, by the tick it made, so a page that dropped a delta (hidden) gets it again from its cursor
   const log: { tick: number; ops: TownOp[] }[] = [];
   const calls: Record<string, number> = {};
+  const args: Record<string, Record<string, unknown>> = {};
+  const letters: LetterView[] = [];
   const reply = (r: BridgeReply) => w.loomRoom?.reply(r);
   const cursor = (): TownCursor => ({ ...town.cursor, seq: town.cursor.seq + tick, tick });
   const delta = (since: number): TownDelta => ({ cursor: cursor(), ops: log.filter((d) => d.tick > since).flatMap((d) => d.ops) });
   const fake: FakeTown = {
     calls,
+    args,
+    laws: [
+      { id: 'L-1', kind: 'config:gh.repos@weftco', label: 'Agents may add repos of weftco to what loom syncs', made_at: '22 Dec 10:14', uses: 3, last_used: '09:02', receipts: [{ at: '09:02', what: 'gh.repos.weft-cli = "weftco/weft-cli"' }] },
+      { id: 'L-2', kind: 'config:guard.min_disk_gb', label: 'Agents may lower the disk start floor to 4 GB', made_at: '20 Dec 18:40', uses: 0, revoked_at: '23 Dec 08:15', receipts: [] },
+    ],
     queue(ops) {
       log.push({ tick: ++tick, ops });
     },
@@ -46,6 +58,7 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
   };
   const handle = (call: Call) => {
     calls[call.op] = (calls[call.op] ?? 0) + 1;
+    args[call.op] = call.args;
     if (call.op === 'room.open') return;
     if (opts.oldLoom) return reply({ id: call.id, ok: false, error: `unknown desktop operation: ${call.op}` });
     try {
@@ -63,6 +76,33 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
         case 'town.prefs.set':
           fake.prefs = { ...call.args };
           return reply({ id: call.id, ok: true, value: { kept: true } });
+        case 'town.route':
+          return reply({ id: call.id, ok: true, value: route(String(call.args.to)) });
+        case 'town.say': {
+          const id = `M-${900 + letters.length}`;
+          const l: LetterView = { id, to: String(call.args.to), from: 'owner', state: 'queued', at: 'now', via: 'at its next tool call', text: String(call.args.text).slice(0, 80) };
+          letters.push(l);
+          fake.push([{ op: 'mail', m: l }]);
+          return reply({ id: call.id, ok: true, value: { sent: { id, to: l.to, recipients: [l.to] }, plan: route(l.to) } });
+        }
+        case 'town.receipts':
+          return reply({ id: call.id, ok: true, value: letters.filter((l) => l.id === call.args.letter) });
+        case 'town.plaque':
+          return reply({ id: call.id, ok: true, value: plaque(String(call.args.resident)) });
+        case 'town.laws':
+          return reply({ id: call.id, ok: true, value: structuredClone(fake.laws) });
+        case 'town.law.revoke':
+        case 'town.law.make': {
+          const law = fake.laws.find((l) => l.id === call.args.law || l.kind === call.args.kind);
+          if (!law) throw new Error('no such law');
+          if (call.op === 'town.law.revoke') law.revoked_at = 'now';
+          else delete law.revoked_at;
+          return reply({ id: call.id, ok: true, value: structuredClone(law) });
+        }
+        case 'town.yard':
+          return reply({ id: call.id, ok: true, value: structuredClone(town.yard) });
+        case 'town.clear':
+          return reply({ id: call.id, ok: true, value: { shown: true } });
         case 'town.unpin': {
           const r = town.residents.find((x) => x.id === call.args.resident);
           if (!r?.lot) throw new Error(`no home for ${String(call.args.resident)}`);
@@ -76,6 +116,15 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
     } catch (e) {
       reply({ id: call.id, ok: false, error: e instanceof Error ? e.message : String(e) });
     }
+  };
+  const route = (to: string): RoutePlan => {
+    const r = town.residents.find((x) => x.id === to);
+    return { to, path: ['queued', 'offered', 'confirmed'], wakes: [], turns: r?.kind === 'helper' ? 0 : 1, note: r?.runtime === 'codex' ? 'at its next prompt' : 'at its next tool call' };
+  };
+  const plaque = (id: string): PlaqueDetail => {
+    const p = town.plaques.find((x) => x.id === id);
+    if (!p) throw new Error(`no plaque for ${id}`);
+    return { ...p, runs: [{ id: 'run-41', work: 'ACME-7', started: '20 Dec 09:10', ended: '21 Dec 16:02', outcome: 'done' }], merged: [{ url: 'https://github.com/acme/app/pull/88', title: 'Disk floors for heavy runs', at: '21 Dec 15:40' }], done: [{ id: 'ACME-7', title: 'Disk floors', at: '21 Dec 16:02' }], letters: [] };
   };
   // a pin moves the home, swapping with the home already on that lot
   const pin = (args: Record<string, unknown>) => {

@@ -53,8 +53,8 @@ import Testing
         #expect(OfficePrefs(store: store).values["look"] == "blocks")
     }
 
-    @Test func onlyTheDeskOpsWrite() {
-        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold])
+    @Test func onlyTheOwnersWritesReadAgain() {
+        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold, .say, .lawMake, .lawRevoke])
     }
 
     @Test func eachLoomCallGoesOutUnderItsOwnName() {
@@ -62,7 +62,7 @@ import Testing
             if let loom = op.loom {
                 #expect(loom.rawValue == op.rawValue)
             } else {
-                #expect([OfficeOp.open, .prefs, .reopen].contains(op))
+                #expect([OfficeOp.open, .prefs, .reopen, .clear].contains(op))
             }
         }
     }
@@ -75,6 +75,47 @@ import Testing
         #expect(try call(["id": 4, "op": "town.unpin", "args": ["resident": "s-kai"]]).op == .homeUnpin)
         let ticked: Body = ["epoch": "e1", "seq": 41, "tick": 9, "v": 1]
         #expect(try call(["id": 5, "op": "town.next", "args": ["cursor": ticked]]).args == ["cursor": ["epoch": "e1", "seq": 41, "tick": 9, "v": 1]])
+    }
+
+    @Test func readsLettersLawsPlaquesAndTheYard() throws {
+        #expect(try call(["id": 1, "op": "town.route", "args": ["to": "a_ag-1"]]).args == ["to": "a_ag-1"])
+        #expect(try call(["id": 2, "op": "town.say", "args": ["to": "a_ag-1", "text": "check it"]]).args == ["to": "a_ag-1", "text": "check it"])
+        #expect(try call(["id": 3, "op": "town.say", "args": ["to": "a_ag-1", "text": "yes", "reply_to": "M-4"]]).args["reply_to"] == "M-4")
+        #expect(try call(["id": 4, "op": "town.receipts", "args": ["letter": "M-4"]]).op == .receipts)
+        #expect(try call(["id": 5, "op": "town.plaque", "args": ["resident": "a_ag-1"]]).op == .plaque)
+        #expect(try call(["id": 6, "op": "town.laws"]).op == .laws)
+        #expect(try call(["id": 7, "op": "town.law.make", "args": ["kind": "config:guard.min_disk_gb"]]).args == ["kind": "config:guard.min_disk_gb"])
+        #expect(try call(["id": 8, "op": "town.law.make", "args": ["kind": "config:gh.repos@weftco", "from": ["D-12", "D-13"]] as Body]).args
+            == ["kind": "config:gh.repos@weftco", "from": ["D-12", "D-13"]])
+        #expect(try call(["id": 9, "op": "town.law.revoke", "args": ["law": "L-1"]]).args == ["law": "L-1"])
+        #expect(try call(["id": 10, "op": "town.yard"]).op == .yard)
+    }
+
+    @Test func holdsTheLettersAndLawsShapes() {
+        #expect(refused(["id": 1, "op": "town.say", "args": ["to": "a_ag-1", "text": ""]]) == "town.say: the letter is 1 to 4000 characters")
+        #expect(refused(["id": 1, "op": "town.say", "args": ["to": "a_ag-1", "text": String(repeating: "x", count: 4001)]]) != nil)
+        #expect(refused(["id": 1, "op": "town.say", "args": ["text": "hi"]]) == "town.say: a recipient is needed")
+        #expect(refused(["id": 1, "op": "town.say", "args": ["to": "a", "text": "hi", "kind": "ask"]]) == "town.say: unknown argument kind")
+        #expect(refused(["id": 1, "op": "town.law.make", "args": ["kind": "x", "from": "D-1"] as Body]) == "town.law.make: from is a list of at most 50 ids")
+        #expect(refused(["id": 1, "op": "town.law.make", "args": ["kind": "x", "from": Array(repeating: "D-1", count: 51)] as Body]) != nil)
+        #expect(refused(["id": 1, "op": "town.law.make", "args": ["kind": "x", "from": [""]] as Body]) != nil)
+        #expect(refused(["id": 1, "op": "town.law.revoke", "args": Body()]) == "town.law.revoke: a law id is needed")
+        #expect(refused(["id": 1, "op": "town.yard", "args": ["all": true]]) == "town.yard: unknown argument all")
+    }
+
+    @Test func clearsOnlyWhatTheAppCarriesOut() throws {
+        #expect(OfficeClear.read("decision.card", ["id": "D-12"]) == .success(.ask("D-12")))
+        #expect(OfficeClear.read("coord.get", [:]) == .success(.coordination))
+        #expect(OfficeClear.read("settings.get", [:]) == .success(.settings))
+        #expect(OfficeClear.read("capacity.set", ["builders": 7, "why": "queued"]) == .success(.builders(7, why: "queued")))
+        #expect(OfficeClear.read("capacity.set", ["builders": 65]) == .failure(.init(why: "capacity.set takes builders, 1 to 64, and a why")))
+        #expect(OfficeClear.read("capacity.set", ["builders": 7, "heavy": 9]) != .success(.builders(7, why: nil)))
+        #expect(OfficeClear.read("decision.card", ["id": "D-12", "answer": "yes"]) == .failure(.init(why: "decision.card takes the ask's id")))
+        #expect(OfficeClear.read("decision.answer", ["id": "D-12"]) == .failure(.init(why: "the town can't clear with decision.answer")))
+        let call = try call(["id": 1, "op": "town.clear", "args": ["op": "decision.card", "args": ["id": "D-12"]] as Body])
+        #expect(call.args == ["op": "decision.card", "args": ["id": "D-12"]])
+        #expect(refused(["id": 1, "op": "town.clear", "args": ["op": "work.delete", "args": ["id": "X"]] as Body]) == "town.clear: the town can't clear with work.delete")
+        #expect(refused(["id": 1, "op": "town.clear", "args": ["op": "coord.get", "args": "x"] as Body]) == "town.clear: a clear's arguments are an object")
     }
 
     @Test func holdsTheTownsShapes() {

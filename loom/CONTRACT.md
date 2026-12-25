@@ -38,13 +38,18 @@ shows it as after `work rekey` (left out when never moved, or not an item id of 
 The desktop bridge takes `call(name, args)` and returns a JSON value or a
 structured error. These are the named operations for the first desktop app.
 
-The Room page's town is `desktop/town` (loom town in three.js, with the office as a home's inside; `pnpm build`
+The Town page's town is `desktop/town` (loom town in three.js, with the office as a home's inside; `pnpm build`
 makes `dist`, which the app copies into `Contents/Resources/Room`) in a `WKWebView`, served under
 `loom-room://office/` with no network (`connect-src 'none'`). It calls loom through the message handler `room` with
 `{id, op, args}`, where `op` is `town.snapshot {}`, `town.next {cursor: {epoch, seq, tick, v}}`,
-`town.pin {resident, district, x, z}`, `town.unpin {resident}`, `room.snapshot`, `room.events`, `room.desk.pin`,
-`room.desk.unpin` or `room.desk.hold` with those operations' own arguments and limits, `room.open {session}` (the
-app shows that conversation), or `town.prefs.set {look?, tier?, ambient?}` (the app keeps the owner's town
+`town.pin {resident, district, x, z}`, `town.unpin {resident}`, `town.hold`, `town.route {to}`,
+`town.say {to, text (1 to 4000 characters), reply_to?}`, `town.receipts {letter}`, `town.plaque {resident}`,
+`town.laws`, `town.law.make {kind, from? (at most 50 ids)}`, `town.law.revoke {law}`, `town.yard`, `room.snapshot`,
+`room.events`, `room.desk.pin`, `room.desk.unpin` or `room.desk.hold` with those operations' own arguments and limits,
+`room.open {session}` (the app shows that conversation), `town.clear {op, args}` (a roadblock's clear the app carries
+out: `decision.card {id}` opens the ask on Today, `coord.get {}` the coordination view, `settings.get {}` Settings,
+and `capacity.set {builders (1 to 64), why?}` sets the builders as Settings does; any other clear is refused), or
+`town.prefs.set {look?, tier?, ambient?}` (the app keeps the owner's town
 settings in its own preferences, never in loom: `look` is `blocks|smooth`, `tier` is `auto|high|balanced|low`,
 `ambient` is `attended|always|off`); anything else, or any other argument, is refused. The app calls the operation through
 `call` as the owner and answers with `window.loomRoom.reply({id, ok, value | error})`; when loom changes it calls
@@ -227,7 +232,8 @@ confirmation of a letter, `loom.toml` (laws' guards, the yard's caps) and the fr
 shown to 0.1 GB).
 
 A clear on a roadblock names an existing operation (`Clear.op`, `Clear.args`); the page calls that operation, under
-its own rules and act class. The town adds no power of its own.
+its own rules and act class. The town adds no power of its own. An ask whose `decision.asked` recorded a
+`law_kind` also offers "Make it a law": `town.law.make {kind, from: [the ask]}`, act `grant`, with proof.
 
 ### Types
 

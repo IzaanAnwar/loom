@@ -2,7 +2,7 @@
 // and the accessible tree that doubles as the list view (the whole page without WebGL). It reads the town with a
 // snapshot, then one `town.next` at a time; it stops reading and drawing while hidden.
 import { h } from '../dom';
-import { cardFor } from './card';
+import { cardFor, type CardState } from './card';
 import { clockLine, isNightHour, skyMark } from './clock';
 import type { Target } from './labels';
 import { TownModel } from './model';
@@ -87,6 +87,10 @@ export class TownPage {
   private carryTimer = 0;
   private toastTimer = 0;
   private pick: Target | null = null;
+  /** What the open card fetched or the owner typed into it. */
+  private desk: CardState = {};
+  /** A delta came while the owner typed a letter: the card is drawn again when the field lets go. */
+  private cardStale = false;
   private lastSaid = 0;
   private saidNeeds = -1;
   private leaveInside: (() => void) | null = null;
@@ -379,7 +383,10 @@ export class TownPage {
 
   /** Selects something: its card opens, and the camera goes to it when `fly`. */
   select(t: Target, fly: boolean) {
+    const same = this.pick?.kind === t.kind && this.pick.id === t.id;
     this.pick = t;
+    if (!same) this.openCard(t);
+    else this.desk.plaque = undefined;
     const s = this.stage,
       m = this.model;
     if (s && m) {
@@ -404,21 +411,130 @@ export class TownPage {
 
   private renderCard() {
     const m = this.model;
+    // never redraw under the owner's typing: the field would lose its caret
+    const typing = document.activeElement instanceof HTMLTextAreaElement && this.parts.panel.contains(document.activeElement);
+    if (typing) {
+      this.cardStale = true;
+      return;
+    }
+    this.cardStale = false;
     const card = m && this.pick ? cardFor(m, this.pick, {
       pick: (t) => this.select(t, true),
-      talk: (r) => this.opts.transport.open(r.id),
+      talk: (r) => void this.openLetter(r),
+      draft: (text) => {
+        if (this.desk.talk) this.desk.talk.draft = text;
+      },
+      send: (r) => void this.send(r),
+      conversation: (r) => this.opts.transport.open(sessionOf(r)),
+      plaque: (id) => void this.fetch(() => this.opts.transport.plaque(id), (p) => (this.desk.plaque = p)),
+      revoke: (law) => void this.lawAct(() => this.opts.transport.revokeLaw(law), 'Law revoked. Its kind asks you again.'),
+      remake: (kind) => void this.lawAct(() => this.opts.transport.makeLaw(kind), 'Law made again.'),
       inside: (r) => this.enter(r),
       unpin: (r) => void this.unpin(r),
-      clear: (c) => this.opts.clear?.(c),
+      clear: (c) => void this.clear(c),
       close: () => this.closeCard(),
       now: () => this.now().getTime(),
-    }) : null;
+    }, this.desk) : null;
     this.parts.panel.replaceChildren(...(card ? [card] : []));
     this.parts.panel.classList.toggle('open', !!card);
+    card?.querySelector('textarea')?.addEventListener('blur', () => this.cardStale && setTimeout(() => this.renderCard()));
+  }
+
+  /** What a card shows when it opens: the hall's laws and the yard are read from loom then, never kept up to date
+   *  by the feed. */
+  private openCard(t: Target) {
+    this.desk = {};
+    if (t.kind === 'place' && t.id === 'hall') void this.fetch(() => this.opts.transport.laws(), (l) => (this.desk.laws = l));
+    if (t.kind === 'place' && t.id === 'yard') void this.fetch(() => this.opts.transport.yard(), (y) => (this.desk.yard = y));
+  }
+
+  /** One read for the open card: its answer, or loom's words for why not, then the card drawn again. */
+  private async fetch<T>(read: () => Promise<T>, keep: (v: T) => void) {
+    const pick = this.pick;
+    try {
+      const v = await read();
+      if (this.pick !== pick) return;
+      keep(v);
+      this.desk.error = undefined;
+    } catch (e) {
+      if (this.pick !== pick) return;
+      this.desk.error = explainTown(e);
+    }
+    this.renderCard();
+  }
+
+  /** The letter box opens with how a letter to `r` would travel and what it costs. */
+  private async openLetter(r: ResidentView) {
+    this.desk.talk = { to: r.id, draft: '' };
+    this.renderCard();
+    this.parts.panel.querySelector('textarea')?.focus();
+    try {
+      const plan = await this.opts.transport.route(r.id);
+      if (this.desk.talk?.to === r.id) this.desk.talk.plan = plan;
+    } catch (e) {
+      this.desk.error = explainTown(e);
+    }
+    this.renderCard();
+  }
+
+  /** Sends the owner's letter, then reads its receipts: where it went and how it travels. */
+  private async send(r: ResidentView) {
+    const talk = this.desk.talk;
+    const text = talk?.draft.trim();
+    if (!talk || !text || talk.busy) return;
+    talk.busy = true;
+    (document.activeElement as HTMLElement | null)?.blur();
+    this.renderCard();
+    try {
+      const said = await this.opts.transport.say(r.id, text);
+      talk.sent = said.sent.id;
+      talk.plan = said.plan;
+      talk.draft = '';
+      talk.receipts = await this.opts.transport.receipts(said.sent.id);
+      this.desk.error = undefined;
+      this.toast(`Sent to ${r.name}: ${said.plan.note}`);
+    } catch (e) {
+      this.desk.error = explainTown(e);
+    } finally {
+      talk.busy = false;
+    }
+    this.renderCard();
+  }
+
+  /** Revokes or makes a law, then reads the hall's laws again. */
+  private async lawAct(act: () => Promise<unknown>, done: string) {
+    try {
+      await act();
+      this.toast(done);
+      await this.fetch(() => this.opts.transport.laws(), (l) => (this.desk.laws = l));
+    } catch (e) {
+      this.desk.error = explainTown(e);
+      this.renderCard();
+    }
+  }
+
+  /** A roadblock's clear: a letter and a law are the town's own calls; anything else the app carries out. */
+  private async clear(c: Clear) {
+    if (this.opts.clear) return this.opts.clear(c);
+    try {
+      const args = c.args as Record<string, unknown>;
+      if (c.op === 'town.say') {
+        const said = await this.opts.transport.say(String(args.to), String(args.text));
+        this.toast(`Asked: ${said.plan.note}`);
+      } else if (c.op === 'town.law.make') {
+        const from = Array.isArray(args.from) ? args.from.map(String) : undefined;
+        const law = await this.opts.transport.makeLaw(String(args.kind), from);
+        this.toast(`Law ${law.id}: ${law.label}`);
+      } else await this.opts.transport.clear(c);
+    } catch (e) {
+      this.desk.error = explainTown(e);
+      this.renderCard();
+    }
   }
 
   private closeCard() {
     this.pick = null;
+    this.desk = {};
     if (this.stage) {
       this.stage.selected = null;
       if (this.model) this.stage.setModel(this.model);
@@ -656,4 +772,10 @@ export class TownPage {
     this.stage?.dispose();
     this.el.remove();
   }
+}
+
+/** The session a resident's conversation lives in: its own, or its lead's for a helper. Ids are `s_<session>`. */
+export function sessionOf(r: ResidentView): string {
+  const id = r.kind === 'session' ? r.id : r.parent ?? r.id;
+  return id.startsWith('s_') ? id.slice(2) : id;
 }

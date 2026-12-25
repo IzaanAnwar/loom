@@ -4,7 +4,8 @@
 import Foundation
 
 /// What the page may ask: loom's own operations for the town and the office; `open`, which asks the app to show
-/// a session's conversation; and `town.prefs.set`, which asks the app to keep the owner's town settings.
+/// a session's conversation; `town.prefs.set`, which asks the app to keep the owner's town settings; and
+/// `town.clear`, a roadblock's clear the app carries out under its own rules.
 nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case snapshot = "room.snapshot"
     case events = "room.events"
@@ -17,13 +18,22 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case homePin = "town.pin"
     case homeUnpin = "town.unpin"
     case homeHold = "town.hold"
+    case route = "town.route"
+    case say = "town.say"
+    case receipts = "town.receipts"
+    case plaque = "town.plaque"
+    case laws = "town.laws"
+    case lawMake = "town.law.make"
+    case lawRevoke = "town.law.revoke"
+    case yard = "town.yard"
     case prefs = "town.prefs.set"
     case reopen = "town.reopen"
+    case clear = "town.clear"
 
     /// The owner's writes: the page reads the room again after one.
-    var writes: Bool { [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold].contains(self) }
+    var writes: Bool { [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold, .say, .lawMake, .lawRevoke].contains(self) }
 
-    /// The loom operation behind the call; nil for the app's own (`open`, `prefs`, `reopen`).
+    /// The loom operation behind the call; nil for the app's own (`open`, `prefs`, `reopen`, `clear`).
     var loom: LoomOp? {
         switch self {
         case .snapshot: .roomSnapshot
@@ -36,7 +46,15 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
         case .homePin: .townPin
         case .homeUnpin: .townUnpin
         case .homeHold: .townHold
-        case .open, .prefs, .reopen: nil
+        case .route: .townRoute
+        case .say: .townSay
+        case .receipts: .townReceipts
+        case .plaque: .townPlaque
+        case .laws: .townLaws
+        case .lawMake: .townLawMake
+        case .lawRevoke: .townLawRevoke
+        case .yard: .townYard
+        case .open, .prefs, .reopen, .clear: nil
         }
     }
 
@@ -79,6 +97,49 @@ nonisolated struct OfficeCrashes: Sendable {
     }
 }
 
+/// A roadblock's clear, as the app carries it out: an ask opens on Today, the queue and the settings open where they
+/// live, and one more builder is set as Settings sets it. Nothing else a clear names goes through.
+nonisolated enum OfficeClear: Equatable, Sendable {
+    case ask(String)
+    case coordination
+    case settings
+    case builders(Int, why: String?)
+
+    static let buildersMax = 64
+
+    /// Why a clear can't be carried out.
+    nonisolated struct Refused: Error, Equatable {
+        let why: String
+    }
+
+    /// The clear `{op, args}` names, or why it can't be carried out.
+    static func read(_ op: String, _ args: [String: JSON]) -> Result<OfficeClear, Refused> {
+        let keys = Set(args.keys)
+        switch op {
+        case "decision.card":
+            guard keys == ["id"], case .string(let id)? = args["id"], !id.isEmpty, id.count <= OfficeBridge.nameMax else {
+                return .failure(Refused(why: "decision.card takes the ask's id"))
+            }
+            return .success(.ask(id))
+        case "coord.get", "settings.get":
+            guard keys.isEmpty else { return .failure(Refused(why: "\(op) takes no arguments")) }
+            return .success(op == "coord.get" ? .coordination : .settings)
+        case "capacity.set":
+            guard keys.isSubset(of: ["builders", "why"]), case .number(let n)? = args["builders"], n.rounded() == n,
+                  (1...Double(buildersMax)).contains(n)
+            else { return .failure(Refused(why: "capacity.set takes builders, 1 to \(buildersMax), and a why")) }
+            var why: String?
+            if let given = args["why"] {
+                guard case .string(let s) = given, s.count <= OfficeBridge.textMax else { return .failure(Refused(why: "the why is text")) }
+                why = s
+            }
+            return .success(.builders(Int(n), why: why))
+        default:
+            return .failure(Refused(why: "the town can't clear with \(op)"))
+        }
+    }
+}
+
 /// One call the office made: its id comes back with the answer.
 nonisolated struct OfficeCall: Equatable, Sendable {
     let id: Int
@@ -104,6 +165,9 @@ nonisolated enum OfficeBridge {
     static let reach = 200.0
     static let handleMax = 200
     static let nameMax = 64
+    static let textMax = 4000
+    /// The most asks one law answers at once.
+    static let fromMax = 50
 
     /// Reads a message the page posted, `{id, op, args}`, and checks its arguments against the operation's shape.
     static func read(_ body: Any) throws(OfficeRefusal) -> OfficeCall {
@@ -128,6 +192,13 @@ nonisolated enum OfficeBridge {
         }
         func session() throws(OfficeRefusal) -> JSON { try text("session", max: handleMax, "a session is needed") }
         func resident() throws(OfficeRefusal) -> JSON { try text("resident", max: handleMax, "a resident is needed") }
+        func ids(_ key: String) throws(OfficeRefusal) -> JSON? {
+            guard let given = args[key] else { return nil }
+            guard case .array(let list) = given, list.count <= fromMax, list.allSatisfy({ isID($0) }) else {
+                throw refuse("\(key) is a list of at most \(fromMax) ids")
+            }
+            return given
+        }
         func place() throws(OfficeRefusal) -> (Double, Double) {
             guard let x = args["x"]?.finite, let z = args["z"]?.finite, abs(x) <= reach, abs(z) <= reach else {
                 throw refuse("x and z are metres within \(Int(reach)) of the centre")
@@ -163,7 +234,7 @@ nonisolated enum OfficeBridge {
             try only(["secs"])
             guard let secs = whole(args["secs"]), (0...holdMax).contains(secs) else { throw refuse("secs is 0 to \(holdMax)") }
             return OfficeCall(id: id, op: op, args: ["secs": .number(Double(secs))])
-        case .town, .reopen:
+        case .town, .reopen, .laws, .yard:
             try only([])
             return OfficeCall(id: id, op: op, args: [:])
         case .delta:
@@ -185,6 +256,40 @@ nonisolated enum OfficeBridge {
         case .homeUnpin:
             try only(["resident"])
             return OfficeCall(id: id, op: op, args: ["resident": try resident()])
+        case .route:
+            try only(["to"])
+            return OfficeCall(id: id, op: op, args: ["to": try text("to", max: handleMax, "a recipient is needed")])
+        case .say:
+            try only(["to", "text", "reply_to"])
+            var out: [String: JSON] = [
+                "to": try text("to", max: handleMax, "a recipient is needed"),
+                "text": try text("text", max: textMax, "the letter is 1 to \(textMax) characters"),
+            ]
+            if args["reply_to"] != nil { out["reply_to"] = try text("reply_to", max: nameMax, "reply_to is a message id") }
+            return OfficeCall(id: id, op: op, args: .object(out))
+        case .receipts:
+            try only(["letter"])
+            return OfficeCall(id: id, op: op, args: ["letter": try text("letter", max: nameMax, "a letter id is needed")])
+        case .plaque:
+            try only(["resident"])
+            return OfficeCall(id: id, op: op, args: ["resident": try resident()])
+        case .lawMake:
+            try only(["kind", "from"])
+            var out: [String: JSON] = ["kind": try text("kind", max: handleMax, "a law's kind is needed")]
+            if let from = try ids("from") { out["from"] = from }
+            return OfficeCall(id: id, op: op, args: .object(out))
+        case .lawRevoke:
+            try only(["law"])
+            return OfficeCall(id: id, op: op, args: ["law": try text("law", max: nameMax, "a law id is needed")])
+        case .clear:
+            try only(["op", "args"])
+            guard case .string(let named)? = args["op"] else { throw refuse("a clear names its operation") }
+            let inner = args["args"] ?? [:]
+            guard case .object(let fields) = inner else { throw refuse("a clear's arguments are an object") }
+            switch OfficeClear.read(named, fields) {
+            case .success: return OfficeCall(id: id, op: op, args: ["op": .string(named), "args": inner])
+            case .failure(let refused): throw refuse(refused.why)
+            }
         case .prefs:
             try only(Set(OfficePrefs.allowed.keys))
             var out: [String: JSON] = [:]
@@ -216,6 +321,12 @@ nonisolated enum OfficeBridge {
         let ok: Bool
         let value: JSON?
         let error: String?
+    }
+
+    /// A short id such as `D-12`: text of 1 to `nameMax` characters.
+    private static func isID(_ value: JSON) -> Bool {
+        guard case .string(let s) = value else { return false }
+        return !s.isEmpty && s.count <= nameMax
     }
 
     /// A whole number, from JSON's numbers.

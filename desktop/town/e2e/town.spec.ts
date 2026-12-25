@@ -142,8 +142,9 @@ for (const look of ['blocks', 'smooth'] as const)
       await shot('card');
       await page.evaluate(() => (window as any).townPage.select({ kind: 'resident', id: 's-haru/bram' }, false));
       await settle(page);
-      await page.locator('.panel.open').getByRole('button', { name: /Talk to Bram/ }).click();
-      expect(await page.evaluate(() => (window as any).opened)).toBe('s-haru/bram');
+      // a helper's conversation is its session's
+      await page.locator('.panel.open').getByRole('button', { name: 'Open conversation' }).click();
+      expect(await page.evaluate(() => (window as any).opened)).toBe('s-haru');
       await shot('helper');
       await page.keyboard.press('Escape');
       await page.evaluate(() => (window as any).townPage.select({ kind: 'place', id: 'memory' }, true));
@@ -157,6 +158,51 @@ for (const look of ['blocks', 'smooth'] as const)
       expect(errors).toEqual([]);
     });
   }
+
+test('the owner writes to a resident, runs the hall and the yard, and reads a plaque, all through loom', async ({ page }) => {
+  const errors = await open(page, 'town=small&theme=light');
+  const card = page.locator('.panel.open');
+  const fake = (k: 'calls' | 'args') => page.evaluate((key) => (window as any).fakeTown[key], k);
+  // a letter: how it travels first, then the receipt
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'resident', id: 's-haru/bram' }, true));
+  await card.getByRole('button', { name: 'Talk to Bram' }).click();
+  await expect(card).toContainText('at its next tool call');
+  await card.getByRole('textbox', { name: 'Letter to Bram' }).fill('check the threshold too');
+  // a delta while typing keeps the draft and the caret
+  await page.evaluate(() => (window as any).fakeTown.push([{ op: 'res~', id: 's-haru/bram', f: { action: 'reading the rule' } }]));
+  await expect(card.getByRole('textbox', { name: 'Letter to Bram' })).toHaveValue('check the threshold too');
+  await card.getByRole('button', { name: 'Send' }).click();
+  await expect(card).toContainText('Waiting to go');
+  expect((await fake('args'))['town.say']).toEqual({ to: 's-haru/bram', text: 'check the threshold too' });
+  expect((await fake('calls'))['town.receipts']).toBe(1);
+  await page.screenshot({ path: `${OUT}/letter-light.png` });
+  // the hall: laws read when it opens; revoke one, make a revoked one again
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'place', id: 'hall' }, true));
+  await expect(card).toContainText('L-1');
+  await page.screenshot({ path: `${OUT}/hall-light.png` });
+  await card.getByRole('button', { name: 'Revoke' }).click();
+  await expect.poll(() => fake('args').then((a) => a['town.law.revoke'])).toEqual({ law: 'L-1' });
+  await card.getByRole('button', { name: 'Make again' }).first().click();
+  await expect.poll(() => fake('args').then((a) => a['town.law.make'])).toBeTruthy();
+  // the yard's plots
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'place', id: 'yard' }, true));
+  await expect(card).toContainText('yard/juno/sky-shader-lut');
+  await page.screenshot({ path: `${OUT}/yard-light.png` });
+  // a plaque's record
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'place', id: 'memory' }, true));
+  await card.getByRole('button', { name: /Ash/ }).click();
+  await expect(card).toContainText('Disk floors for heavy runs');
+  expect((await fake('args'))['town.plaque']).toEqual({ resident: 'p-ash' });
+  await page.screenshot({ path: `${OUT}/plaque-light.png` });
+  // an ask's roadblock offers its law; the answer opens in the app
+  await page.evaluate(() => (window as any).townPage.select({ kind: 'block', id: 'ask:D-12' }, true));
+  await card.getByRole('button', { name: 'Make it a law' }).click();
+  await expect.poll(() => fake('args').then((a) => a['town.law.make'])).toEqual({ kind: 'config:gh.repos@weftco', from: ['D-12'] });
+  await card.getByRole('button', { name: 'Answer D-12' }).click();
+  await expect.poll(() => fake('args').then((a) => a['town.clear'])).toEqual({ op: 'decision.card', args: { id: 'D-12' } });
+  await page.screenshot({ path: `${OUT}/ask-law-light.png` });
+  expect(errors).toEqual([]);
+});
 
 test('⌘K switches the look and remembers it', async ({ page }) => {
   await open(page, 'town=small&theme=light');

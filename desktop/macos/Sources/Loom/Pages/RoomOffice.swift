@@ -176,6 +176,10 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             answer(call.id, .value(["kept": true]))
             return
         }
+        if call.op == .clear {
+            clear(call)
+            return
+        }
         guard let op = call.op.loom else { return }
         guard let client = model.client else {
             answer(call.id, .failure("loom is not open yet"))
@@ -195,6 +199,37 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                 answer(call.id, .failure(error.localizedDescription))
             }
         }
+    }
+
+    /// A roadblock's clear: the app opens where it is done, or sets one more builder as Settings would.
+    private func clear(_ call: OfficeCall) {
+        guard case .string(let op) = call.args["op"], case .object(let args) = call.args["args"],
+              case .success(let target) = OfficeClear.read(op, args)
+        else { return answer(call.id, .failure("the town can't clear that")) }
+        switch target {
+        case .ask(let id):
+            model.showAsk(id)
+        case .coordination:
+            model.insightsTab = .coordination
+            model.page = .insights
+        case .settings:
+            model.openSettings()
+        case .builders(let n, let why):
+            guard let client = model.client else { return answer(call.id, .failure("loom is not open yet")) }
+            var args: [String: JSON] = ["builders": .number(Double(n))]
+            if let why { args["why"] = .string(why) }
+            Task {
+                do {
+                    let value: JSON = try await client.call(.capacitySet, arguments: .object(args))
+                    answer(call.id, .value(value))
+                    model.readAgain()
+                } catch {
+                    answer(call.id, .failure(error.localizedDescription))
+                }
+            }
+            return
+        }
+        answer(call.id, .value(["shown": true]))
     }
 
     /// Only the office's own pages load; a link anywhere else opens nothing in here.

@@ -47,6 +47,11 @@ const BLOCKS: BlockView[] = [
     clears: [{ label: 'Queue', op: 'capacity.set', args: { pool: 'builders', n: 7 }, act: 'ordinary', proof: false, who: 'owner', effect: 'LM-28 starts now' }] },
   { id: 'ci', kind: 'ci', title: "Weft's CI stopped: billing limit", stops: ['s-kaze'], since: '06:20', root: 'ci', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(232) }, district: 'weft', facts: [],
     clears: [{ label: 'Open GitHub billing', op: 'open.url', args: { url: 'https://github.com/settings/billing' }, act: 'ordinary', proof: false, who: 'owner' }] },
+  { id: 'ask:D-12', kind: 'ask', title: 'D-12 waits on you: add weftco/weft-cli to the synced repos', stops: ['s-kai'], holder: 'owner', since: '09:58', root: 'ask:D-12', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(32) }, facts: [],
+    clears: [
+      { label: 'Answer D-12', op: 'decision.card', args: { id: 'D-12' }, act: 'ordinary', proof: false, who: 'owner' },
+      { label: 'Make it a law', op: 'town.law.make', args: { kind: 'config:gh.repos@weftco', from: ['D-12'] }, act: 'grant', proof: true, who: 'owner', effect: 'Agents may add repos of weftco to what loom syncs, a new [gh.repos] line each; they never change or remove one' },
+    ] },
 ];
 
 function residentsOf(sessions: typeof SESSIONS, districts: DistrictView[]): ResidentView[] {
@@ -89,7 +94,10 @@ export function smallTown(): TownSnapshot {
     blocks: BLOCKS.map((b) => ({ ...b })),
     letters: [],
     hall: hall(4),
-    yard: [],
+    yard: [
+      { id: 'Y-3', repo: 'loom', branch: 'yard/juno/sky-shader-lut', by: 'Juno', opened_at: '23 Dec 21:10', expires_at: '26 Dec 21:10', state: 'open' },
+      { id: 'Y-2', repo: 'weft', branch: 'yard/dara/faster-diff', by: 'Dara', opened_at: '22 Dec 14:02', expires_at: '25 Dec 14:02', state: 'promoted', work: 'WF-24' },
+    ],
     plaques: [
       { id: 'p-ash', name: 'Ash', full_name: 'Ash Haru', role: 'builder', of: 'Haru', from: '19 Dec', to: '22 Dec', prs: 0, items: 0, built: 'LM-19 disk floors' },
       { id: 'p-mira', name: 'Mira', full_name: 'Mira Haru', role: 'reviewer', of: 'Haru', from: '20 Dec', to: '23 Dec', prs: 0, items: 0, built: '14 reviews, 6 bugs caught' },

@@ -960,3 +960,34 @@
   margin: 12px 16px;
   font-weight: 600;
 }
+
+/* the letter box, receipts and errors in the card */
+.town .talk {
+  margin-top: 14px;
+}
+.town .talk textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--glassLine);
+  background: var(--fill);
+  color: inherit;
+  font: 13px/1.4 var(--font);
+  resize: vertical;
+}
+.town .receipt i.mail {
+  background: #9aa0aa;
+}
+.town .receipt i.mail.confirmed,
+.town .receipt i.mail.answered {
+  background: var(--ok);
+}
+.town .receipt i.mail.held,
+.town .receipt i.mail.returned {
+  background: #c2332b;
+}
+.town .card .err {
+  color: #c2332b;
+}
