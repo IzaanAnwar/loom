@@ -1,6 +1,6 @@
 //! Merging without asking. A PR is ready when loom's merge checks pass on its current head (`council::evaluate`);
 //! nobody approves it. Who presses merge is the owner's setting per repo, or one PR he hands to its agent (`who`); a
-//! ready PR the owner merges is one Needs-you line with the command. A PR with a check that is his gets his one look
+//! ready PR the owner merges is one Needs-you Merge row with its button. A PR with a check that is his gets his one look
 //! (`look`), and his own merge may go without green CI (`waiver`).
 
 mod lines;
@@ -27,7 +27,7 @@ pub use old_gates::{GATES_GONE, drop_old_gates};
 pub use waiver::{MERGED_BEFORE_GREEN, Pin};
 pub use who::{
     ANOTHER_REPO, AGENT_REPOS, GrantIds, Handover, RepoIds, canonical_repos, change_words, grant_ids, hand_over, handed_to, handover,
-    merger, repo_count, repo_name, synced_repo_ids,
+    line_merger, merger, repo_count, repo_name, synced_repo_ids,
 };
 
 /// Who presses merge on a ready PR.
@@ -47,6 +47,10 @@ pub struct Readiness {
     pub ready: bool,
     /// What is still missing, in plain words, each with what clears it.
     pub missing: Vec<String>,
+    /// Of `missing`, what no wait clears (all but checks still running on the head), each led by who clears it: a
+    /// merge stops at once on these instead of waiting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stuck: Vec<String>,
     /// The PR has a check only the owner's look passes (UI customers see, money or pricing UI).
     pub owner_look: bool,
     /// CI on the head passes on local proof: GitHub couldn't start it, and the repo's checks passed on the head's tree.
@@ -68,19 +72,28 @@ pub fn readiness(
     ci_waived: bool,
     throttled: bool,
 ) -> Result<Readiness> {
-    let mut missing = Vec::new();
+    let (mut missing, mut stuck) = (Vec::new(), Vec::new());
+    let look = match merger {
+        Merger::Agent => open_look(r, pr)?,
+        Merger::Owner => None,
+    };
+    let mut hold = |why: String, who: Option<String>| {
+        if let Some(who) = who {
+            stuck.push(format!("{who}: {why}"));
+        }
+        missing.push(why);
+    };
     match pr.state {
         PrState::Open => {}
-        PrState::Draft => missing.push("the PR is a draft: mark it ready for review".to_string()),
-        s => missing.push(format!("the PR is {s}")),
+        PrState::Draft => hold("the PR is a draft: mark it ready for review".to_string(), Some(AGENT.into())),
+        s => hold(format!("the PR is {s}"), Some(AGENT.into())),
     }
     let work = pr.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten();
     let council = match &work {
         Some(w) => Some(council::evaluate(r, cfg, pr, w, When::Merge)?),
         None => {
-            missing.push(
-                "no loom item: name one in the branch (`item-n-...`) or a `Work: ITEM-n` line in the PR body".into(),
-            );
+            let why = "no loom item: name one in the branch (`item-n-...`) or a `Work: ITEM-n` line in the PR body";
+            hold(why.into(), Some(AGENT.into()));
             None
         }
     };
@@ -96,7 +109,7 @@ pub fn readiness(
         };
         if holds {
             let fix = c.fix.as_deref().map(|f| format!("; to clear: {f}")).unwrap_or_default();
-            missing.push(format!("{}: {}{fix}", c.name, c.why));
+            hold(format!("{}: {}{fix}", c.name, c.why), who_clears(c, pr, look.as_deref()));
         }
     }
     let label = super::proof::label(cfg, pr);
@@ -106,10 +119,52 @@ pub fn readiness(
         merger,
         ready: missing.is_empty(),
         missing,
+        stuck,
         owner_look,
         local_proof,
         council,
     })
+}
+
+/// Who clears a held check that no wait clears.
+const AGENT: &str = "the PR's agent clears it";
+
+/// How long a new head may show no checks before "no checks ran" stops being a wait: checks register within
+/// seconds of a push.
+const CHECKS_GRACE: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Who clears held check `c`, or None when it clears on its own: checks still running on the head, or none reported
+/// yet on a head pushed (loom's sighting of it, else the PR's opening) less than `CHECKS_GRACE` before its last sync.
+/// The owner's look is someone's only once its line (`look`) is open, and names it and how to wait for it; everything
+/// else waits on the PR's agent.
+fn who_clears(c: &council::CheckResult, pr: &Pr, look: Option<&str>) -> Option<String> {
+    use super::local_proof::{CiStart, ci_start};
+    let pushed = pr.detail.head_seen_at.or(pr.opened_at);
+    let fresh = pushed.is_none_or(|at| pr.synced_at < at.plus(CHECKS_GRACE));
+    let clears_alone = match ci_start(pr) {
+        CiStart::Running => !pr.detail.ci_blocked,
+        CiStart::NoChecks => fresh,
+        _ => false,
+    };
+    match c.kind {
+        CheckKind::CiOnHead if clears_alone => None,
+        // The look is asked once the other checks pass: until its line is open, waiting on them is the way.
+        CheckKind::Owner => look.map(|id| {
+            format!("the owner clears it with his look, {id} on Needs you (`loom wait ask {id}`, then merge again)")
+        }),
+        _ => Some(AGENT.to_string()),
+    }
+}
+
+/// The open look line loom asked the owner for `pr`, if any.
+fn open_look(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
+    let q = crate::store::DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
+    for d in r.decisions(&q)? {
+        if line_mark(r, &d)?.is_some_and(|m| m.line == Line::Look && m.pr == pr.url) {
+            return Ok(Some(d.id));
+        }
+    }
+    Ok(None)
 }
 
 /// The owner's plain look before a merge: the one check full throttle drops.
@@ -130,7 +185,10 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::resul
     let waiver = waiver::ci_waiver(pr, pin);
     let throttled = super::throttle::covers(r, pr, ctx.now)?;
     let mut ready = readiness(r, ctx.cfg, pr, merger, waiver == Ok(true), throttled)?;
-    ready.missing.extend(waiver.err());
+    if let Err(why) = waiver {
+        ready.stuck.push(format!("the owner clears it: {why}"));
+        ready.missing.push(why);
+    }
     ready.missing.extend(pin_mismatches(pr, pin));
     ready.ready = ready.missing.is_empty();
     Ok(Ok(ready))

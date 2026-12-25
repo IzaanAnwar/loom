@@ -209,7 +209,7 @@ pub fn handed_to(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
 }
 
 /// Who merges `pr` as its owner line sees it: its agent when the setting or a handover gives it one.
-pub(super) fn line_merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> {
+pub fn line_merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> {
     match merger(r, cfg, pr, now)? {
         Merger::Owner if handed_to(r, pr)?.is_none() => Ok(Merger::Owner),
         _ => Ok(Merger::Agent),

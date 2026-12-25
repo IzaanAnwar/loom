@@ -551,9 +551,9 @@ fn a_brief_marks_read_only_the_messages_it_shows() {
     assert!(!shown.iter().any(|m| unread.contains(m.as_str())), "what was shown is read: {unread}");
 }
 
-/// The "Needs you" list is given when it changes: the prompt context repeats nothing while the owner items
-/// are what the session was last shown, other sessions' items are counted at start only, and Stop asks for the block
-/// only when the list changed since the session's last reply.
+/// The "Needs you" list is given when it changes: the prompt context repeats nothing while the open rows are what
+/// the session was last shown, other sessions' rows are counted at start only, and Stop asks for the block only when
+/// the list changed since the session's last reply, never twice for one change.
 #[test]
 fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
     let b = Bin::new("orch-needs-you");
@@ -562,8 +562,8 @@ fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
     b.start("s2", &landing);
     let ask = |sid: &str, what: &str, question: &str| {
         let d = b.json(
-            &["decide", "ask", what, question, "the merge", "--situation", "CI is green", "--option", "Yes", "--does",
-              "merges it now", "--option", "No", "--does", "it waits"],
+            &["decide", "ask", what, question, "the landing page can ship", "--situation", "CI is green", "--option",
+              "Yes", "--does", "merges it now", "--option", "No", "--does", "it waits", "--critical", "customers see it"],
             &[("CLAUDE_CODE_SESSION_ID", sid)],
         );
         d["id"].as_str().unwrap().to_string()
@@ -585,23 +585,32 @@ fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
     };
     let stop = |reply: &str| stop_as(reply, false);
     let listed = prompt();
-    assert!(listed.contains("These items need the owner (1 open)"), "{listed}");
+    assert!(listed.contains("Needs you changed") && listed.contains("1 open:"), "{listed}");
+    assert!(listed.contains(&format!("[{first}]")) && !listed.contains("landing copy"), "own rows only: {listed}");
     assert!(!listed.contains("belong to other sessions"), "counted at start only: {listed}");
     let again = prompt();
-    assert!(!again.contains("These items need the owner") && !again.contains("unchanged"), "{again}");
+    assert!(!again.contains("Needs you"), "nothing changed, nothing sent: {again}");
     assert_eq!(stop("done")["decision"], "block", "the first reply presents the list");
-    // Claude Code sends the corrected reply's Stop with `stop_hook_active`: it never blocks, and its block counts.
-    assert_eq!(stop_as("Needs you:\n1. approve the pricing table", true), Value::Null);
+    // Claude Code sends the corrected reply's Stop with `stop_hook_active`: it never blocks, and the list counts as
+    // shown even when the reply still leaves it out.
+    assert_eq!(stop_as("done again", true), Value::Null);
     assert_eq!(stop("done"), Value::Null, "the same list again needs no block");
+    assert_eq!(stop("still nothing new"), Value::Null, "nor on the next reply");
     b.json(&["decide", "answer", &first, "Yes"], &[]);
     assert_eq!(stop("done"), Value::Null, "nothing left to present");
+    assert!(!prompt().contains(&first), "an answered decision is never sent");
     ask("s1", "From s1, ITEM-9: choose the footer links", "Should the footer link the status page?");
-    assert_eq!(stop("done")["decision"], "block", "a new item changes the list");
+    assert_eq!(stop("done")["decision"], "block", "a new row changes the list");
     let start = context_of(&b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": landing, "source": "startup", "hook_event_name": "SessionStart"}),
+    ));
+    assert!(start.contains("1 more owner item belongs to other sessions"), "{start}");
+    let resumed = context_of(&b.hook(
         "session-start",
         json!({"session_id": "s1", "cwd": landing, "source": "resume", "hook_event_name": "SessionStart"}),
     ));
-    assert!(start.contains("1 more owner item belongs to other sessions"), "{start}");
+    assert!(!resumed.contains("Needs you changed"), "a resumed session saw the list already: {resumed}");
 }
 
 /// A git commit on `work`, as the post-tool hook records it for a session's run.
