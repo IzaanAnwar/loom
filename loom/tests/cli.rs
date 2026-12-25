@@ -711,8 +711,8 @@ fn git_in(repo: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// A forged blob in the source repo, under the id of the commit's `app/main.rs`: the checkout would hold other bytes
-/// than GitHub's under the right tree, so loom refuses before any check runs.
+/// A forged blob in the source repo, under the id of the commit's `app/main.rs`: it is missing from the checkout's own
+/// objects under that id, so loom refuses before any check runs.
 #[cfg(unix)]
 #[test]
 fn pr_prove_refuses_a_forged_blob_in_the_source_repo() {
@@ -723,7 +723,7 @@ fn pr_prove_refuses_a_forged_blob_in_the_source_repo() {
     let out = p.prove().output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
-    assert!(stderr.contains("aren't GitHub's"), "says why: {stderr}");
+    assert!(stderr.contains("missing or doesn't match its id"), "says why: {stderr}");
     assert!(p.runs().is_empty(), "no check ran on forged files");
 }
 
@@ -743,8 +743,73 @@ fn pr_prove_refuses_a_forged_tree_in_the_source_repo() {
     let out = p.prove().output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
-    assert!(stderr.contains("aren't GitHub's"), "says why: {stderr}");
+    assert!(stderr.contains("missing or doesn't match its id"), "says why: {stderr}");
     assert!(p.runs().is_empty(), "no check ran on forged files");
+}
+
+/// `pr prove` with one check that passes refuses, saying an object doesn't match its id, and runs nothing.
+#[cfg(unix)]
+fn refused_as_forged(p: &Proving) {
+    p.grant(&[sh_check("true")]);
+    let out = p.prove().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
+    assert!(stderr.contains("missing or doesn't match its id"), "says why: {stderr}");
+    assert!(p.runs().is_empty(), "no check ran on forged files");
+}
+
+/// `pr prove` with one check that passes runs it and passes.
+#[cfg(unix)]
+fn proves(p: &Proving) {
+    p.grant(&[sh_check("true")]);
+    let out = p.prove().output().unwrap();
+    let ran = p.runs();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(ran.len(), 1);
+    assert_eq!((ran[0].data["exit"].as_i64(), ran[0].data["changed"].as_bool()), (Some(0), Some(false)));
+}
+
+/// The commit's main.rs forged with CRLF endings: a checkout that converted line endings back would hash the same,
+/// but the bytes aren't the commit's.
+#[cfg(unix)]
+#[test]
+fn pr_prove_refuses_a_forged_crlf_ending() {
+    let p = Proving::new("cli-prove-forged-crlf");
+    let blob = git_in(&p.repo, &["rev-parse", "HEAD:app/main.rs"]);
+    forge_object(&p.cli.dir, &p.repo, &blob, "blob", b"fn main() {}\r\n");
+    refused_as_forged(&p);
+}
+
+/// A file under the `ident` attribute forged with its `$Id$` expanded: git would collapse it back when hashing.
+#[cfg(unix)]
+#[test]
+fn pr_prove_refuses_an_ident_forgery() {
+    let p = Proving::new_with(
+        "cli-prove-forged-ident",
+        &[("100644", "app/.gitattributes", "*.rs ident\n"), ("100644", "app/id.rs", "// $Id$\nfn id() {}\n")],
+    );
+    let blob = git_in(&p.repo, &["rev-parse", "HEAD:app/id.rs"]);
+    forge_object(&p.cli.dir, &p.repo, &blob, "blob", b"// $Id: forged $\nfn id() { forged() }\n");
+    refused_as_forged(&p);
+}
+
+/// A blob committed with CRLF endings under `text=auto` is proved as it is: its bytes are the commit's.
+#[cfg(unix)]
+#[test]
+fn pr_prove_proves_an_honest_crlf_blob() {
+    let p = Proving::new_with(
+        "cli-prove-honest-crlf",
+        &[("100644", "app/.gitattributes", "* text=auto\n"), ("100644", "app/crlf.txt", "a\r\nb\r\n")],
+    );
+    proves(&p);
+}
+
+/// An executable file of the commit is proved as it is.
+#[cfg(unix)]
+#[test]
+fn pr_prove_proves_an_executable_file() {
+    let p = Proving::new_with("cli-prove-exec", &[("100755", "app/run.sh", "#!/bin/sh\necho ok\n")]);
+    proves(&p);
 }
 
 /// REVIEW-R2: a check that leaves a read-only folder behind (a test of permission errors, a Go module cache).
