@@ -1,10 +1,14 @@
-# LOOM-747: builds the macOS desktop app (Swift UI over loom's Rust core) on a runner with Xcode, and uploads
-# Loom.app so it can be downloaded and run. SwiftUI's macros ship only with Xcode, not the Command Line Tools.
+# Builds the macOS desktop app (Swift UI over loom's Rust core) and the loom CLI for Apple silicon, and
+# uploads both so they can be downloaded and installed. SwiftUI's macros ship only with Xcode, not the Command Line
+# Tools. Every push to desktop-app builds them too, so each merge has an installable app and CLI. Both are signed ad
+# hoc: install with `gh run download`, or clear a browser download's quarantine with `xattr -d com.apple.quarantine`.
 name: desktop-macos
 
 on:
   pull_request:
-    paths: ["desktop/macos/**", "desktop/town/**", "loom/**", ".github/workflows/desktop-macos.yml"]
+    paths: ["desktop/macos/**", "desktop/town/**", "loom/**", "web/**", ".github/workflows/desktop-macos.yml"]
+  push:
+    branches: [desktop-app]
   workflow_dispatch:
 
 permissions:
@@ -12,39 +16,81 @@ permissions:
 
 concurrency:
   group: desktop-macos-${{ github.ref }}
-  cancel-in-progress: true
+  # Push runs on desktop-app finish: they seed the cache and give the installable app.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   app:
     name: Loom.app (macOS)
-    # Apple-silicon hosted runners are scarce (jobs sat unassigned and were dropped), so the build runs on
-    # the Intel image with its newest Xcode 26. The app is only compiled here, never run.
+    # Apple-silicon hosted runners are scarce (jobs sat unassigned and were dropped), so the build runs on the
+    # Intel image with its newest Xcode 26 and cross-compiles for arm64. Nothing is run here, only built.
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    # A cold build takes about 70 minutes, and a run that times out saves no cache.
+    timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      LOOM_ARCH: arm64
+      # build.sh's target too, so the CLI reuses the app's Rust build instead of compiling it again.
+      MACOSX_DEPLOYMENT_TARGET: "26.0"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/macos/.build/rust
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Rust target from LOOM_ARCH
+        run: |
+          case "$LOOM_ARCH" in
+            arm64) echo "RUST_TARGET=aarch64-apple-darwin" >> "$GITHUB_ENV" ;;
+            x86_64) echo "RUST_TARGET=x86_64-apple-darwin" >> "$GITHUB_ENV" ;;
+            *) echo "unknown LOOM_ARCH $LOOM_ARCH" >&2; exit 1 ;;
+          esac
+      - run: rustup toolchain install stable --profile minimal --target "$RUST_TARGET" && rustup default stable
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             desktop/macos/.build
-          key: desktop-macos-${{ hashFiles('loom/Cargo.lock', 'desktop/macos/Package.swift') }}
+          key: desktop-macos-${{ env.LOOM_ARCH }}-${{ hashFiles('loom/Cargo.lock', 'desktop/macos/Package.swift') }}
+          restore-keys: desktop-macos-${{ env.LOOM_ARCH }}-
       - uses: pnpm/action-setup@v4
         with:
           version: 11.9.0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # loom embeds the web board, as `make -C loom install` builds it. Built first, so the app and the CLI share one
+      # Rust build: a later change to web/dist would rebuild the core.
+      - name: Build the web board
+        run: pnpm -C web install --frozen-lockfile && pnpm -C web build
       - name: Build Loom.app
         run: make -C desktop/macos app
-      - name: Zip the app
-        run: cd desktop/macos/.build && ditto -c -k --keepParent Loom.app Loom-macos.zip
+      - name: Build the loom CLI
+        run: cd loom && cargo build --locked --release --bin loom --target "$RUST_TARGET"
+      - name: Package
+        run: |
+          out="$RUNNER_TEMP/out" && mkdir -p "$out"
+          ditto -c -k --keepParent desktop/macos/.build/Loom.app "$out/Loom-macos-arm64.zip"
+          cli="$CARGO_TARGET_DIR/$RUST_TARGET/release/loom"
+          # Same signature `make -C loom install` gives: the hardened runtime guards the owner's Touch ID check.
+          codesign -s - -f -o runtime "$cli"
+          # A tarball keeps the executable bit, which artifact uploads drop.
+          tar -czf "$out/loom-cli-macos-arm64.tar.gz" -C "$(dirname "$cli")" loom
+          echo "OUT=$out" >> "$GITHUB_ENV"
+      - name: Check both are arm64
+        run: |
+          app=desktop/macos/.build/Loom.app/Contents/MacOS/Loom
+          cli="$CARGO_TARGET_DIR/$RUST_TARGET/release/loom"
+          lipo -info "$app" "$cli"
+          for f in "$app" "$cli"; do
+            [[ "$(lipo -archs "$f")" == arm64 ]] || { echo "$f is not arm64" >&2; exit 1; }
+          done
+          codesign --verify --verbose "$cli" desktop/macos/.build/Loom.app
       - uses: actions/upload-artifact@v4
         with:
-          name: Loom-macos
-          path: desktop/macos/.build/Loom-macos.zip
-          retention-days: 7
+          name: Loom-macos-arm64
+          path: ${{ env.OUT }}/Loom-macos-arm64.zip
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loom-cli-macos-arm64
+          path: ${{ env.OUT }}/loom-cli-macos-arm64.tar.gz
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}

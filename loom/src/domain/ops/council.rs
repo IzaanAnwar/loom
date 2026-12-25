@@ -229,7 +229,12 @@ fn builders(r: &dyn Reader, pr: &Pr) -> Result<BTreeSet<String>> {
 
 /// The PRs a review's ref names (URLs, `app#519`, `domains#847@0a653a08`), as loom resolves them.
 pub fn named_prs(cfg: &Config, e: &Evidence) -> Vec<String> {
-    let words = e.reference.as_deref().unwrap_or_default().split(|c: char| c.is_whitespace() || c == ',');
+    prs_in_ref(cfg, e.reference.as_deref())
+}
+
+/// The PRs an evidence ref names (`app#560`, `acme/app#560@<sha>`, a PR URL), as URLs.
+pub fn prs_in_ref(cfg: &Config, reference: Option<&str>) -> Vec<String> {
+    let words = reference.unwrap_or_default().split(|c: char| c.is_whitespace() || c == ',');
     words.filter_map(|w| super::proof::pr_url(cfg, w.split('@').next().unwrap_or(w))).collect()
 }
 
@@ -327,21 +332,26 @@ fn review_at(
         None => short(head).to_string(),
     };
     Ok(match found {
-        Some((e, c)) if !e.ok => (false, format!("the review of {} failed", at(c)), Some(e.id.clone())),
-        Some((e, c)) if !independent(r, &builders, e)? => {
-            (false, format!("the review of {} was recorded by its builder", at(c)), Some(e.id.clone()))
+        Some((e, c)) => {
+            // Every way the review falls short, at once, so one fix answers them all.
+            let mut short = Vec::new();
+            if !e.ok {
+                short.push("failed".to_string());
+            }
+            if !independent(r, &builders, e)? {
+                short.push("was recorded by its builder".to_string());
+            }
+            if !first_principles_answered(r, cfg, pr, e)? {
+                short.push(format!(
+                    "has no \"First principles\" section: it must ask of the change \"{}\" and what it settled for",
+                    super::principles::QUESTION
+                ));
+            }
+            match short.is_empty() {
+                true => (true, format!("reviewed at {} by {}", at(c), e.created_by), Some(e.id.clone())),
+                false => (false, format!("the review of {} {}", at(c), short.join(", and it ")), Some(e.id.clone())),
+            }
         }
-        Some((e, c)) if !first_principles_answered(r, cfg, pr, e)? => (
-            false,
-            format!(
-                "the review of {} has no \"First principles\" section: it must ask of the change \"{}\" and what it \
-                 settled for",
-                at(c),
-                super::principles::QUESTION
-            ),
-            Some(e.id.clone()),
-        ),
-        Some((e, c)) => (true, format!("reviewed at {} by {}", at(c), e.created_by), Some(e.id.clone())),
         None => match about.iter().rev().find_map(|(_, heads)| heads.first().cloned()) {
             Some(old) if carry == Carry::Never => (
                 false,
