@@ -114,7 +114,7 @@ struct SettingsGroup<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let title { Text(title).font(TextStyle.label).foregroundStyle(Ink.tertiary).padding(.leading, 12).accessibilityAddTraits(.isHeader) }
+            if let title { Text(title).font(TextStyle.label).foregroundStyle(Ink.quiet).padding(.leading, 12).accessibilityAddTraits(.isHeader) }
             VStack(alignment: .leading, spacing: 0) {
                 Group(subviews: content()) { rows in
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
@@ -124,7 +124,7 @@ struct SettingsGroup<Content: View>: View {
                 }
             }
             .surface(Radius.group)
-            if let note { Text(note).font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.horizontal, 12).fixedSize(horizontal: false, vertical: true) }
+            if let note { Text(note).font(TextStyle.callout).foregroundStyle(Ink.quiet).padding(.horizontal, 12).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }
@@ -140,7 +140,7 @@ struct SettingsLine<Control: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(TextStyle.body).foregroundStyle(Ink.label)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(TextStyle.detail).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
+                    Text(detail).font(TextStyle.detail).foregroundStyle(Ink.quiet).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

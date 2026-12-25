@@ -113,7 +113,7 @@ private struct NeedRow: View {
                     let askAge = need.at.map { " · " + age($0) } ?? ""
                     Group {
                         if hasStopped {
-                            Text("\(need.from ?? "It") ") + Text("stopped").foregroundStyle(Ink.tertiary) + Text(askAge)
+                            Text("\(need.from ?? "It") ") + Text("stopped").foregroundStyle(Ink.quiet) + Text(askAge)
                         } else {
                             Text([showsAsker ? need.from : nil, need.at.map { age($0) }].compactMap { $0 }.joined(separator: " · "))
                         }
@@ -130,7 +130,7 @@ private struct NeedRow: View {
             }
             .buttonStyle(.row(selected: false))
             .help(need.short)
-            .accessibilityLabel("\(need.short), from \(need.from ?? "loom")")
+            .accessibilityLabel("\(need.short), from \(need.from ?? "loom")\(hasStopped ? ", stopped" : "")")
             .accessibilityValue(isOpen ? "open" : "closed")
             .accessibilityHint(isOpen ? "Closes it" : "Opens it to answer")
             // Closing, the content stays inside the card, so it moves with it, and fades with the card's own spring as

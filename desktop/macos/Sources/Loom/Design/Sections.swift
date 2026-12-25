@@ -18,7 +18,7 @@ struct SectionLabel: View {
             if let count { Text("\(count)").fontWeight(.regular).monospacedDigit() }
         }
         .font(TextStyle.label)
-        .foregroundStyle(Ink.tertiary)
+        .foregroundStyle(Ink.quiet)
         .padding(.horizontal, 10)
         .padding(.top, top)
         .padding(.bottom, 6)
@@ -40,11 +40,11 @@ struct FoldHead: View {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.right")
                     .font(Glyph.fold)
-                    .foregroundStyle(Ink.tertiary)
+                    .foregroundStyle(Ink.quiet)
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
                 Text(title).foregroundStyle(Ink.secondary)
                 if let count {
-                    Text("\(count)").fontWeight(.regular).foregroundStyle(Ink.tertiary).monospacedDigit()
+                    Text("\(count)").fontWeight(.regular).foregroundStyle(Ink.quiet).monospacedDigit()
                         .contentTransition(.numericText())
                 }
                 Spacer(minLength: 0)

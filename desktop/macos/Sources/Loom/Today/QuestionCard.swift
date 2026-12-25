@@ -24,7 +24,7 @@ struct QuestionCard: View {
     private var head: some View {
         HStack(spacing: 8) {
             Label("Question", systemImage: "bubble.left").font(TextStyle.eyebrow).foregroundStyle(Ink.ask)
-            if let work = message.work { Text(work).font(TextStyle.itemID).foregroundStyle(Ink.tertiary) }
+            if let work = message.work { Text(work).font(TextStyle.itemID).foregroundStyle(Ink.quiet) }
         }
     }
 

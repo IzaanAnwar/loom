@@ -35,11 +35,11 @@ struct ItemActivity: View {
             Segments(selection: $filter, options: Filter.allCases.map { ($0, $0.rawValue) }).controlSize(.small)
             if shown.isEmpty {
                 Text(filter == .all ? "Nothing has happened to it yet." : "No \(filter.rawValue.lowercased()) yet.")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    .font(TextStyle.callout).foregroundStyle(Ink.quiet)
             }
             ForEach(days, id: \.day) { day in
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(day.day).font(TextStyle.caption).foregroundStyle(Ink.tertiary).padding(.bottom, 4)
+                    Text(day.day).font(TextStyle.caption).foregroundStyle(Ink.quiet).padding(.bottom, 4)
                     ForEach(day.entries) { entry in line(entry) }
                 }
             }
@@ -49,7 +49,7 @@ struct ItemActivity: View {
     private func line(_ entry: TimelineEntry) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text(entry.at.loomDate.map { Clock.time($0) } ?? "")
-                .font(TextStyle.caption).monospacedDigit().foregroundStyle(Ink.tertiary)
+                .font(TextStyle.caption).monospacedDigit().foregroundStyle(Ink.quiet)
                 .frame(width: 44, alignment: .trailing)
                 .padding(.top, 2)
             TimelineMark(tone: entry.tone)

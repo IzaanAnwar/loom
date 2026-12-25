@@ -147,12 +147,12 @@ struct DigestLine: View {
         ListRow(inset: 12, action: open) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(line["title"].text).foregroundStyle(Ink.label).lineLimit(1)
-                Text(DigestSections.note(line)).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
+                Text(DigestSections.note(line)).font(TextStyle.caption).foregroundStyle(Ink.quiet).lineLimit(1)
             }
             .padding(.vertical, 6)
             Spacer(minLength: 8)
             if let at = line["at"].date {
-                Text(age(at)).font(TextStyle.caption).foregroundStyle(Ink.tertiary).monospacedDigit()
+                Text(age(at)).font(TextStyle.caption).foregroundStyle(Ink.quiet).monospacedDigit()
             }
         }
         .help("\(line["id"].text): \(line["title"].text)\n\(DigestSections.note(line))")
@@ -184,7 +184,7 @@ struct AnswerHistory: View {
                     .padding(.vertical, 6)
                 if let list = data.value?.array {
                     if list.isEmpty {
-                        Text(state.none).font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.horizontal, 12).padding(.bottom, 8)
+                        Text(state.none).font(TextStyle.callout).foregroundStyle(Ink.quiet).padding(.horizontal, 12).padding(.bottom, 8)
                     }
                     ForEach(list, id: \.["id"].text) { decision in
                         AnswerLine(decision: decision) {
@@ -192,7 +192,7 @@ struct AnswerHistory: View {
                         }
                     }
                     if list.count >= PageRead.answersShown {
-                        Text("The latest \(PageRead.answersShown)").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                        Text("The latest \(PageRead.answersShown)").font(TextStyle.caption).foregroundStyle(Ink.quiet)
                             .padding(.horizontal, 12).padding(.vertical, 6)
                     }
                 } else if let error = data.loadError {
@@ -233,11 +233,11 @@ private struct AnswerLine: View {
         ListRow(inset: 12, action: decision["work_id"].isNull ? nil : open) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(decision["what"].text).foregroundStyle(Ink.label).lineLimit(1)
-                Text(said).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
+                Text(said).font(TextStyle.caption).foregroundStyle(Ink.quiet).lineLimit(1)
             }
             .padding(.vertical, 6)
             Spacer(minLength: 8)
-            if let at { Text(age(at)).font(TextStyle.caption).foregroundStyle(Ink.tertiary).monospacedDigit() }
+            if let at { Text(age(at)).font(TextStyle.caption).foregroundStyle(Ink.quiet).monospacedDigit() }
         }
         .help("\(decision["id"].text): \(decision["what"].text)")
         .contextMenu { Button("Copy ID") { Pasteboard.copy(decision["id"].text) } }

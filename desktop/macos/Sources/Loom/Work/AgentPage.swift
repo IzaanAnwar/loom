@@ -127,7 +127,7 @@ struct AgentPage: View {
             if who.isRecord, let last = lastWords(of: who) {
                 SectionLabel("Its last message")
                 RoomBubble(post: RoomPost(last), me: model.me)
-                if let ending = who.ending { Text(ending).font(TextStyle.detail).foregroundStyle(Ink.tertiary).padding(.top, 6) }
+                if let ending = who.ending { Text(ending).font(TextStyle.detail).foregroundStyle(Ink.quiet).padding(.top, 6) }
             } else if !messages.isEmpty {
                 // Read after the click when nothing was read ahead: it comes in below the rest and moves nothing.
                 VStack(alignment: .leading, spacing: 0) {

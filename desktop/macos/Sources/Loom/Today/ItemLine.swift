@@ -17,7 +17,7 @@ struct ItemSection: View {
         VStack(alignment: .leading, spacing: 0) {
             SectionLabel(title)
             if items.isEmpty {
-                Text(none).foregroundStyle(Ink.tertiary).padding(.horizontal, 12).padding(.vertical, 10)
+                Text(none).foregroundStyle(Ink.quiet).padding(.horizontal, 12).padding(.vertical, 10)
             }
             ForEach(items) { item in
                 ItemLine(model: model, item: item, selected: model.selection == item.selection,

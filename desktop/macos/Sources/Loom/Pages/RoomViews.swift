@@ -23,7 +23,7 @@ struct RoomCatchUp: View {
                     }
                     let threads = Self.within(digest)
                     if threads.isEmpty {
-                        Text("No item thread moved.").foregroundStyle(Ink.tertiary).padding(.horizontal, 10).padding(.vertical, 10)
+                        Text("No item thread moved.").foregroundStyle(Ink.quiet).padding(.horizontal, 10).padding(.vertical, 10)
                     } else {
                         SectionLabel("Threads that moved", top: 0)
                         ForEach(Self.byMessage(threads), id: \.first?["work"]) { group in
@@ -48,7 +48,7 @@ struct RoomCatchUp: View {
                         SectionLabel("Pinned")
                         ForEach(pins, id: \.self) { pin in
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Image(systemName: "pin").font(Glyph.fact).foregroundStyle(Ink.tertiary).frame(width: 18)
+                                Image(systemName: "pin").font(Glyph.fact).foregroundStyle(Ink.quiet).frame(width: 18)
                                 Text(pin["text"].text.plainLine).foregroundStyle(Ink.label).lineLimit(2)
                                 Spacer(minLength: 8)
                                 Ago(value: pin["at"])
@@ -136,7 +136,7 @@ private struct ThreadLine: View {
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "number").font(Glyph.fact).foregroundStyle(Ink.tertiary).frame(width: 18).padding(.top, 2)
+                Image(systemName: "number").font(Glyph.fact).foregroundStyle(Ink.quiet).frame(width: 18).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(thread["title"].string ?? thread["work"].text).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(1)
                     if showsLast {
@@ -170,7 +170,7 @@ private struct SharedLine: View {
         let first = threads[0]
         Button(action: action) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
+                Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.quiet)
                     .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 18).padding(.top, 3)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(PlainWords.speaker(first["last_from"].text)) on \(plural(threads.count, "thread"))")
@@ -341,7 +341,7 @@ struct RoomSessions: View {
                                         AgentMark(name: member.markName, state: standing.state, minutes: 0, size: 28,
                                                   isStopped: standing.stoppedAt != nil)
                                     } else {
-                                        Image(systemName: "apple.terminal").font(Glyph.session).foregroundStyle(Ink.tertiary)
+                                        Image(systemName: "apple.terminal").font(Glyph.session).foregroundStyle(Ink.quiet)
                                             .frame(width: 28, height: 28)
                                     }
                                     let title = name(member)
@@ -360,9 +360,9 @@ struct RoomSessions: View {
                                     if let stopped = standing.stoppedAt {
                                         let count = asks(member)
                                         if count > 0 { Text(plural(count, "ask")).font(TextStyle.detail).foregroundStyle(Ink.ask).fixedSize() }
-                                        Text("Stopped \(age(stopped))").font(TextStyle.caption).foregroundStyle(Ink.tertiary).fixedSize()
+                                        Text("Stopped \(age(stopped))").font(TextStyle.caption).foregroundStyle(Ink.quiet).fixedSize()
                                     } else if group == Self.groups[0] {
-                                        Text("now").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                                        Text("now").font(TextStyle.caption).foregroundStyle(Ink.quiet)
                                     } else {
                                         Ago(value: member.lastSeen)
                                     }
@@ -404,7 +404,7 @@ struct RoomSecrets: View {
                                     Text("From \(model.person(send["from"].text)), expires")
                                     Ago(value: send["expires_at"])
                                 }
-                                .font(TextStyle.detail).foregroundStyle(Ink.tertiary)
+                                .font(TextStyle.detail).foregroundStyle(Ink.quiet)
                             }
                             Spacer(minLength: 8)
                             ActionButton("Open") {
@@ -462,6 +462,7 @@ private struct OpenedSecret: View {
         }
         .padding(20)
         .frame(width: Metrics.sheet)
+        .onExitCommand(perform: done)
     }
 }
 

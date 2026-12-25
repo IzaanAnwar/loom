@@ -301,7 +301,7 @@ struct Ago: View {
     let value: JSON
     var body: some View {
         if let date = value.date {
-            Text(age(date)).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
+            Text(age(date)).font(TextStyle.caption).foregroundStyle(Ink.quiet).lineLimit(1)
                 .help(Clock.dayAndTime(date))
         }
     }

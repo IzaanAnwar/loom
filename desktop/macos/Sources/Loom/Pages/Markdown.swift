@@ -271,7 +271,7 @@ struct MarkdownTable: View {
         Grid(alignment: .topLeading, horizontalSpacing: MarkdownStyle.Table.columnGap, verticalSpacing: 0) {
             GridRow {
                 ForEach(head.indices, id: \.self) { column in
-                    Text(Markdown.inline(head[column])).font(MarkdownStyle.text(MarkdownStyle.Table.headSize, weight: .medium)).foregroundStyle(Ink.tertiary)
+                    Text(Markdown.inline(head[column])).font(MarkdownStyle.text(MarkdownStyle.Table.headSize, weight: .medium)).foregroundStyle(Ink.quiet)
                         .padding(.vertical, MarkdownStyle.Table.cellPadding)
                 }
             }
@@ -319,7 +319,7 @@ struct MarkdownPicture: View {
                     .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
             } else if read {
                 Label(alt.isEmpty ? "An image that can’t be shown" : alt, systemImage: "photo")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    .font(TextStyle.callout).foregroundStyle(Ink.quiet)
             }
         }
         .task(id: source) {

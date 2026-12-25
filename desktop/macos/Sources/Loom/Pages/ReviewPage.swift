@@ -52,7 +52,7 @@ struct ReviewFindings: View {
                     ReportRow(title: reviewer, detail: plural(rows.count, "check")) {
                         Text("caught \(Int(total("escaped_caught"))) of \(Int(total("escaped")))")
                         Text(total("clean") > 0 ? String(format: "blocked %.0f%% of clean work", total("clean_flagged") / total("clean") * 100) : "no clean samples")
-                            .foregroundStyle(Ink.tertiary)
+                            .foregroundStyle(Ink.quiet)
                     }
                 }
                 let owner = review["owner"].array
@@ -62,7 +62,7 @@ struct ReviewFindings: View {
                         let id = row["id"].text
                         ItemReportRow(model: model, id: id, title: row["title"].string) {
                             Text(plural(row["decisions"].int ?? 0, "decision"))
-                            Text("waited \(hours(row["wait_h"].double))").foregroundStyle(Ink.tertiary)
+                            Text("waited \(hours(row["wait_h"].double))").foregroundStyle(Ink.quiet)
                         }
                     }
                 }
@@ -135,7 +135,7 @@ struct ReviewProfiles: View {
             HStack(spacing: 8) {
                 if let layer = profile["layer"].string { StateWord(layer == "team" ? "Your team’s layer" : layer.sentence) }
                 if profile["no_clone"].bool { StateWord("No local copy") }
-                Text(profile["files"].array.compactMap(\.string).joined(separator: ", ")).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                Text(profile["files"].array.compactMap(\.string).joined(separator: ", ")).font(TextStyle.mono).foregroundStyle(Ink.quiet)
                 Spacer()
                 if profile["editable"].bool, editing != repo {
                     Button("Edit Your Layer") {
@@ -172,11 +172,11 @@ struct ReviewProfiles: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(section["heading"].text).font(TextStyle.headline).foregroundStyle(Ink.label)
-                        Text("from \(section["source"].text)").font(TextStyle.detail).foregroundStyle(Ink.tertiary)
+                        Text("from \(section["source"].text)").font(TextStyle.detail).foregroundStyle(Ink.quiet)
                     }
                     ForEach(Array(section["lines"].array.enumerated()), id: \.offset) { _, line in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("•").foregroundStyle(Ink.tertiary)
+                            Text("•").foregroundStyle(Ink.quiet)
                             Text(line["text"].text).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
                             if let tier = line["tier"].string { StateWord(tier.sentence) }
@@ -188,7 +188,7 @@ struct ReviewProfiles: View {
             let edits = profile["edits"].array
             if !edits.isEmpty {
                 Text("\(plural(edits.count, "version")) of your layer, the last by \(edits.last?["by"].text ?? "you")")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    .font(TextStyle.callout).foregroundStyle(Ink.quiet)
             }
         }
         .padding(.leading, 32)

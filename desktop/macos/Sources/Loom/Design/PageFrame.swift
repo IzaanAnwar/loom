@@ -133,7 +133,7 @@ struct PageBar<Trailing: View>: View {
                     Text("")
                 }
                 .font(TextStyle.body)
-                .foregroundStyle(Ink.tertiary)
+                .foregroundStyle(Ink.quiet)
                 .lineLimit(1)
                 .padding(.leading, 6)
                 .contentTransition(.numericText())

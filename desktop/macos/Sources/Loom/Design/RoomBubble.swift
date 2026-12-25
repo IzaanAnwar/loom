@@ -59,7 +59,7 @@ struct RoomBubble: View {
                 if !continues {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(name).font(TextStyle.headline).foregroundStyle(Ink.label)
-                        if let to = recipient { Text("to \(to)").font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
+                        if let to = recipient { Text("to \(to)").font(TextStyle.callout).foregroundStyle(Ink.quiet) }
                         time
                     }
                 }
@@ -100,7 +100,7 @@ struct RoomBubble: View {
                 time
             }
             .font(TextStyle.footnote)
-            .foregroundStyle(Ink.tertiary)
+            .foregroundStyle(Ink.quiet)
             .padding(.trailing, 6)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -112,7 +112,7 @@ struct RoomBubble: View {
             Text(Clock.time(date))
                 .font(TextStyle.footnote)
                 .monospacedDigit()
-                .foregroundStyle(Ink.tertiary)
+                .foregroundStyle(Ink.quiet)
                 .help("\(date.formatted(date: .complete, time: .omitted)), \(Clock.time(date))")
         }
     }
@@ -131,7 +131,7 @@ struct RoomBubble: View {
         if replies > 0 || post.waitsForReply || post.kind == "handoff" || work != nil {
             HStack(spacing: 12) {
                 if post.waitsForReply { Text("Waits for a reply").font(TextStyle.callout).foregroundStyle(post.forOwner ? Ink.ask : Ink.tertiary) }
-                if post.kind == "handoff" { Text("Handoff").font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
+                if post.kind == "handoff" { Text("Handoff").font(TextStyle.callout).foregroundStyle(Ink.quiet) }
                 if let work {
                     Button(work) { openItem(work) }
                         .buttonStyle(.quietLink)

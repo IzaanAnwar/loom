@@ -67,12 +67,12 @@ struct ReleasesStatus: View {
         FoldRow(isOpen: isOpen) {
             Button { withMotion(isOpen ? Motion.shut : Motion.fold) { open = isOpen ? nil : key } } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
+                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.quiet)
                         .rotationEffect(.degrees(isOpen ? 90 : 0)).opacity(prs.isEmpty ? 0 : 1)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(key).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                         Text([service["repo"].string, service["installed"]["sha"].string.map { "installed \($0.prefix(8))" }].compactMap { $0 }.joined(separator: ", "))
-                            .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                            .font(TextStyle.callout).foregroundStyle(Ink.quiet)
                     }
                     Spacer(minLength: 8)
                     Text(prs.isEmpty ? "Nothing waiting" : "\(plural(prs.count, "change")) waiting").font(TextStyle.callout).foregroundStyle(prs.isEmpty ? Ink.tertiary : Ink.label)
@@ -154,15 +154,15 @@ struct ReleasesTrain: View {
         FoldRow(isOpen: isOpen) {
             Button { withMotion(isOpen ? Motion.shut : Motion.fold) { open = isOpen ? nil : key } } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
+                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.quiet)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(key).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                         Text(PlainWords.reasons(service["reasons"].array.compactMap(\.string)) ?? (after.isEmpty ? plural(items.count, "item") : "After \(after.joined(separator: ", "))"))
-                            .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+                            .font(TextStyle.callout).foregroundStyle(Ink.quiet).lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    Text(service["tag"].string.map { "since \($0)" } ?? "Never released").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    Text(service["tag"].string.map { "since \($0)" } ?? "Never released").font(TextStyle.callout).foregroundStyle(Ink.quiet)
                 }
                 .padding(.horizontal, 10)
                 .frame(minHeight: 46)
@@ -175,7 +175,7 @@ struct ReleasesTrain: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in TrainItem(model: model, item: item) }
                 let untracked = service["untracked"].array
                 if !untracked.isEmpty {
-                    Text("\(plural(untracked.count, "pull request")) with no item").font(TextStyle.label).foregroundStyle(Ink.tertiary)
+                    Text("\(plural(untracked.count, "pull request")) with no item").font(TextStyle.label).foregroundStyle(Ink.quiet)
                         .padding(.horizontal, 10).padding(.top, 8)
                     ForEach(Array(untracked.enumerated()), id: \.offset) { _, pr in
                         ReportRow(title: pr["title"].string ?? pr["label"].text, detail: pr["label"].string,
@@ -184,7 +184,7 @@ struct ReleasesTrain: View {
                 }
                 let steps = service["rollback"]["steps"].array.compactMap(\.string)
                 if !steps.isEmpty {
-                    Text("To go back to \(service["rollback"]["to"].string ?? "the last tag")").font(TextStyle.label).foregroundStyle(Ink.tertiary)
+                    Text("To go back to \(service["rollback"]["to"].string ?? "the last tag")").font(TextStyle.label).foregroundStyle(Ink.quiet)
                         .padding(.horizontal, 10).padding(.top, 10)
                     Text(steps.joined(separator: "\n"))
                         .font(TextStyle.code).foregroundStyle(Ink.secondary).textSelection(.enabled)
@@ -212,7 +212,7 @@ private struct TrainItem: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Text(model.agents.first { $0.id == id }?.short ?? item["title"].text).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
-                    Text(id).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    Text(id).font(TextStyle.callout).foregroundStyle(Ink.quiet)
                     Spacer(minLength: 8)
                     StageTrack(stage: item["stage"].string ?? "")
                 }
@@ -227,7 +227,7 @@ private struct TrainItem: View {
                     }
                 }
                 if let next = item["next"]["what"].string {
-                    Text("Next: \(next)").font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(2)
+                    Text("Next: \(next)").font(TextStyle.callout).foregroundStyle(Ink.quiet).lineLimit(2)
                 }
             }
             .padding(.horizontal, 10)

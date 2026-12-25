@@ -365,7 +365,7 @@ private struct ThreadRows: View {
         ForEach(threads.prefix(built)) { channel in
             let id = channel.id
             RoomRow(title: channel.label, detail: id, count: channel.unread, isOn: target == .channel(id)) {
-                Image(systemName: "number").foregroundStyle(Ink.tertiary)
+                Image(systemName: "number").foregroundStyle(Ink.quiet)
             } action: { pick(.channel(id)) }
             .id(RoomTarget.channel(id))
         }
@@ -418,7 +418,7 @@ private struct RoomRow<Mark: View>: View {
                         .foregroundStyle(Ink.label)
                         .lineLimit(1)
                     if let detail, !detail.isEmpty {
-                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
+                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.quiet).lineLimit(1)
                     }
                 }
                 if count > 0 {

@@ -70,13 +70,13 @@ private struct RunRow: View {
         FoldRow(isOpen: isOpen) {
             Button(action: toggle) {
                 HStack(spacing: 10) {
-                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
+                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.quiet)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                     HealthDot(state).frame(width: 12).help(run["last_seen_at"].date.map { "Last heard \(ago($0))" } ?? "Never heard")
                     VStack(alignment: .leading, spacing: 2) {
                         Text(work.flatMap { id in model.agents.first { $0.id == id }?.short } ?? run["work"]["title"].string ?? work ?? run["kind"].text.sentence)
                             .font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
-                        Text(detail(work)).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+                        Text(detail(work)).font(TextStyle.callout).foregroundStyle(Ink.quiet).lineLimit(1)
                     }
                     Spacer(minLength: 8)
                     if state == .quiet {
@@ -157,7 +157,7 @@ private struct RunFacts: View {
 
     private func fact<Value: View>(_ name: String, @ViewBuilder _ value: () -> Value) -> some View {
         GridRow {
-            Text(name).foregroundStyle(Ink.tertiary)
+            Text(name).foregroundStyle(Ink.quiet)
             value().foregroundStyle(Ink.label)
         }
     }
@@ -296,7 +296,7 @@ struct AgentsCapacity: View {
                         }
                         if let total = limit["limit"].double, total > 0 { Meter(load: limit["load"].double ?? 0, limit: total, isFull: ["full", "warn"].contains(limit["status"].string ?? "")) }
                         if let note = PlainWords.limitNote(limit["name"].text, limit["detail"].string, load: limit["load"].double, limit: limit["limit"].double) {
-                            Text(note).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                            Text(note).font(TextStyle.callout).foregroundStyle(Ink.quiet)
                         }
                     }
                     .font(TextStyle.body)
@@ -314,9 +314,9 @@ struct AgentsCapacity: View {
                                 Spacer()
                                 Text("\(Int(account["pct"].double ?? 0))% used").monospacedDigit().foregroundStyle(Ink.secondary)
                                 if let resets = account["resets_at"].date, resets > Date() {
-                                    Text("starts again \(Clock.dayAndTime(resets))").foregroundStyle(Ink.tertiary)
+                                    Text("starts again \(Clock.dayAndTime(resets))").foregroundStyle(Ink.quiet)
                                 } else if let read = account["at"].date, !account["fresh"].bool {
-                                    Text("last read \(ago(read))").foregroundStyle(Ink.tertiary)
+                                    Text("last read \(ago(read))").foregroundStyle(Ink.quiet)
                                 }
                             }
                             Meter(load: account["pct"].double ?? 0, limit: 100, isFull: account["stopped"].bool, word: "Stopped")

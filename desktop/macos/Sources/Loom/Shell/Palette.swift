@@ -143,7 +143,7 @@ private struct PaletteCard: View {
             .frame(width: 18)
             Text(entry.title).foregroundStyle(Ink.label).lineLimit(1)
             Spacer(minLength: 8)
-            Text(entry.detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+            Text(entry.detail).font(TextStyle.callout).foregroundStyle(Ink.quiet).lineLimit(1)
         }
         .padding(.horizontal, 10)
         .frame(height: 32)

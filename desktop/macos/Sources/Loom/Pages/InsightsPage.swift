@@ -218,7 +218,7 @@ private struct InsightsLocal: View {
                     ReportRow(title: name, detail: (stat["n"].int ?? 0) == 0 ? "None yet" : "From \(plural(stat["n"].int ?? 0, "item"))") {
                         if (stat["n"].int ?? 0) > 0 {
                             Text("half within \(lead(stat))")
-                            Text("9 in 10 within \(hours(stat["p90_s"].double.map { $0 / 3600 }))").foregroundStyle(Ink.tertiary)
+                            Text("9 in 10 within \(hours(stat["p90_s"].double.map { $0 / 3600 }))").foregroundStyle(Ink.quiet)
                         }
                     }
                 }
@@ -231,7 +231,7 @@ private struct InsightsLocal: View {
                 ForEach(Array(value["models"].array.enumerated()), id: \.offset) { _, row in
                     ReportRow(title: row["model"].text, detail: plural(row["runs"].int ?? 0, "run")) {
                         Text("\(short(row["tokens_out"].double)) written")
-                        Text("\(short(row["cache_read"].double)) read from cache").foregroundStyle(Ink.tertiary)
+                        Text("\(short(row["cache_read"].double)) read from cache").foregroundStyle(Ink.quiet)
                     }
                 }
                 SectionLabel("Items that used the most")
@@ -304,7 +304,7 @@ private struct InsightsTeam: View {
                 ReportRow(title: person.key, detail: "\(n["reverts"].text) reverts, \(n["mistakes_escaped"].text) mistakes escaped, \(n["mistakes_caught"].text) caught") {
                     Text("\(n["merged"].text) merged")
                     Text("\(n["released"].text) released")
-                    Text(hours(n["assigned_to_released_h"].double) + " to release").foregroundStyle(Ink.tertiary)
+                    Text(hours(n["assigned_to_released_h"].double) + " to release").foregroundStyle(Ink.quiet)
                 }
             }
             let queue = charts["waits"]["queue"].array
@@ -367,13 +367,13 @@ private struct InsightsKpi: View {
                                 Text(format(kpi["total"]["value"].double, unit: unit)).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                                     .frame(width: Self.median, alignment: .trailing)
                                 Text(kpi["total"]["p90"].double.map { "9 in 10 within \(format($0, unit: unit))" } ?? "")
-                                    .foregroundStyle(Ink.tertiary).frame(width: Self.spread, alignment: .trailing)
+                                    .foregroundStyle(Ink.quiet).frame(width: Self.spread, alignment: .trailing)
                             }
                         }
                         ForEach(Array(kpi["groups"].array.enumerated()), id: \.offset) { _, value in
                             ReportRow(title: value["key"].text, detail: nil) {
                                 Text(format(value["value"].double, unit: unit)).frame(width: Self.median, alignment: .trailing)
-                                Text("from \(value["n"].text)").foregroundStyle(Ink.tertiary).frame(width: Self.spread, alignment: .trailing)
+                                Text("from \(value["n"].text)").foregroundStyle(Ink.quiet).frame(width: Self.spread, alignment: .trailing)
                             }
                             .padding(.leading, 18)
                         }
@@ -521,7 +521,7 @@ private struct InsightsPullRequests: View {
             }
             if author.count > author.merged.count {
                 Text("The newest \(author.merged.count) of \(author.count)")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    .font(TextStyle.callout).foregroundStyle(Ink.quiet)
                     .padding(.leading, 32).padding(.vertical, 6)
             }
         }

@@ -116,7 +116,7 @@ struct Properties: View {
                 let areas = detail?.detail.work.areas ?? item.labels
                 let repo = detail?.detail.work.repo ?? item.repo
                 if !areas.isEmpty {
-                    row("Areas") { Text(areas.joined(separator: ", ")).foregroundStyle(Ink.tertiary) }
+                    row("Areas") { Text(areas.joined(separator: ", ")).foregroundStyle(Ink.quiet) }
                 }
                 row("Repo") { Text(repo ?? "None").foregroundStyle(repo == nil ? Ink.tertiary : Ink.label) }
             }
@@ -136,7 +136,7 @@ struct Properties: View {
 
     private func row<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
         GridRow {
-            Text(title).foregroundStyle(Ink.tertiary).frame(width: 104, alignment: .leading)
+            Text(title).foregroundStyle(Ink.quiet).frame(width: 104, alignment: .leading)
             value().foregroundStyle(Ink.label).frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
         }
     }

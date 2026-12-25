@@ -13,7 +13,7 @@ struct SidebarView: View {
                     if !model.liveSessions.isEmpty {
                         Text("Agents")
                             .font(TextStyle.callout)
-                            .foregroundStyle(Ink.tertiary)
+                            .foregroundStyle(Ink.quiet)
                             .padding(.horizontal, 8)
                             .padding(.top, 18)
                             .padding(.bottom, 6)
@@ -140,7 +140,7 @@ private struct LineTwo: View {
         HStack(spacing: 0) {
             if line.isStopped { Text("Stopped · ").foregroundStyle(Ink.quiet(selected: isCurrent)) }
             Text(line.title)
-                .foregroundStyle(line.age == nil && !isCurrent ? Ink.tertiary : Ink.secondary)
+                .foregroundStyle(line.age == nil ? AnyShapeStyle(Ink.quiet(selected: isCurrent)) : AnyShapeStyle(Ink.secondary))
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let age = line.age {

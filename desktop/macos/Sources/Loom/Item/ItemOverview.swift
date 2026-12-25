@@ -44,11 +44,11 @@ struct ItemOverview: View {
     private var description: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Description").font(TextStyle.label).foregroundStyle(Ink.tertiary)
+                Text("Description").font(TextStyle.label).foregroundStyle(Ink.quiet)
                 Spacer()
                 if let card {
                     if editing {
-                        Button("Cancel") { editing = false }.buttonStyle(.quietLink)
+                        Button("Cancel") { editing = false }.buttonStyle(.quietLink).keyboardShortcut(.cancelAction)
                         ActionButton("Save") {
                             if await model.editShared(card.id, ["body": .string(draft)]) { editing = false }
                         }
@@ -71,7 +71,7 @@ struct ItemOverview: View {
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
             } else if descriptionText.trimmed.isEmpty {
-                Text("Add why it matters and when it’s done.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                Text("Add why it matters and when it’s done.").font(TextStyle.callout).foregroundStyle(Ink.quiet)
             } else {
                 ClampedText(descriptionText, lines: 6).font(TextStyle.body).foregroundStyle(Ink.secondary)
             }
@@ -89,22 +89,22 @@ struct ItemOverview: View {
                 SectionLabel("Carried out by", top: 14)
                 if links.isEmpty && others.isEmpty {
                     Text("No agent item carries it out yet. Its stage moves once one linked to it has facts.")
-                        .font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.horizontal, 10).padding(.bottom, 8)
+                        .font(TextStyle.callout).foregroundStyle(Ink.quiet).padding(.horizontal, 10).padding(.bottom, 8)
                 }
                 ForEach(links) { link in
                     ListRow(action: { open(.agent(link.id)) }) {
                         HealthDot(model.agents.first { $0.id == link.id }?.health?.state ?? .gone)
-                        Text(link.id).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
+                        Text(link.id).font(TextStyle.itemID).foregroundStyle(Ink.quiet)
                         Text(link.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(StageTrack.name(link.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                        Text(StageTrack.name(link.stage)).font(TextStyle.caption).foregroundStyle(Ink.quiet)
                     }
                 }
                 ForEach(Array(others.enumerated()), id: \.offset) { _, part in
                     ListRow {
                         HealthDot(.gone)
-                        Text(part.link.shown).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
+                        Text(part.link.shown).font(TextStyle.itemID).foregroundStyle(Ink.quiet)
                         Text("On \(part.link.laptop)").foregroundStyle(Ink.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(StageTrack.name(part.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                        Text(StageTrack.name(part.stage)).font(TextStyle.caption).foregroundStyle(Ink.quiet)
                     }
                 }
             }
@@ -120,9 +120,9 @@ struct ItemOverview: View {
                     model.page = .work
                     model.select(.shared(shared))
                 }) {
-                    Image(systemName: "rectangle.split.3x1").foregroundStyle(Ink.tertiary)
+                    Image(systemName: "rectangle.split.3x1").foregroundStyle(Ink.quiet)
                     Text(model.title(ofShared: shared) ?? "A shared item").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    Text("Shared board").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                    Text("Shared board").font(TextStyle.caption).foregroundStyle(Ink.quiet)
                 }
             }
             .padding(.horizontal, -10)
@@ -145,7 +145,7 @@ struct ItemOverview: View {
                 ForEach(prs) { pr in
                     Link(destination: pr.url) {
                         HStack(spacing: 10) {
-                            Text("#\(String(pr.number))").font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
+                            Text("#\(String(pr.number))").font(TextStyle.itemID).foregroundStyle(Ink.quiet)
                             Text(pr.title ?? pr.repo).foregroundStyle(Ink.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             Text(pr.status).font(TextStyle.callout)
                                 .foregroundStyle(pr.isFailing ? Ink.bad : Ink.tertiary)
@@ -175,9 +175,9 @@ struct ItemOverview: View {
                     SectionLabel("Parts", count: children.count, top: 14)
                     ForEach(children) { child in
                         ListRow(action: { open(.agent(child.id)) }) {
-                            Text(child.id).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
+                            Text(child.id).font(TextStyle.itemID).foregroundStyle(Ink.quiet)
                             Text(child.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                            Text(StageTrack.name(child.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                            Text(StageTrack.name(child.stage)).font(TextStyle.caption).foregroundStyle(Ink.quiet)
                         }
                     }
                 }
@@ -216,7 +216,7 @@ struct ItemOverview: View {
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
                 HStack(spacing: 8) {
-                    Button("Cancel") { editingHandoff = false }.buttonStyle(.quietLink)
+                    Button("Cancel") { editingHandoff = false }.buttonStyle(.quietLink).keyboardShortcut(.cancelAction)
                     ActionButton("Save Note", help: "Saves a new version; the next session on it reads it first") {
                         if await model.perform(.handoff(item.id, handoffDraft.trimmed)) { editingHandoff = false }
                     }
@@ -229,14 +229,14 @@ struct ItemOverview: View {
             .padding(.bottom, 10)
         } else if let handoff {
             VStack(alignment: .leading, spacing: 4) {
-                Text(handoff.byline).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                Text(handoff.byline).font(TextStyle.caption).foregroundStyle(Ink.quiet)
                 ClampedText(handoff.body, lines: 6).font(TextStyle.callout).foregroundStyle(Ink.secondary)
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
         } else {
             Text("No handoff note yet. The next session on it reads one first.")
-                .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                .font(TextStyle.callout).foregroundStyle(Ink.quiet)
                 .padding(.horizontal, 10).padding(.bottom, 10)
         }
     }
@@ -271,11 +271,11 @@ private struct SuggestedPR: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text("#\(String(pr.number))").font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
+            Text("#\(String(pr.number))").font(TextStyle.itemID).foregroundStyle(Ink.quiet)
             VStack(alignment: .leading, spacing: 1) {
                 Text(pr.title ?? "Suggested pull request").foregroundStyle(Ink.label).lineLimit(1)
                 Text(["Suggested", pr.author.map { "by \($0)" }, pr.repo].compactMap { $0 }.joined(separator: " · "))
-                    .font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
+                    .font(TextStyle.caption).foregroundStyle(Ink.quiet).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(pr.title ?? pr.url)

@@ -39,7 +39,7 @@ struct WorkList<Footer: View>: View {
                                 }
                                 if group.items.isEmpty {
                                     Text(model.shell.hasFilters ? "No matching items" : "Nothing planned. Drag an item here.")
-                                        .foregroundStyle(Ink.tertiary)
+                                        .foregroundStyle(Ink.quiet)
                                         .padding(.horizontal, 12)
                                         .frame(height: 38)
                                         .plansDrop(model, on: group.lane, before: nil)
@@ -91,7 +91,7 @@ struct WorkList<Footer: View>: View {
             } else {
                 HStack(spacing: 8) {
                     Text(group.title).foregroundStyle(Ink.secondary)
-                    Text("\(group.items.count)").fontWeight(.regular).foregroundStyle(Ink.tertiary).monospacedDigit()
+                    Text("\(group.items.count)").fontWeight(.regular).foregroundStyle(Ink.quiet).monospacedDigit()
                     Spacer(minLength: 0)
                 }
                 .font(TextStyle.rowTitle)
