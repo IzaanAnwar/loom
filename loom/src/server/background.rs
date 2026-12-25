@@ -92,7 +92,7 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
         tokio::task::spawn_blocking(move || pipeline::fetch(&plan, at)).await.map_err(|e| e.to_string())?
     };
     let all = db
-        .write_as(ACTOR, Source::Sync, move |tx, ctx| pipeline::apply(tx, ctx, &plan, fetched))
+        .steps_as(ACTOR, Source::Sync, move |write| pipeline::apply_steps(write, &plan, fetched))
         .await
         .map_err(|e| e.message)?;
     if let Some(e) = all.health.error.filter(|_| all.prs.is_none()) {

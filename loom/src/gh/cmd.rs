@@ -301,8 +301,84 @@ pub const REPO_VARS: &[&str] = &[
     "GIT_QUARANTINE_PATH",
 ];
 
-/// `git` with `io`'s environment, stdin, deadline and stdout cap.
+/// `git` with `io`'s environment, stdin, deadline and stdout cap. While a `GitMemo` is held on this thread a read's
+/// answer is kept and given again for the same read.
 pub fn git_with(dir: &std::path::Path, args: &[&str], io: &GitIo) -> std::io::Result<std::process::Output> {
+    let key = memo_key(dir, args, io);
+    if let Some(out) = key.as_ref().and_then(|k| MEMO.with(|m| m.borrow().as_ref()?.get(k).cloned())) {
+        return Ok(out);
+    }
+    #[cfg(feature = "test-fault")]
+    RUNS.with(|n| n.set(n.get() + 1));
+    let out = run_git(dir, args, io);
+    MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        let Some(memo) = m.as_mut() else { return };
+        match (key, &out) {
+            (Some(k), Ok(o)) => {
+                memo.insert(k, o.clone());
+            }
+            (Some(_), Err(_)) => {}
+            // Anything but a read (a fetch) may change what the reads answer.
+            (None, _) => memo.clear(),
+        }
+    });
+    out
+}
+
+/// The git commands whose answer depends only on the clone's objects and refs, which only a write changes.
+const READS: &[&str] = &["cat-file", "merge-base", "rev-parse", "rev-list", "ls-tree", "cherry", "merge-tree", "diff"];
+
+type MemoKey = (std::path::PathBuf, Vec<String>);
+
+thread_local! {
+    static MEMO: std::cell::RefCell<Option<std::collections::HashMap<MemoKey, std::process::Output>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "test-fault")]
+thread_local! {
+    static RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many git processes this thread started: a test counts what a write runs under the lock.
+#[cfg(feature = "test-fault")]
+pub fn git_runs_here() -> u64 {
+    RUNS.with(|n| n.get())
+}
+
+fn memo_key(dir: &std::path::Path, args: &[&str], io: &GitIo) -> Option<MemoKey> {
+    let plain = io.env.is_empty() && io.stdin.is_none() && !io.isolated;
+    (plain && args.first().is_some_and(|a| READS.contains(a)))
+        .then(|| (dir.to_path_buf(), args.iter().map(|a| a.to_string()).collect()))
+}
+
+/// While held, this thread's git reads are answered once and the answer reused: a sync reads the clones once before
+/// its write transaction (`sync::warm`), and the write then reads the same answers without running git under the
+/// database's write lock. Dropping the last one forgets them.
+pub struct GitMemo {
+    first: bool,
+}
+
+pub fn git_memo() -> GitMemo {
+    let first = MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        let first = m.is_none();
+        m.get_or_insert_with(Default::default);
+        first
+    });
+    GitMemo { first }
+}
+
+impl Drop for GitMemo {
+    fn drop(&mut self) {
+        if self.first {
+            MEMO.with(|m| *m.borrow_mut() = None);
+        }
+    }
+}
+
+fn run_git(dir: &std::path::Path, args: &[&str], io: &GitIo) -> std::io::Result<std::process::Output> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
     // Under the sync's write lock a partial clone must not fetch missing objects on demand either (an older

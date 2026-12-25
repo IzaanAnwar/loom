@@ -123,6 +123,29 @@ impl DbHandle {
         .await
     }
 
+    /// Several write transactions for the server's background work, as a service actor: `f` runs each step it
+    /// gives `write` in a transaction of its own, so other writers get the lock between them.
+    pub async fn steps_as<T, F>(&self, actor_id: &'static str, source: Source, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut dyn FnMut(crate::gh::pipeline::Step) -> Result<()>) -> Result<T> + Send + 'static,
+    {
+        self.call(move |app| {
+            let mut write = |step: crate::gh::pipeline::Step| {
+                let now = app.clock.now();
+                let App { db, cfg, .. } = &mut *app;
+                db.write(|tx| {
+                    let actor = ops::actor_for(&*tx, actor_id)?;
+                    let (session_id, run_id, grant, on_behalf_of) = (None, None, None, None);
+                    let ctx = Ctx { cfg, now, actor, session_id, run_id, source, grant, on_behalf_of };
+                    step(tx, &ctx)
+                })
+            };
+            f(&mut write)
+        })
+        .await
+    }
+
     pub async fn read<T, F>(&self, f: F) -> Result<T>
     where
         T: Send + 'static,

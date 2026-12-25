@@ -207,6 +207,9 @@ fn refresh(app: &mut App, pr: &str, budget: Option<Duration>) -> Result<gh::sync
     let (timeout, have) = app.read(|r, ctx| Ok((gh::cmd::timeout(r, ctx.cfg), gh::required::Required::load(r)?)))?;
     let timeout = budget.map_or(timeout, |b| b.min(timeout));
     let fetched = gh::sync::fetch_pr(&app.cfg, pr, &have, timeout, app.clock.now())?;
+    let _memo = gh::cmd::git_memo();
+    // Only a speed-up: if this read fails, the write reads the clones itself.
+    let _ = app.read(|r, ctx| gh::sync::warm(r, ctx.cfg, fetched.response(), ctx.now));
     app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))?;
     Ok(fetched)
 }

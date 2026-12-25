@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::node::{CheckContext, Commit, HeadSuite, PrNode};
-use super::snapshot::{pr_checks, pushed_elsewhere};
+use super::snapshot::{NewestRuns, pr_checks, pushed_elsewhere};
 use crate::clock::Ts;
 use crate::domain::model::CiState;
 
@@ -67,11 +67,10 @@ impl Hold {
 /// A merged or closed PR is never held: its checks stand as GitHub shows them.
 pub fn verdict<'a>(n: &'a PrNode, commit: Option<&'a Commit>, now: Ts, facts: CiFacts) -> Verdict<'a> {
     let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
-    let (state, contexts) = pr_checks(rollup, &n.head_ref_name);
+    let (state, contexts, suites) = on_head(commit, &n.head_ref_name);
     if state == CiState::Failure || n.state != "OPEN" {
         return Verdict { state, contexts, hold: None, blocked: false, slow_check: false };
     }
-    let suites = head_suites(commit, &n.head_ref_name);
     if let Some(why) = broken_workflow(&suites) {
         return Verdict { state: CiState::Failure, contexts, hold: Some(why), blocked: false, slow_check: false };
     }
@@ -101,10 +100,17 @@ pub fn verdict<'a>(n: &'a PrNode, commit: Option<&'a Commit>, now: Ts, facts: Ci
     }
 }
 
-/// The head's suites, without those of a push of the same commit to another ref.
-fn head_suites<'a>(commit: Option<&'a Commit>, head_ref: &str) -> Vec<&'a HeadSuite> {
+/// The head's checks, their state and its suites, without those of a push of the same commit to another ref or of a
+/// run a newer run of the same workflow replaced.
+fn on_head<'a>(commit: Option<&'a Commit>, head_ref: &str) -> (CiState, Vec<&'a CheckContext>, Vec<&'a HeadSuite>) {
+    let newest = NewestRuns::of(commit);
+    let (state, contexts) = pr_checks(commit.and_then(|c| c.status_check_rollup.as_ref()), head_ref, &newest);
     let suites = commit.and_then(|c| c.check_suites.as_ref()).into_iter().flat_map(|s| s.iter());
-    suites.filter(|s| !pushed_elsewhere(s.branch.as_ref(), s.workflow_run.as_ref(), head_ref)).collect()
+    let suites = suites
+        .filter(|s| !pushed_elsewhere(s.branch.as_ref(), s.workflow_run.as_ref(), head_ref))
+        .filter(|s| !newest.replaced(s.workflow_run.as_ref()))
+        .collect();
+    (state, contexts, suites)
 }
 
 fn is_actions(s: &HeadSuite) -> bool {
@@ -225,8 +231,8 @@ fn started_on_github(n: &PrNode, suites: &[&HeadSuite], contexts: &[&CheckContex
 /// When the head's checks were last done, for a head whose checks read green; read from the PR alone.
 pub fn green_since(n: &PrNode) -> Option<Ts> {
     let commit = n.commits.iter().next().map(|c| &c.commit);
-    let (state, contexts) = pr_checks(commit.and_then(|c| c.status_check_rollup.as_ref()), &n.head_ref_name);
-    let started = started_on_github(n, &head_suites(commit, &n.head_ref_name), &contexts);
+    let (state, contexts, suites) = on_head(commit, &n.head_ref_name);
+    let started = started_on_github(n, &suites, &contexts);
     (state == CiState::Success).then(|| list_due(&contexts, started, started))
 }
 
@@ -261,9 +267,7 @@ fn first_shown(suites: &[&HeadSuite], contexts: &[&CheckContext]) -> Option<Ts> 
 /// to a commit that ran CI earlier).
 pub fn needs_sighting(n: &PrNode, before: Ts) -> bool {
     let commit = n.commits.iter().next().map(|c| &c.commit);
-    let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
-    let (_, contexts) = pr_checks(rollup, &n.head_ref_name);
-    let suites = head_suites(commit, &n.head_ref_name);
+    let (_, contexts, suites) = on_head(commit, &n.head_ref_name);
     match first_shown(&suites, &contexts) {
         Some(first) => first < before,
         None => contexts.is_empty() && suites.is_empty(),
@@ -476,6 +480,52 @@ mod tests {
         let (ci, hold, blocked) = ci_at(&pr_on(Some("SUCCESS"), green_checks(), suites, json!(null)), NOW);
         assert_eq!((ci, blocked), (CiState::Pending, true));
         assert!(hold.as_deref().is_some_and(|h| h.contains("approval")), "{hold:?}");
+    }
+
+    /// Run `id` of workflow 7, started by `event`, on a check run or suite.
+    fn of_run(mut v: Value, id: i64, event: &str) -> Value {
+        let run = json!({"event": event, "databaseId": id, "workflow": {"databaseId": 7}});
+        if v.get("checkSuite").is_some() {
+            v["checkSuite"]["workflowRun"] = run;
+        } else {
+            v["workflowRun"] = run;
+        }
+        v
+    }
+
+    /// A finished Actions check run of run `id`, started by a pull request.
+    fn pr_run(name: &str, conclusion: &str, id: i64) -> Value {
+        of_run(run(name, ACTIONS_APP, "COMPLETED", Some(conclusion)), id, "pull_request")
+    }
+
+    /// A cancelled run, then a green rerun of the same workflow on the same head, is green: the newest run decides,
+    /// matched by workflow even where the cancelled job's name kept its `${{ }}`.
+    #[test]
+    fn a_green_rerun_replaces_a_cancelled_run_on_the_same_head() {
+        let cancelled =
+            [pr_run("Validate ${{ matrix.environment_name }}", "CANCELLED", 100), pr_run("Tests", "CANCELLED", 100)];
+        let rerun = [
+            pr_run("Validate staging", "SUCCESS", 101),
+            pr_run("Validate prod", "SUCCESS", 101),
+            pr_run("Tests", "SUCCESS", 101),
+        ];
+        let suites = vec![
+            of_run(concluded(ACTIONS_APP, "CANCELLED"), 100, "pull_request"),
+            of_run(concluded(ACTIONS_APP, "SUCCESS"), 101, "pull_request"),
+        ];
+        let checks: Vec<Value> = cancelled.iter().chain(&rerun).cloned().collect();
+        let (ci, hold, _) = ci_at(&pr_on(Some("FAILURE"), checks, suites.clone(), json!(null)), NOW);
+        assert_eq!((ci, hold), (CiState::Success, None));
+
+        let failed_rerun = pr_run("Tests", "FAILURE", 101);
+        let checks: Vec<Value> = cancelled.iter().chain([&failed_rerun]).cloned().collect();
+        let (ci, ..) = ci_at(&pr_on(Some("FAILURE"), checks, suites.clone(), json!(null)), NOW);
+        assert_eq!(ci, CiState::Failure, "the newest run failed");
+
+        let push = of_run(run("Tests", ACTIONS_APP, "COMPLETED", Some("FAILURE")), 99, "push");
+        let checks: Vec<Value> = rerun.iter().chain([&push]).cloned().collect();
+        let (ci, ..) = ci_at(&pr_on(Some("FAILURE"), checks, suites, json!(null)), NOW);
+        assert_eq!(ci, CiState::Failure, "a run of another event is not replaced");
     }
 
     /// More suites than loom reads is no complete read, and no wait would see it end: a blocked hold.
