@@ -209,6 +209,9 @@ fn refresh(app: &mut App, pr: &str, budget: Option<Duration>) -> Result<gh::sync
     // Only a help: a refresh without a clone still reads GitHub.
     let _ = app.find_clones();
     let fetched = gh::sync::fetch_pr(&app.cfg, pr, &have, timeout, app.clock.now())?;
+    let _memo = gh::cmd::git_memo();
+    // Only a speed-up: if this read fails, the write reads the clones itself.
+    let _ = app.read(|r, ctx| gh::sync::warm(r, ctx.cfg, fetched.response(), ctx.now));
     app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))?;
     Ok(fetched)
 }

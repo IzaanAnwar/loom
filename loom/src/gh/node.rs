@@ -503,8 +503,18 @@ pub struct CheckBranch {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CheckWorkflowRun {
     pub event: Option<String>,
+    /// The run's id: a later run of the same workflow has a higher one.
+    pub database_id: Option<i64>,
+    pub workflow: Option<WorkflowRef>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowRef {
+    pub database_id: Option<i64>,
 }
 
 /// A CheckRun (name, status, conclusion) or a StatusContext (context, state).
