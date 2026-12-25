@@ -227,11 +227,21 @@ pub(crate) fn hold(
     let mut said = None;
     'admitted: loop {
         if domain == HEAVY {
-            wait_for_machine(app, wait.map(|w| w.saturating_sub(started.elapsed())), pid, &host)?;
+            wait_for_machine(app, wait.map(|w| w.saturating_sub(started.elapsed())), pid, &host, text)?;
         }
         let mut said_cleanup = false;
+        let mut said_busy = false;
         loop {
-            let turn = match app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority))? {
+            let polled = app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority));
+            let Some(turn) = busy_poll(polled, &mut said_busy)? else {
+                if wait.is_some_and(|w| started.elapsed() >= w) {
+                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                    return Err(Error::new(ErrorCode::Timeout, format!("{domain}'s queue stayed busy")));
+                }
+                std::thread::sleep(POLL);
+                continue;
+            };
+            let turn = match turn {
                 Turn::Cleanup(pruner) => {
                     if !said_cleanup {
                         crate::errln!("loom: waiting for pid {pruner} to finish pruning stale Cargo artifacts");
@@ -248,7 +258,8 @@ pub(crate) fn hold(
             match turn {
                 Ok(_) => {
                     let others: Vec<String> = app
-                        .read(|r, ctx| lock::held(r, domain, ctx.now))?
+                        .read(|r, ctx| lock::held(r, domain, ctx.now))
+                        .unwrap_or_default()
                         .into_iter()
                         .filter(|l| !(l.pid == pid && l.host == host))
                         .map(|l| {
@@ -259,8 +270,9 @@ pub(crate) fn hold(
                             )
                         })
                         .collect();
-                    if !others.is_empty() {
-                        let n = app.read(|r, ctx| lock::holders(r, ctx.cfg, domain))?;
+                    if !others.is_empty()
+                        && let Ok(n) = app.read(|r, ctx| lock::holders(r, ctx.cfg, domain))
+                    {
                         crate::errln!(
                             "loom: {domain} runs {n} at once (the owner's `loom capacity set {domain} N`); also running: {}",
                             others.join(", ")
@@ -270,6 +282,9 @@ pub(crate) fn hold(
                 }
                 Err((l, place)) => {
                     let line = (place.position, place.of);
+                    if said.is_none() {
+                        note_held(app, domain, &format!("waiting for {domain}: pid {} holds a slot", l.pid), text);
+                    }
                     if said != Some(line) {
                         let eta = place.eta_secs.map(|s| format!(", about {} min", s.div_ceil(60))).unwrap_or_default();
                         let first = if place.priority > 0 { " (release-blocking: ahead of the rest)" } else { "" };
@@ -284,14 +299,17 @@ pub(crate) fn hold(
                     }
                     if wait.is_some_and(|w| started.elapsed() >= w) {
                         let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
-                        return Err(Error::new(ErrorCode::Timeout, format!("{domain} is still held by pid {}", l.pid)));
+                        let why = format!("{domain} is still held by pid {}", l.pid);
+                        note_held(app, domain, &format!("refused: {why}"), text);
+                        return Err(Error::new(ErrorCode::Timeout, why));
                     }
                     std::thread::sleep(POLL);
                 }
             }
         }
         // The machine can fill up again while a run waits in the queue: a slot is only kept when it can start now.
-        if domain != HEAVY || machine_has_room(app, pid, &host)? {
+        // A busy database leaves the machine as it was measured before the queue.
+        if domain != HEAVY || busy_poll(machine_has_room(app, pid, &host), &mut false)?.unwrap_or(true) {
             break 'admitted;
         }
         crate::errln!(
@@ -324,8 +342,26 @@ pub(crate) fn hold(
     };
     drop(stop);
     let _ = renewer.join();
-    app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, Some(code)))?;
+    // The command's exit code is the result; the lease frees itself once this process is gone (`holder_alive`).
+    if let Err(e) = app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, Some(code))) {
+        crate::errln!("loom: could not release the {domain} lease ({}); it frees once this process exits", e.message);
+    }
     Ok(code)
+}
+
+/// A poll of the queue that found the database busy: None, and the waiter polls again. Its place stays: a queue row
+/// lasts two minutes past its last poll (`ops::lock`). The first such poll says so, once.
+fn busy_poll<T>(polled: Result<T>, said: &mut bool) -> Result<Option<T>> {
+    match polled {
+        Err(e) if e.code == ErrorCode::Busy => {
+            if !*said {
+                crate::errln!("loom: {}; this run keeps its place in the queue", e.message);
+                *said = true;
+            }
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
 }
 
 /// A heavy slot's turn: none while another process prunes the shared Cargo targets (its cleanup lease), else the
@@ -376,17 +412,22 @@ fn machine_has_room(app: &mut App, pid: i64, host: &str) -> Result<bool> {
 /// heavy run's command is going, `health::admit`); low disk is cleaned first and measured again. A run waiting on the
 /// machine holds no slot, so it never jams the queue for runs that could start. Exit 3 once `wait` (default
 /// `[guard] wait`) runs out.
-fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str) -> Result<()> {
+fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str, text: &str) -> Result<()> {
     let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
     let started = Instant::now();
     let mut said = String::new();
     let mut cleaned = false;
+    let mut noted = false;
     loop {
-        let others = app
-            .read(|r, ctx| lock::held(r, HEAVY, ctx.now))?
-            .iter()
-            .filter(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some())
-            .count() as u32;
+        let Some(held) = busy_poll(app.read(|r, ctx| lock::held(r, HEAVY, ctx.now)), &mut false)? else {
+            let left = limit.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(Error::new(ErrorCode::Timeout, "loom's database stayed busy while this run waited"));
+            }
+            std::thread::sleep(GUARD_POLL.min(left));
+            continue;
+        };
+        let others = held.iter().filter(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some()).count() as u32;
         let (facts, mut v) = crate::server::machine::admit(&app.cfg, others);
         if !v.ok && said != v.why {
             crate::errln!("{}", machine_wait_message(&v, limit));
@@ -405,8 +446,13 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
             }
             return Ok(());
         }
+        if !noted {
+            noted = true;
+            note_held(app, "machine", &format!("waiting: {}", v.why), text);
+        }
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
+            note_held(app, "machine", &format!("refused: {}", v.why), text);
             return Err(Error::new(
                 ErrorCode::Timeout,
                 format!("the machine is still past its limits: {}. Free memory or disk first, or wait", v.why),
@@ -414,6 +460,35 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
             .with_details(serde_json::json!({"limit": "machine", "verdict": v})));
         }
         std::thread::sleep(GUARD_POLL.min(left));
+    }
+}
+
+/// Records that a guard held back `command` (`guard.held`), so a limit the agent then claims has loom's record
+/// behind it. Only while `principles.no_self_limits` is on for this folder's repo, the one reader of the record;
+/// off, the switch is read and nothing is written. Best effort: a run is never stopped for it.
+fn note_held(app: &mut App, guard: &str, why: &str, command: &str) {
+    use crate::domain::ops::principles as p;
+    let cwd = std::env::current_dir().ok().map(|d| d.display().to_string());
+    let on = app.read(|r, ctx| {
+        let repo = cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
+        p::on(r, ctx.cfg, p::NO_SELF_LIMITS, repo.as_deref())
+    });
+    match on {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            crate::errln!("loom: could not read the no-self-limits switch: {}", e.message);
+            return;
+        }
+    }
+    let command = crate::domain::mask::mask_command(command);
+    let done = app.write(Source::Cli, |tx, ctx| {
+        let data = serde_json::json!({"why": why, "command": command});
+        let ev = ctx.event(crate::domain::event::ty::GUARD_HELD).subject(guard).data(data);
+        crate::domain::ops::emit(tx, ctx, ev).map(|_| ())
+    });
+    if let Err(e) = done {
+        crate::errln!("loom: could not record the guard: {}", e.message);
     }
 }
 

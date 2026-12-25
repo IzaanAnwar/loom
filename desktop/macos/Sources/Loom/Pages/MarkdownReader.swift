@@ -592,13 +592,13 @@ nonisolated extension ReaderDocument {
         let out = NSMutableAttributedString()
         let sources = ([table.head] + table.rows).map { "| " + $0.joined(separator: " | ") + " |" }
         for (index, row) in cells.enumerated() {
-            let lines = (0..<columns).map { lines(of: row[$0], width: widths[$0]) }
+            let wrapped = (0..<columns).map { Self.lines(of: row[$0], width: widths[$0]) }
             let paragraph = NSMutableAttributedString()
-            for line in 0..<(lines.map(\.count).max() ?? 1) {
+            for line in 0..<(wrapped.map(\.count).max() ?? 1) {
                 if line > 0 { paragraph.append(NSAttributedString(string: "\u{2028}", attributes: [.font: body])) }
                 for column in 0..<columns {
                     if column > 0 { paragraph.append(NSAttributedString(string: "\t", attributes: [.font: body])) }
-                    if line < lines[column].count { paragraph.append(lines[column][line]) }
+                    if line < wrapped[column].count { paragraph.append(wrapped[column][line]) }
                 }
             }
             let kind = index == 0 ? "tableHead" : index == cells.count - 1 ? "tableEnd" : "tableRow"

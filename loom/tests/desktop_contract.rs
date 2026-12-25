@@ -53,6 +53,9 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("repo-pick", RepoPickArgs);
     fixture!("github-status", GithubStatus);
     fixture!("github-repo", GithubRepo);
+    let row = fixture!("decision-row", DecisionRow);
+    let words = loom::domain::ops::decide::answered_words(&row.decision, "owner", None);
+    assert_eq!(row.answered_words, words, "the apps show loom's words for who answered");
 }
 
 /// An agent card (`agent.list` items, Today's rows) is its item with its short name and when it finished.
@@ -128,7 +131,8 @@ fn page_operation_args_round_trip() {
             NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | RoomSnapshot
             | SecretWaiting | AgentsList
             | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
-            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList => {
+            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList
+            | SearchRecent => {
                 empty(name, value)
             }
             SessionsRestore => args::<SessionsRestoreArgs>(name, value),
@@ -177,6 +181,9 @@ fn page_operation_args_round_trip() {
             MistakeNote => args::<MistakeNoteArgs>(name, value),
             DocView => args::<DocArgs>(name, value),
             SearchQuery => args::<SearchArgs>(name, value),
+            SearchPreview => args::<SearchPreviewArgs>(name, value),
+            SearchChat => args::<SearchChatArgs>(name, value),
+            SearchLog => args::<SearchLogArgs>(name, value),
             FeedGet => args::<FeedArgs>(name, value),
             CapacitySet => args::<CapacityArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
@@ -186,8 +193,44 @@ fn page_operation_args_round_trip() {
     assert!(!format!("{secret:?}").contains(&secret.value), "a secret's value never reaches Debug");
 }
 
+/// Every town operation has an args fixture, and each round-trips through its args type.
+#[test]
+fn town_operation_args_round_trip() {
+    use loom::contract::*;
+    use serde_json::Map;
+
+    fn args<T: DeserializeOwned + Serialize>(name: &str, value: &Value) {
+        let parsed = serde_json::from_value::<T>(value.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(&serde_json::to_value(parsed).unwrap(), value, "{name} round-trips");
+    }
+    let all: Map<String, Value> = serde_json::from_str(include_str!("../fixtures/contract/town-args.json")).unwrap();
+    let town: Vec<Operation> = Operation::ALL.iter().copied().filter(|op| op.name().starts_with("town.")).collect();
+    assert_eq!(all.len(), town.len(), "one fixture per town operation");
+    for op in town {
+        let name = op.name();
+        let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
+        use Operation::*;
+        match op {
+            TownSnapshot | TownLaws | TownYard => assert_eq!(value, &Value::Object(Map::new()), "{name}"),
+            TownNext => args::<TownNextArgs>(name, value),
+            TownPin => args::<TownPinArgs>(name, value),
+            TownUnpin | TownPlaque => args::<TownResidentArgs>(name, value),
+            TownHold => args::<DeskHoldArgs>(name, value),
+            TownRoute => args::<TownRouteArgs>(name, value),
+            TownSay => args::<TownSayArgs>(name, value),
+            TownReceipts => args::<TownLetterArgs>(name, value),
+            TownLawMake => args::<TownLawMakeArgs>(name, value),
+            TownLawRevoke => args::<TownLawArgs>(name, value),
+            other => panic!("{} has no args type here", other.name()),
+        }
+    }
+}
+
 /// Reads only the web board used; the Mac app never called them.
 const NEVER_CALLED: &str = "never called by the Mac app";
+
+/// Search ops the palette calls; it lands with the palette.
+const PALETTE: &str = "the palette calls it; it lands with the palette";
 
 /// Operations the Mac app no longer calls, each with what does its job now. Anything else loom offers the app must
 /// be called from it, so no owner act goes missing in a redesign.
@@ -212,12 +255,12 @@ const REPLACED: &[(&str, &str)] = &[
     ("room.search", NEVER_CALLED),
     ("room.owner", NEVER_CALLED),
     ("shared.jira", NEVER_CALLED),
-    ("search.query", "full-text search arrives with the palette's search"),
+    ("search.query", PALETTE),
+    ("search.preview", PALETTE),
+    ("search.chat", PALETTE),
+    ("search.recent", PALETTE),
+    ("search.log", PALETTE),
 ];
-
-/// Town operations the core offers ahead of the page: letters, plaques, laws and the yard arrive in later steps.
-const NOT_YET: &[&str] =
-    &["town.route", "town.say", "town.receipts", "town.plaque", "town.laws", "town.law.make", "town.law.revoke", "town.yard"];
 
 /// The Mac app's typed operation names, generated from `Operation::ALL`.
 const SWIFT_OPS: &str = "../desktop/macos/Sources/Loom/LoomOp.swift";
@@ -358,39 +401,6 @@ fn only_code_counts_as_calling_an_operation() {
     assert!(swift_names(&swift_code(called)).0.contains("claimRelease"));
 }
 
-/// Every town operation has an args fixture, and each round-trips through its args type.
-#[test]
-fn town_operation_args_round_trip() {
-    use loom::contract::*;
-    use serde_json::Map;
-
-    fn args<T: DeserializeOwned + Serialize>(name: &str, value: &Value) {
-        let parsed = serde_json::from_value::<T>(value.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(&serde_json::to_value(parsed).unwrap(), value, "{name} round-trips");
-    }
-    let all: Map<String, Value> = serde_json::from_str(include_str!("../fixtures/contract/town-args.json")).unwrap();
-    let town: Vec<Operation> = Operation::ALL.iter().copied().filter(|op| op.name().starts_with("town.")).collect();
-    assert_eq!(all.len(), town.len(), "one fixture per town operation");
-    for op in town {
-        let name = op.name();
-        let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
-        use Operation::*;
-        match op {
-            TownSnapshot | TownLaws | TownYard => assert_eq!(value, &Value::Object(Map::new()), "{name}"),
-            TownNext => args::<TownNextArgs>(name, value),
-            TownPin => args::<TownPinArgs>(name, value),
-            TownUnpin | TownPlaque => args::<TownResidentArgs>(name, value),
-            TownHold => args::<DeskHoldArgs>(name, value),
-            TownRoute => args::<TownRouteArgs>(name, value),
-            TownSay => args::<TownSayArgs>(name, value),
-            TownReceipts => args::<TownLetterArgs>(name, value),
-            TownLawMake => args::<TownLawMakeArgs>(name, value),
-            TownLawRevoke => args::<TownLawArgs>(name, value),
-            other => panic!("{} has no args type here", other.name()),
-        }
-    }
-}
-
 #[test]
 fn the_mac_app_calls_every_operation_loom_offers_it() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -406,14 +416,10 @@ fn the_mac_app_calls_every_operation_loom_offers_it() {
         assert!(ops.contains(op), "{op} is listed as replaced but loom has no such operation");
         assert!(!called.contains(&swift_case(op)), "{op} is called by the app again: take it off the replaced list");
     }
-    for op in NOT_YET {
-        assert!(ops.contains(op), "{op} is listed as not yet called but loom has no such operation");
-        assert!(!called.contains(&swift_case(op)), "{op} is called by the app now: take it off the not-yet list");
-    }
     let missing: Vec<&str> = ops
         .iter()
         .copied()
-        .filter(|op| !called.contains(&swift_case(op)) && !REPLACED.iter().any(|(r, _)| r == op) && !NOT_YET.contains(op))
+        .filter(|op| !called.contains(&swift_case(op)) && !REPLACED.iter().any(|(r, _)| r == op))
         .collect();
     assert!(missing.is_empty(), "the Mac app no longer calls {missing:?}: restore each, or list what replaces it");
 }

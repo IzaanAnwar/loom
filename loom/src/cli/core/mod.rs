@@ -20,6 +20,7 @@ pub mod msg;
 pub mod owner;
 pub mod planning;
 pub mod plugin;
+pub mod principles;
 pub mod qa;
 pub mod review;
 pub mod rollup;

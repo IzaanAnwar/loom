@@ -2,6 +2,7 @@
 //! The traits hold no domain rules: projections and derivations live in `domain`, so a second backend
 //! (libSQL) implements rows and queries only.
 
+pub mod busy;
 #[cfg(feature = "test-fault")]
 #[doc(hidden)]
 pub mod fault;
@@ -28,7 +29,8 @@ pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
     /// One write transaction (`BEGIN IMMEDIATE`): commits on `Ok`, rolls back on `Err`.
-    /// Busy waits up to the busy timeout and retries, so a caller never sees a busy error.
+    /// A busy database is retried with jittered backoff for up to `busy::BUDGET`; past it the write fails with
+    /// `ErrorCode::Busy` (exit 75), naming the holder when its marker does.
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T>;
 
     /// A consistent read snapshot.
@@ -94,6 +96,8 @@ pub struct DecisionQuery {
     /// Only decisions whose `unblocks` ends naming this PR url (as `ops::gate::pr_of` reads it); a
     /// superset the caller still checks with `pr_of`.
     pub unblocks_pr: Option<String>,
+    /// Only decisions asked by this session.
+    pub asked_by_session: Option<String>,
 }
 
 /// What the sync's PR list compares a stored PR with (`Reader::pr_marks`): its columns, not its checks.
@@ -315,11 +319,11 @@ pub trait Reader {
     fn event(&self, seq: i64) -> Result<Option<Event>>;
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>>;
     fn last_seq(&self) -> Result<i64>;
+    /// Moves on every commit to the database, by this connection or another (a hook's delivery included).
+    fn data_mark(&self) -> Result<(i64, i64)>;
     /// The seq and kind of each event after `after_seq`, oldest first, at most `limit`: what happened, never the
     /// events' data.
     fn event_kinds(&self, after_seq: i64, limit: usize) -> Result<Vec<(i64, String)>>;
-    /// Moves on every commit to the database, by this connection or another (a hook's delivery included).
-    fn data_mark(&self) -> Result<(i64, i64)>;
     /// An event with this dedupe key exists.
     fn has_dedupe(&self, key: &str) -> Result<bool>;
     fn issue(&self, reference: &str) -> Result<Option<GhIssue>>;

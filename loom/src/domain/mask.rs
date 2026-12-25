@@ -3,8 +3,11 @@
 
 pub const MASK: &str = "***";
 const SECRET_WORDS: [&str; 7] = ["token", "password", "passwd", "secret", "key", "auth", "credential"];
-const TOKEN_PREFIXES: [&str; 13] = [
+const TOKEN_PREFIXES: [&str; 15] = [
     crate::domain::ops::guest::TOKEN_PREFIX,
+    // OpenAI's and Anthropic's API keys.
+    "sk-proj-",
+    "sk-ant-",
     "ghp_",
     "gho_",
     "ghu_",
@@ -201,6 +204,50 @@ fn mask_url_credentials(word: &str) -> String {
     }
 }
 
+/// Prefixes that are words in prose too (`sk-learn`, `hf_hub`): a token only with a long run of letters and digits
+/// after them, at the start of a word. OpenAI's older and service keys, npm's, Hugging Face's and Google's API keys.
+const LONG_TOKEN_PREFIXES: [&str; 4] = ["sk-", "npm_", "hf_", "AIza"];
+const LONG_TOKEN_RUN: usize = 20;
+/// An AWS secret access key's length, alone as a word.
+const AWS_SECRET_LEN: usize = 40;
+
+/// Where `prefix` starts a token in `w`: the byte range of the run after it.
+fn long_tokens<'a>(w: &'a str, prefix: &'a str) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+    w.match_indices(prefix).filter_map(move |(at, _)| {
+        let free = at == 0 || !w.as_bytes()[at - 1].is_ascii_alphanumeric();
+        let start = at + prefix.len();
+        let run = &w[start..start + token_run(&w[start..])];
+        let mixed = run.chars().any(|c| c.is_ascii_digit()) && run.chars().any(|c| c.is_ascii_alphabetic());
+        (free && run.len() >= LONG_TOKEN_RUN && mixed).then(|| start..start + run.len())
+    })
+}
+
+/// A bare AWS secret access key in `w`: 40 characters of base64 with capitals, small letters and digits, standing
+/// alone (a git hash is all lower case).
+fn aws_secrets(w: &str) -> Vec<std::ops::Range<usize>> {
+    let key = |c: char| c.is_ascii_alphanumeric() || c == '/' || c == '+';
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in w.char_indices().chain([(w.len(), ' ')]) {
+        match (key(c) && i < w.len(), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                let run = &w[s..i];
+                if run.len() == AWS_SECRET_LEN
+                    && run.chars().any(|c| c.is_ascii_uppercase())
+                    && run.chars().any(|c| c.is_ascii_lowercase())
+                    && run.chars().any(|c| c.is_ascii_digit())
+                {
+                    out.push(s..i);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn mask_tokens(word: &str) -> String {
     let mut out = word.to_string();
     for prefix in TOKEN_PREFIXES {
@@ -220,6 +267,15 @@ fn mask_tokens(word: &str) -> String {
         if id.as_bytes().get(..16).is_some_and(|bytes| bytes.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())) {
             out.replace_range(at + 4..at + 20, MASK);
         }
+    }
+    for prefix in LONG_TOKEN_PREFIXES {
+        loop {
+            let Some(r) = long_tokens(&out, prefix).next() else { break };
+            out.replace_range(r, MASK);
+        }
+    }
+    for r in aws_secrets(&out).into_iter().rev() {
+        out.replace_range(r, MASK);
     }
     out
 }
@@ -261,6 +317,8 @@ impl Found {
 /// anywhere in the word (an assignment's value, a URL's query, a quoted string).
 fn certain_shape(w: &str) -> Option<&'static str> {
     if TOKEN_PREFIXES.iter().any(|p| w.find(p).is_some_and(|at| token_run(&w[at + p.len()..]) >= 10))
+        || LONG_TOKEN_PREFIXES.iter().any(|p| long_tokens(w, p).next().is_some())
+        || !aws_secrets(w).is_empty()
         || w.find("AKIA").is_some_and(|at| {
             let id = &w[at + 4..];
             id.as_bytes().get(..16).is_some_and(|bytes| bytes.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
@@ -552,6 +610,16 @@ mod tests {
             ("xargs -n1 mysqldump -phunter2", "xargs -n1 mysqldump -p***"),
             ("caffeinate -i stdbuf -oL /usr/bin/mysql -phunter2", "caffeinate -i stdbuf -oL /usr/bin/mysql -p***"),
             ("mkdir -p dir && mvn -pl domains && ssh -p 22 h", "mkdir -p dir && mvn -pl domains && ssh -p 22 h"),
+            ("llm sk-proj-AbC123xyz789QwE456 run", "llm sk-proj-*** run"),
+            ("llm sk-ant-api03-AbC123xyz789 run", "llm sk-ant-*** run"),
+            ("llm sk-AbCdEf1234567890GhIjKl1234567890MnOp run", "llm sk-*** run"),
+            ("llm sk-svcacct-AbCdEf1234567890GhIjKl1234 run", "llm sk-*** run"),
+            ("echo npm_AbCdEf1234567890GhIjKl1234567890MnOp", "echo npm_***"),
+            ("echo hf_AbCdEf1234567890GhIjKl1234567890MnOp", "echo hf_***"),
+            ("echo AIzaSyAbCdEf1234567890GhIjKl1234567890Mn", "echo AIza***"),
+            ("aws wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY ok", "aws *** ok"),
+            ("pip install sk-learn hf_hub && cd task-board-cleanup-for-release-2", "pip install sk-learn hf_hub && cd task-board-cleanup-for-release-2"),
+            ("git show c25129ef72cab30e1e9e5c974d826b50664ab01f", "git show c25129ef72cab30e1e9e5c974d826b50664ab01f"),
         ];
         for (raw, want) in cases {
             assert_eq!(mask_command(raw), want, "{raw}");
@@ -565,6 +633,14 @@ mod tests {
             "use token=ab12CD34ef56 for it",
             "password is s3cr3t-value",
             "here: ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "sk-proj-AbC123xyz789QwE456rTy",
+            "use sk-ant-api03-AbC123xyz789QwE456 here",
+            "sk-AbCdEf1234567890GhIjKl1234567890MnOpQr12345678",
+            "the admin key sk-admin-AbCdEf1234567890GhIjKl1234567890",
+            "npm_AbCdEf1234567890GhIjKl1234567890MnOp",
+            "hf_AbCdEf1234567890GhIjKl1234567890MnOp",
+            "maps AIzaSyAbCdEf1234567890GhIjKl1234567890Mn",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
             "AKIAABCDEFGHIJKLMNOP works",
             "psql postgres://app:pa55word@db/app",
             "Authorization: Bearer abc123DEF456ghi",
@@ -584,6 +660,8 @@ mod tests {
         }
         for text in [
             "the password reset flow is broken",
+            "pip install sk-learn and hf_hub",
+            "c25129ef72cab30e1e9e5c974d826b50664ab01f is the head",
             "the token is in the Keychain; ask the owner",
             "author: CyOtherLogin",
             "Primary key: work_id",

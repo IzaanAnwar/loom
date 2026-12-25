@@ -88,6 +88,13 @@ public class ContractFixtureTests
     }
 
     [Fact]
+    public void A_decision_row_carries_looms_words_for_who_answered()
+    {
+        using var row = JsonDocument.Parse(Fixture("decision-row.json"));
+        Assert.Equal("Kaze answered under your grant “Merge”", row.RootElement.Str("answered_words"));
+    }
+
+    [Fact]
     public void Github_status_repo_and_teammates()
     {
         var status = Read<GithubStatus>("github-status.json");
@@ -738,15 +745,18 @@ public class InstallationTests
             Assert.NotNull(first);
             Assert.Null(installation.TryHoldInstance(TimeSpan.FromMilliseconds(300)));
         }
-        Assert.NotNull(installation.TryHoldInstance(TimeSpan.Zero));
-        using var update = installation.TryHoldUpdate();
-        Assert.NotNull(update);
-        Assert.Null(installation.TryHoldUpdate());
-        using var release = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var updater = new Updater("acme/loom", new Version(1, 0, 0), Convert.ToBase64String(release.ExportSubjectPublicKeyInfo()));
-        var offer = new Updater.Offer(new Version(2, 0, 0), "windows-v2.0.0", "https://example.invalid/a.zip", "https://example.invalid/m.json", "https://example.invalid/m.json.sig", "");
-        var refused = await Assert.ThrowsAsync<LoomException>(() => updater.InstallAsync(offer, installation));
-        Assert.Contains("Another update", refused.Message);
+        using (var again = installation.TryHoldInstance(TimeSpan.Zero)) Assert.NotNull(again);
+        // Windows can't delete a held lock file, so every hold ends before the install is removed.
+        using (var update = installation.TryHoldUpdate())
+        {
+            Assert.NotNull(update);
+            Assert.Null(installation.TryHoldUpdate());
+            using var release = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var updater = new Updater("acme/loom", new Version(1, 0, 0), Convert.ToBase64String(release.ExportSubjectPublicKeyInfo()));
+            var offer = new Updater.Offer(new Version(2, 0, 0), "windows-v2.0.0", "https://example.invalid/a.zip", "https://example.invalid/m.json", "https://example.invalid/m.json.sig", "");
+            var refused = await Assert.ThrowsAsync<LoomException>(() => updater.InstallAsync(offer, installation));
+            Assert.Contains("Another update", refused.Message);
+        }
         Remove(installation);
     }
 
@@ -756,15 +766,17 @@ public class InstallationTests
         var installation = Installed();
         const string link = "loom://item/shared:01JQ0000000000000000000000";
         Assert.Equal(InstanceChannel.Handoff.NoneRunning, InstanceChannel.ForwardIfRunning(installation, [link], TimeSpan.FromSeconds(5)));
-        using var running = InstanceChannel.HoldOrForward(installation, [], TimeSpan.FromSeconds(1));
-        Assert.NotNull(running);
-        // Held while still opening (or closing), with no one answering yet: the second start starts nothing.
-        Assert.Equal(InstanceChannel.Handoff.NoAnswer, InstanceChannel.ForwardIfRunning(installation, [link], TimeSpan.FromMilliseconds(300)));
-        var received = new TaskCompletionSource<string[]>();
-        using (InstanceChannel.Listen(installation, args => received.TrySetResult(args)))
+        using (var running = InstanceChannel.HoldOrForward(installation, [], TimeSpan.FromSeconds(1)))
         {
-            Assert.Null(InstanceChannel.HoldOrForward(installation, ["--theme", "dark", link], TimeSpan.FromSeconds(5)));
-            Assert.Equal(["--theme", "dark", link], await received.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.NotNull(running);
+            // Held while still opening (or closing), with no one answering yet: the second start starts nothing.
+            Assert.Equal(InstanceChannel.Handoff.NoAnswer, InstanceChannel.ForwardIfRunning(installation, [link], TimeSpan.FromMilliseconds(300)));
+            var received = new TaskCompletionSource<string[]>();
+            using (InstanceChannel.Listen(installation, args => received.TrySetResult(args)))
+            {
+                Assert.Null(InstanceChannel.HoldOrForward(installation, ["--theme", "dark", link], TimeSpan.FromSeconds(5)));
+                Assert.Equal(["--theme", "dark", link], await received.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            }
         }
         Remove(installation);
     }
@@ -827,14 +839,16 @@ public class InstallationTests
         var installation = OnTrial();
         // The version on trial runs, has reported its start and holds the install; its window is still minutes away.
         var app = Installation.Of(installation.Folder("app-2.0.0"), Locks(installation.Root))!;
-        using var first = app.TryHoldInstance(TimeSpan.Zero);
-        app.ReportStarted("app-2.0.0");
-        var started = new List<string>();
-        var left = installation.Launch(exe => { started.Add(FolderOf(exe)); return new Fake(exits: true); },
-            TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(10));
-        Assert.Equal("app-2.0.0", left);
-        Assert.Equal(["app-2.0.0"], started);
-        Assert.Equal(new Installation.State("app-2.0.0", "app-1.0.0", Trial: true), installation.Read());
+        using (var first = app.TryHoldInstance(TimeSpan.Zero))
+        {
+            app.ReportStarted("app-2.0.0");
+            var started = new List<string>();
+            var left = installation.Launch(exe => { started.Add(FolderOf(exe)); return new Fake(exits: true); },
+                TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(10));
+            Assert.Equal("app-2.0.0", left);
+            Assert.Equal(["app-2.0.0"], started);
+            Assert.Equal(new Installation.State("app-2.0.0", "app-1.0.0", Trial: true), installation.Read());
+        }
         Remove(installation);
     }
 
@@ -857,20 +871,22 @@ public class InstallationTests
     public async Task A_sender_that_sends_too_much_is_dropped_and_the_app_keeps_listening()
     {
         var installation = Installed();
-        using var running = installation.TryHoldInstance(TimeSpan.Zero);
-        var received = new List<string[]>();
-        var link = new TaskCompletionSource();
-        var channel = InstanceChannel.Listen(installation, args =>
+        using (var running = installation.TryHoldInstance(TimeSpan.Zero))
         {
-            lock (received) received.Add(args);
-            if (args is ["loom://item/shared:01JQ0000000000000000000000"]) link.TrySetResult();
-        });
-        Assert.Null(InstanceChannel.HoldOrForward(installation, [new string('x', 70 * 1024)], TimeSpan.FromSeconds(5)));
-        Assert.Null(InstanceChannel.HoldOrForward(installation, ["loom://item/shared:01JQ0000000000000000000000"], TimeSpan.FromSeconds(5)));
-        await link.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Single(received);
-        channel.Dispose();
-        channel.Dispose();
+            var received = new List<string[]>();
+            var link = new TaskCompletionSource();
+            var channel = InstanceChannel.Listen(installation, args =>
+            {
+                lock (received) received.Add(args);
+                if (args is ["loom://item/shared:01JQ0000000000000000000000"]) link.TrySetResult();
+            });
+            Assert.Null(InstanceChannel.HoldOrForward(installation, [new string('x', 70 * 1024)], TimeSpan.FromSeconds(5)));
+            Assert.Null(InstanceChannel.HoldOrForward(installation, ["loom://item/shared:01JQ0000000000000000000000"], TimeSpan.FromSeconds(5)));
+            await link.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Single(received);
+            channel.Dispose();
+            channel.Dispose();
+        }
         Remove(installation);
     }
 
@@ -882,36 +898,5 @@ public class InstallationTests
         Assert.Null(Installation.Of(installation.Root));
         Assert.Null(Installation.Of(Path.GetTempPath()));
         Remove(installation);
-    }
-}
-
-public class AnswerCreditTests
-{
-    private static string Words(string json)
-    {
-        using var document = JsonDocument.Parse(json);
-        return AnswerCredit.Words(document.RootElement);
-    }
-
-    [Fact]
-    public void Only_the_owners_own_answer_says_you_said()
-    {
-        Assert.Equal("You said “By item id”", Words("""{"answer":"By item id","answered_by":"owner","answer_from":{"via":"board","actor":"owner"}}"""));
-        Assert.Equal("You said “Yes”", Words("""{"answer":"Yes","answered_by":"owner","answer_from":{"via":"terminal","actor":"owner"}}"""));
-    }
-
-    [Fact]
-    public void Loom_a_rule_or_an_agent_is_named_as_the_one_who_answered()
-    {
-        Assert.Equal("loom answered (full throttle) “By item id”",
-            Words("""{"answer":"By item id","answered_by":"service:loom","answer_from":{"via":"session","actor":"service:loom"}}"""));
-        Assert.Equal("Answered by rule R-3 “Keep them”",
-            Words("""{"answer":"Keep them","answered_by":"service:rules","answer_from":{"via":"rule","actor":"service:rules","context":"R-3: keep export columns"}}"""));
-        Assert.Equal("Kaze answered under your grant “Merge”",
-            Words("""{"answer":"Merge","answered_by":"agent:main","answered_grant":"G-2","answer_from":{"via":"session","actor":"agent:main","handle":"Kaze"}}"""));
-        Assert.Equal("Kaze passed on your answer “Later”",
-            Words("""{"answer":"Later","answered_by":"agent:main","answer_from":{"via":"session","actor":"agent:main","handle":"Kaze","relayed":true}}"""));
-        Assert.Equal("A session answered “Ship it”", Words("""{"answer":"Ship it","answered_by":"agent:main"}"""));
-        Assert.Equal("Closed without an answer", Words("""{"state":"done"}"""));
     }
 }

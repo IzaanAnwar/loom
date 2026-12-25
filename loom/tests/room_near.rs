@@ -374,8 +374,8 @@ fn post_tool(env: &Env, sid: &str, call: &str) -> (String, String) {
     std::fs::write(&config, cfg).unwrap();
     let input = json!({"session_id": sid, "cwd": "/tmp", "hook_event_name": "PostToolUse", "tool_name": "Bash",
         "tool_use_id": call, "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}});
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_loom"))
-        .args(["hook", "post-tool"])
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_loom"));
+    cmd.args(["hook", "post-tool"])
         .env("LOOM_DB", env.dir.join("loom.db"))
         .env("LOOM_CONFIG", &config)
         .env("LOOM_NOW", env.now().to_string())
@@ -385,7 +385,9 @@ fn post_tool(env: &Env, sid: &str, call: &str) -> (String, String) {
         .env_remove("LOOM_ACTOR")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDECODE")
-        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CODEX_THREAD_ID");
+    stand_in::apply(&mut cmd, &env.dir);
+    let mut child = cmd
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

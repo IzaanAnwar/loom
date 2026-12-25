@@ -3,18 +3,28 @@
 //! through and is reserved, atomically, so the next session's change is judged against it whether it has landed or
 //! not. Each test is one row of the rule's table.
 
+// The hook bench runs loom-hook.sh through bash with a ':'-joined PATH and sh scripts as git hooks and fake tools.
+#[cfg(unix)]
 mod bench;
 #[path = "../common/mod.rs"]
 mod common;
+#[cfg(unix)]
 mod cost;
+#[cfg(unix)]
 mod gate;
 mod holds;
+#[cfg(unix)]
 mod hooks;
+#[cfg(unix)]
 mod notices;
+#[cfg(unix)]
 mod push;
+#[cfg(unix)]
 mod reflog;
 mod repo;
+#[cfg(unix)]
 mod review17;
+#[cfg(unix)]
 mod settle;
 
 use std::path::{Path, PathBuf};
@@ -395,6 +405,7 @@ fn a_refusals_commands_quote_every_value() {
 
 /// The caller's own file is read the way git records it and nothing more: a symlink is its target, a FIFO is never
 /// opened, a path through a symlinked folder or out of the worktree is not judged (S2).
+#[cfg(unix)] // symlinks to /etc and a FIFO
 #[test]
 fn the_callers_file_is_read_as_git_records_it() {
     let Two { env: _env, mine, .. } = two("claims-own-read");
@@ -557,6 +568,7 @@ fn a_rename_reserved_first_holds_its_old_path() {
 }
 
 /// A conflict in a file whose name has a tab is found: git's conflict records are read NUL-delimited (S4).
+#[cfg(unix)] // Windows file names can't hold a tab
 #[test]
 fn a_conflict_in_a_name_with_a_tab_is_found() {
     let name = "src/a\tb.rs";
@@ -633,6 +645,7 @@ fn a_holder_killed_without_a_hook_releases_once_judged_lost() {
 /// A folder on the path is swapped for a symlink to a folder outside the worktree, again and again, while the file
 /// is read: the read walks from the worktree's own folder handle without following a link, so it never returns the
 /// outside file's bytes (S2).
+#[cfg(unix)] // making a symlink needs admin rights on Windows
 #[test]
 fn a_folder_swapped_for_a_link_while_read_never_reads_outside() {
     let Two { env: _env, mine, .. } = two("claims-own-race");

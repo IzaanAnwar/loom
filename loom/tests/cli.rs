@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use common::{T0, temp_dir};
+#[cfg(unix)] // only Unix-only tests start a loom in the background
+use common::started::Start;
+use common::{T0, stand_in, temp_dir};
 use loom::clock::Ts;
 use loom::config::Config;
 /// Every value set, for a made-up company (the built-in defaults are neutral).
@@ -71,6 +73,7 @@ impl Cli {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID");
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
@@ -300,12 +303,11 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     let pidfile = cli.dir.join("child.pid");
     let marker = cli.dir.join("second.ran");
     let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
-    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).spawn().unwrap();
+    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
     wait_until("the first lock", Duration::from_secs(10), || heavy_held(&cli) == Some(holder.id() as i64));
 
     let second = format!("touch {}", marker.display());
-    let mut waiter =
-        cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &second]).stderr(Stdio::null()).spawn().unwrap();
+    let mut waiter = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &second]).stderr(Stdio::null()).start();
     std::thread::sleep(Duration::from_millis(1000));
     assert!(waiter.try_wait().unwrap().is_none(), "the second run did not wait");
     assert!(!marker.exists());
@@ -614,6 +616,10 @@ fn review_r2_semantics() {
 #[cfg(unix)]
 #[test]
 fn review_r2_case_collision_is_not_a_pass() {
+    if !case_insensitive_temp() {
+        eprintln!("skipped: this disk tells A.txt from a.txt, so the checkout holds both");
+        return;
+    }
     let p = Proving::new_with("cli-r2-case", &[("100644", "app/A.txt", "upper\n"), ("100644", "app/a.txt", "lower\n")]);
     p.grant(&[sh_check("ls; true")]);
     let out = p.prove().output().unwrap();
@@ -946,7 +952,7 @@ fn a_signal_to_loom_stops_the_command_and_releases_the_lock() {
         let cli = Cli::new(&format!("cli-lock-sig{name}"));
         let pidfile = cli.dir.join("child.pid");
         let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
-        let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).spawn().unwrap();
+        let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
         wait_until("the lock and the command", Duration::from_secs(10), || {
             heavy_held(&cli) == Some(holder.id() as i64) && pidfile.exists()
         });
@@ -966,6 +972,30 @@ fn a_signal_to_loom_stops_the_command_and_releases_the_lock() {
         assert!(gone, "SIG{name}: the command's group is gone");
         assert_eq!(heavy_held(&cli), None, "SIG{name}: released");
     }
+}
+
+/// A loom a test started in the background is stopped, with its command, when the test lets go of it.
+#[cfg(unix)] // Unix signals
+#[test]
+fn a_started_loom_stops_with_its_command_when_dropped() {
+    let cli = Cli::new("cli-lock-dropped");
+    let pidfile = cli.dir.join("child.pid");
+    let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
+    let holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script]).start();
+    let loom = holder.id().to_string();
+    let read = || std::fs::read_to_string(&pidfile).unwrap_or_default().trim().to_string();
+    wait_until("the command", Duration::from_secs(10), || !read().is_empty());
+    let child = read();
+    drop(holder);
+    let alive = |pid: &str| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+    let loom_alive = alive(&loom);
+    if loom_alive {
+        let _ = Command::new("kill").args(["-9", &loom]).status();
+        kill_orphan(&pidfile);
+    }
+    assert!(!loom_alive, "loom outlived its guard");
+    wait_until("the command to stop", Duration::from_secs(10), || !alive(&child));
+    assert_eq!(heavy_held(&cli), None, "released");
 }
 
 #[test]
@@ -1027,7 +1057,7 @@ fn the_process_tree_is_read_once_per_process() {
     std::fs::write(&ps, format!("#!/bin/sh\necho call >> {}\nexec /bin/ps \"$@\"\n", log.display())).unwrap();
     std::fs::set_permissions(&ps, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let d = cli.ok(T0, &["decide", "ask", "Wait on me", "Yes or no", "nothing"]);
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let out = cli
         .cmd(T0, &["decide", "wait", d["id"].as_str().unwrap(), "--timeout", "1s"])
         .env("PATH", path)
@@ -1191,7 +1221,7 @@ fn a_hanging_or_signed_out_gh_is_a_recorded_failure_not_a_silent_stall() {
         std::fs::write(&gh, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     };
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let env_log = cli.dir.join("gh-env");
     fake(&format!("env > {}; exec sleep 30", env_log.display()));
     cli.ok(T0, &["setting", "set", "sync.gh_timeout", "1s"]);
@@ -1236,7 +1266,7 @@ fn a_tool_call_keeps_the_github_sync_going_without_loom_serve() {
     )
     .unwrap();
     std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let at = |secs: u64| T0.parse::<Ts>().unwrap().plus(Duration::from_secs(secs)).to_string();
     let tool_call = |now: &str, command: &str| {
         let input = serde_json::json!({
@@ -1329,7 +1359,7 @@ fn a_fresh_machine_gets_its_config_from_discovery_and_agents_cant_change_the_own
         |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success());
     git(&["init", "-q"]);
     git(&["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let fresh = |args: &[&str], agent: bool| {
         let mut c = cli.cmd(T0, args);
         c.env_remove("LOOM_CONFIG")
@@ -1748,7 +1778,7 @@ fn a_heavy_maven_run_is_refused_while_docker_is_down() {
     std::fs::write(&docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///x.sock' >&2\nexit 1\n")
         .unwrap();
     std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let out = cli.cmd(T0, &["lock", "run", "heavy", "--", "mvn", "-B", "test"]).env("PATH", &path).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{err}");
@@ -1860,7 +1890,7 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
         std::fs::write(bin.join(tool), "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     let sh = |dir: &Path, script: &str| {
         let out = Command::new("sh").arg("-c").arg(script).current_dir(dir).output().unwrap();
         assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
@@ -1988,6 +2018,7 @@ fn a_subagent_start_is_recorded_when_naming_fails() {
 
 /// A release is never cut from a yard branch, and a heavy run there waits once the yard spent its minutes for the
 /// day; both run on a normal branch.
+#[cfg(unix)] // git refuses the \\?\ paths the yard's clone gets on Windows
 #[test]
 fn a_release_is_never_cut_from_a_yard_branch() {
     let cli = Cli::new("cli-yard-release");
@@ -2062,20 +2093,27 @@ fn a_release_is_never_cut_from_a_yard_branch() {
 }
 
 /// `loom yard setup` prints the yard's GitHub ruleset to anyone; applying it is the owner's, and applying it twice
-/// updates loom's ruleset rather than adding another.
+/// updates loom's ruleset rather than adding another, as the repo owner's own gh account; a plan without rulesets
+/// gets one plain sentence.
 #[cfg(unix)] // a fake gh as a shell script on PATH
 #[test]
 fn the_yard_ruleset_is_printed_to_anyone_and_applied_by_the_owner() {
     let cli = Cli::new("cli-yard-setup");
     let bin = cli.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let (calls, rulesets) = (cli.dir.join("calls"), cli.dir.join("rulesets.json"));
+    let (calls, rulesets, plan) = (cli.dir.join("calls"), cli.dir.join("rulesets.json"), cli.dir.join("no-plan"));
     std::fs::write(&rulesets, "[]").unwrap();
+    // `auth token` gives the owner's own token; the API calls log the token they carry; `no-plan` makes GitHub
+    // refuse rulesets as it does on a private repo on the free plan.
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> {calls}\ncase \"$*\" in\n*--input*) cat >> {calls}; echo >> {calls}; \
-         echo '{{\"id\": 7}}' ;;\n*) cat {rulesets} ;;\nesac\n",
+        "#!/bin/sh\ncase \"$*\" in\n'auth token --hostname github.com --user acme') echo tok-acme; exit 0 ;;\n\
+         auth*) exit 1 ;;\nesac\necho \"token=$GH_TOKEN $*\" >> {calls}\nif [ -e {plan} ]; then echo 'gh: Upgrade \
+         to GitHub Pro or make this repository public to enable this feature. (HTTP 403)' >&2; exit 1; fi\n\
+         case \"$*\" in\n*--input*) cat >> {calls}; echo >> {calls}; echo '{{\"id\": 7}}' ;;\n*) cat {rulesets} \
+         ;;\nesac\n",
         calls = calls.display(),
-        rulesets = rulesets.display()
+        rulesets = rulesets.display(),
+        plan = plan.display()
     );
     std::fs::write(bin.join("gh"), script).unwrap();
     std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -2105,7 +2143,7 @@ fn the_yard_ruleset_is_printed_to_anyone_and_applied_by_the_owner() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&made.stdout).unwrap()["id"], 7);
     let log = std::fs::read_to_string(&calls).unwrap();
-    assert!(log.contains("api -X POST repos/acme/acme-app/rulesets --input -"), "{log}");
+    assert!(log.contains("token=tok-acme api -X POST repos/acme/acme-app/rulesets --input -"), "as acme: {log}");
     assert!(log.contains("\"refs/heads/yard/**\""), "the body went on stdin: {log}");
 
     std::fs::write(&rulesets, json!([{"id": 7, "name": "loom: yard work stays local"}]).to_string()).unwrap();
@@ -2113,6 +2151,12 @@ fn the_yard_ruleset_is_printed_to_anyone_and_applied_by_the_owner() {
     let log = std::fs::read_to_string(&calls).unwrap();
     assert!(log.contains("api -X PUT repos/acme/acme-app/rulesets/7 --input -"), "updated in place: {log}");
     assert_eq!(log.matches("-X POST").count(), 1, "{log}");
+
+    std::fs::write(&plan, "").unwrap();
+    let refused = run(false, &["yard", "setup", "app", "--apply"]);
+    assert_eq!(refused.status.code(), Some(3));
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("GitHub refuses rulesets on this repo's plan; the yard is fenced locally"), "{said}");
 }
 
 /// A Codex session goes through the same hooks and commands as a Claude Code one. Its hook payloads are
@@ -2263,7 +2307,7 @@ fn fake_gh(cli: &Cli) -> FakeGh {
     );
     std::fs::write(&gh, script).unwrap();
     std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:{}", bin.display(), stand_in::path(&cli.dir));
     FakeGh { answer, branch, calls, path }
 }
 
@@ -2381,4 +2425,285 @@ fn wait_ci_waits_for_a_required_check_only_rest_names() {
     let (code, out, err) = with_gh(&cli, &gh, &["wait", "ci", url, "--for", "1m"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("fired (success): CI passed on 6e0167e"), "{out}{err}");
+}
+
+/// A blocking timer keeps its own time: it ends on time while another connection holds the write lock throughout.
+#[test]
+fn a_timer_ends_on_time_while_the_database_is_locked() {
+    let cli = Cli::new("cli-timer-locked");
+    cli.work("Time a load change", "high");
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = cli.cmd(T0, &["--json", "wait", "timer", "2s"]).output().unwrap();
+    let took = start.elapsed();
+    drop(lock);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_millis(3500), "took {took:?}: {stderr}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["state"], "fired", "{v}");
+    assert_eq!(v["recorded"], false, "the busy database kept no record: {v}");
+}
+
+/// A blocking timer refuses a `--for` of 0 or over 7 days with exit 2, as every wait does, busy database or not.
+#[test]
+fn a_timer_with_a_bad_deadline_is_a_usage_error() {
+    let cli = Cli::new("cli-timer-bad-deadline");
+    cli.work("Time a load change", "high");
+    let timer = |deadline: &str| cli.cmd(T0, &["wait", "timer", "1s", "--for", deadline]).output().unwrap();
+    for deadline in ["8d", "0s"] {
+        let out = timer(deadline);
+        assert_eq!(out.status.code(), Some(2), "--for {deadline}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = timer("8d");
+    drop(lock);
+    assert_eq!(out.status.code(), Some(2), "while locked: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(start.elapsed() < Duration::from_millis(900), "refused before waiting on the lock");
+}
+
+/// A timer due after its deadline times out at the deadline while the database is locked, and keeps its `--then`.
+#[test]
+fn a_timer_past_its_deadline_times_out_while_the_database_is_locked() {
+    let cli = Cli::new("cli-timer-late-locked");
+    cli.work("Time a load change", "high");
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = cli.cmd(T0, &["--json", "wait", "timer", "3s", "--for", "1s"]).output().unwrap();
+    let took = start.elapsed();
+    let text = cli.cmd(T0, &["wait", "timer", "3s", "--for", "1s", "--then", "rebase"]).output().unwrap();
+    drop(lock);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(took >= Duration::from_secs(1) && took < Duration::from_millis(2500), "took {took:?}: {stderr}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["state"].as_str(), v["recorded"].as_bool()), (Some("timed_out"), Some(false)), "{v}");
+    let shown = String::from_utf8_lossy(&text.stdout);
+    assert!(shown.contains("(timed_out)") && shown.contains("Next, as you said: rebase"), "{shown}");
+}
+
+/// A ci wait whose GitHub refresh meets a locked database still ends by its deadline, not one busy budget later.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn a_ci_wait_busy_at_its_github_refresh_ends_by_its_deadline() {
+    let cli = Cli::new("cli-wait-ci-refresh-busy");
+    let gh = fake_gh(&cli);
+    elsewhere_pr(&gh.answer, "QUEUED", json!([passed_check("dependabot.yml", "dependabot")]));
+    let url = "https://github.com/someone/elsewhere/pull/37";
+    let mut wait = cli
+        .cmd(T0, &["wait", "ci", url, "--for", "5s"])
+        .env_remove("LOOM_NOW")
+        .env("PATH", &gh.path)
+        .env("LOOM_BUSY_BUDGET_MS", "20000")
+        .env("LOOM_GITHUB_EVERY_MS", "1000")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let armed = || Db::open(&cli.db()).unwrap().read(|r| ops::wait::unsettled(r, None)).unwrap().len() == 1;
+    wait_until("the wait to arm", Duration::from_secs(10), armed);
+    let armed_at = Instant::now();
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let code = exited(&mut wait, Duration::from_secs(40));
+    let took = armed_at.elapsed();
+    drop(lock);
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut wait.stdout.take().unwrap(), &mut out).unwrap();
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut wait.stderr.take().unwrap(), &mut err).unwrap();
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("timed out"), "{out}{err}");
+    assert!(err.contains("loom wait: GitHub:"), "the refresh met the lock: {err}");
+    assert!(took < Duration::from_secs(7), "a busy refresh ran the wait past its deadline: {took:?}");
+}
+
+/// A write that can't get the lock within its budget exits 75 (EX_TEMPFAIL) and says to retry.
+#[test]
+fn a_write_on_a_database_busy_past_its_budget_exits_75() {
+    let cli = Cli::new("cli-busy-exit");
+    cli.work("Busy database", "high");
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    let start = Instant::now();
+    let out = cli
+        .cmd(T0, &["work", "new", "Another", "--repo", "acme-app", "--type", "bug", "--priority", "low"])
+        .env("LOOM_BUSY_BUDGET_MS", "400")
+        .output()
+        .unwrap();
+    let took = start.elapsed();
+    drop(lock);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(75), "{stderr}");
+    assert!(stderr.contains("loom's database stayed busy for 400ms") && stderr.contains(": retry"), "{stderr}");
+    assert!(took < Duration::from_secs(4), "it gave up at its budget: {took:?}");
+}
+
+/// A heavy run waiting in the queue keeps its place through polls that find the database busy, and starts once the
+/// slot frees.
+#[cfg(unix)]
+#[test]
+fn a_queued_heavy_run_survives_a_busy_database_and_starts() {
+    let cli = Cli::new("cli-lock-busy");
+    let go = cli.dir.join("go");
+    let ran = cli.dir.join("waiter.ran");
+    let first = format!("while [ ! -e {} ]; do sleep 0.05; done", go.display());
+    let mut holder = cli.cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &first]).spawn().unwrap();
+    wait_until("the first lock", Duration::from_secs(10), || heavy_held(&cli) == Some(holder.id() as i64));
+    let mut waiter = cli
+        .cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &format!("touch {}", ran.display())])
+        .env("LOOM_BUSY_BUDGET_MS", "200")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let queued = || Db::open(&cli.db()).unwrap().read(|r| r.lock_waits("heavy")).unwrap().len() == 1;
+    wait_until("the waiter to queue", Duration::from_secs(10), queued);
+
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(waiter.try_wait().unwrap().is_none(), "a busy poll ended the wait");
+    std::fs::write(&go, "").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(lock);
+
+    assert_eq!(exited(&mut holder, Duration::from_secs(15)), 0);
+    assert_eq!(exited(&mut waiter, Duration::from_secs(15)), 0);
+    assert!(ran.exists(), "the queued run started");
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut waiter.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(stderr.contains("stayed busy") && stderr.contains("keeps its place in the queue"), "{stderr}");
+}
+
+/// `lock run` passes the command's exit code through even when its final lease release finds the database busy.
+#[cfg(unix)]
+#[test]
+fn lock_run_keeps_the_commands_exit_code_when_the_release_is_busy() {
+    let cli = Cli::new("cli-lock-busy-release");
+    let (started, go) = (cli.dir.join("started"), cli.dir.join("go"));
+    let script = format!("touch {}; while [ ! -e {} ]; do sleep 0.05; done; exit 7", started.display(), go.display());
+    let mut run = cli
+        .cmd(T0, &["lock", "run", "heavy", "--", "sh", "-c", &script])
+        .env("LOOM_BUSY_BUDGET_MS", "300")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the command to start", Duration::from_secs(10), || started.exists());
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::fs::write(&go, "").unwrap();
+    let code = exited(&mut run, Duration::from_secs(10));
+    drop(lock);
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut run.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert_eq!(code, 7, "the command's own exit code: {stderr}");
+    assert!(stderr.contains("could not release the heavy lease"), "{stderr}");
+}
+
+/// Every blocking wait rides out a busy database: its beats and settles are tried again at the next look, so it
+/// ends as it would have (a fire, or its timeout) and never with exit 75.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn blocking_waits_ride_out_a_busy_database() {
+    let cli = Cli::new("cli-waits-busy");
+    let gh = fake_gh(&cli);
+    let url = "https://github.com/someone/elsewhere/pull/37";
+    elsewhere_pr(&gh.answer, "QUEUED", json!([passed_check("dependabot.yml", "dependabot")]));
+    let decision = cli.ok(T0, &["decide", "ask", "Later?", "Yes or no", "nothing"])["id"].as_str().unwrap().to_string();
+    let message = cli.ok(T0, &["room", "say", "--to", "all", "tables, please"])["id"].as_str().unwrap().to_string();
+    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let pid = child.id().to_string();
+    let kinds: [(&str, &[&str]); 5] = [
+        ("pid", &["wait", "pid", &pid]),
+        ("ci", &["wait", "ci", url]),
+        ("ask", &["wait", "ask", &decision]),
+        ("reply", &["wait", "reply", &message]),
+        ("port", &["wait", "port", &port]),
+    ];
+    let mut waits: Vec<(&str, Child)> = kinds
+        .iter()
+        .map(|(kind, args)| {
+            let mut all = args.to_vec();
+            all.extend(["--for", "8s"]);
+            let c = cli
+                .cmd(T0, &all)
+                .env_remove("LOOM_NOW")
+                .env("PATH", &gh.path)
+                .env("LOOM_BUSY_BUDGET_MS", "200")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            (*kind, c)
+        })
+        .collect();
+    let armed = || Db::open(&cli.db()).unwrap().read(|r| ops::wait::unsettled(r, None)).unwrap().len() == 5;
+    wait_until("every wait to arm", Duration::from_secs(10), armed);
+
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::thread::sleep(Duration::from_millis(3500));
+    for (kind, c) in waits.iter_mut() {
+        assert!(c.try_wait().unwrap().is_none(), "{kind}: a busy look ended the wait");
+    }
+    drop(lock);
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    for (kind, mut c) in waits {
+        let code = exited(&mut c, Duration::from_secs(20));
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut c.stdout.take().unwrap(), &mut out).unwrap();
+        let mut err = String::new();
+        std::io::Read::read_to_string(&mut c.stderr.take().unwrap(), &mut err).unwrap();
+        assert_eq!(code, 0, "{kind}: {out}{err}");
+        let ended = if kind == "pid" { "fired (exited)" } else { "timed out" };
+        assert!(out.contains(ended), "{kind}: {out}{err}");
+        assert!(err.contains("the wait goes on"), "{kind} met the busy database: {err}");
+    }
+}
+
+/// A blocking wait whose settle stays busy across its deadline ends as its probes showed it: a process that exited
+/// before the deadline fired, unrecorded, though a later look saw it only after the deadline; and no busy
+/// write runs the wait past its deadline.
+#[test]
+fn a_wait_busy_at_its_deadline_reports_what_its_probes_saw() {
+    let cli = Cli::new("cli-wait-busy-deadline");
+    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = child.id().to_string();
+    let mut wait = cli
+        .cmd(T0, &["--json", "wait", "pid", &pid, "--for", "8s"])
+        .env_remove("LOOM_NOW")
+        .env("LOOM_BUSY_BUDGET_MS", "3000")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let armed = || Db::open(&cli.db()).unwrap().read(|r| ops::wait::unsettled(r, None)).unwrap().len() == 1;
+    wait_until("the wait to arm", Duration::from_secs(10), armed);
+    let armed_at = Instant::now();
+    let lock = loom::store::fault::hold_write_lock(&cli.db()).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let code = exited(&mut wait, Duration::from_secs(15));
+    let took = armed_at.elapsed();
+    drop(lock);
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut wait.stdout.take().unwrap(), &mut out).unwrap();
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut wait.stderr.take().unwrap(), &mut err).unwrap();
+    assert_eq!(code, 0, "{out}{err}");
+    let ended: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((ended["state"].as_str(), ended["recorded"].as_bool()), (Some("fired"), Some(false)), "{ended}");
+    assert_eq!(ended["found"]["outcome"], "exited", "{ended}");
+    // Unbounded, the last settle would wait one more 3 s budget past the deadline.
+    assert!(took < Duration::from_millis(9500), "a busy write ran the wait past its deadline: {took:?}");
+}
+
+/// Whether the temp disk folds case, as macOS's default APFS does and Linux's ext4 doesn't.
+fn case_insensitive_temp() -> bool {
+    let dir = std::env::temp_dir().join(format!("loom-case-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("probe"), "").unwrap();
+    let folds = dir.join("PROBE").exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    folds
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use loom::cli::app::App;
 use loom::contract::*;
 use loom::domain::model::{
-    DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState,
+    Decision, DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState,
 };
 use loom::domain::ops::{self, Ctx, decide, need_decision, proven};
 use loom::error::{Error, Result};
@@ -22,6 +22,8 @@ use crate::runtime::{arguments, ask_native, empty, require_owner, value};
 const TIMELINE_MAX: usize = 2000;
 /// The docs page lists this many documents agents opened.
 const RECENT_DOCS: usize = 50;
+/// Search's empty state lists the owner's last few prompts, as the board's palette does.
+const RECENT_PROMPTS: usize = 3;
 /// A CSV or TSV document shows at most this many rows.
 const MAX_ROWS: usize = 5000;
 
@@ -48,7 +50,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         }),
         DecisionList => arguments::<DecisionListArgs>(args).and_then(|a| {
             let query = DecisionQuery { states: vec![a.state.unwrap_or(DecisionState::Open)], ..Default::default() };
-            read(app, &|r, _| value(decide::latest(decide::list(r, &query)?, a.limit)))
+            read(app, &|r, ctx| value(decision_rows(r, ctx, decide::latest(decide::list(r, &query)?, a.limit))?))
         }),
         DecisionGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| decision_view(r, ctx, &a.id))),
         DecisionCard => {
@@ -239,6 +241,21 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             Ok(json!({"roots": roots, "docs": docs}))
         }),
         SearchQuery => arguments::<SearchArgs>(args).and_then(|a| search(app, a)),
+        SearchPreview => arguments::<SearchPreviewArgs>(args).and_then(|a| {
+            let db = loom::store::search::SearchDb::open(app.db.path(), true)?;
+            let preview = loom::search::engine::preview(&db, &a.id)?;
+            value(preview.ok_or_else(|| Error::not_found("search doc", &a.id))?)
+        }),
+        SearchChat => arguments::<SearchChatArgs>(args).and_then(|a| search_chat(app, a)),
+        SearchRecent => empty(args).and_then(|()| {
+            let db = loom::store::search::SearchDb::open(app.db.path(), true)?;
+            value(loom::search::engine::recent_prompts(&db, &app.cfg, RECENT_PROMPTS)?)
+        }),
+        SearchLog => arguments::<SearchLogArgs>(args).and_then(|a| {
+            let mut db = loom::store::search::SearchDb::open(app.db.path(), false)?;
+            let logged = db.log_palette(app.clock.now(), &a.q, a.results, a.clicked_rank, a.ms_to_click)?;
+            Ok(json!({ "logged": logged }))
+        }),
         FeedGet => arguments::<FeedArgs>(args).and_then(|a| {
             let filter = ops::feed::FeedFilter {
                 work: a.work,
@@ -606,13 +623,20 @@ fn work_view(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Value> {
     let mut detail = ops::work::show(r, id)?;
     ops::proof::fill(r, ctx.cfg, ctx.now, &mut detail)?;
     let lineage = ops::lineage::for_work(r, ctx.cfg, ctx.now, &detail.work)?;
+    let decisions = decision_rows(r, ctx, std::mem::take(&mut detail.decisions))?;
     let mut view = value(&detail)?;
+    view["decisions"] = value(decisions)?;
     view["lineage"] = value(lineage)?;
     view["thread"] = value(ops::thread::for_work(r, id)?)?;
     view["handoff"] = value(ops::handoff::get(r, id)?)?;
     view["progress"] = value(ops::roadmap::progress_of(r, ctx, id)?)?;
     view["facts"] = value(ops::item_facts::for_work(r, ctx, id)?)?;
     Ok(view)
+}
+
+/// Decisions as the apps list them, each saying who answered it.
+fn decision_rows(r: &dyn Reader, ctx: &Ctx, decisions: Vec<Decision>) -> Result<Vec<DecisionRow>> {
+    decisions.into_iter().map(|d| decide::answered_row(r, &ctx.cfg.me.id, d)).collect()
 }
 
 fn pr_link(app: &mut App, operation: Operation, a: PrLinkArgs) -> Result<Value> {
@@ -773,17 +797,36 @@ fn doc_view(app: &mut App, path: &str) -> Result<Value> {
     Ok(view)
 }
 
+/// The owner's search: the words and, unless `quick`, loom's rows caught up first and the meaning leg on the keeper's
+/// model (this app's when it keeps the index, `loom serve`'s over the socket when that does).
 fn search(app: &mut App, a: SearchArgs) -> Result<Value> {
-    use loom::search::engine;
+    use loom::search::{engine, fresh, sock};
+    let path = app.db.path().to_path_buf();
+    // Only the full pass catches up: the as-you-type pass never waits for the index's writer turn.
+    if !a.quick {
+        fresh::catch_up_quietly(&path, &app.cfg);
+    }
     let request = engine::Request {
         q: a.q,
+        kinds: a.kinds,
         limit: a.limit.unwrap_or(20).clamp(1, engine::MAX_ROWS),
         now: Some(app.clock.now()),
-        embed: Some(loom::search::sock::embed_for(app.db.path())),
+        embed: (!a.quick).then(|| sock::embed_for(&path)),
+        semantic: Some(sock::status_for(&path)),
+        quick: a.quick,
+        correct: !a.exact,
         ..Default::default()
     };
-    let db = loom::store::search::SearchDb::open(app.db.path(), true)?;
+    let db = loom::store::search::SearchDb::open(&path, true)?;
     value(engine::search(&db, &app.cfg, &request)?)
+}
+
+/// A conversation moment a search hit opens at.
+fn search_chat(app: &mut App, a: SearchChatArgs) -> Result<Value> {
+    let db = loom::store::search::SearchDb::open(app.db.path(), true)?;
+    let (path, session) = loom::search::chat::transcript_of(&db, &a.session)?;
+    let cwd = app.read(|r, _| Ok(r.session(&a.session)?.and_then(|x| x.cwd)))?;
+    value(loom::search::chat::view(&path, &a.session, session, a.at, cwd.as_deref())?)
 }
 
 fn capacity_view(r: &dyn Reader, ctx: &Ctx) -> Result<Value> {
@@ -841,7 +884,13 @@ mod tests {
         let dir = scratch_dir(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let cfg = Config::layered(config, "test config").unwrap();
+        let mut cfg = Config::layered(config, "test config").unwrap();
+        // Search reads no transcripts or docs of this machine's: the default accounts glob names the owner's own.
+        if !config.contains("[search]") {
+            cfg.search.transcripts.clear();
+            cfg.search.docs.clear();
+            cfg.search.accounts = Some(String::new());
+        }
         // loom/.cargo/config.toml births test databases without owner proof: no Touch ID is asked.
         App::open_embedded(cfg, &dir.join("loom.db"), Caller::default(), Box::new(SystemClock)).unwrap()
     }
@@ -907,6 +956,8 @@ mod tests {
             ("digest.get", ""),
             ("settings.get", "capacity"),
             ("settings.list", ""),
+            ("search.recent", ""),
+            ("search.query", "groups"),
         ];
         for (name, key) in reads {
             let op = Operation::parse(name).unwrap();
@@ -927,7 +978,17 @@ mod tests {
     fn page_reads_of_a_missing_record_say_so() {
         let mut app = scratch("missing");
         let args = fixtures();
-        for name in ["decision.get", "decision.card", "run.get", "session.get", "work.get", "work.why", "room.thread"] {
+        for name in [
+            "decision.get",
+            "decision.card",
+            "run.get",
+            "session.get",
+            "work.get",
+            "work.why",
+            "room.thread",
+            "search.preview",
+            "search.chat",
+        ] {
             let op = Operation::parse(name).unwrap();
             let error = dispatch(&mut app, op, args[name].clone()).unwrap().unwrap_err();
             assert!(error.message.contains("no ") || error.message.contains("not found"), "{name}: {}", error.message);
@@ -971,6 +1032,65 @@ mod tests {
         assert!(why.is_object());
         let promoted = call(&mut app, Operation::RoadmapPromote, json!({"id": id}));
         assert_eq!(promoted["planned"], json!([id]), "promote puts the epic on now");
+    }
+
+    /// An item the owner just wrote is found by the app's search at once, with no `loom serve`: the search brings
+    /// loom's rows up to the event log first. The as-you-type pass finds it too, and the palette's log takes the search.
+    #[test]
+    fn the_app_finds_an_item_right_after_it_is_written() {
+        let mut app = scratch("search-fresh");
+        let path = app.db.path().to_path_buf();
+        let db = loom::store::search::SearchDb::open(&path, false).unwrap();
+        loom::search::index::Indexer::new(db, &app.cfg).unwrap().once(app.clock.now()).unwrap();
+        let created = app
+            .write(Source::Ui, |tx, ctx| {
+                let input = loom::domain::input::WorkCreate {
+                    title: "Quokka resume after a reboot".into(),
+                    kind: Some(loom::domain::model::WorkType::Feature),
+                    ..Default::default()
+                };
+                ops::work::create(tx, ctx, &input)
+            })
+            .unwrap();
+        let key = format!("work:{}", created.work.id);
+        // A second holder of the word makes it common enough to be the spelling a typo is searched as.
+        app.write(Source::Ui, |tx, ctx| {
+            let input = loom::domain::input::WorkCreate {
+                title: "Quokka count".into(),
+                kind: Some(loom::domain::model::WorkType::Feature),
+                ..Default::default()
+            };
+            ops::work::create(tx, ctx, &input)
+        })
+        .unwrap();
+        let ask = |app: &mut App, args: Value| dispatch(app, Operation::SearchQuery, args).unwrap().unwrap();
+        // The as-you-type pass never takes the writer's turn: it reads the index as it stands.
+        let early = ask(&mut app, json!({"q": "quokka resume", "quick": true}));
+        assert_ne!(early["index"]["behind"], 0, "the quick pass left the catch-up to the full one: {}", early["index"]);
+        // The app's runtime keeps the index; a test app starts its keeper here, after the quick pass's look.
+        use loom::search::fresh;
+        let _keeper = fresh::start_keeper(path.clone(), app.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+        let start = std::time::Instant::now();
+        while !fresh::keeps(&path) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "the keeper never took its lock");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for quick in [false, true] {
+            let found = ask(&mut app, json!({"q": "quokka resume", "quick": quick}));
+            assert_eq!(found["top"]["id"], key, "quick {quick}: {found}");
+            assert_eq!(found["index"]["behind"], 0, "caught up: {}", found["index"]);
+            // The meaning leg is the app's own model: without its files it says so, never that a server is missing.
+            assert_ne!(found["index"]["semantic"], "no_serve", "{}", found["index"]);
+        }
+        let fixed = ask(&mut app, json!({"q": "quokkka resume", "quick": true}));
+        assert_eq!((&fixed["corrected_from"], &fixed["top"]["id"]), (&json!("quokkka resume"), &json!(key)), "{fixed}");
+        let typed = ask(&mut app, json!({"q": "quokkka resume", "quick": true, "exact": true}));
+        assert_eq!((&typed["total"], &typed["suggestion"]), (&json!(0), &json!("quokka resume")), "{typed}");
+        let only_prs =
+            dispatch(&mut app, Operation::SearchQuery, json!({"q": "quokka", "kinds": ["pr"]})).unwrap().unwrap();
+        assert_eq!(only_prs["total"], 0, "a kind filter keeps that kind only: {only_prs}");
+        let logged = dispatch(&mut app, Operation::SearchLog, json!({"q": "quokka", "results": 1, "clicked_rank": 1}));
+        assert_eq!(logged.unwrap().unwrap()["logged"], true);
     }
 
     /// The map's first read has desks and spots; a drop pins the desk and the feed carries it after the seq.
@@ -1379,6 +1499,30 @@ mod tests {
         assert_eq!(call(&mut app, Operation::RoadmapSeen, json!({"seq": seq}))["seen_seq"], seq);
         assert_eq!(call(&mut app, Operation::RoadmapSeen, json!({"seq": 0}))["seen_seq"], seq, "never back");
         assert_eq!(call(&mut app, Operation::RoadmapGet, json!({}))["seen_seq"], seq);
+    }
+
+    /// Decision rows, listed or on their item's page, carry loom's words for who answered each.
+    #[test]
+    fn decisions_say_who_answered_them() {
+        use loom::domain::model::DecisionKind;
+        let mut app = scratch("answered-words");
+        let id = new_item(&mut app, "Expiry reminders");
+        let ask = loom::domain::input::DecisionAsk {
+            kind: DecisionKind::Decision,
+            what: "Remind a week ahead?".into(),
+            ask: "Send the reminder a week ahead?".into(),
+            unblocks: "The reminder".into(),
+            options: vec!["Yes".into(), "No".into()],
+            gate_for: None,
+            work_id: Some(id.clone()),
+        };
+        let d = app.write(Source::Cli, |tx, ctx| decide::ask(tx, ctx, &ask)).unwrap().id;
+        app.write(Source::Ui, |tx, ctx| decide::answer(tx, ctx, &d, "Yes")).unwrap();
+        let listed = call(&mut app, Operation::DecisionList, json!({"state": "answered"}));
+        assert_eq!(listed[0]["answered_words"], "You said “Yes”", "{listed}");
+        let page = call(&mut app, Operation::WorkGet, json!({"id": id}));
+        assert_eq!(page["decisions"][0]["answered_words"], "You said “Yes”", "{}", page["decisions"]);
+        assert_eq!(page["decisions"][0]["id"], d.as_str(), "the record itself is kept");
     }
 
     /// An item with no approved plan reads no live plan and has no report; answered history comes latest first, as

@@ -36,7 +36,8 @@ pub enum YardCmd {
     },
     /// The yard's plots and what it may still spend.
     List,
-    /// The GitHub ruleset that refuses `yard/**` branches on a repo: printed, or applied with `--apply` (owner).
+    /// A GitHub ruleset refusing `yard/**` branches, where the repo's plan offers rulesets: printed, or applied
+    /// with `--apply` (owner).
     Setup {
         /// The repo (a `[gh.repos]` name or owner/name).
         repo: String,
@@ -104,7 +105,7 @@ fn same(app: &App, a: &str, b: &str) -> bool {
 fn list(app: &mut App) -> Result<Out> {
     let (plots, spend) = app.read(|r, ctx| Ok((yard::plots(r, ctx.now)?, yard::spent(r, ctx.now)?)))?;
     let mut lines = vec![format!(
-        "The yard: {} of {} builder slot, {} of {} builder-minutes spent in the last day; plots close after 72h.",
+        "The yard: {} of {} builder slot, {} of {} builder-minutes counted for the last day; plots close after 72h.",
         plots.values().filter(|p| p.state == yard::PlotState::Open).count(),
         yard::SLOTS,
         spend.minutes,
@@ -129,8 +130,10 @@ fn setup(app: &mut App, repo: &str, apply: bool) -> Result<Out> {
     let body = ruleset::body();
     if !apply {
         let text = format!(
-            "The ruleset for {full}: it refuses creating or updating any yard/** branch, for everyone.\n{}\n\
-             The owner applies it once with `loom yard setup {repo} --apply`.",
+            "A GitHub ruleset for {full} that refuses creating or updating any yard/** branch, for everyone. It is a \
+             backstop where GitHub offers rulesets (a public repo or a paid plan); the yard is fenced by its plots' \
+             own config and loom's merge and release guards either way.\n{}\nThe owner applies it with `loom yard \
+             setup {repo} --apply`.",
             serde_json::to_string_pretty(&body).unwrap_or_default()
         );
         return Out::new(&json!({"repo": full, "ruleset": body, "applied": false}), text);

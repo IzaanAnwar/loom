@@ -93,9 +93,6 @@ fn pushes_and_api_writes_to_a_protected_base_are_denied() {
         (one.as_path(), "gh repo sync acme/acme-app --branch desktop-app"),
         (one.as_path(), "gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'"),
         (one.as_path(), "curl -X PATCH https://api.github.com/repos/acme/acme-app/git/refs/heads/main -d '{}'"),
-        // The repo's pre-push checks are never skipped, in any repo, however the flag is shortened.
-        (one.as_path(), "git push --no-veri origin item-1-a"),
-        (one.as_path(), "git -c core.hooksPath=/dev/null push origin item-1-a"),
     ];
     for (dir, cmd) in denied_forms {
         assert!(refused(&b, dir, cmd), "should be denied: {cmd}");

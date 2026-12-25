@@ -1344,8 +1344,15 @@ fn a_merge_before_ci_was_green_is_recorded_on_the_item() {
     assert!(flagged(&mut env, &green).is_empty(), "a green merge records nothing");
 }
 
-/// The program every check here runs, by its full path.
+/// Where the checks' tools live, and the program every check here runs, by its full path on this platform.
+#[cfg(not(windows))]
+const TOOLS: &str = "/opt/tools";
+#[cfg(not(windows))]
 const CARGO: &str = "/opt/tools/bin/cargo";
+#[cfg(windows)]
+const TOOLS: &str = r"C:\tools";
+#[cfg(windows)]
+const CARGO: &str = r"C:\tools\bin\cargo.exe";
 /// The check the owner names for both repos: `cargo test --locked` in `loom/`.
 const TEST: &[&str] = &[CARGO, "test", "--locked"];
 
@@ -1396,7 +1403,7 @@ fn ran_as(env: &mut Env, tree: &str, check: &ops::local_proof::LocalCheck, exit:
         dir: check.folder().into(),
         argv: check.argv.clone(),
         env: [("PATH".to_string(), check.path())].into(),
-        program: "/opt/tools/lib/cargo-1.92".into(),
+        program: format!("{TOOLS}/lib/cargo-1.92"),
         program_sha256: "ab".repeat(32),
         exit,
         changed,
@@ -1455,7 +1462,7 @@ fn an_agent_merges_on_local_proof_when_github_refused_to_start_ci() {
     assert!(
         proof.summary.contains("GitHub refused to start build, lint on 1234567")
             && proof.summary.contains("`cargo test --locked` in loom/ passed on build-mac (macos aarch64)")
-            && !proof.summary.contains("/opt/tools"),
+            && !proof.summary.contains(TOOLS),
         "{}",
         proof.summary
     );
@@ -1577,7 +1584,7 @@ fn local_proof_needs_the_repos_checks_and_its_own_grant() {
     let words = repo_grant_confirmation(&mut env, key, "app", no_github).words;
     let want = format!(
         "Let PRs merge when GitHub refuses to start their CI, on loom's own passing runs, in a fresh export of the head \
-         commit, of: acme/acme-app: [\"/opt/tools/bin/cargo\", \"test\", \"--locked\"] in \"loom/\" on PATH {:?}; \
+         commit, of: acme/acme-app: [{CARGO:?}, \"test\", \"--locked\"] in \"loom/\" on PATH {:?}; \
          no longer for acme/acme-domains (1 repo in all)",
         in_loom(TEST).path()
     );
@@ -1940,6 +1947,7 @@ fn subagent_stop(env: &Env, agent: &str, report: &str) {
         .env_remove("LOOM_ACTOR")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDECODE")
+        .envs(stand_in::envs(&env.dir))
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -2205,4 +2213,34 @@ fn a_yard_branch_is_never_merged() {
         let refused = check_as(&mut env, &who, PR).refused.unwrap_or_default();
         assert!(refused.contains("yard branch"), "{refused}");
     }
+}
+
+/// With `principles.first_principles` on, a review on the head counts only with its first-principles answer.
+#[test]
+fn a_review_counts_only_with_a_first_principles_answer_when_the_switch_is_on() {
+    let mut env = Env::new("merge-first-principles");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    ready_pr(&mut env, &w);
+    assert!(check_as(&mut env, &human(), PR).ok, "off: any passing review counts");
+
+    let key = ops::principles::FIRST_PRINCIPLES;
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, key, Some("on"), None));
+    let c = check_as(&mut env, &human(), PR);
+    let missing = c.ready.as_ref().unwrap().missing.join("\n");
+    assert!(!c.ok && missing.contains("First principles"), "{missing}");
+    let skip = ops::principles::SKIP_REPOS;
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, skip, Some("app"), None));
+    assert!(check_as(&mut env, &human(), PR).ok, "a repo skipped by its key is skipped at the gate too");
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, skip, None, None));
+
+    let answered = EvidenceAdd {
+        body_md: "No findings.\n## First principles\nThe retry wrapper is habit but right here: GitHub drops calls \
+                  under load. The change settled for polling where a webhook exists; noted as a follow-up."
+            .into(),
+        ..review(&w)
+    };
+    env.advance(1);
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &answered));
+    assert!(check_as(&mut env, &human(), PR).ok, "a review with its answer counts");
 }

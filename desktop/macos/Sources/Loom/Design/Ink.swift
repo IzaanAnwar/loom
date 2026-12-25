@@ -37,12 +37,15 @@ nonisolated enum Ink {
     /// Quiet fills: a secondary button, a code block, a segmented track.
     static let fill = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.05, darkAlpha: 0.065)
     /// Under the pointer: half the picked fill, so a hovered row shows on the sidebar yet never reads as a second pick.
-    static let hover = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.045, darkAlpha: 0.045)
+    static let hover = Color(Swatch.selectedTint, lightAlpha: Swatch.hoverAlpha, darkAlpha: Swatch.hoverAlpha)
     /// Picked, open or pressed.
-    static let selected = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.09, darkAlpha: 0.11)
+    static let selected = Color(Swatch.selectedTint, lightAlpha: Swatch.selectedAlpha.light, darkAlpha: Swatch.selectedAlpha.dark)
     static let label = Color(light: 0x1B1B1D, dark: 0xEDEDF0)
-    static let secondary = Color(light: 0x5C5C63, dark: 0xADADB5)
-    static let tertiary = Color(light: 0x6B6B72, dark: 0x8C8C95)
+    static let secondary = Color(Swatch.secondary)
+    static let tertiary = Color(Swatch.tertiary)
+
+    /// Quiet words on a row: tertiary at rest, secondary once picked, since tertiary on the picked fill falls under 4.5:1.
+    static func quiet(selected: Bool) -> Color { selected ? secondary : tertiary }
     static let line = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.09, darkAlpha: 0.085)
     /// Under a card that floats over the whole window, the sidebar too: it steps the window back so the card leads.
     static let scrim = Color(light: 0x000000, dark: 0x000000, lightAlpha: 0.12, darkAlpha: 0.22)
@@ -56,7 +59,7 @@ nonisolated enum Ink {
 
     /// Needs you, and only that: asks, gates and agents waiting.
     static let ask = Color(Swatch.ask)
-    static let askFill = Color(Swatch.askTint, lightAlpha: 0.1, darkAlpha: 0.12)
+    static let askFill = Color(Swatch.askTint, lightAlpha: Swatch.askFillAlpha.light, darkAlpha: Swatch.askFillAlpha.dark)
     static let askLine = Color(Swatch.askTint, lightAlpha: 0.28, darkAlpha: 0.3)
 
     static let ok = Color(Swatch.ok)
@@ -78,9 +81,16 @@ nonisolated enum Ink {
 nonisolated enum Swatch {
     typealias Pair = (light: UInt32, dark: UInt32)
 
-    static let ask: Pair = (0xB4540A, 0xF0A35E)
+    static let secondary: Pair = (0x5C5C63, 0xADADB5)
+    static let tertiary: Pair = (0x6B6B72, 0x9A9AA3)
+    static let ask: Pair = (0x9A4808, 0xF0A35E)
     /// The ask's fill and line: a brighter orange in light, since a thin wash of the text orange reads brown.
     static let askTint: Pair = (0xD66E14, 0xF0A35E)
+    static let askFillAlpha: (light: Double, dark: Double) = (0.1, 0.12)
+    /// The picked and hovered washes: black in light, white in dark.
+    static let selectedTint: Pair = (0x000000, 0xFFFFFF)
+    static let selectedAlpha: (light: Double, dark: Double) = (0.09, 0.11)
+    static let hoverAlpha = 0.045
     static let ok: Pair = (0x23845A, 0x5CC491)
     static let bad: Pair = (0xC2332B, 0xF07B73)
     static let merged: Pair = (0x7A50C7, 0xB397EE)

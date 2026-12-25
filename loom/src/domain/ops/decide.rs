@@ -144,6 +144,10 @@ pub struct AskContext {
     pub routine: Option<String>,
     /// The text of the ask's body file, scanned with the rest.
     pub body: Option<String>,
+    /// What else the asker weighed, and why not (`principles.first_principles`).
+    pub alternatives: Option<String>,
+    /// What stops an agent doing it itself (`principles.no_self_limits`).
+    pub why_not_agent: Option<String>,
 }
 
 const FIELDS_MAX: usize = 12;
@@ -172,6 +176,40 @@ pub fn parse_fields(raw: &[String]) -> Result<Vec<super::question::Field>> {
             Ok(super::question::Field { name: name.to_string(), value: value.to_string() })
         })
         .collect()
+}
+
+/// The asker's own words are stored and shown on the board, so one that carries a credential is refused, showing it
+/// masked. `said`: each flag or argument and its text.
+pub(crate) fn check_said(said: &[(&str, &str)]) -> Result<()> {
+    for (flag, text) in said {
+        if let Some(what) = crate::domain::mask::credential_in(text) {
+            let shown = super::mistake::scrub(&crate::domain::mask::mask_command(text), 300);
+            return Err(Error::refused(format!(
+                "{flag} looks like it carries a credential ({what}): \"{shown}\". loom stores none: say the command \
+                 and its error with the secret left out, and name where it lives"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Every text of an ask its asker wrote: its three parts, options and their effects, and the context flags. A
+/// task's body is checked where it is stored, with its own wording.
+fn said_in<'a>(input: &'a DecisionAsk, extra: &'a AskContext) -> Vec<(&'static str, &'a str)> {
+    let mut said = vec![("<what>", input.what.as_str()), ("<why>", input.unblocks.as_str())];
+    if input.kind != DecisionKind::Task {
+        said.push(("<ask>", input.ask.as_str()));
+    }
+    said.extend(input.options.iter().map(|o| ("--option", o.as_str())));
+    said.extend(extra.does.iter().map(|d| ("--does", d.as_str())));
+    let flags = [
+        ("--situation", &extra.situation),
+        ("--alternatives", &extra.alternatives),
+        ("--why-not-agent", &extra.why_not_agent),
+        ("--critical", &extra.critical),
+    ];
+    said.extend(flags.into_iter().filter_map(|(f, t)| t.as_deref().map(|t| (f, t))));
+    said
 }
 
 /// Fields and a diff are shown on the board as they are, so nothing in them may look like a credential.
@@ -219,6 +257,9 @@ pub const ROUTINE_KINDS: [&str; 9] =
 /// What each routine kind covers, for the refusal that lists them.
 const ROUTINE_KINDS_TEXT: &str = "naming, structure, style, tests, refactor, perf (performance), docs, design \
      (internal code design or approach within the repo) or order (the order of work items)";
+
+/// How `auto_decide`'s answer context starts.
+const ROUTINE_WHY: &str = "routine (";
 
 /// The kind the digest shows for an auto-answer recorded before asks named one.
 const UNSPECIFIED: &str = "unspecified";
@@ -299,7 +340,7 @@ pub fn critical_why(input: &DecisionAsk, extra: &AskContext) -> Option<String> {
 fn auto_decide(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, kind: &str) -> Result<Decision> {
     let option = d.options.first().cloned().ok_or_else(|| Error::internal("an auto-decided ask has no option"))?;
     let why = format!(
-        "routine ({kind}, the asker's word), so its recommended option stands; the owner reads it in the digest"
+        "{ROUTINE_WHY}{kind}, the asker's word), so its recommended option stands; the owner reads it in the digest"
     );
     let loom = super::gate::loom_ctx(tx, ctx)?;
     let how = How { relayed: false, context: Some(why.clone()), head: None };
@@ -321,6 +362,15 @@ pub struct AutoDecided {
     pub at: Ts,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_id: Option<String>,
+    /// What else the asker weighed, and why not (`--alternatives`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternatives: Option<String>,
+}
+
+/// The `--alternatives` an ask was made with.
+fn alternatives_of(r: &dyn Reader, id: &str) -> Result<Option<String>> {
+    let q = EventQuery { decision_id: Some(id.into()), kinds: vec![ty::DECISION_ASKED.into()], ..Default::default() };
+    Ok(r.events(&q)?.into_iter().find_map(|e| e.data.get("alternatives")?.as_str().map(str::to_string)))
 }
 
 /// What loom decided for the owner since `since`, grouped by routine kind in `ROUTINE_KINDS` order, newest first in each.
@@ -343,12 +393,46 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
             asked_by: d.asked_by,
             at: e.ts,
             work_id: d.work_id,
+            alternatives: alternatives_of(r, &id)?,
             id,
         });
     }
     let rank = |k: &str| ROUTINE_KINDS.iter().position(|r| *r == k).unwrap_or(ROUTINE_KINDS.len());
     out.sort_by_key(|a| rank(&a.kind));
     Ok(out)
+}
+
+/// With a principle switch on, an agent's ask names what else it weighed (a question), and why an agent can't do
+/// it (a task, or an ask that claims a limit); refused with what is missing otherwise.
+fn principle_gaps(r: &dyn Reader, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<()> {
+    use super::principles::{self as p, MIN_WORDS};
+    let repo = match input.work_id.as_deref() {
+        Some(id) => r.work(id)?.and_then(|w| w.repo),
+        None => None,
+    };
+    let thin = |v: &Option<String>| p::is_token(v.as_deref().unwrap_or_default(), MIN_WORDS);
+    let mut gaps = Vec::new();
+    let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
+    if question && thin(&extra.alternatives) && p::on(r, ctx.cfg, p::FIRST_PRINCIPLES, repo.as_deref())? {
+        gaps.push(format!(
+            "--alternatives \"<what else you weighed, and why not>\": {} Name the options you set aside",
+            p::QUESTION
+        ));
+    }
+    let claims = !p::limit_claims(&format!("{}\n{}", input.what, input.ask)).is_empty();
+    let task = input.kind == DecisionKind::Task;
+    if (task || claims) && thin(&extra.why_not_agent) && p::on(r, ctx.cfg, p::NO_SELF_LIMITS, repo.as_deref())? {
+        gaps.push(
+            "--why-not-agent \"<what stops an agent doing it>\": the command you ran and its error with any secret left \
+             out (name where it lives), or the rule that makes it the owner's (prod, money, secrets); otherwise do it \
+             yourself"
+                .to_string(),
+        );
+    }
+    match gaps.is_empty() {
+        true => Ok(()),
+        false => Err(Error::usage(format!("loom principles: this ask needs {}", gaps.join("; and ")))),
+    }
 }
 
 /// `decide ask`. An agent's question carries its four parts (what and where from, the situation, why it
@@ -358,6 +442,7 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
 /// `Refused` naming it, and the asker waits on it (the caller reports exit 3 once that is committed). Tasks and notes
 /// are messages, not questions.
 pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<Asked> {
+    check_said(&said_in(input, extra))?;
     let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
     let agent = ctx.actor.kind == ActorKind::Agent;
     let sorts = agent && sortable(input) && super::settings::flag(&*tx, ctx.cfg, CRITICAL_ONLY)?;
@@ -382,6 +467,9 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
         if !gaps.is_empty() {
             return Err(Error::usage(super::question::missing_text(&gaps)));
         }
+    }
+    if agent {
+        principle_gaps(&*tx, ctx, input, extra)?;
     }
     let follows = existing(&*tx, &extra.follows)?;
     if follows.len() < extra.follows.len() {
@@ -423,6 +511,11 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     }
     check_shown(extra)?;
     let mut data = json!({});
+    for (key, value) in [("alternatives", &extra.alternatives), ("why_not_agent", &extra.why_not_agent)] {
+        if let Some(v) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            data[key] = v.into();
+        }
+    }
     if let Some(s) = extra.situation.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         data["situation"] = s.into();
     }
@@ -1159,6 +1252,99 @@ pub fn describe(f: &AnswerFrom) -> String {
     }
 }
 
+/// An answer this long or longer is cut at a word for the owner's list.
+const ANSWER_CLIP: usize = 110;
+
+/// Who gave a decision's standing answer and what it was, in the owner's words: "You said “Yes”", "Kaze answered
+/// under your grant “Merge”", "loom answered (a routine ask) “By item id”". `me` is the owner's actor id; `name` the
+/// answering session's name, when it has one.
+pub fn answered_words(d: &Decision, me: &str, name: Option<&str>) -> String {
+    let Some(answer) = d.answer.as_deref() else {
+        return if d.state == DecisionState::Open { "Not answered yet" } else { "Closed without an answer" }.into();
+    };
+    format!("{} “{}”", answerer(d, me, name), clip_answer(answer))
+}
+
+/// Who answered, as `answered_words` starts.
+fn answerer(d: &Decision, me: &str, name: Option<&str>) -> String {
+    let from = d.answer_from.as_ref();
+    let actor = from.map(|f| f.actor.as_str()).or(d.answered_by.as_deref()).unwrap_or_default();
+    let via = from.map(|f| f.via);
+    let context = from.and_then(|f| f.context.as_deref()).unwrap_or_default();
+    if from.is_some_and(AnswerFrom::is_owners_own) || (from.is_none() && actor == me) {
+        return "You said".into();
+    }
+    if via == Some(AnswerVia::Rule) || actor == "service:rules" {
+        let rule = context.split(':').next().filter(|r| r.starts_with("R-"));
+        return rule.map_or_else(|| "Answered by an owner rule".into(), |r| format!("Answered by rule {r}"));
+    }
+    if actor == super::overlap::ACTOR {
+        let routine = context.starts_with(ROUTINE_WHY);
+        return if routine { "loom answered (a routine ask)" } else { "loom answered" }.into();
+    }
+    if via == Some(AnswerVia::Council) || actor == "service:council" {
+        return "loom’s checks answered".into();
+    }
+    if via == Some(AnswerVia::Import) {
+        return "Imported answer".into();
+    }
+    if via == Some(AnswerVia::Session) || actor.starts_with("agent:") {
+        let who = session_words(from, actor, name);
+        if d.answered_grant.is_some() {
+            return format!("{who} answered under your grant");
+        }
+        if from.is_some_and(|f| f.relayed) {
+            return format!("{who} passed on your answer");
+        }
+        return format!("{who} answered");
+    }
+    if actor.starts_with("service:") {
+        return "loom answered".into();
+    }
+    let mut person = actor.chars();
+    match person.next() {
+        Some(c) => format!("{}{} answered", c.to_uppercase(), person.as_str()),
+        None => "Someone answered".into(),
+    }
+}
+
+/// The answering session by its room handle or name; a bare session id says nothing to the owner.
+fn session_words(from: Option<&AnswerFrom>, actor: &str, name: Option<&str>) -> String {
+    let handle = from.and_then(|f| f.handle.as_deref()).filter(|h| !is_bare_session_id(h));
+    match handle.or(name.filter(|n| !n.trim().is_empty())) {
+        Some(n) => n.to_string(),
+        None if actor == "agent:main" || actor.is_empty() => "A session".into(),
+        None => "A helper agent".into(),
+    }
+}
+
+/// An unnamed session's handle: the first 8 hex digits of its id.
+fn is_bare_session_id(handle: &str) -> bool {
+    handle.len() == 8 && handle.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The answer, cut at a word with "…" when it runs past `ANSWER_CLIP` characters.
+fn clip_answer(answer: &str) -> String {
+    let answer = answer.trim();
+    if answer.chars().count() <= ANSWER_CLIP {
+        return answer.to_string();
+    }
+    let head: String = answer.chars().take(ANSWER_CLIP).collect();
+    let cut = head.rfind(char::is_whitespace).filter(|&i| i > ANSWER_CLIP / 2).map_or(head.as_str(), |i| &head[..i]);
+    format!("{}…", cut.trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == '.'))
+}
+
+/// A decision with its `answered_words`, the session that answered looked up by id for its name.
+pub fn answered_row(r: &dyn Reader, me: &str, decision: Decision) -> Result<crate::contract::DecisionRow> {
+    let session = decision.answer_from.as_ref().and_then(|f| f.session_id.as_deref());
+    let name = match session {
+        Some(id) => r.session(id)?.and_then(|s| s.name),
+        None => None,
+    };
+    let answered_words = answered_words(&decision, me, name.as_deref());
+    Ok(crate::contract::DecisionRow { decision, answered_words })
+}
+
 /// Replaces the standing answer of an answered (or closed) decision, keeping the old one in the log: a decision
 /// answered by mistake (the wrong session, the wrong number) or overtaken by the owner's later word. A gate's is the
 /// owner's. An agent replaces another agent's answer, or the owner's only when relaying the owner with a context.
@@ -1537,5 +1723,86 @@ mod tests {
         assert!(same_answer_to(&options, &options[0], relayed));
         assert!(!same_answer_to(&options, &options[0], "No, leave it as it is"));
         assert!(!same_answer_to(&[], "Update the copy", "Keep the copy"));
+    }
+
+    fn answered(answer: &str, by: &str, from: Option<AnswerFrom>) -> Decision {
+        Decision {
+            id: "D-1".into(),
+            kind: DecisionKind::Decision,
+            what: "Index the cache".into(),
+            ask: "By item id?".into(),
+            unblocks: "the cache".into(),
+            options: vec![],
+            gate_for: None,
+            work_id: None,
+            run_id: None,
+            asked_by_session: None,
+            asked_by: "agent:main".into(),
+            opened_at: Ts::from_unix_ms(0),
+            state: DecisionState::Answered,
+            answer: Some(answer.into()),
+            answered_by: Some(by.into()),
+            answered_grant: None,
+            answered_at: None,
+            closed_at: None,
+            stage: None,
+            reviewed_head: None,
+            answer_from: from,
+        }
+    }
+
+    fn from(via: AnswerVia, actor: &str) -> AnswerFrom {
+        AnswerFrom {
+            via,
+            actor: actor.into(),
+            session_id: None,
+            handle: None,
+            relayed: false,
+            context: None,
+            head: None,
+            replaced: None,
+            reason: None,
+        }
+    }
+
+    /// Only the owner's own answer says "You said"; loom, a rule, a grant, a relay and a session are each named.
+    #[test]
+    fn the_answer_names_who_gave_it() {
+        let words = |d: &Decision| answered_words(d, "owner", None);
+        assert_eq!(words(&answered("Yes", "owner", Some(from(AnswerVia::Board, "owner")))), "You said “Yes”");
+        assert_eq!(words(&answered("Yes", "owner", Some(from(AnswerVia::Terminal, "owner")))), "You said “Yes”");
+        assert_eq!(words(&answered("Yes", "owner", None)), "You said “Yes”", "from before loom kept provenance");
+        let routine = AnswerFrom {
+            context: Some(format!("{ROUTINE_WHY}design, …)")),
+            ..from(AnswerVia::Session, "service:loom")
+        };
+        let auto = answered("By item id", "service:loom", Some(routine));
+        assert_eq!(words(&auto), "loom answered (a routine ask) “By item id”");
+        let rule =
+            AnswerFrom { context: Some("R-3: keep export columns".into()), ..from(AnswerVia::Rule, "service:rules") };
+        assert_eq!(words(&answered("Keep them", "service:rules", Some(rule))), "Answered by rule R-3 “Keep them”");
+        let kaze = AnswerFrom { handle: Some("Kaze".into()), ..from(AnswerVia::Session, "agent:main") };
+        let granted =
+            Decision { answered_grant: Some("G-2".into()), ..answered("Merge", "agent:main", Some(kaze.clone())) };
+        assert_eq!(words(&granted), "Kaze answered under your grant “Merge”");
+        let relay = AnswerFrom { relayed: true, ..kaze.clone() };
+        assert_eq!(words(&answered("Later", "agent:main", Some(relay))), "Kaze passed on your answer “Later”");
+        assert_eq!(words(&answered("Ship it", "agent:main", None)), "A session answered “Ship it”");
+        let bare = AnswerFrom { handle: Some("1a2b3c4d".into()), ..from(AnswerVia::Session, "agent:main") };
+        let unnamed = answered("Ship it", "agent:main", Some(bare));
+        assert_eq!(words(&unnamed), "A session answered “Ship it”", "a bare id is no name");
+        assert_eq!(answered_words(&unnamed, "owner", Some("Nami")), "Nami answered “Ship it”");
+        let closed = Decision { answer: None, state: DecisionState::Done, ..answered("x", "owner", None) };
+        assert_eq!(words(&closed), "Closed without an answer");
+    }
+
+    /// A long answer is cut at a word and marked; a short one is left whole.
+    #[test]
+    fn a_long_answer_is_clipped_at_a_word() {
+        let long = "Keep the hidden columns out of the export, ".repeat(5);
+        let clipped = clip_answer(&long);
+        assert!(clipped.ends_with('…') && clipped.chars().count() <= ANSWER_CLIP + 1, "{clipped}");
+        assert!(long.starts_with(clipped.trim_end_matches('…')), "{clipped}");
+        assert_eq!(clip_answer("Yes"), "Yes");
     }
 }

@@ -1,0 +1,32 @@
+{
+  "aging_decisions": {
+    "note": "open 9 days",
+    "owner_note": "asked by Kaze",
+    "title": "Which plan page layout?"
+  },
+  "blocked": {
+    "note": "waits on the owner's release sign-off",
+    "owner_note": "waits on your release sign-off",
+    "title": "SSO for teams"
+  },
+  "decided_for_you": {
+    "note": "loom chose \"Keep them\" (routine: design; asked by agent:main)",
+    "owner_note": "loom chose “Keep them”, as recommended",
+    "title": "Keep the old export columns?"
+  },
+  "reached_prod": {
+    "note": "REL-41: prod checks not recorded yet (`loom release verify REL-41`)",
+    "owner_note": "REL-41: prod checks not recorded yet",
+    "title": "Password reset link"
+  },
+  "stale_owned": {
+    "note": "untouched 9 days: keep, re-plan or drop",
+    "owner_note": "keep, re-plan or drop",
+    "title": "Dark mode for emails"
+  },
+  "verified_waiting": {
+    "note": "QA verified, waits for a release",
+    "owner_note": "QA verified, waits for a release",
+    "title": "Expiry email 14 days ahead"
+  }
+}

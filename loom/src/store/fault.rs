@@ -135,3 +135,94 @@ pub fn set_item_id(path: &Path, from: &str, to: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// Another connection's write lock on the database at `path`, held until the value is dropped.
+pub struct WriteLock {
+    _conn: Connection,
+}
+
+/// Takes the write lock of the database at `path` as another writer would, and holds it.
+pub fn hold_write_lock(path: &Path) -> Result<WriteLock> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch("BEGIN IMMEDIATE").map_err(|e| Error::internal(e.to_string()))?;
+    Ok(WriteLock { _conn: c })
+}
+
+fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {
+    r.map_err(|e| Error::internal(e.to_string()))
+}
+
+/// Another process's read snapshot of the search index at `path`, held open until the value is dropped.
+pub struct Reader {
+    _conn: Connection,
+}
+
+/// Opens a read transaction on the search index at `path` as another reader would, and holds it.
+pub fn hold_search_reader(path: &Path) -> Result<Reader> {
+    let c = sql(Connection::open(path))?;
+    sql(c.execute_batch("BEGIN; SELECT count(*) FROM search_doc;"))?;
+    Ok(Reader { _conn: c })
+}
+
+/// A hook's own connection to the database at `path`, writing the way loom's store takes the lock.
+pub struct Hook {
+    conn: Connection,
+}
+
+impl Hook {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = sql(Connection::open(path))?;
+        sql(conn.busy_timeout(std::time::Duration::ZERO))?;
+        Ok(Self { conn })
+    }
+
+    /// One empty write: no SQLite busy wait, the store's jittered retries, the lock within `limit`.
+    pub fn write(&self, limit: std::time::Duration) -> Result<()> {
+        let end = std::time::Instant::now() + limit;
+        if sql(super::busy::retry(end, || self.conn.execute_batch("BEGIN IMMEDIATE")))?.is_none() {
+            return Err(Error::internal("no write lock in time"));
+        }
+        sql(self.conn.execute_batch("COMMIT"))
+    }
+}
+
+/// The queries in the search log, oldest first.
+pub fn search_log_queries(path: &Path) -> Result<Vec<String>> {
+    let c = sql(Connection::open(path))?;
+    let mut st = sql(c.prepare("SELECT query FROM search_log ORDER BY rowid"))?;
+    let rows = sql(st.query_map([], |r| r.get(0)))?;
+    sql(rows.collect())
+}
+
+/// The search chunks holding a vector of `blob_len` bytes, and those still waiting for one.
+pub fn embedded_and_waiting(path: &Path, blob_len: usize) -> Result<(i64, i64)> {
+    let c = sql(Connection::open(path))?;
+    sql(c.query_row(
+        "SELECT count(*) FILTER (WHERE length(emb) = ?), count(*) FILTER (WHERE emb IS NULL) FROM search_chunk",
+        [blob_len as i64],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ))
+}
+
+/// One search chunk still waiting for its vector.
+pub fn a_waiting_chunk(path: &Path) -> Result<i64> {
+    let c = sql(Connection::open(path))?;
+    sql(c.query_row("SELECT id FROM search_chunk WHERE emb IS NULL LIMIT 1", [], |r| r.get(0)))
+}
+
+/// Gives every waiting search chunk `blob` behind the index's back, so its kept counts go stale.
+pub fn embed_behind_counts(path: &Path, blob: &[u8]) -> Result<()> {
+    let c = sql(Connection::open(path))?;
+    sql(c.execute("UPDATE search_chunk SET emb = ? WHERE emb IS NULL", [blob]))?;
+    Ok(())
+}
+
+/// The search vocabulary's terms from `from` up to `to` that only one doc holds.
+pub fn rare_terms_between(path: &Path, from: &str, to: &str) -> Result<i64> {
+    let c = sql(Connection::open(path))?;
+    sql(c.query_row(
+        "SELECT count(*) FROM search_vocab WHERE term >= ? AND term < ? AND doc = 1",
+        [from, to],
+        |r| r.get(0),
+    ))
+}

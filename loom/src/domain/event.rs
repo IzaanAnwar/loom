@@ -47,6 +47,19 @@ pub mod ty {
         CAPACITY_SET = "capacity.set";
         /// The owner changed a runtime setting (subject: its key; data: the value, null for the default, and why).
         SETTING_SET = "setting.set";
+        /// A stop was pushed back for claiming a limit with nothing tried (`{agent, quotes}`).
+        LIMIT_CHALLENGED = "limit.challenged";
+        /// The turn after a challenged stop: each claim `proved`, `overturned` (a call on it succeeded), `stood` or
+        /// `dropped`.
+        LIMIT_SETTLED = "limit.settled";
+        /// A limit proved real for its session and repo: `{claim, tried, evidence, repo, auto}`.
+        LIMIT_PROVED = "limit.proved";
+        /// A stop claimed a limit, but no transcript showed whether it was tried, so it was let through
+        /// (`{agent, claims}`).
+        LIMIT_UNREAD = "limit.unread";
+        /// A loom guard held back or refused an agent's command (subject the guard, `machine` or `lock`; data `{why,
+        /// command}`, the command masked): evidence for a limit the agent then claims.
+        GUARD_HELD = "guard.held";
         DOMAIN_CONFLICT = "domain.conflict";
 
         WORK_CREATED = "work.created";

@@ -42,6 +42,15 @@ struct PageShotsTests {
         window.contentView = nil
     }
 
+    /// One line of each digest section in loom's own words (loom/fixtures/contract/digest-words.json, which loom's
+    /// digest test writes), at an id and an age of the picture's.
+    private static func digestLine(_ section: String, _ id: String, minutesAgo: Double) throws -> JSON {
+        let url = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "loom/fixtures/contract/digest-words.json")
+        let words = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: url))[section].object
+        return .object(words.merging(["id": .string(id), "at": iso(minutesAgo)]) { _, picture in picture })
+    }
+
     private static func card(_ id: String, _ title: String, stage: String, horizon: String, parent: String? = nil, short: String? = nil) -> JSON {
         JSON.args([
             "id": .string(id), "title": .string(title), "stage": .string(stage), "horizon": .string(horizon),
@@ -71,9 +80,7 @@ struct PageShotsTests {
             "throttle": ["line": "Agents merge their own ready PRs and deploy to QA in your repos without asking you. Prod, money, secrets, deletes, access and failing checks still wait for you.",
                          "until": .string(Self.now.addingTimeInterval(6 * 3600).formatted(.iso8601))],
             "presence": ["away": true, "away_until": .string(Self.now.addingTimeInterval(3 * 3600).formatted(.iso8601))],
-            "decided_for_you": [["id": "D-88", "title": "Keep the old export columns?", "at": Self.iso(90),
-                                 "note": "loom chose \"Keep them\" (routine: design; asked by agent:main)",
-                                 "owner_note": "loom chose “Keep them”, as recommended"]],
+            "decided_for_you": [try Self.digestLine("decided_for_you", "D-88", minutesAgo: 90)],
             "cards": [[
                 "id": "D-91", "kind": "approval", "gate_for": "release", "what": "Release acme-app 2.14 to prod",
                 "headline": "Release acme-app 2.14 to prod", "ask": "Approve the release of acme-app 2.14: expiry email and the invoice fix.",
@@ -82,19 +89,12 @@ struct PageShotsTests {
                 "needs_proof": ["approve": true, "drop": true],
             ]],
         ])
-        // Each note as loom's digest writes it: `note` for the CLI, `owner_note` for the app.
         Self.answer(model, .digest, [
-            "reached_prod": [["id": "ITEM-120", "title": "Password reset link", "at": Self.iso(200),
-                              "note": "REL-41: prod checks not recorded yet (`loom release verify REL-41`)",
-                              "owner_note": "REL-41: prod checks not recorded yet"]],
-            "verified_waiting": [["id": "ITEM-131", "title": "Expiry email 14 days ahead", "at": Self.iso(300),
-                                  "note": "QA verified, waits for a release", "owner_note": "QA verified, waits for a release"]],
-            "blocked": [["id": "ITEM-125", "title": "SSO for teams", "at": Self.iso(2000),
-                         "note": "waits on the owner's release sign-off", "owner_note": "waits on your release sign-off"]],
-            "aging_decisions": [["id": "D-77", "title": "Which plan page layout?", "at": Self.iso(3000),
-                                 "note": "open 2 days", "owner_note": "open 2 days"]],
-            "stale_owned": [["id": "ITEM-99", "title": "Dark mode for emails", "at": Self.iso(13000),
-                             "note": "untouched 9 days: keep, re-plan or drop", "owner_note": "untouched for 9 days"]],
+            "reached_prod": [try Self.digestLine("reached_prod", "ITEM-120", minutesAgo: 200)],
+            "verified_waiting": [try Self.digestLine("verified_waiting", "ITEM-131", minutesAgo: 300)],
+            "blocked": [try Self.digestLine("blocked", "ITEM-125", minutesAgo: 2000)],
+            "aging_decisions": [try Self.digestLine("aging_decisions", "D-77", minutesAgo: 3000)],
+            "stale_owned": [try Self.digestLine("stale_owned", "ITEM-99", minutesAgo: 13000)],
             "decided_for_you": [],
         ])
         try shoot(TodayView(model: model), "850-today", width: 1240, height: 980)

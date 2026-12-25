@@ -348,6 +348,13 @@ pub enum Command {
     /// its classes (classes, class) and per-area counts (areas).
     #[command(subcommand)]
     Mistake(core::mistake::MistakeCmd),
+    /// Prove a limit real (`limit prove`), or list the proved ones: a subagent's report that claims one without proof
+    /// is pushed back while `principles.no_self_limits` is on.
+    #[command(subcommand)]
+    Limit(core::principles::LimitCmd),
+    /// What the first-principles and no-self-limits checks caught (`principles report`).
+    #[command(subcommand)]
+    Principles(core::principles::PrinciplesCmd),
     /// Review findings: a blocker needs a repro, a rerun settles it (add, list, resolve).
     #[command(subcommand)]
     Finding(core::finding::FindingCmd),
@@ -534,6 +541,8 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Room(c) => core::room::run(app, c),
         C::Desk(c) => core::desk::run(app, c),
         C::Mistake(c) => core::mistake::run(app, c),
+        C::Limit(c) => core::principles::limit(app, c),
+        C::Principles(c) => core::principles::run(app, c),
         C::Finding(c) => core::finding::run(app, c),
         C::Flake(c) => core::flake::run(app, c),
         C::Usage(c) => core::usage::run(app, c),

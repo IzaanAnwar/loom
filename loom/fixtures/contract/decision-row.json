@@ -1,0 +1,22 @@
+{
+  "id": "D-12",
+  "kind": "approval",
+  "what": "Merge the expiry email",
+  "ask": "Merge PR #412?",
+  "unblocks": "the expiry email",
+  "options": ["Merge", "Hold"],
+  "gate_for": null,
+  "work_id": "ITEM-131",
+  "run_id": null,
+  "asked_by_session": "6f1c2d3e-0000-4000-8000-000000000001",
+  "asked_by": "agent:main",
+  "opened_at": "2026-12-10T09:00:00.000Z",
+  "state": "answered",
+  "answer": "Merge",
+  "answered_by": "agent:main",
+  "answered_grant": "G-2",
+  "answered_at": "2026-12-10T09:30:00.000Z",
+  "closed_at": null,
+  "answer_from": {"via": "session", "actor": "agent:main", "handle": "Kaze"},
+  "answered_words": "Kaze answered under your grant “Merge”"
+}

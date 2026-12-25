@@ -64,6 +64,7 @@ impl Bin {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID");
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 
@@ -234,6 +235,7 @@ fn an_old_session_takes_its_account_and_folder_from_its_file() {
 }
 
 /// Restore reopens sessions cut off together, never running, left, short-lived or much older ones.
+#[cfg(unix)] // a resume line is a POSIX shell line, for a Unix folder
 #[test]
 fn restore_reopens_the_sessions_cut_off_together() {
     let mut env = Env::new("resume-restore");
@@ -342,11 +344,13 @@ fn a_resumed_session_waits_for_its_person_before_loom_mail() {
 
 /// The real binary as a person at a terminal, on `env`'s database, with a stand-in `osascript` that logs each tab
 /// and fails to open one in a folder named `broken`, and a stand-in `open`; both log every call they get.
+#[cfg(target_os = "macos")]
 struct Person<'a> {
     env: &'a Env,
     home: PathBuf,
 }
 
+#[cfg(target_os = "macos")]
 impl Person<'_> {
     fn new(env: &Env) -> Person<'_> {
         let home = env.dir.join("home");
@@ -369,13 +373,14 @@ impl Person<'_> {
     }
 
     fn run(&self, session: Option<&str>, args: &[&str]) -> std::process::Output {
+        let bin = format!("{}:/usr/bin:/bin", self.env.dir.join("bin").display());
         let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
         c.args(args)
             .env("LOOM_DB", self.env.dir.join("loom.db"))
             .env("LOOM_CONFIG", self.env.dir.join("loom.toml"))
             .env("LOOM_NOW", self.env.now().to_string())
             .env("HOME", &self.home)
-            .env("PATH", format!("{}:/usr/bin:/bin", self.env.dir.join("bin").display()))
+            .env("PATH", stand_in::path_with(&self.env.dir, bin))
             .env_remove("TERM_PROGRAM");
         for var in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
             c.env_remove(var);
@@ -386,6 +391,7 @@ impl Person<'_> {
         if let Some(s) = session {
             c.env("LOOM_SESSION", s);
         }
+        stand_in::apply(&mut c, &self.env.dir);
         c.output().unwrap()
     }
 
@@ -419,6 +425,8 @@ fn cut_off(env: &mut Env, label: &str, cwd: &Path, lived: u64) -> String {
 
 /// Only a person opens sessions, one tab per conversation: a second resume or restore while it opens is refused, and
 /// a tab that fails runs no other opener and leaves the line to paste.
+/// Terminal tabs open on macOS only; elsewhere loom prints the command instead.
+#[cfg(target_os = "macos")]
 #[test]
 fn only_a_person_opens_a_session_and_only_once() {
     let mut env = Env::new("resume-open");

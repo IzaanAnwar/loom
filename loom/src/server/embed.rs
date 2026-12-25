@@ -1,7 +1,7 @@
-//! `search.sock`: how the CLI gets query vectors from `loom serve`, which alone holds the model. One verb over a
-//! line protocol, `embed <text>`, answered `ok <hex of 384 little-endian f32>` or `err <state> <why>`. The socket is
-//! 0600 in the data directory; a stale one (a crash, a re-exec) is unlinked on bind. On Windows it is a
-//! private file naming a loopback port and a secret, which every connection sends first.
+//! `search.sock`: query vectors from the keeper (the app or `loom serve`), which alone holds the model, over a line
+//! protocol: `embed <text>`, answered `ok <hex of 384 little-endian f32>` or `err <state> <why>`. The socket is 0600
+//! in the data directory, a stale one is unlinked on bind, and on Windows it is a private file naming a loopback port
+//! and a secret that every connection sends first.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -9,15 +9,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::search::embed::{Embedder, Semantic, to_blob};
+use crate::search::fresh::KeeperState;
 use crate::search::sock::{MAX_LINE, encode_err};
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Binds the socket and answers on a thread; refuses when another live serve answers on it.
-pub fn listen(sock: &Path, embedder: Arc<Embedder>) -> std::io::Result<()> {
+/// Binds the socket and answers on a thread until the keeper stops; refuses when another keeper answers on it.
+pub fn listen(sock: &Path, embedder: Arc<Embedder>, keeper: Arc<KeeperState>) -> std::io::Result<()> {
     if sock.exists() {
         if crate::search::sock::connect(sock).is_ok() {
-            return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "another loom serve answers on it"));
+            return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "another loom keeper answers on it"));
         }
         std::fs::remove_file(sock)?;
     }
@@ -37,6 +38,9 @@ pub fn listen(sock: &Path, embedder: Arc<Embedder>) -> std::io::Result<()> {
     };
     std::thread::Builder::new().name("loom-search-sock".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
+            if keeper.stopping() {
+                break;
+            }
             let e = embedder.clone();
             let secret = secret.clone();
             let _ = std::thread::Builder::new()
@@ -45,6 +49,12 @@ pub fn listen(sock: &Path, embedder: Arc<Embedder>) -> std::io::Result<()> {
         }
     })?;
     Ok(())
+}
+
+/// A stopping keeper's socket: one connection wakes the listener to see the stop, then the file goes.
+pub fn close(sock: &Path) {
+    let _ = crate::search::sock::connect(sock);
+    let _ = std::fs::remove_file(sock);
 }
 
 #[cfg(unix)]

@@ -178,20 +178,30 @@ struct RoomConversation: View {
     /// The messages and the box under them.
     private var feed: some View {
             PageBody(data: data, title: title) { page in
-                MessageList(lines: lines, earlier: more(page) == nil ? nil : { await loadEarlier(page) }) {
+                MessageList(lines: lines, earlier: earlier(page)) {
                     head(page)
                 } row: { entry, continues in
-                    switch entry {
-                    case .notes(let notes): NoteRun(notes: notes)
-                    case .post(let post) where post.isNote: NoteLine(note: post)
-                    case .post(let post):
-                        RoomBubble(post: post, me: model.me, continues: continues, isOpen: picked == post.id) { open(post.id) }
-                    }
+                    feedRow(entry, continues: continues)
                 } footer: {
                     composer
                 }
             }
             .frame(maxWidth: .infinity)
+    }
+
+    // Kept out of `feed` so Xcode 26's type checker can take that expression in.
+    private func earlier(_ page: JSON) -> (() async -> Void)? {
+        guard more(page) != nil else { return nil }
+        return { await loadEarlier(page) }
+    }
+
+    @ViewBuilder private func feedRow(_ entry: RoomEntry, continues: Bool) -> some View {
+        switch entry {
+        case .notes(let notes): NoteRun(notes: notes)
+        case .post(let post) where post.isNote: NoteLine(note: post)
+        case .post(let post):
+            RoomBubble(post: post, me: model.me, continues: continues, isOpen: picked == post.id) { open(post.id) }
+        }
     }
 
     private var composer: some View {

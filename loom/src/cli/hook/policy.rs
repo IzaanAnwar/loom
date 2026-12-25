@@ -709,6 +709,48 @@ pub fn calls_loom(command: &str) -> bool {
     shell::expand(command).iter().any(|c| shell::split_program(&c.words).is_some_and(|(p, _)| p == "loom"))
 }
 
+/// What the command blocks on when its whole shape is one blocking loom call (a lease or a wait), optionally after
+/// `cd <path> &&`. Anything run before or after it could hang on its own, so such a command blocks on nothing.
+pub fn blocks_on_loom(command: &str) -> Option<crate::domain::ops::call::Block> {
+    // `2>&1` and `&>` are redirections, not the `&` that ends a command.
+    let line = command.replace(">&", "> ").replace("&>", ">");
+    let cmds = shell::commands(&line);
+    let cmd = match cmds.as_slice() {
+        [one] => one,
+        [cd, one] if is_cd(cd) && joined_by_and(&line, cd, one) => one,
+        _ => return None,
+    };
+    blocking_loom(cmd)
+}
+
+fn is_cd(cmd: &[String]) -> bool {
+    matches!(cmd, [c, _] if c == "cd")
+}
+
+/// Whether `line` is exactly `first && second`.
+fn joined_by_and(line: &str, first: &[String], second: &[String]) -> bool {
+    line.split_once("&&")
+        .is_some_and(|(a, b)| shell::commands(a) == [first.to_vec()] && shell::commands(b) == [second.to_vec()])
+}
+
+fn blocking_loom(cmd: &[String]) -> Option<crate::domain::ops::call::Block> {
+    use crate::domain::ops::call::Block;
+    if let Some((domain, _)) = shell::lock_wrapped(cmd) {
+        return Some(Block::Lease(domain.to_string()));
+    }
+    let (prog, args) = shell::split_program(cmd)?;
+    if prog != "loom" {
+        return None;
+    }
+    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| *a != "--json").collect();
+    let waits = match words.as_slice() {
+        ["wait", ..] | ["room" | "decide", "wait", ..] => true,
+        ["room", "ask", rest @ ..] => rest.iter().any(|a| *a == "--wait" || a.starts_with("--wait=")),
+        _ => false,
+    };
+    waits.then_some(Block::Wait)
+}
+
 /// `command` without the attribution an older hook prefixed (`export LOOM_SESSION='<s>'[ LOOM_AGENT='<a>']; `)
 /// when it names this very caller: an agent repeating it sets nothing false, so the guard doesn't refuse it.
 pub fn without_own_prefix<'a>(command: &'a str, session: &str, agent: Option<&str>) -> &'a str {
@@ -1119,6 +1161,7 @@ mod tests {
 
     /// A loom built from source may work in a temporary folder: `LOOM_DB` there, and `LOOM_CONFIG` beside it,
     /// set before that one command. Anything else that moves loom stays refused.
+    #[cfg(unix)] // its scratch paths are Unix ones
     #[test]
     fn loom_development_on_a_scratch_database_is_allowed() {
         // Where a path lands is looked up on disk, so the names have to be free; nothing is made there.
@@ -1482,6 +1525,36 @@ mod tests {
         assert_eq!(without_own_prefix(own, "s-1", None), own, "the main agent naming a subagent too");
         assert!(deny(&cfg(), without_own_prefix(own, "s-1", Some("a1")), &Fixed(None)).is_none());
         assert!(deny(&cfg(), own, &Fixed(None)).is_some());
+    }
+
+    /// One blocking loom call, alone or after `cd <path> &&`, blocks on its lease or wait; anything else does not.
+    #[test]
+    fn a_command_blocks_on_loom_only_as_one_blocking_call() {
+        use crate::domain::ops::call::Block;
+        let lease = Some(Block::Lease("heavy".into()));
+        assert_eq!(blocks_on_loom("loom lock run heavy -- lockf -k /t.lock sh -c 'cargo test'"), lease);
+        assert_eq!(blocks_on_loom("loom lock run heavy -- cargo test > /t/log 2>&1"), lease);
+        assert_eq!(blocks_on_loom("cd /x && loom lock run heavy -- cargo test"), lease);
+        assert_eq!(blocks_on_loom("cd /x && loom wait pid 123 --for 30m"), Some(Block::Wait));
+        assert_eq!(blocks_on_loom("loom --json wait timer 5m"), Some(Block::Wait));
+        assert_eq!(blocks_on_loom("loom room wait M-4"), Some(Block::Wait));
+        assert_eq!(blocks_on_loom("loom decide wait D-9"), Some(Block::Wait));
+        assert_eq!(blocks_on_loom("loom room ask --to Mira --wait 10m 'which?'"), Some(Block::Wait));
+        for not in [
+            "loom wait timer 1s; cargo test",
+            "loom wait timer 1s && cargo test --workspace",
+            "loom lock run heavy -- true; cargo test",
+            "cd /x; loom wait timer 1s",
+            "cd /x && cd /y && loom wait timer 1s",
+            "loom lock run heavy -- cargo test | tail -5",
+            "loom room ask --to Mira 'which?'",
+            "loom status",
+            "cargo test",
+            "echo loom wait",
+            "lockf -k /t.lock cargo test",
+        ] {
+            assert_eq!(blocks_on_loom(not), None, "{not}");
+        }
     }
 }
 

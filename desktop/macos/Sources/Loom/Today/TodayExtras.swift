@@ -221,41 +221,14 @@ enum AnswerState: String, CaseIterable {
     }
 }
 
-/// Who gave an earlier answer, from loom's record of it: "You said" only for the owner's own.
-enum AnswerCredit {
-    static func words(_ decision: JSON) -> String {
-        guard let answer = decision["answer"].string else { return "Closed without an answer" }
-        let quoted = "“\(PlainWords.clipped(answer))”"
-        let from = decision["answer_from"]
-        let actor = from["actor"].string ?? decision["answered_by"].text
-        let via = from["via"].string
-        if via == "rule" || actor == "service:rules" {
-            let rule = from["context"].string?.split(separator: ":").first.flatMap { $0.hasPrefix("R-") ? String($0) : nil }
-            return "Answered by \(rule.map { "rule \($0)" } ?? "a rule") \(quoted)"
-        }
-        if actor == "service:loom" { return "loom answered (full throttle) \(quoted)" }
-        if via == "council" || actor == "service:council" { return "loom’s checks answered \(quoted)" }
-        if via == "import" { return "Imported answer \(quoted)" }
-        if via == "session" || actor.hasPrefix("agent:") {
-            let agent = from["handle"].string.map { PlainWords.session($0) } ?? capitalized(PlainWords.actor(actor))
-            if decision["answered_grant"].string != nil { return "\(agent) answered under your grant \(quoted)" }
-            if from["relayed"].bool { return "\(agent) passed on your answer \(quoted)" }
-            return "\(agent) answered \(quoted)"
-        }
-        if actor.hasPrefix("service:") { return "loom answered \(quoted)" }
-        return "You said \(quoted)"
-    }
-
-    private static func capitalized(_ words: String) -> String { words.prefix(1).uppercased() + words.dropFirst() }
-}
-
 /// One earlier answer: what was asked, who answered it and how, and when.
 private struct AnswerLine: View {
     let decision: JSON
     let open: () -> Void
 
     var body: some View {
-        let said = AnswerCredit.words(decision)
+        // loom writes who answered and what, for the owner.
+        let said = decision["answered_words"].text
         let at = decision["closed_at"].date ?? decision["answered_at"].date ?? decision["opened_at"].date
         ListRow(inset: 12, action: decision["work_id"].isNull ? nil : open) {
             VStack(alignment: .leading, spacing: 2) {
