@@ -44,6 +44,7 @@
   "repo": "acme-app",
   "risk": "medium",
   "short": "Expiry email",
+  "snoozed_until": "2027-01-05",
   "stage": "building",
   "stage_since": "2026-11-03T09:05:00.000Z",
   "state": "done",

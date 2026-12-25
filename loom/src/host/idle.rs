@@ -163,7 +163,7 @@ fn under(rows: &[Row], pid: u32) -> Vec<Child> {
 }
 
 /// The process table; `None` when it can't be read. A test build reads the file `LOOM_TEST_IDLE_TABLE` names.
-fn table() -> Option<Vec<Row>> {
+pub(crate) fn table() -> Option<Vec<Row>> {
     #[cfg(any(test, feature = "test-fault"))]
     {
         let file = std::env::var_os("LOOM_TEST_IDLE_TABLE").filter(|f| !f.is_empty())?;

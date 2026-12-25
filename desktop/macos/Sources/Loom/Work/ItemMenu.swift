@@ -56,6 +56,10 @@ struct ItemMenu: View {
                 }
             }
         }
+        if item.kind == .agent {
+            Divider()
+            ItemLeverMenu(model: model, item: item)
+        }
         Divider()
         Button("Copy ID") { Pasteboard.copy(item.id) }
         Button("Copy Link") { Pasteboard.copy(item.link) }
