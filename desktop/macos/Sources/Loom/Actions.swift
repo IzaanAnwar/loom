@@ -42,7 +42,9 @@ extension TodayModel {
         // Only Work shows one repo at a time.
         let picksRepo = page == .work && !shell.spaces.isEmpty
         var list: [AppAction] = [
-            AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n", isEnabled: canShare) { [self] in create = true },
+            AppAction(id: "new", menu: .file, title: "New Item…", symbol: "plus", key: "n") { [self] in createLocal = true },
+            AppAction(id: "new.shared", menu: .file, title: "New Shared Item…", symbol: "person.2", key: "n", modifiers: [.command, .shift],
+                      isEnabled: canShare) { [self] in create = true },
             AppAction(id: "refresh", menu: .file, title: "Refresh", symbol: "arrow.clockwise", key: "r") { [self] in
                 Task { await refresh(); await loadSpaces() }
             },
@@ -86,6 +88,11 @@ extension TodayModel {
             AppAction(id: "space.asks", menu: .space, title: shell.asksOnly ? "Show Every Item" : "Show Only Items That Ask You",
                       symbol: "questionmark.bubble", key: "a", modifiers: [.command, .shift], isEnabled: page == .work) { [self] in
                 shell.asksOnly.toggle()
+            },
+            AppAction(id: "space.stale", menu: .space, title: shell.staleOnly ? "Show Every Item" : "Show Only Stale Items",
+                      symbol: "hourglass", key: "t", modifiers: [.command, .control], isEnabled: page == .work) { [self] in
+                shell.staleOnly.toggle()
+                if shell.staleOnly, shell.grouping == .shared || shell.grouping == .finished { shell.grouping = .status }
             },
             AppAction(id: "space.next", menu: .space, title: "Next Repo", symbol: "chevron.right", key: .rightArrow,
                       modifiers: [.command, .option], isEnabled: picksRepo) { [self] in showAdjacentSpace(1) },
@@ -131,8 +138,40 @@ extension TodayModel {
                       isEnabled: selection != nil) { [self] in if let selection { openWindow(selection) } },
             AppAction(id: "item.close", menu: .item, title: "Close Item", symbol: "xmark", key: ".",
                       isEnabled: item != nil) { [self] in select(nil) },
+            // ⇧⌘G is Find Previous and ⇧⌘T Show Fonts on the Mac, so these take ⌃⌘.
+            AppAction(id: "item.give", menu: .item, title: "Give to…", symbol: "arrow.right.circle", key: "g",
+                      modifiers: [.command, .control], isEnabled: item?.kind == .agent && item?.isOpen == true) { [self] in
+                if let item { shell.itemSheet = .give(item) }
+            },
+            AppAction(id: "item.builder", menu: .item, title: "Start a Builder", symbol: "hammer", key: "b",
+                      modifiers: [.command, .shift], isEnabled: item?.kind == .agent && item?.isOpen == true) { [self] in
+                if let item { Task { await startBuilder(item) } }
+            },
+            AppAction(id: "item.snooze", menu: .item, title: "Snooze Until…", symbol: "moon.zzz", key: "z",
+                      modifiers: [.command, .control], isEnabled: !leverIDs.isEmpty) { [self] in shell.itemSheet = .snooze(leverIDs) },
+            AppAction(id: "item.cancel", menu: .item, title: "Cancel Item…", symbol: "xmark.circle", key: .delete,
+                      modifiers: [.command, .option], isEnabled: !leverIDs.isEmpty) { [self] in shell.itemSheet = .cancel(leverIDs) },
+            AppAction(id: "item.qa", menu: .item, title: "Record QA Check…", symbol: "checkmark.seal", key: "e",
+                      modifiers: [.command, .control], isEnabled: item?.kind == .agent && item?.isOpen == true) { [self] in
+                if let item { shell.itemSheet = .qa(item) }
+            },
+            AppAction(id: "item.why", menu: .item, title: "Why This Stage?", symbol: "questionmark.circle", key: "y",
+                      modifiers: [.command, .control], isEnabled: item?.kind == .agent) { [self] in
+                if let item { shell.itemSheet = .why(item) }
+            },
         ]
         return list
+    }
+}
+
+extension TodayModel {
+    /// The open agent items a lever from the Item menu acts on: those picked on Work, else the open one.
+    var leverIDs: [String] {
+        let open = agentItems.filter(\.isOpen)
+        let picked = shell.picks.ordered(open.map(\.id))
+        if !picked.isEmpty { return picked }
+        guard let item = selectedItem, item.kind == .agent, item.isOpen else { return [] }
+        return [item.id]
     }
 }
 
