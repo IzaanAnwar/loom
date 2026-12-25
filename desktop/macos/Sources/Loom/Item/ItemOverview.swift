@@ -141,7 +141,7 @@ struct ItemOverview: View {
         // A local item can always take a handoff note, so its section shows even before one is written.
         if !prs.isEmpty || !evidence.isEmpty || handoff != nil || !children.isEmpty || detail != nil {
             VStack(alignment: .leading, spacing: 0) {
-                if !prs.isEmpty || !evidence.isEmpty || !proposed.isEmpty { SectionLabel("Links and evidence", top: 14) }
+                if !prs.isEmpty || !evidence.isEmpty || !proposed.isEmpty { SectionLabel("Links and evidence", top: 14).id(SearchOpening.Spot.links) }
                 ForEach(prs) { pr in
                     Link(destination: pr.url) {
                         HStack(spacing: 10) {
@@ -182,7 +182,7 @@ struct ItemOverview: View {
                     }
                 }
                 if handoff != nil || detail != nil {
-                    handoffNote(handoff)
+                    handoffNote(handoff).id(SearchOpening.Spot.handoff)
                 }
             }
             .padding(.horizontal, -10)
