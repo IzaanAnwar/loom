@@ -165,9 +165,6 @@ pub fn retire(tx: &mut dyn Tx, ctx: &Ctx, url: &str, merged: bool) -> Result<()>
     let open = [DecisionState::Open];
     let mut found = lines(&*tx, url, Line::Ready, &open)?;
     found.extend(lines(&*tx, url, Line::Look, &open)?);
-    if found.is_empty() {
-        return Ok(());
-    }
     let loom = super::super::gate::loom_ctx(tx, ctx)?;
     for (d, mark) in found {
         match (merged, mark.line) {
@@ -176,5 +173,6 @@ pub fn retire(tx: &mut dyn Tx, ctx: &Ctx, url: &str, merged: bool) -> Result<()>
             (false, _) => close(tx, &loom, &d, ty::DECISION_DROPPED, "the PR closed without merging")?,
         }
     }
-    Ok(())
+    // Other asks about this PR went stale with it.
+    super::super::needs_you::sweep(tx, ctx).map(|_| ())
 }

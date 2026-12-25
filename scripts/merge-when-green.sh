@@ -16,9 +16,9 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     owner releases the claim with `loom session release pr URL`.
   - Runs `loom sync gh --pr` and `loom gate check --before merge` first and again just before merging, and merges
     only the head loom synced for that check (--match-head-commit); a head or base that moved is read again. Nobody
-    approves a merge: while the PR is not ready (its review, checks or council checks on the head) it waits, printing
-    what is missing and the command that clears each whenever that changes; exits 5 when it is still not ready at the
-    timeout, when the PR has no loom work item, or at once when the caller may not merge it (an agent on a PR the
+    approves a merge: while only its checks still run on the head it waits, printing what is missing whenever that
+    changes; anything else missing (a review, evidence, the owner's check) never clears by waiting, so it exits 5 at
+    once naming each with who clears it. It also exits 5 when it is still not ready at the timeout, or at once when the caller may not merge it (an agent on a PR the
     owner merges: `merge.agent_repos`, or `loom pr merge --relayed --context` with the owner's words). After the
     merge, `loom sync gh --pr` records it (`pr.merged`, once: the minute sync reuses its dedupe key).
   - GITHUB_ISSUE_URL (work still tracked in a GitHub issue): after the merge,
@@ -45,11 +45,13 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     fork's branch, or the base of another open PR. The reason a branch is kept is printed.
   - Gives up after MWG_TIMEOUT_MIN minutes (default 90, or MWG_TIMEOUT_SEC seconds); re-run to keep waiting.
     Polls every MWG_POLL_SEC seconds (default 30).
+  - MWG_EXPECT_HEAD pins the head someone confirmed (Needs you's Merge button): any other head is never merged, and
+    a PR behind its base is updated and left for a new confirmation of its new head (exit 6).
 Safe to re-run: an already merged PR exits 0 after finishing any missing branch delete, issue close or local-proof
 note.
 Exit codes: 0 merged · 1 failing check, conflict, blocked, draft, closed, timeout, gh/API or loom error
   · 2 bad arguments · 3 no CI without --no-ci · 4 another author's PR · 5 not ready at the timeout, or not
-  the caller's to merge.
+  the caller's to merge · 6 the head is not the one MWG_EXPECT_HEAD pins.
 Needs gh, jq and loom.
 EOF
 }
@@ -241,6 +243,13 @@ gate() {
         echo "$claims" >&2
         exit 5
       fi
+      # What only a person or an agent clears (evidence, a review, the owner's check) never clears by waiting: say it
+      # now and stop. Only checks still running on the head are waited for.
+      stuck="$(jq -r '.ready.stuck // [] | map("  " + .) | join("\n")' <<<"$checked" 2>/dev/null || true)"
+      if [[ -n "$stuck" ]]; then
+        printf '%s#%s is not ready to merge, and waiting will not clear it:\n%s\n' "$repo" "$pr" "$stuck" >&2
+        exit 5
+      fi
       gate_open=true
       why="$(jq -r '.ready.missing // [] | map("  " + .) | join("\n")' <<<"$checked" 2>/dev/null || true)"
       if [[ "$why" != "$shown_gate" ]]; then
@@ -326,6 +335,10 @@ while (( $(date +%s) < deadline )); do
     CLOSED) echo "$repo#$pr is closed without merging." >&2; exit 1;;
   esac
   [[ "$draft" == false ]] || { echo "$repo#$pr is a draft; not merging." >&2; exit 1; }
+  if [[ -n "${MWG_EXPECT_HEAD:-}" && "$head" != "$MWG_EXPECT_HEAD"* && "$MWG_EXPECT_HEAD" != "$head"* ]]; then
+    echo "$repo#$pr moved to ${head:0:7} since ${MWG_EXPECT_HEAD:0:7} was confirmed; not merging. Confirm the new head." >&2
+    exit 6
+  fi
   if ! $gated || $gate_open; then
     gate
     if $stale_head; then sleep 5; continue; fi
@@ -337,6 +350,11 @@ while (( $(date +%s) < deadline )); do
   if (( behind > 0 )) && [[ -n "$local_proof" ]]; then
     echo "$repo#$pr is behind $base: update it, then prove and review the new head (local proof holds for $head only); not merging." >&2
     exit 1
+  fi
+  if (( behind > 0 )) && [[ -n "${MWG_EXPECT_HEAD:-}" ]]; then
+    gh pr update-branch "$pr" -R "$repo" >/dev/null || { echo "Could not update $repo#$pr from $base (a conflict?); not merging." >&2; exit 1; }
+    echo "$repo#$pr was behind $base: updated it; its new head needs its checks and a new confirmation. Not merging." >&2
+    exit 6
   fi
   if (( behind > 0 )); then
     echo "Behind $base; updating the branch and waiting for checks on the new head."

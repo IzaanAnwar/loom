@@ -62,6 +62,7 @@ pub mod moved_today;
 pub mod msg;
 pub mod names;
 pub mod near;
+pub mod needs_you;
 pub mod next;
 pub mod next_step;
 pub mod overlap;

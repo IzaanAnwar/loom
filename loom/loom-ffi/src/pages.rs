@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use loom::cli::app::App;
 use loom::contract::*;
@@ -69,6 +70,10 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
                 value(ops::cockpit::now(&*tx, ctx)?)
             })
         }),
+
+        NeedsYouGet => empty(args).and_then(|()| needs_you(app)),
+        NeedsYouMerge => arguments::<NeedsYouMergeArgs>(args).and_then(|a| needs_you_merge(app, &a)),
+        NeedsYouHold => arguments::<NeedsYouHoldArgs>(args).and_then(|a| needs_you_hold(app, &a)),
 
         // Room.
         RoomWho => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room::who(r, ctx, true)?))),
@@ -374,6 +379,82 @@ pub(crate) fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Resu
 fn line(text: &str) -> String {
     let first = text.lines().next().unwrap_or_default().trim();
     if first.chars().count() > 120 { format!("{}…", first.chars().take(119).collect::<String>()) } else { first.into() }
+}
+
+/// Needs you: stale rows closed first, then every row the owner can act on, most blocking first, with any merge
+/// started from it.
+fn needs_you(app: &mut App) -> Result<Value> {
+    let runs = merge_runs();
+    owner_write(app, |tx, ctx| {
+        ops::needs_you::sweep(tx, ctx)?;
+        let mut list = ops::needs_you::list(&*tx, ctx.cfg, ctx.now)?;
+        list.show_merges(&runs);
+        value(list)
+    })
+}
+
+/// The owner puts a row on hold with why, or takes it off.
+fn needs_you_hold(app: &mut App, args: &NeedsYouHoldArgs) -> Result<Value> {
+    owner_write(app, |tx, ctx| {
+        ops::needs_you::set_hold(tx, ctx, &args.subject, args.on, args.reason.as_deref())?;
+        Ok(json!({"subject": args.subject, "on": args.on}))
+    })
+}
+
+/// Merges started from Needs you, by PR url, with when each ended.
+static MERGES: Mutex<BTreeMap<String, (ops::needs_you::MergeRun, Option<Instant>)>> = Mutex::new(BTreeMap::new());
+
+/// How long an ended merge's last words stay on its row.
+const MERGE_SAID_FOR: Duration = Duration::from_secs(600);
+
+fn merge_runs() -> BTreeMap<String, ops::needs_you::MergeRun> {
+    let mut runs = MERGES.lock().unwrap_or_else(|e| e.into_inner());
+    runs.retain(|_, (_, ended)| ended.is_none_or(|at| at.elapsed() < MERGE_SAID_FOR));
+    runs.iter().map(|(pr, (run, _))| (pr.clone(), run.clone())).collect()
+}
+
+fn set_merge(pr: &str, running: bool, said: String) {
+    let run = ops::needs_you::MergeRun { running, said };
+    let ended = (!running).then(Instant::now);
+    MERGES.lock().unwrap_or_else(|e| e.into_inner()).insert(pr.to_string(), (run, ended));
+}
+
+/// The Merge button of a ready PR's row: only a PR Needs you shows ready, at the head it showed, after the owner's
+/// system check with loom's words. It runs the merge `loom pr merge` runs, pinned to that head, on its own thread so
+/// the app stays live; the row shows how it goes.
+fn needs_you_merge(app: &mut App, args: &NeedsYouMergeArgs) -> Result<Value> {
+    if merge_runs().get(&args.pr).is_some_and(|run| run.running) {
+        return Err(Error::refused(format!("{} is already merging", args.pr)));
+    }
+    let words = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        ops::needs_you::merge_words(r, ctx.cfg, ctx.now, &args.pr, &args.head)
+    })?;
+    confirm(app, loom::owner::Act::Merge, &words)?;
+    let (owner, name, number) = loom::gh::parse_pr_url(&args.pr)?;
+    let mut command = loom::cli::pr::merge_command(&format!("{owner}/{name}"), number, &[]);
+    command.env("PATH", merge_path()).env("MWG_EXPECT_HEAD", &args.head);
+    set_merge(&args.pr, true, "merging…".into());
+    let pr = args.pr.clone();
+    std::thread::spawn(move || {
+        let (ok, said) = match command.output() {
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out.stderr);
+                let last: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).rev().take(2).collect();
+                (out.status.success(), last.into_iter().rev().collect::<Vec<_>>().join(" "))
+            }
+            Err(e) => (false, format!("cannot run the merge: {e}")),
+        };
+        set_merge(&pr, false, if ok { "merged".into() } else { format!("the merge stopped: {said}") });
+    });
+    Ok(json!({"merging": args.pr}))
+}
+
+/// The PATH the merge runs with: the app starts with a short one, so loom's and gh's usual homes come first.
+fn merge_path() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let rest = std::env::var("PATH").unwrap_or_default();
+    format!("{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{rest}")
 }
 
 fn home(app: &mut App) -> Result<Value> {

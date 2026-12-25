@@ -6,6 +6,8 @@ struct Need: Identifiable {
         case ask(Ask)
         case question(RoomAsk)
         case review(ReviewLink)
+        /// A Needs-you row with no ask behind it: a ready PR's Merge.
+        case row(JSON)
     }
 
     let kind: Kind
@@ -15,6 +17,7 @@ struct Need: Identifiable {
         case .ask(let ask): ask.id
         case .question(let message): message.id
         case .review(let review): review.url.absoluteString
+        case .row(let row): row["id"].text
         }
     }
 
@@ -23,6 +26,7 @@ struct Need: Identifiable {
         case .ask(let ask): ask.short
         case .question(let message): message.short ?? message.text
         case .review(let review): "Review \(review.title ?? review.url.lastPathComponent)"
+        case .row(let row): row["what"].text
         }
     }
 
@@ -30,7 +34,7 @@ struct Need: Identifiable {
         switch kind {
         case .ask(let ask): ask.asker
         case .question(let message): message.fromName
-        case .review: nil
+        case .review, .row: nil
         }
     }
 
@@ -48,6 +52,7 @@ struct Need: Identifiable {
         case .ask(let ask): ask.openedAt
         case .question(let message): message.at.loomDate
         case .review(let review): review.openedAt?.loomDate
+        case .row(let row): row["opened_at"].date
         }
     }
 
@@ -57,6 +62,7 @@ struct Need: Identifiable {
         case .ask(let ask): ask.workID
         case .question(let message): message.work
         case .review: nil
+        case .row(let row): row["work_id"].string
         }
     }
 
@@ -77,10 +83,14 @@ struct Need: Identifiable {
         let at: Date
     }
 
-    /// Everything waiting on the owner, the oldest first.
+    /// Everything waiting on the owner in Needs you's order (most blocking first), then the rest oldest first.
     static func all(_ board: TodaySnapshot) -> [Need] {
-        let needs = board.cards.map { Need(kind: .ask(Ask(card: $0))) } + board.asks.map { Need(kind: .question($0)) }
-            + board.reviews.map { Need(kind: .review($0)) }
-        return needs.sorted { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) }
+        let needs = board.shownCards.map { Need(kind: .ask(Ask(card: $0))) } + board.asks.map { Need(kind: .question($0)) }
+            + board.reviews.map { Need(kind: .review($0)) } + board.mergeRows.map { Need(kind: .row($0)) }
+        let rank = Dictionary(board.needsYouRows.enumerated().map { ($1["id"].text, $0) }) { first, _ in first }
+        return needs.sorted {
+            let (a, b) = (rank[$0.id] ?? .max, rank[$1.id] ?? .max)
+            return a != b ? a < b : ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture)
+        }
     }
 }
