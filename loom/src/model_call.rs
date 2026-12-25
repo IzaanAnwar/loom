@@ -5,6 +5,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
@@ -20,7 +21,7 @@ pub enum Model {
 
 impl Model {
     /// The program and its arguments.
-    pub fn command(&self) -> Command {
+    fn command(&self) -> Command {
         let mut c = match self {
             Model::Claude { config_dir } => {
                 let mut c = Command::new("claude");
@@ -47,12 +48,21 @@ impl Model {
     }
 }
 
-/// Asks `model` the question `prompt`, given on stdin; returns its answer.
-pub fn ask(model: &Model, prompt: &str) -> Result<String> {
-    ask_within(model, prompt, TIMEOUT)
+/// Model calls this process made: a replay asserts none came from what it replayed.
+static CALLS: AtomicU64 = AtomicU64::new(0);
+
+pub fn calls() -> u64 {
+    CALLS.load(Ordering::SeqCst)
 }
 
-pub fn ask_within(model: &Model, prompt: &str, limit: Duration) -> Result<String> {
+/// Asks `model` the question `prompt`, given on stdin; returns its answer. Only a holder of the permit calls it,
+/// and only `sessions` can make one, so no other code path spends a model call.
+pub fn ask(permit: &crate::sessions::ModelPermit, model: &Model, prompt: &str) -> Result<String> {
+    ask_within(permit, model, prompt, TIMEOUT)
+}
+
+pub fn ask_within(_: &crate::sessions::ModelPermit, model: &Model, prompt: &str, limit: Duration) -> Result<String> {
+    CALLS.fetch_add(1, Ordering::SeqCst);
     run(model.command(), prompt, limit)
 }
 
@@ -110,6 +120,7 @@ mod tests {
     use super::*;
 
     /// A model that hangs, never reads its prompt and leaves a child behind is ended whole within the limit.
+    #[cfg(unix)]
     #[test]
     fn a_hung_model_and_its_children_end_at_the_limit() {
         let pid_file = std::env::temp_dir().join(format!("loom-model-call-{}.pid", std::process::id()));

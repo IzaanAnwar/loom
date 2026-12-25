@@ -230,6 +230,7 @@ mod tests {
     }
 
     /// A folder that is an option or holds control characters is refused before any terminal runs.
+    #[cfg(unix)] // Unix folder paths; terminal tabs open on macOS only
     #[test]
     fn option_like_folders_and_control_characters_are_refused() {
         let tmp = std::env::temp_dir();

@@ -2,14 +2,25 @@
   "me": "acme-12",
   "members": [
     {
+      "action": "ran the Rust tests, 4 min ago",
+      "action_at": "2026-11-05T08:56:00.000Z",
       "claims": 0,
+      "desk": {
+        "pinned": true,
+        "x": 0.0,
+        "z": 0.0
+      },
       "doing": "run.started (2026-11-05T09:00:00.000Z)",
       "handle": "acme-a0",
       "is_orchestrator": false,
       "kind": "session",
       "last_seen_at": "2026-11-05T09:00:00.000Z",
+      "near": [
+        "acme-12"
+      ],
       "owes": [],
       "run_id": "01M6NEZEM02RVY934YGR3X6TSH",
+      "runtime": "codex",
       "session_id": "16abd0c7-1111-4c2b-9d3e-000000000002",
       "since": "2026-11-05T09:00:00.000Z",
       "status": "idle",
@@ -20,16 +31,27 @@
       "work": []
     },
     {
+      "action": "running the Rust tests for ITEM-1 · 1 subagent",
+      "action_at": "2026-11-05T08:59:30.000Z",
       "claims": 1,
+      "desk": {
+        "pinned": false,
+        "x": 6.6,
+        "z": 0.0
+      },
       "doing": "work.created (2026-11-05T09:00:00.000Z)",
       "handle": "acme-12",
       "is_orchestrator": false,
       "kind": "session",
       "last_seen_at": "2026-11-05T09:00:00.000Z",
+      "near": [
+        "acme-a0"
+      ],
       "owes": [
         "M-14 from acme-a0, due 2026-11-05T09:30:00.000Z"
       ],
       "run_id": "01M6NEZEM05XFNJ7CPP2Z9RVWF",
+      "runtime": "claude",
       "session_id": "42e9a6f4-aa9e-4aa4-843e-0b583344dd89",
       "since": "2026-11-05T09:00:00.000Z",
       "status": "busy",
@@ -40,6 +62,8 @@
       ]
     },
     {
+      "action": "reading the code for ITEM-1",
+      "action_at": "2026-11-05T08:59:50.000Z",
       "agent_id": "a7c1e09b3f2d4411",
       "claims": 0,
       "doing": "run.started (2026-11-05T09:00:00.000Z)",
@@ -50,6 +74,7 @@
       "owes": [],
       "parent": "acme-12",
       "run_id": "01M6NEZEM0BB6NPQ2HSQX7XW19",
+      "runtime": "claude",
       "session_id": "42e9a6f4-aa9e-4aa4-843e-0b583344dd89",
       "since": "2026-11-05T09:00:00.000Z",
       "status": "busy",

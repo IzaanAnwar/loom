@@ -100,6 +100,13 @@ pub enum DecideCmd {
         /// prod, money, secrets, deletes, access or anything that leaves loom. Any other ask is --critical.
         #[arg(long, value_name = "KIND")]
         routine: Option<String>,
+        /// What else you weighed, and why not (required of agents while `principles.first_principles` is on).
+        #[arg(long)]
+        alternatives: Option<String>,
+        /// What stops an agent doing it (required of an agent's task, or an ask that claims a limit, while
+        /// `principles.no_self_limits` is on).
+        #[arg(long)]
+        why_not_agent: Option<String>,
         #[command(flatten)]
         shown: Box<ShownArgs>,
     },
@@ -289,6 +296,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             attach,
             critical,
             routine,
+            alternatives,
+            why_not_agent,
             shown,
         } => {
             let ShownArgs { fields, verify, before_file, after_file } = *shown;
@@ -352,6 +361,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 critical,
                 routine,
                 body,
+                alternatives,
+                why_not_agent,
             };
             let asked = app.write(Source::Cli, |tx, ctx| {
                 let asked = decide::ask_owner(tx, ctx, &input, &extra)?;
@@ -533,6 +544,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                     kind = Some(a.kind.as_str());
                 }
                 lines.push(format!("  {} {} · \"{}\" (asked by {}, {})", a.id, a.what, a.option, a.asked_by, a.at));
+                if let Some(alt) = &a.alternatives {
+                    lines.push(format!("    weighed: {alt}"));
+                }
             }
             let text = match lines.is_empty() {
                 true => "loom decided nothing for you in that time.".to_string(),

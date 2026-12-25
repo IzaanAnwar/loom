@@ -439,6 +439,7 @@ impl Bin {
         for (k, v) in env {
             c.env(k, v);
         }
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 

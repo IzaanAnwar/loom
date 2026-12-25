@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use common::{T0, temp_dir};
+use common::{T0, stand_in, temp_dir};
 /// Every value set, for a made-up company (the built-in defaults are neutral).
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 
@@ -54,6 +54,7 @@ impl Bin {
         for (k, v) in env {
             c.env(k, v);
         }
+        stand_in::apply(&mut c, &self.dir);
         c
     }
 

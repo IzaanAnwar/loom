@@ -28,7 +28,21 @@ pub struct Call {
     pub command: String,
     #[serde(rename = "l", default)]
     pub calls_loom: bool,
+    /// What the call blocks on when the whole command is one blocking loom call: a lease (`loom lock run`) or a wait
+    /// (`loom wait`, `room wait`, `decide wait`, `room ask --wait`).
+    #[serde(rename = "w", default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Block>,
     pub at: Ts,
+}
+
+/// What a blocking loom call waits on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Block {
+    /// The lease of this domain (`heavy`), queued for or held while the wrapped command runs.
+    Lease(String),
+    /// A loom wait, which ends at its own deadline.
+    Wait,
 }
 
 pub fn start(tx: &mut dyn Tx, call: &Call) -> Result<()> {
@@ -120,6 +134,7 @@ mod tests {
             agent: agent.map(str::to_string),
             command: command.into(),
             calls_loom: true,
+            blocks: None,
             at: "2026-11-06T10:00:00Z".parse().unwrap(),
         }
     }

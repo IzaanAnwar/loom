@@ -47,6 +47,19 @@ pub mod ty {
         CAPACITY_SET = "capacity.set";
         /// The owner changed a runtime setting (subject: its key; data: the value, null for the default, and why).
         SETTING_SET = "setting.set";
+        /// A stop was pushed back for claiming a limit with nothing tried (`{agent, quotes}`).
+        LIMIT_CHALLENGED = "limit.challenged";
+        /// The turn after a challenged stop: each claim `proved`, `overturned` (a call on it succeeded), `stood` or
+        /// `dropped`.
+        LIMIT_SETTLED = "limit.settled";
+        /// A limit proved real for its session and repo: `{claim, tried, evidence, repo, auto}`.
+        LIMIT_PROVED = "limit.proved";
+        /// A stop claimed a limit, but no transcript showed whether it was tried, so it was let through
+        /// (`{agent, claims}`).
+        LIMIT_UNREAD = "limit.unread";
+        /// A loom guard held back or refused an agent's command (subject the guard, `machine` or `lock`; data `{why,
+        /// command}`, the command masked): evidence for a limit the agent then claims.
+        GUARD_HELD = "guard.held";
         DOMAIN_CONFLICT = "domain.conflict";
 
         WORK_CREATED = "work.created";
@@ -76,6 +89,27 @@ pub mod ty {
         ARTEFACT_ADDED = "artefact.added";
         SUPERVISOR_SET = "room.supervisor_set";
         SUPERVISOR_CLEARED = "room.supervisor_cleared";
+        /// Loom moved a session's room-map desk nearer its peers (subject the handle; data `{x, z}`).
+        ROOM_DESK_PLACED = "room.desk_placed";
+        /// The owner put a session's desk somewhere; loom never moves it (subject the handle; data `{x, z, swapped}`).
+        ROOM_DESK_PINNED = "room.desk_pinned";
+        /// The owner let loom place the desk again (subject the handle).
+        ROOM_DESK_UNPINNED = "room.desk_unpinned";
+
+        /// A session or subagent got its town name, once (subject the resident id; data `{kind, name, full_name,
+        /// handle, role?, agent_id?}`).
+        RESIDENT_NAMED = "resident.named";
+        /// The owner made a kind of ask a standing grant (subject `L-n`; data `{kind, label, answers}`).
+        LAW_MADE = "law.made";
+        /// An agent acted under a law: the receipt (subject `L-n`; data `{kind, what}`).
+        LAW_USED = "law.used";
+        LAW_REVOKED = "law.revoked";
+        /// A yard plot opened (subject `Y-n`; data `{repo, branch, by, agent_id, why}`).
+        YARD_OPENED = "yard.opened";
+        /// A yard plot closed (subject `Y-n`; data `{branch}`); its branch stays local, never deleted.
+        YARD_CLOSED = "yard.closed";
+        /// The owner took a plot's idea on as an item (subject `Y-n`, the item its work; data `{branch}`).
+        YARD_PROMOTED = "yard.promoted";
 
         AREA_CLAIMED = "area.claimed";
         AREA_RELEASED = "area.released";

@@ -96,6 +96,19 @@ pub fn run_on(host: &str, args: &[&str], stdin: Option<&[u8]>, deadline: Duratio
     run_env(&GH, &[("GH_HOST", host)], args, stdin, deadline)
 }
 
+/// `run_on` with more environment, such as one account's `GH_TOKEN`.
+pub fn run_on_env(
+    host: &str,
+    env: &[(&str, &str)],
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    deadline: Duration,
+) -> Result<Output, Failure> {
+    let mut extra = vec![("GH_HOST", host)];
+    extra.extend_from_slice(env);
+    run_env(&GH, &extra, args, stdin, deadline)
+}
+
 /// `run` for any `Tool`.
 pub fn run_with(tool: &Tool, args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> Result<Output, Failure> {
     run_env(tool, &[], args, stdin, deadline)

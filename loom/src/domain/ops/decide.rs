@@ -144,6 +144,10 @@ pub struct AskContext {
     pub routine: Option<String>,
     /// The text of the ask's body file, scanned with the rest.
     pub body: Option<String>,
+    /// What else the asker weighed, and why not (`principles.first_principles`).
+    pub alternatives: Option<String>,
+    /// What stops an agent doing it itself (`principles.no_self_limits`).
+    pub why_not_agent: Option<String>,
 }
 
 const FIELDS_MAX: usize = 12;
@@ -172,6 +176,40 @@ pub fn parse_fields(raw: &[String]) -> Result<Vec<super::question::Field>> {
             Ok(super::question::Field { name: name.to_string(), value: value.to_string() })
         })
         .collect()
+}
+
+/// The asker's own words are stored and shown on the board, so one that carries a credential is refused, showing it
+/// masked. `said`: each flag or argument and its text.
+pub(crate) fn check_said(said: &[(&str, &str)]) -> Result<()> {
+    for (flag, text) in said {
+        if let Some(what) = crate::domain::mask::credential_in(text) {
+            let shown = super::mistake::scrub(&crate::domain::mask::mask_command(text), 300);
+            return Err(Error::refused(format!(
+                "{flag} looks like it carries a credential ({what}): \"{shown}\". loom stores none: say the command \
+                 and its error with the secret left out, and name where it lives"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Every text of an ask its asker wrote: its three parts, options and their effects, and the context flags. A
+/// task's body is checked where it is stored, with its own wording.
+fn said_in<'a>(input: &'a DecisionAsk, extra: &'a AskContext) -> Vec<(&'static str, &'a str)> {
+    let mut said = vec![("<what>", input.what.as_str()), ("<why>", input.unblocks.as_str())];
+    if input.kind != DecisionKind::Task {
+        said.push(("<ask>", input.ask.as_str()));
+    }
+    said.extend(input.options.iter().map(|o| ("--option", o.as_str())));
+    said.extend(extra.does.iter().map(|d| ("--does", d.as_str())));
+    let flags = [
+        ("--situation", &extra.situation),
+        ("--alternatives", &extra.alternatives),
+        ("--why-not-agent", &extra.why_not_agent),
+        ("--critical", &extra.critical),
+    ];
+    said.extend(flags.into_iter().filter_map(|(f, t)| t.as_deref().map(|t| (f, t))));
+    said
 }
 
 /// Fields and a diff are shown on the board as they are, so nothing in them may look like a credential.
@@ -324,6 +362,15 @@ pub struct AutoDecided {
     pub at: Ts,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_id: Option<String>,
+    /// What else the asker weighed, and why not (`--alternatives`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternatives: Option<String>,
+}
+
+/// The `--alternatives` an ask was made with.
+fn alternatives_of(r: &dyn Reader, id: &str) -> Result<Option<String>> {
+    let q = EventQuery { decision_id: Some(id.into()), kinds: vec![ty::DECISION_ASKED.into()], ..Default::default() };
+    Ok(r.events(&q)?.into_iter().find_map(|e| e.data.get("alternatives")?.as_str().map(str::to_string)))
 }
 
 /// What loom decided for the owner since `since`, grouped by routine kind in `ROUTINE_KINDS` order, newest first in each.
@@ -346,12 +393,46 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
             asked_by: d.asked_by,
             at: e.ts,
             work_id: d.work_id,
+            alternatives: alternatives_of(r, &id)?,
             id,
         });
     }
     let rank = |k: &str| ROUTINE_KINDS.iter().position(|r| *r == k).unwrap_or(ROUTINE_KINDS.len());
     out.sort_by_key(|a| rank(&a.kind));
     Ok(out)
+}
+
+/// With a principle switch on, an agent's ask names what else it weighed (a question), and why an agent can't do
+/// it (a task, or an ask that claims a limit); refused with what is missing otherwise.
+fn principle_gaps(r: &dyn Reader, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<()> {
+    use super::principles::{self as p, MIN_WORDS};
+    let repo = match input.work_id.as_deref() {
+        Some(id) => r.work(id)?.and_then(|w| w.repo),
+        None => None,
+    };
+    let thin = |v: &Option<String>| p::is_token(v.as_deref().unwrap_or_default(), MIN_WORDS);
+    let mut gaps = Vec::new();
+    let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
+    if question && thin(&extra.alternatives) && p::on(r, ctx.cfg, p::FIRST_PRINCIPLES, repo.as_deref())? {
+        gaps.push(format!(
+            "--alternatives \"<what else you weighed, and why not>\": {} Name the options you set aside",
+            p::QUESTION
+        ));
+    }
+    let claims = !p::limit_claims(&format!("{}\n{}", input.what, input.ask)).is_empty();
+    let task = input.kind == DecisionKind::Task;
+    if (task || claims) && thin(&extra.why_not_agent) && p::on(r, ctx.cfg, p::NO_SELF_LIMITS, repo.as_deref())? {
+        gaps.push(
+            "--why-not-agent \"<what stops an agent doing it>\": the command you ran and its error with any secret left \
+             out (name where it lives), or the rule that makes it the owner's (prod, money, secrets); otherwise do it \
+             yourself"
+                .to_string(),
+        );
+    }
+    match gaps.is_empty() {
+        true => Ok(()),
+        false => Err(Error::usage(format!("loom principles: this ask needs {}", gaps.join("; and ")))),
+    }
 }
 
 /// `decide ask`. An agent's question carries its four parts (what and where from, the situation, why it
@@ -361,6 +442,7 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
 /// `Refused` naming it, and the asker waits on it (the caller reports exit 3 once that is committed). Tasks and notes
 /// are messages, not questions.
 pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<Asked> {
+    check_said(&said_in(input, extra))?;
     let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
     let agent = ctx.actor.kind == ActorKind::Agent;
     let sorts = agent && sortable(input) && super::settings::flag(&*tx, ctx.cfg, CRITICAL_ONLY)?;
@@ -385,6 +467,9 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
         if !gaps.is_empty() {
             return Err(Error::usage(super::question::missing_text(&gaps)));
         }
+    }
+    if agent {
+        principle_gaps(&*tx, ctx, input, extra)?;
     }
     let follows = existing(&*tx, &extra.follows)?;
     if follows.len() < extra.follows.len() {
@@ -426,6 +511,11 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     }
     check_shown(extra)?;
     let mut data = json!({});
+    for (key, value) in [("alternatives", &extra.alternatives), ("why_not_agent", &extra.why_not_agent)] {
+        if let Some(v) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            data[key] = v.into();
+        }
+    }
     if let Some(s) = extra.situation.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         data["situation"] = s.into();
     }

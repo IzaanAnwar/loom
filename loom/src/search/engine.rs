@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::docs;
 use super::embed::Semantic;
-use super::index::INDEXED_AT;
+use super::index::{CURSOR, FILES_AT};
 use super::model::{ChunkRow, DocRow, Group, Kind};
 use super::query::{self, Chip, Names, Parsed};
 use super::sources::Repos;
@@ -28,6 +28,15 @@ pub const FINISHED_DAMPING: f64 = 0.85;
 /// `kind` and `depth` joined the v1 pair because the eval showed the gain (LOOM-158 report): `kind` puts the items and
 /// decisions the owner opens over the commits that repeat their PR.
 const KIND_BOOST: f64 = 1.3;
+/// `title`: a row whose title holds every word is ranked before every row that only mentions them; this orders the
+/// titled rows among themselves.
+const TITLE_BOOST: f64 = 2.0;
+/// Title matches looked up on their own, so a long body or many mentions never push a titled row out of the pool.
+const TITLE_HITS: usize = 100;
+/// At most this many of one row's chunks in a pool, so one row's many comments never fill it.
+const PER_ROW_CHUNKS: usize = 8;
+/// With no filter, the per-row cap is taken over this many times the chunks wanted, best first.
+const POOL: usize = 4;
 const COMMIT_DAMPING: f64 = 0.7;
 /// `depth`: a row's other matching docs add this share of their score, at most 3 of them.
 const DEPTH_SHARE: f64 = 0.3;
@@ -41,7 +50,7 @@ const SEMANTIC_CHUNKS: usize = 100;
 pub const SEMANTIC_FLOOR: f32 = 4.1;
 const RRF_K: f64 = 60.0;
 
-/// How a query's words become a vector: in `loom serve` the model, in the CLI `search.sock`.
+/// How a query's words become a vector: the model in the keeper (the app or `loom serve`), `search.sock` elsewhere.
 pub type EmbedFn = dyn Fn(&str) -> std::result::Result<Vec<f32>, Semantic> + Send + Sync;
 
 #[derive(Clone)]
@@ -68,7 +77,7 @@ pub struct Request {
     pub now: Option<Ts>,
     /// Boosts on trial, switched on to measure them (`loom search eval --boost X`): `finished`, `k=<rrf k>`.
     pub boosts: Vec<String>,
-    /// Boosts switched off to measure them (`--boost no-X`): `entity`, `kind`, `depth`.
+    /// Boosts switched off to measure them (`--boost no-X`): `entity`, `kind`, `depth`, `title`.
     pub no_boosts: Vec<String>,
     /// The meaning leg; None (or an embed that fails) leaves search lexical, and `index.semantic` says why.
     pub embed: Option<Embed>,
@@ -76,6 +85,11 @@ pub struct Request {
     pub floor: Option<f32>,
     /// What `index.semantic` says when there is no `embed`.
     pub semantic: Option<Semantic>,
+    /// As the owner types: the words only, without the meaning leg or the search for their own messages.
+    pub quick: bool,
+    /// When nothing matches and a spelling nearby does, search that instead and name the typed words in
+    /// `corrected_from`.
+    pub correct: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -141,9 +155,16 @@ pub struct Index {
     pub embedded: i64,
     /// Chunks still waiting for a vector (the backfill's queue).
     pub waiting: i64,
+    /// How long the oldest change not yet in the index has waited (0 when caught up); None for an index never built.
     pub lag_s: Option<i64>,
+    /// loom changes not yet in the index, counted up to `BEHIND_CAP`.
+    pub behind: i64,
+    /// Since the transcripts and docs were last read; None when no keeper has read them.
+    pub files_lag_s: Option<i64>,
     pub semantic: Semantic,
 }
+
+pub const BEHIND_CAP: usize = 1000;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Results {
@@ -154,6 +175,9 @@ pub struct Results {
     pub groups: Vec<GroupOut>,
     pub total: usize,
     pub suggestion: Option<String>,
+    /// The words as typed, when they matched nothing and `query` is the spelling searched instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corrected_from: Option<String>,
     /// The chip to remove when filters left nothing.
     pub relax: Option<Chip>,
     pub index: Index,
@@ -176,13 +200,22 @@ pub fn names(db: &SearchDb, cfg: &Config) -> Result<Names> {
 pub fn index_status(db: &SearchDb, now: Ts, semantic: Semantic) -> Result<Index> {
     let (docs, chunks) = db.counts()?;
     let (embedded, waiting) = db.embed_counts()?;
-    let lag_s = db.meta(INDEXED_AT)?.and_then(|t| t.parse::<Ts>().ok()).map(|t| now.secs_since(t));
-    Ok(Index { docs, chunks, embedded, waiting, lag_s, semantic })
+    let cursor = db.meta(CURSOR)?.and_then(|c| c.parse::<i64>().ok());
+    let (behind, oldest) = match cursor {
+        Some(c) => db.behind(c, BEHIND_CAP)?,
+        None => (0, None),
+    };
+    let age = |t: Option<String>| t.and_then(|t| t.parse::<Ts>().ok()).map(|t| now.secs_since(t).max(0));
+    let lag_s = cursor.map(|_| age(oldest).unwrap_or(0));
+    let files_lag_s = age(db.meta(FILES_AT)?);
+    Ok(Index { docs, chunks, embedded, waiting, lag_s, behind, files_lag_s, semantic })
 }
 
 #[derive(Default)]
 struct Cand {
     key: String,
+    /// Its title holds every word: ranked before rows that only mention them.
+    titled: bool,
     /// (doc id, score, best chunk id, matching chunks), best first.
     docs: Vec<(i64, f64, i64, usize)>,
     score: f64,
@@ -299,6 +332,44 @@ fn jump_target(db: &SearchDb, id: &str, cfg: &Config) -> Result<Option<(String, 
 }
 
 pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
+    let first = search_once(db, cfg, req)?;
+    let respelled = match &first.suggestion {
+        Some(s) if req.correct && first.total == 0 => respell(&req.q, &first.parsed.terms, s),
+        _ => None,
+    };
+    let Some(q) = respelled else { return Ok(first) };
+    let mut again = search_once(db, cfg, &Request { q, ..req.clone() })?;
+    if again.total == 0 {
+        return Ok(first);
+    }
+    again.corrected_from = Some(req.q.clone());
+    again.suggestion = None;
+    Ok(again)
+}
+
+/// The query as typed with each corrected word swapped in; its filters and quotes stay as they were.
+fn respell(q: &str, terms: &[String], suggestion: &str) -> Option<String> {
+    let fixed: Vec<&str> = suggestion.split(' ').collect();
+    if fixed.len() != terms.len() {
+        return None;
+    }
+    let swaps: HashMap<&str, &str> =
+        terms.iter().map(String::as_str).zip(fixed).filter(|(typed, to)| typed != to).collect();
+    let mut changed = false;
+    let words: Vec<String> = q
+        .split_whitespace()
+        .map(|w| match swaps.get(text::fold(w).as_str()) {
+            Some(to) if !w.contains(':') && !w.contains('"') => {
+                changed = true;
+                to.to_string()
+            }
+            _ => w.to_string(),
+        })
+        .collect();
+    changed.then(|| words.join(" "))
+}
+
+fn search_once(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     let now = req.now.unwrap_or_else(|| Ts::from_unix_ms(0));
     let names = names(db, cfg)?;
     let parsed = query::parse(&req.q, now, &names);
@@ -368,7 +439,17 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
             Some(any) => lexical(db, &parsed, &sc, req, &any, &mut bm25)?,
             None => Vec::new(),
         };
-        let sem = match (&req.embed, parsed.phrases.is_empty() && !parsed.meaning.trim().is_empty()) {
+        // With no chunk embedded a query's vector matches nothing, so the model is never asked for one.
+        let embed = req.embed.as_ref().filter(|_| !req.quick);
+        let embed = match embed {
+            Some(e) if db.has_embeddings()? => Some(e),
+            Some(_) => {
+                semantic = req.semantic.unwrap_or(Semantic::Loading);
+                None
+            }
+            None => None,
+        };
+        let sem = match (embed, parsed.phrases.is_empty() && !parsed.meaning.trim().is_empty()) {
             (Some(embed), true) => match (embed.0)(&parsed.meaning) {
                 Ok(v) => {
                     semantic = Semantic::On;
@@ -505,20 +586,31 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
         all.truncate(limit);
     }
     let total = cands.len() + usize::from(top.as_ref().is_some_and(|t| t.why == "id"));
-    let (suggestion, relax) = if total == 0 { no_results(db, &parsed)? } else { (None, None) };
+    let (suggestion, relax) = if total == 0 {
+        no_results(db, &parsed, req.quick)?
+    } else if req.quick {
+        (None, None)
+    } else {
+        (suggest(db, &parsed, false)?, None)
+    };
     // The owner looking for what they typed ("what is status"): every message of theirs holding the
     // words as typed comes first, newest first, then the rest as ranked.
     let (mut top, mut all, mut groups) = (top, all, groups);
     let words = req.q.split_whitespace().count();
-    if parsed.jump.is_none() && !req.q.contains('"') && !req.q.contains(':') && words >= 2 {
-        let prompts =
-            Request { q: format!("{} type:prompt", req.q.trim()), limit: MAX_ROWS, embed: None, ..req.clone() };
+    if !req.quick && parsed.jump.is_none() && !req.q.contains('"') && !req.q.contains(':') && words >= 2 {
+        let prompts = Request {
+            q: format!("{} type:prompt", req.q.trim()),
+            limit: MAX_ROWS,
+            embed: None,
+            quick: true,
+            ..req.clone()
+        };
         let typed: Vec<String> = text::fold(&req.q)
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
             .map(str::to_string)
             .collect();
-        let mut said = search(db, cfg, &prompts)?.results;
+        let mut said = search_once(db, cfg, &prompts)?.results;
         said.retain(|r| r.kind == Kind::Prompt && in_order(&typed, &text::fold(&format!("{} {}", r.title, r.snippet))));
         said.sort_by(|a, b| b.at.cmp(&a.at));
         if !said.is_empty() {
@@ -548,6 +640,7 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
         groups,
         total,
         suggestion,
+        corrected_from: None,
         relax,
         index: index_status(db, now, semantic)?,
     })
@@ -564,17 +657,35 @@ fn lexical(
     bm25: &mut HashMap<i64, f64>,
 ) -> Result<Vec<Cand>> {
     let mut cands: Vec<Cand> = Vec::new();
-    let parts = parsed.parts();
+    // The quick pass ranks only chunks holding every word, in one scan; rows split over bodies wait for the full pass.
+    let every = parsed.fts().filter(|_| req.quick);
     let mut rows: Option<HashSet<String>> = None;
-    for part in &parts {
-        let found = db.rows_matching(part, sc)?;
-        rows = Some(match rows {
-            None => found,
-            Some(r) => r.intersection(&found).cloned().collect(),
-        });
+    if every.is_none() {
+        for part in &parsed.parts() {
+            let found = db.rows_matching(part, sc)?;
+            rows = Some(match rows {
+                None => found,
+                Some(r) => r.intersection(&found).cloned().collect(),
+            });
+        }
     }
-    let rows = rows.unwrap_or_default();
-    let hits: Vec<_> = if rows.is_empty() { Vec::new() } else { db.lexical(any, sc, CHUNK_HITS * 5)? };
+    let on = |b: &str| !req.no_boosts.iter().any(|x| x == b);
+    let mut hits: Vec<_> = match (&every, &rows) {
+        (Some(all), _) => db.lexical(all, sc, CHUNK_HITS, PER_ROW_CHUNKS, CHUNK_HITS * POOL)?,
+        (None, Some(r)) if !r.is_empty() => {
+            db.lexical(any, sc, CHUNK_HITS * 5, PER_ROW_CHUNKS, CHUNK_HITS * 5 * POOL)?
+        }
+        _ => Vec::new(),
+    };
+    if on("title")
+        && rows.as_ref().is_none_or(|r| !r.is_empty())
+        && let Some(all) = parsed.fts()
+    {
+        let seen: HashSet<i64> = hits.iter().map(|h| h.chunk_id).collect();
+        // A title is on every chunk of its doc and its item's comments, so the pool is wider than the rows wanted.
+        let titled = db.lexical(&format!("title : ({all})"), sc, TITLE_HITS, 1, TITLE_HITS * 20)?;
+        hits.extend(titled.into_iter().filter(|h| !seen.contains(&h.chunk_id)));
+    }
     let mut per_doc: BTreeMap<i64, (f64, i64, usize)> = BTreeMap::new();
     for h in &hits {
         let e = per_doc.entry(h.doc_id).or_insert((h.bm25, h.chunk_id, 0));
@@ -589,7 +700,7 @@ fn lexical(
     for (doc_id, (b, chunk, n)) in per_doc {
         let Some(d) = docs.get(&doc_id) else { continue };
         let key = row_key(d);
-        if !rows.contains(&key) {
+        if rows.as_ref().is_some_and(|r| !r.contains(&key)) {
             continue;
         }
         bm25.insert(doc_id, b);
@@ -599,7 +710,6 @@ fn lexical(
         });
         cands[i].docs.push((doc_id, -b, chunk, n));
     }
-    let on = |b: &str| !req.no_boosts.iter().any(|x| x == b);
     let kinds: HashMap<i64, Kind> = docs.iter().map(|(id, d)| (*id, d.kind())).collect();
     for c in &mut cands {
         c.docs.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -622,6 +732,12 @@ fn lexical(
                 _ => {}
             }
         }
+        if on("title") && c.docs.iter().any(|(d, ..)| docs.get(d).is_some_and(|d| title_holds(&parsed.terms, &d.title)))
+        {
+            c.titled = true;
+            c.score *= TITLE_BOOST;
+            c.boosts.push(format!("title first ×{TITLE_BOOST}"));
+        }
     }
     let ids: HashSet<&String> = parsed.ids.iter().collect();
     if !ids.is_empty() && !req.no_boosts.iter().any(|b| b == "entity") {
@@ -635,8 +751,18 @@ fn lexical(
             }
         }
     }
-    cands.sort_by(|a, b| b.score.total_cmp(&a.score));
+    cands.sort_by(|a, b| b.titled.cmp(&a.titled).then(b.score.total_cmp(&a.score)));
     Ok(cands)
+}
+
+/// Every term is a word of the title, or (from 3 characters) the start of one, as the index matches.
+fn title_holds(terms: &[String], title: &str) -> bool {
+    let title = text::fold(title);
+    let words: Vec<&str> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    !terms.is_empty()
+        && terms
+            .iter()
+            .all(|t| words.iter().any(|w| *w == t.as_str() || (t.chars().count() >= 3 && w.starts_with(t.as_str()))))
 }
 
 /// The meaning leg: the chunks nearest the query's vector that stand out from the query's own baseline (z, the
@@ -725,8 +851,9 @@ fn fuse(lex: Vec<Cand>, sem: Vec<Cand>, k: f64) -> Vec<Cand> {
         }
     }
     out.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
+        b.titled
+            .cmp(&a.titled)
+            .then(b.score.total_cmp(&a.score))
             .then(b.z.unwrap_or(f64::MIN).total_cmp(&a.z.unwrap_or(f64::MIN)))
             .then(b.lex_score.total_cmp(&a.lex_score))
     });
@@ -969,25 +1096,53 @@ fn item_state(l: &Live) -> String {
 }
 
 /// "Did you mean" from the index's own words (edit distance 2 at most), or the filter chip to remove.
-fn no_results(db: &SearchDb, p: &Parsed) -> Result<(Option<String>, Option<Chip>)> {
+fn no_results(db: &SearchDb, p: &Parsed, quick: bool) -> Result<(Option<String>, Option<Chip>)> {
     let relax = p.chips.first().cloned();
     if !p.has_words() {
         return Ok((None, relax));
     }
+    Ok((suggest(db, p, quick)?, relax))
+}
+
+/// "Did you mean": each word no row holds, or so rare that a word one edit away is far commoner (the owner's own
+/// typo, indexed from their messages), swapped for its nearest common neighbour.
+/// The quick pass looks only among words sharing a typo's first two letters, at most `QUICK_VOCAB_ROWS` of them, so
+/// it stays fast however large the vocabulary; the full pass, sent right after it, reads every word sharing the first.
+fn suggest(db: &SearchDb, p: &Parsed, quick: bool) -> Result<Option<String>> {
     let mut changed = false;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(p.terms.len());
     for t in &p.terms {
-        let first = t.chars().next().unwrap_or(' ');
-        let known = !db.rows_matching(&format!("\"{t}\"*"), &Scope::default())?.is_empty();
-        let best = if t.chars().count() >= 4 && !known {
-            db.vocab(first, 2)?
-                .into_iter()
-                .filter(|v| v != t && !v.starts_with(t.as_str()))
-                .filter_map(|v| distance(t, &v, 2).map(|d| (d, v)))
-                .min()
-                .map(|(_, v)| v)
-        } else {
+        let n = t.chars().count();
+        let best = if n < 4 || db.term_docs(t)? > TYPO_DOCS {
             None
+        } else {
+            let held = db.rows_matching(&format!("\"{t}\"*"), &Scope::default())?.len() as i64;
+            // (most edits, fewest chunks the neighbour must be in at one edit, at two)
+            let limits = match held {
+                // A word nothing holds: any word one edit away (a rare name is often the one meant), two if common.
+                0 => Some((2, 1, 2)),
+                h if h <= TYPO_DOCS && n >= 5 => {
+                    let floor = COMMON_DOCS.max(h * COMMONER);
+                    Some((1, floor, floor))
+                }
+                _ => None,
+            };
+            match limits {
+                Some((max, near, far)) => {
+                    let prefix: String = t.chars().take(if quick { 2 } else { 1 }).collect();
+                    let rows = quick.then_some(QUICK_VOCAB_ROWS);
+                    db.typo_candidates(&prefix, n, max, (near, far), rows)?
+                        .into_iter()
+                        .filter(|(v, _)| v != t && !v.starts_with(t.as_str()))
+                        // A word held by fewer than `far` chunks counts only one edit away.
+                        .filter_map(|(v, docs)| {
+                            distance(t, &v, if docs >= far { max } else { 1 }).map(|d| (d, std::cmp::Reverse(docs), v))
+                        })
+                        .min()
+                        .map(|(_, _, v)| v)
+                }
+                None => None,
+            }
         };
         match best {
             Some(b) => {
@@ -997,8 +1152,16 @@ fn no_results(db: &SearchDb, p: &Parsed) -> Result<(Option<String>, Option<Chip>
             None => out.push(t.clone()),
         }
     }
-    Ok((changed.then(|| out.join(" ")), relax))
+    Ok(changed.then(|| out.join(" ")))
 }
+
+/// A word held by at most this many rows may be a typo.
+const TYPO_DOCS: i64 = 20;
+/// A typo's neighbour is offered when it is in this many times as many chunks, and at least `COMMON_DOCS`.
+const COMMONER: i64 = 20;
+const COMMON_DOCS: i64 = 30;
+/// The most indexed words the quick pass reads for one typo.
+const QUICK_VOCAB_ROWS: usize = 20_000;
 
 /// The preview drawer's content: one doc's full stored text, or its section read from the file.
 #[derive(Clone, Debug, Serialize)]

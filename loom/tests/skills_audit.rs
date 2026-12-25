@@ -89,7 +89,8 @@ fn finds_every_installed_skill_with_its_origin() {
     }
     let v = serde_json::to_value(row(&r, "zeta-local")).unwrap();
     assert_eq!(v["origin"], "project");
-    assert!(row(&r, "alpha-review").path.starts_with("~/.claude/skills/"), "{}", row(&r, "alpha-review").path);
+    let alpha = &row(&r, "alpha-review").path;
+    assert!(std::path::Path::new(alpha).starts_with("~/.claude/skills"), "{alpha}");
 }
 
 #[test]

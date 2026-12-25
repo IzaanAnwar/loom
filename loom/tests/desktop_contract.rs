@@ -128,9 +128,11 @@ fn page_operation_args_round_trip() {
         let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
         use Operation::*;
         match op {
-            NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | SecretWaiting | AgentsList
+            NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | RoomSnapshot
+            | SecretWaiting | AgentsList
             | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
-            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList => {
+            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList
+            | SearchRecent => {
                 empty(name, value)
             }
             SessionsRestore => args::<SessionsRestoreArgs>(name, value),
@@ -150,6 +152,10 @@ fn page_operation_args_round_trip() {
             RoomPost => args::<PostArgs>(name, value),
             RoomThreads | RoomDigest => args::<HoursArgs>(name, value),
             RoomSearch => args::<RoomSearchArgs>(name, value),
+            RoomEvents => args::<RoomEventsArgs>(name, value),
+            RoomDeskPin => args::<DeskPinArgs>(name, value),
+            RoomDeskUnpin => args::<DeskArgs>(name, value),
+            RoomDeskHold => args::<DeskHoldArgs>(name, value),
             SecretSend => args::<SecretSendArgs>(name, value),
             SessionMessage => args::<MessageArgs>(name, value),
             SessionName => args::<NameArgs>(name, value),
@@ -175,6 +181,9 @@ fn page_operation_args_round_trip() {
             MistakeNote => args::<MistakeNoteArgs>(name, value),
             DocView => args::<DocArgs>(name, value),
             SearchQuery => args::<SearchArgs>(name, value),
+            SearchPreview => args::<SearchPreviewArgs>(name, value),
+            SearchChat => args::<SearchChatArgs>(name, value),
+            SearchLog => args::<SearchLogArgs>(name, value),
             FeedGet => args::<FeedArgs>(name, value),
             CapacitySet => args::<CapacityArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
@@ -184,8 +193,44 @@ fn page_operation_args_round_trip() {
     assert!(!format!("{secret:?}").contains(&secret.value), "a secret's value never reaches Debug");
 }
 
+/// Every town operation has an args fixture, and each round-trips through its args type.
+#[test]
+fn town_operation_args_round_trip() {
+    use loom::contract::*;
+    use serde_json::Map;
+
+    fn args<T: DeserializeOwned + Serialize>(name: &str, value: &Value) {
+        let parsed = serde_json::from_value::<T>(value.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(&serde_json::to_value(parsed).unwrap(), value, "{name} round-trips");
+    }
+    let all: Map<String, Value> = serde_json::from_str(include_str!("../fixtures/contract/town-args.json")).unwrap();
+    let town: Vec<Operation> = Operation::ALL.iter().copied().filter(|op| op.name().starts_with("town.")).collect();
+    assert_eq!(all.len(), town.len(), "one fixture per town operation");
+    for op in town {
+        let name = op.name();
+        let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
+        use Operation::*;
+        match op {
+            TownSnapshot | TownLaws | TownYard => assert_eq!(value, &Value::Object(Map::new()), "{name}"),
+            TownNext => args::<TownNextArgs>(name, value),
+            TownPin => args::<TownPinArgs>(name, value),
+            TownUnpin | TownPlaque => args::<TownResidentArgs>(name, value),
+            TownHold => args::<DeskHoldArgs>(name, value),
+            TownRoute => args::<TownRouteArgs>(name, value),
+            TownSay => args::<TownSayArgs>(name, value),
+            TownReceipts => args::<TownLetterArgs>(name, value),
+            TownLawMake => args::<TownLawMakeArgs>(name, value),
+            TownLawRevoke => args::<TownLawArgs>(name, value),
+            other => panic!("{} has no args type here", other.name()),
+        }
+    }
+}
+
 /// Reads only the web board used; the Mac app never called them.
 const NEVER_CALLED: &str = "never called by the Mac app";
+
+/// Ops the town view calls; it lands with the town app.
+const TOWN_APP: &str = "the town view calls it; it lands with the town app";
 
 /// Operations the Mac app no longer calls, each with what does its job now. Anything else loom offers the app must
 /// be called from it, so no owner act goes missing in a redesign.
@@ -210,7 +255,24 @@ const REPLACED: &[(&str, &str)] = &[
     ("room.search", NEVER_CALLED),
     ("room.owner", NEVER_CALLED),
     ("shared.jira", NEVER_CALLED),
-    ("search.query", "full-text search arrives with the palette's search"),
+    ("room.snapshot", TOWN_APP),
+    ("room.events", TOWN_APP),
+    ("room.desk.pin", TOWN_APP),
+    ("room.desk.unpin", TOWN_APP),
+    ("room.desk.hold", TOWN_APP),
+    ("town.snapshot", TOWN_APP),
+    ("town.next", TOWN_APP),
+    ("town.pin", TOWN_APP),
+    ("town.unpin", TOWN_APP),
+    ("town.hold", TOWN_APP),
+    ("town.route", TOWN_APP),
+    ("town.say", TOWN_APP),
+    ("town.receipts", TOWN_APP),
+    ("town.plaque", TOWN_APP),
+    ("town.laws", TOWN_APP),
+    ("town.law.make", TOWN_APP),
+    ("town.law.revoke", TOWN_APP),
+    ("town.yard", TOWN_APP),
 ];
 
 /// The Mac app's typed operation names, generated from `Operation::ALL`.
