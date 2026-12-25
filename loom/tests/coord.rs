@@ -1594,9 +1594,10 @@ fn clean_apply_only_removes_the_named_rows() {
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join(".loom-target"), "loom-0a1b2c3d-rust").unwrap();
     write_mb(&shared.join("debug/big"), 1);
-    let weeks_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(21 * 86_400);
+    // A fixed date in 2001: long past the stale age, and no wall-clock read in tests.
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     for dir in [shared.join("debug"), shared.clone()] {
-        std::fs::File::open(&dir).unwrap().set_modified(weeks_ago).unwrap();
+        std::fs::File::open(&dir).unwrap().set_modified(long_ago).unwrap();
     }
 
     let (code, plan, err) = b.json(&["clean"], &[]);
