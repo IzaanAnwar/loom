@@ -553,7 +553,6 @@ final class TodayModel {
             }
             if snapshot != today {
                 snapshot = today
-                DockBadge.show(today.owner ? today.needsYouCount : 0)
                 let needs = Need.all(today)
                 oldestAsks = Need.oldest(needs) { $0.from.map(Need.asker) }
                 askCounts = needs.compactMap { $0.from.map(Need.asker) }.reduce(into: [:]) { $0[$1, default: 0] += 1 }

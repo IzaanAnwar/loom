@@ -4,7 +4,9 @@ import Testing
 
 /// The Dock badge's count, which asks notify and how often, and the menu bar's rows, from stand-in Today answers.
 @MainActor @Suite struct AttentionTests {
-    private static func board(cards: [JSON] = [], asks: Int = 0, reviews: Int = 0, owner: Bool = true, hidden: JSON = .null) throws -> TodaySnapshot {
+    /// A Today read; `needsYou` is loom's own count (`needs_you::count`), which sessions' questions and reviews never add to.
+    private static func board(cards: [JSON] = [], asks: Int = 0, reviews: Int = 0, owner: Bool = true, hidden: JSON = .null,
+                              needsYou: Int? = nil) throws -> TodaySnapshot {
         let questions: [JSON] = (0..<asks).map { ["id": .string("M-\($0)"), "text": "Which name?", "at": "2026-12-20T10:00:00Z"] }
         let prs: [JSON] = (0..<reviews).map { ["url": .string("https://github.com/acme/app/pull/\($0)")] }
         let json: JSON = [
@@ -12,7 +14,9 @@ import Testing
             "blocked": [], "today": [], "in_progress": [], "done_today": [], "warnings": [], "hidden": hidden,
             "me": ["id": "owner", "name": "Sam"], "cards": .array(cards),
         ]
-        return try JSONDecoder().decode(TodaySnapshot.self, from: JSONEncoder().encode(json))
+        var board = try JSONDecoder().decode(TodaySnapshot.self, from: JSONEncoder().encode(json))
+        if let needsYou { board.needsYou = ["rows": [], "count": .number(Double(needsYou)), "hidden": []] }
+        return board
     }
 
     private static func ask(_ id: String, _ what: String, gate: String? = nil, proof: Bool = false, at: String = "2026-12-20T10:00:00Z",
@@ -36,20 +40,20 @@ import Testing
     // MARK: Dock badge
 
     @Test func badgeIsTheNeedsYouCount() throws {
-        let board = try Self.board(cards: [Self.ask("D-1", "Rename the module?")], asks: 2, reviews: 1)
+        let board = try Self.board(cards: [Self.ask("D-1", "Rename the module?")], asks: 2, reviews: 1, needsYou: 1)
         #expect(NeedsYouCount.of(board) == board.needsYouCount)
-        #expect(NeedsYouCount.badge(board) == "4")
+        #expect(NeedsYouCount.badge(board) == "1", "loom's count: questions and reviews are not added in")
     }
 
     @Test func badgeIsEmptyAtZeroAndOutsideTheOwnersWindow() throws {
         #expect(NeedsYouCount.badge(try Self.board()) == nil)
         #expect(NeedsYouCount.badge(nil) == nil)
-        #expect(NeedsYouCount.badge(try Self.board(asks: 3, owner: false)) == nil)
-        #expect(NeedsYouCount.badge(try Self.board(asks: 3, hidden: ["reason": "agent_session"])) == nil)
+        #expect(NeedsYouCount.badge(try Self.board(asks: 3, owner: false, needsYou: 3)) == nil)
+        #expect(NeedsYouCount.badge(try Self.board(asks: 3, hidden: ["reason": "agent_session"], needsYou: 3)) == nil)
     }
 
     @Test func badgeCapsAtNinetyNine() throws {
-        #expect(NeedsYouCount.badge(try Self.board(asks: 120)) == "99+")
+        #expect(NeedsYouCount.badge(try Self.board(needsYou: 120)) == "99+")
     }
 
     @Test func badgeFollowsTheModelLive() async throws {
@@ -58,7 +62,7 @@ import Testing
         let attention = Attention(model: model, outlet: outlet, defaults: try Self.defaults())
         attention.start()
         #expect(outlet.badges.last == .some(nil))
-        model.snapshot = try Self.board(asks: 2)
+        model.snapshot = try Self.board(needsYou: 2)
         await Self.settle()
         #expect(outlet.badges.last == "2")
         attention.showsBadge = false
@@ -189,6 +193,13 @@ import Testing
             Self.ask("D-4", "Ship the docs", at: "2026-12-21T10:00:00Z", options: ["Done"], kind: "task"),
         ])
         #expect(PanelNeeds.top(board).map(\.id) == ["D-3", "D-1", "D-2"])
+    }
+
+    @Test func theMenuBarRowsAreWhatItsCountCounts() throws {
+        let board = try Self.board(asks: 2, reviews: 1, needsYou: 0)
+        #expect(NeedsYouCount.of(board) == 0)
+        #expect(PanelNeeds.top(board).isEmpty, "no question rows under “Nothing needs you”")
+        #expect(board.fromSessions == 3, "they show on their own line")
     }
 
     @Test func eachRowHasOneFittingAnswer() throws {
