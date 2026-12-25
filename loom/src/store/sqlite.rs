@@ -404,6 +404,26 @@ impl SqliteStore {
         Ok(store)
     }
 
+    /// Another writer beside one `open` already brought up to date (`loom serve`'s background sync): it checks
+    /// the schema and refuses another version instead of migrating, so a long-running older server never re-runs its
+    /// migration over a newer binary's database, and a newer one never migrates under its own writer.
+    pub fn open_peer(path: &Path) -> Result<SqliteStore> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        plan_once(&conn)?;
+        let store = SqliteStore::on(conn, path);
+        let v = store.schema_version()?;
+        if v != SCHEMA_VERSION {
+            let restart = if v > SCHEMA_VERSION { "the newer loom that moved it" } else { "this loom" };
+            return Err(Error::internal(format!(
+                "the database is at schema v{v}, not v{SCHEMA_VERSION}: restart loom serve with {restart}"
+            )));
+        }
+        Ok(store)
+    }
+
     /// A database file opened so that nothing can write it: SQLite's read-only open (no create, no write lock, no
     /// journal of its own) and `query_only`. A reader of a live WAL database still shares its `-shm` index, as every
     /// reader does; `open_snapshot` is for a file that must stay byte for byte.

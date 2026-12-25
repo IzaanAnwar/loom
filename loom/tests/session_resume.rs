@@ -577,3 +577,31 @@ fn a_live_session_keeps_its_account_until_resumed() {
     assert_eq!(again("compact"), ".claude-one");
     assert_eq!(again("resume"), ".claude-two");
 }
+
+/// Claude Code's registry gives a session's start only from the file of the process it runs in now: a file an
+/// earlier process left behind, read before or after it, never replaces it.
+#[test]
+fn a_sessions_start_comes_from_its_live_process_file() {
+    let home = std::env::temp_dir().join(format!("loom-registry-starts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let sessions = home.join(".claude").join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let sid = uid("registry");
+    let write = |pid: i64, at: i64| {
+        let body = json!({"pid": pid, "sessionId": sid, "startedAt": at});
+        std::fs::write(sessions.join(format!("{pid}.json")), body.to_string()).unwrap();
+    };
+    let start = |live: i64| {
+        let live = std::collections::BTreeMap::from([(sid.clone(), live)]);
+        resume::registry_starts(&home, &live).get(&sid).map(|t| t.unix_ms())
+    };
+    // The live process's file is written first and the stale one after, sorting before it and then after it.
+    write(500, 5_000);
+    write(100, 1_000);
+    assert_eq!(start(500), Some(5_000), "a stale file sorting first");
+    std::fs::remove_file(sessions.join("100.json")).unwrap();
+    write(900, 9_000);
+    assert_eq!(start(500), Some(5_000), "a stale file sorting last");
+    assert_eq!(start(700), None, "no file for the live process: no start");
+    let _ = std::fs::remove_dir_all(&home);
+}
