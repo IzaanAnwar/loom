@@ -32,8 +32,9 @@ final class SendLater {
 
     /// The sheet's Apply: the setting goes the same way as any other answer, with Undo.
     func confirmed(model: TodayModel) {
-        guard let (id, choice) = confirming else { return }
+        guard let pending = confirming else { return }
         confirming = nil
+        let (id, choice) = (pending.id, pending.choice)
         send(id: id, words: choice.label) { await model.act(choice.op, choice.args, done: "\(id): \(choice.label)") }
     }
 
@@ -98,7 +99,7 @@ struct NeedChoice {
     }
 
     /// A Needs-you row's buttons, each with whether it approves, takes Touch ID or asks first in a sheet.
-    static func of(row: JSON, gate: Bool = false) -> [NeedChoice] {
+    @MainActor static func of(row: JSON, gate: Bool = false) -> [NeedChoice] {
         let gated = gate || ["gate", "merge"].contains(row["kind"].string)
         return row["actions"].array.compactMap { action in
             guard let op = NeedsYouCard.buttonOps.first(where: { $0.rawValue == action["op"].string }) else { return nil }
@@ -114,10 +115,12 @@ struct NeedChoice {
         }
     }
 
-    /// What ⌘Return sends for an open row: exactly the option its card shows picked (`picks`, else the one the asker
-    /// recommended). Nothing picked, a gate, a merge or a Touch ID act sends nothing.
-    @MainActor static func picked(_ need: Need, in board: TodaySnapshot, picks: [String: Int]) -> NeedChoice? {
-        guard let ask = need.ask, ask.gate == nil, ask.plan == nil, ask.options.count > 1,
+    /// What ⌘Return sends for the open row: exactly the option its card shows picked (`picks`, else the one the asker
+    /// recommended), once the owner himself opened, moved to or picked on it (`chosen`). Nothing picked, a row that
+    /// opened by itself, a gate, a merge or a Touch ID act sends nothing.
+    @MainActor static func picked(_ need: Need, in board: TodaySnapshot, picks: [String: Int],
+                                  chosen: String?) -> NeedChoice? {
+        guard chosen == need.id, let ask = need.ask, ask.gate == nil, ask.plan == nil, ask.options.count > 1,
               need.section(in: board) != .approve,
               let index = picks[ask.id] ?? AskOptions.recommended(ask.options), ask.options.indices.contains(index)
         else { return nil }
@@ -179,13 +182,24 @@ struct NeedKeys: ViewModifier {
         content
             .focusable()
             .focused($focused)
+            // Repeats never reach here (`.down` only): holding ⌘Return answers one row, not the ones that open after.
             .onKeyPress(phases: .down) { press in
                 // Typing in a reply field is the field's, never a key here.
-                guard !(NSApp.keyWindow?.firstResponder is NSText) else { return .ignored }
+                guard !Self.typing() else { return .ignored }
                 guard let key = NeedKey.of(key: press.key, characters: press.characters, modifiers: press.modifiers)
                 else { return .ignored }
                 return handle(key) ? .handled : .ignored
             }
+            // The list holds the keyboard unless a field does: on arrival and whenever a row opens.
+            .onAppear { if !Self.typing() { focused = true } }
+            .onChange(of: model.openNeed) { if !Self.typing() { focused = true } }
+    }
+
+    /// Whether the owner is typing in a text field: the key window's, else any window's, first responder is text.
+    @MainActor static func typing() -> Bool {
+        let isText = { (window: NSWindow) in window.firstResponder is NSText || window.firstResponder is NSTextField }
+        if let window = NSApp.keyWindow { return isText(window) }
+        return NSApp.windows.contains(where: isText)
     }
 
     /// The row the keys act on: only the one the owner opened, never a default.
@@ -198,13 +212,17 @@ struct NeedKeys: ViewModifier {
             guard let need = current ?? needs.first else { return false }
             let open = model.openNeed == need.id
             withMotion(open ? Motion.shut : Motion.fold) { model.openNeed = open ? nil : need.id }
+            model.chosenNeed = open ? nil : need.id
             return true
         case .pick(let index): return pick(index)
         case .sendPicked:
             // Never a gate or a merge: those take a deliberate press of their button.
             guard let need = current, let board = model.snapshot,
-                  let choice = NeedChoice.picked(need, in: board, picks: model.picks) else { return false }
+                  let choice = NeedChoice.picked(need, in: board, picks: model.picks, chosen: model.chosenNeed)
+            else { return false }
             later.choose(choice, for: need.id, model: model)
+            // The next ask opens by itself: it takes ⌘Return only once he moves to it or picks on it.
+            model.chosenNeed = nil
             return true
         case .hold:
             guard let need = current, model.snapshot.flatMap({ need.row(in: $0) }) != nil else { return false }
@@ -232,6 +250,7 @@ struct NeedKeys: ViewModifier {
         let at = needs.firstIndex { $0.id == model.openNeed } ?? (step > 0 ? -1 : needs.count)
         let next = min(max(at + step, 0), needs.count - 1)
         withMotion(Motion.fold) { model.openNeed = needs[next].id }
+        model.chosenNeed = needs[next].id
         return true
     }
 
@@ -241,6 +260,7 @@ struct NeedKeys: ViewModifier {
         if let ask = need.ask, ask.gate == nil, ask.plan == nil, ask.options.count > 1 {
             guard ask.options.indices.contains(index) else { return false }
             model.picks[ask.id] = index
+            model.chosenNeed = ask.id
             return true
         }
         let choices = NeedChoice.of(need, in: board)

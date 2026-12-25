@@ -7,8 +7,8 @@ import SwiftUI
 struct AskCard: View {
     let ask: Ask
     let model: TodayModel
-    /// The first card on the page takes ⌘↩ off Needs you, so the shortcut never answers one out of sight. On Needs you
-    /// the page's keys own ⌘↩.
+    /// The first card on the page takes ⌘↩ off Needs you (on its Send Answer only), so the shortcut never answers one
+    /// out of sight. On Needs you the page's keys own ⌘↩.
     var isFirst = false
     /// Open in a list whose line already names it and says who asked: the card shows only what follows.
     var inList = false
@@ -30,7 +30,10 @@ struct AskCard: View {
     private var picked: Int? { model.picks[ask.id] ?? AskOptions.recommended(ask.options) }
 
     private var pickedBinding: Binding<Int?> {
-        Binding(get: { picked }, set: { model.picks[ask.id] = $0 })
+        Binding(get: { picked }, set: {
+            model.picks[ask.id] = $0
+            model.chosenNeed = ask.id
+        })
     }
 
     var body: some View {
@@ -130,7 +133,10 @@ struct AskCard: View {
                 let help = picked == nil ? "Pick an answer first"
                     : askerStopped ? "\(ask.asker ?? "Its session") has stopped: it reads this answer when it starts again"
                     : "Sends the picked option to the session"
-                primary("Send Answer", symbol: nil, help: help, isPlain: picked == nil) { if let picked { await answer(ask.options[picked]) } }
+                let shortcut = isFirst && later == nil && picked != nil && !replying
+                primary("Send Answer", symbol: nil, help: help, isPlain: picked == nil, shortcut: shortcut) {
+                    if let picked { await answer(ask.options[picked]) }
+                }
                     .off(picked == nil ? "Pick an answer first" : nil)
             }
             Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for Changes") {
@@ -186,11 +192,9 @@ struct AskCard: View {
     }
 
     @ViewBuilder
-    private func primary(_ title: String, symbol: String?, help: String, isPlain: Bool = false,
+    private func primary(_ title: String, symbol: String?, help: String, isPlain: Bool = false, shortcut: Bool = false,
                          action: @escaping () async -> Void) -> some View {
-        // Off Needs you the first ask answers with ⌘↩, and its button says so once there is something to send. A gate
-        // never: it takes a deliberate press.
-        let shortcut = isFirst && later == nil && ask.gate == nil
+        // Only a picked option's Send Answer takes ⌘↩, and says so; a gate, a plan or a chore never does.
         let hint = shortcut && !isPlain
         let button = ActionButton(help: help, action: action) {
             HStack(spacing: 6) {

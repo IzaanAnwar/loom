@@ -126,6 +126,7 @@ private struct NeedRow: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withMotion(isOpen ? Motion.shut : Motion.fold) { model.openNeed = isOpen ? nil : need.id }
+                model.chosenNeed = isOpen ? nil : need.id
             } label: {
                 HStack(spacing: 11) {
                     Avatar(name: need.from ?? "loom", size: 18)

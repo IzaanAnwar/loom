@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// A one-to-five-line answer inside a card: Return sends, and the send button stays grey until there is text.
+/// A one-to-five-line answer inside a card: Return or ⌘Return sends the typed words, and the send button stays grey
+/// until there is text.
 struct ReplyField: View {
     let placeholder: String
     @Binding var text: String
@@ -18,6 +19,11 @@ struct ReplyField: View {
                 .lineLimit(1...5)
                 .focused($focused)
                 .onSubmit(send)
+                .onKeyPress(.return, phases: .down) { press in
+                    guard press.modifiers.contains(.command) else { return .ignored }
+                    send()
+                    return .handled
+                }
             SendButton(help: "\(sendHelp) (↩)", isEnabled: !text.trimmed.isEmpty, action: send)
         }
         .padding(.leading, 12)

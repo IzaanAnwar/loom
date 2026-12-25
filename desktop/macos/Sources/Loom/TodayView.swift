@@ -84,6 +84,7 @@ struct TodayView: View {
                     let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }
                     if let need {
                         withMotion(Motion.fold) { model.openNeed = need.id }
+                        model.chosenNeed = need.id
                         reader.scrollTo(need.id, anchor: .top)
                     } else {
                         model.notice = "That ask is no longer open"

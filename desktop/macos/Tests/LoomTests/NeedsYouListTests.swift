@@ -116,14 +116,14 @@ import Testing
 
     @Test func commandReturnSendsExactlyThePickedOption() throws {
         let (board, need) = try question(["Short", "Long (Recommended)", "Keep"])
-        #expect(NeedChoice.picked(need, in: board, picks: [:])?.args["answer"].string == "Long",
+        #expect(NeedChoice.picked(need, in: board, picks: [:], chosen: "D-2")?.args["answer"].string == "Long",
                 "the recommended one, though it isn't first")
-        #expect(NeedChoice.picked(need, in: board, picks: ["D-2": 2])?.args["answer"].string == "Keep",
+        #expect(NeedChoice.picked(need, in: board, picks: ["D-2": 2], chosen: "D-2")?.args["answer"].string == "Keep",
                 "another option picked is the one sent")
         let (plain, open) = try question(["Short", "Long"])
-        #expect(NeedChoice.picked(open, in: plain, picks: [:]) == nil, "nothing recommended or picked sends nothing")
+        #expect(NeedChoice.picked(open, in: plain, picks: [:], chosen: "D-2") == nil, "nothing recommended or picked sends nothing")
         let (gated, gate) = try question(["Approve (Recommended)", "Not yet"], gate: "prod")
-        #expect(NeedChoice.picked(gate, in: gated, picks: ["D-2": 0]) == nil, "⌘Return never approves a gate")
+        #expect(NeedChoice.picked(gate, in: gated, picks: ["D-2": 0], chosen: "D-2") == nil, "⌘Return never approves a gate")
     }
 
     @Test func aSecondPressWhileAnAnswerWaitsSendsNothing() async {

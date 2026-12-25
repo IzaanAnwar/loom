@@ -369,6 +369,9 @@ final class TodayModel {
     var openNeed: String?
     /// The option the owner picked on each ask's card, by ask id: what its Send and ⌘Return both send.
     var picks: [String: Int] = [:]
+    /// The row the owner himself opened, moved to or picked on. Only it takes ⌘Return: a row that opened by itself
+    /// after an answer waits for one of those first.
+    var chosenNeed: String?
     /// The agent whose page shows, by its session's id.
     var shownAgent: String?
     var wantedSession: String?
