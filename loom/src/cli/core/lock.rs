@@ -36,8 +36,9 @@ pub enum LockCmd {
         /// How long the lease lasts unless renewed; it renews while the command runs.
         #[arg(long, default_value = "30m")]
         ttl: String,
-        /// Give up waiting after this long (exit 3); default waits forever for the lease, and `[guard] wait` for
-        /// the machine before a heavy run that waits. A heavy run that goes to CI never waits, so it ignores this.
+        /// Give up waiting after this long (exit 3); default waits forever for the lease, and for a heavy run that
+        /// waits, `[guard] wait` for the machine and the queue together (then exit 6). A heavy run that goes to CI
+        /// never waits, so it ignores this.
         #[arg(long)]
         wait: Option<String>,
         /// The heavy run must be local (CI can't run it): it waits for the machine and the queue. Without it, in a
@@ -282,8 +283,9 @@ fn use_ci(why: &str, details: serde_json::Value) -> Error {
     Error::new(
         ErrorCode::UseCi,
         format!(
-            "this heavy run did not start: {why}. Push and let CI test it, and run only quick targeted checks here; a \
-             run CI can't do waits its turn with `loom lock run heavy --local`"
+            "this heavy run did not start: {why}. Push and let CI test it, and run only quick targeted checks here. If \
+             this repo's CI doesn't run these tests, add --local: a run CI can't do waits its turn with `loom lock run \
+             heavy --local`"
         ),
     )
     .with_details(details)
@@ -327,36 +329,31 @@ fn repo_has_ci(here: &Path) -> bool {
     workflows.into_iter().any(|e| for_branches(&e.path())) || others.iter().any(|f| root.join(f).exists())
 }
 
-/// Whether a GitHub workflow's `on` runs it for a branch: `pull_request` (or `pull_request_target`), or `push` not
-/// limited to tags (a `tags` filter with no `branches` one). Read line by line, enough for the usual forms: `on: push`,
-/// `on: [push, pull_request]`, and the block form with each event's filters below it.
+/// Whether a GitHub workflow surely runs for a pushed branch: its `on` names `pull_request` or `pull_request_target`,
+/// or `push` with no filter at all. Anything else (a filtered push, review events, tags, releases, schedules) is taken
+/// for no CI, which only makes a run wait. Read line by line, enough for the usual forms: `on: push`,
+/// `on: [push, pull_request]`, a list, and the block form with each event's filters below it.
 fn runs_for_branches(yaml: &str) -> bool {
     let lines: Vec<&str> = yaml.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).collect();
     let indent = |l: &str| l.len() - l.trim_start().len();
     let unquote = |s: &str| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
     let key = |l: &str| unquote(l.trim().trim_start_matches("- ").split(':').next().unwrap_or_default());
     let value = |l: &str| l.split_once(':').map_or(String::new(), |(_, v)| v.trim().to_string());
-    let branchy = |event: &str| event == "push" || event.starts_with("pull_request");
+    let opens_prs = |event: &str| event == "pull_request" || event == "pull_request_target";
     let Some(at) = lines.iter().position(|l| indent(l) == 0 && matches!(key(l).as_str(), "on" | "true")) else {
         return false;
     };
     let inline = value(lines[at]);
     if !inline.is_empty() {
-        return inline.trim_matches(|c| c == '[' || c == ']').split(',').any(|e| branchy(&unquote(e)));
+        let events = inline.trim_matches(|c| c == '[' || c == ']').split(',').map(unquote).collect::<Vec<_>>();
+        return events.iter().any(|e| e == "push" || opens_prs(e));
     }
     let block: Vec<&str> = lines[at + 1..].iter().take_while(|l| indent(l) > 0).copied().collect();
     let Some(level) = block.first().map(|l| indent(l)) else { return false };
     block.iter().enumerate().filter(|(_, l)| indent(l) == level).any(|(i, l)| {
         let event = key(l);
-        if event.starts_with("pull_request") {
-            return true;
-        }
-        if event != "push" {
-            return false;
-        }
-        let filters: Vec<String> = block[i + 1..].iter().take_while(|c| indent(c) > level).map(|c| key(c)).collect();
-        let named = |f: &str| filters.iter().any(|k| k.starts_with(f)) || value(l).contains(f);
-        named("branches") || !named("tags")
+        let filtered = !value(l).is_empty() || block.get(i + 1).is_some_and(|next| indent(next) > level);
+        opens_prs(&event) || (event == "push" && !filtered)
     })
 }
 
@@ -1540,7 +1537,8 @@ mod disk_tests {
 mod ci_tests {
     use super::{repo_has_ci, runs_for_branches};
 
-    /// A workflow run for a branch's push or pull request is CI; one run only on tags, releases or by hand is not.
+    /// Only a pull request workflow or an unfiltered push is CI; a filtered push, review events, tags, releases and
+    /// schedules are not, so a deploy on releases and tags is no CI.
     #[test]
     fn only_a_workflow_run_for_branches_is_ci() {
         let branch = [
@@ -1548,8 +1546,8 @@ mod ci_tests {
             "on: [push, pull_request]\n",
             "\"on\": [pull_request]\n",
             "on:\n  pull_request:\n    branches: [main]\n",
-            "on:\n  push:\n    branches: [main]\n    tags: ['v*']\n",
-            "on:\n  push:\n    paths: ['src/**']\n  workflow_dispatch:\n",
+            "on:\n  pull_request_target:\n  workflow_dispatch:\n",
+            "on:\n  push:\n  release:\n",
             "on:\n  - push\n",
         ];
         for w in branch {
@@ -1558,7 +1556,12 @@ mod ci_tests {
         let not = [
             "on:\n  push:\n    tags: ['v*']\n",
             "on:\n  push:\n    tags-ignore: ['x']\n",
-            "on:\n  release:\n    types: [published]\n",
+            "on:\n  push:\n    branches: [main]\n",
+            "on:\n  push:\n    branches: [main]\n    tags: ['v*']\n",
+            "on:\n  push:\n    paths: ['src/**']\n  workflow_dispatch:\n",
+            "on:\n  pull_request_review:\n  pull_request_review_comment:\n",
+            "on: [pull_request_review]\n",
+            "on:\n  release:\n    types: [published]\n  push:\n    tags: ['v*']\n",
             "on: [release, workflow_dispatch]\n",
             "on:\n  schedule:\n    - cron: '0 0 * * *'\n",
             "jobs:\n  a:\n    runs-on: x\n",

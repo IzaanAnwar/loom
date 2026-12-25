@@ -2320,7 +2320,8 @@ fn a_heavy_run_the_machine_cannot_take_goes_to_ci_at_once() {
     assert_eq!(out.status.code(), Some(6), "{err}");
     assert!(started.elapsed() < std::time::Duration::from_secs(4), "answered at once, not after its wait: {err}");
     assert!(err.contains("this heavy run did not start: free memory 10% (needs 15%)"), "{err}");
-    assert!(err.contains("push and let CI test it") && err.contains("--local"), "{err}");
+    assert!(err.contains("Push and let CI test it"), "{err}");
+    assert!(err.contains("If this repo's CI doesn't run these tests, add --local"), "{err}");
     assert!(err.contains("--wait applies to a run that waits"), "--wait is said to be ignored: {err}");
     assert!(!err.contains("waiting for the machine"), "it never waits: {err}");
     assert_eq!(b.json(&["lock", "list"], &[]).1, json!([]), "it holds nothing");
@@ -2474,8 +2475,8 @@ fn a_queue_wait_without_wait_ends_at_the_guards_bound() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(6), "{err}");
     assert!(err.contains("it waited 2s (`[guard] wait`) for heavy is still held by pid"), "{err}");
-    let db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
-    assert!(loom::store::Store::read(&db, |r| r.lock_waits("heavy")).unwrap().is_empty(), "it left the queue");
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    assert!(loom::store::Store::read(&mut db, |r| r.lock_waits("heavy")).unwrap().is_empty(), "it left the queue");
     std::fs::write(&release, "").unwrap();
     assert!(holder.wait().unwrap().success());
 }
