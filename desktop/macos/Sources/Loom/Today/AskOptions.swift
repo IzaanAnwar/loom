@@ -49,6 +49,7 @@ struct AskOptions: View {
                 .accessibilityHint(isRecommended ? "Recommended" : "")
             }
         }
+        .keyList(Array(options.indices), current: picked) { picked = $0 }
         .padding(.leading, -10)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Options")

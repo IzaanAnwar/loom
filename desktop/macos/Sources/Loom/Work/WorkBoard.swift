@@ -4,12 +4,13 @@ import SwiftUI
 /// The same groups as columns of cards; Not moving stays on the list. The columns share the width, centred once each
 /// is as wide as it gets; a column shows as many cards as the window is tall and unfolds the rest in place. On the
 /// plan, a card dropped on a column or before another card is planned there, and the column under the pointer lights
-/// up.
+/// up. Arrows move the open card within and across columns, Return opens it in its own window, Esc closes the panel.
 struct WorkBoard: View {
     let model: TodayModel
     let groups: [WorkGroup]
     @State private var size: CGSize = .zero
     @State private var opened: Set<String> = []
+    @FocusState private var focused: Bool
 
     private static let gap: CGFloat = 18
     /// A one-line card and the gap under it, the most a column is sure to hold; never fewer than six.
@@ -23,11 +24,12 @@ struct WorkBoard: View {
     static func fits(height: CGFloat) -> Int { max(6, Int((height - top - bottom - heading) / card)) }
 
     var body: some View {
-        let shown = groups.filter { !$0.items.isEmpty || $0.lane != nil }
+        let shown = self.shown
         let room = (size.width - 44 - Self.gap * CGFloat(max(shown.count - 1, 0))) / CGFloat(max(shown.count, 1))
         let column = min(max(Metrics.boardColumn.lowerBound, room), Metrics.boardColumn.upperBound)
         // Both ways always: a board that only scrolled down would be as wide as its columns, so when the panel took
         // room the page would push the sidebar out of the window instead of the columns scrolling.
+        ScrollViewReader { reader in
         ScrollView([.horizontal, .vertical]) {
             // A row of stacks, not a lazy grid: a lazy grid gives each cell the height it guessed, which cut titles
             // that had room for another line.
@@ -47,7 +49,62 @@ struct WorkBoard: View {
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .pageScroll()
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(.downArrow) { move(.down) }
+        .onKeyPress(.upArrow) { move(.up) }
+        .onKeyPress(.rightArrow) { move(.right) }
+        .onKeyPress(.leftArrow) { move(.left) }
+        .onKeyPress(.return) {
+            guard let selection = model.selection else { return .ignored }
+            model.openWindow(selection)
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            guard model.selection != nil else { return .ignored }
+            model.select(nil)
+            return .handled
+        }
+        .onAppear { focused = true }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        // An arrow to a card off screen brings it into view.
+        .onChange(of: model.selection) { _, selection in
+            if let selection { reader.scrollTo(selection) }
+        }
+        }
+    }
+
+    private var shown: [WorkGroup] { groups.filter { !$0.items.isEmpty || $0.lane != nil } }
+
+    /// Opens the card an arrow points to among the cards each column shows.
+    private func move(_ step: BoardStep) -> KeyPress.Result {
+        let limit = Self.fits(height: size.height)
+        let columns = shown.map { group in (opened.contains(group.id) ? group.items : Array(group.items.prefix(limit))).map(\.selection) }
+        guard let next = step.next(from: model.selection, in: columns) else { return .ignored }
+        model.select(next)
+        return .handled
+    }
+}
+
+/// An arrow on the board: up and down within a column, left and right to the same row of the next column with cards.
+nonisolated enum BoardStep {
+    case up, down, left, right
+
+    /// The card to open next, from `current` in `columns`; the first card when none is open.
+    func next<ID: Equatable>(from current: ID?, in columns: [[ID]]) -> ID? {
+        guard let current, let column = columns.firstIndex(where: { $0.contains(current) }),
+              let row = columns[column].firstIndex(of: current) else {
+            return columns.first { !$0.isEmpty }?.first
+        }
+        switch self {
+        case .up: return columns[column][max(row - 1, 0)]
+        case .down: return columns[column][min(row + 1, columns[column].count - 1)]
+        case .left, .right:
+            let ahead = self == .right ? Array(columns[(column + 1)...]) : Array(columns[..<column].reversed())
+            guard let target = ahead.first(where: { !$0.isEmpty }) else { return current }
+            return target[min(row, target.count - 1)]
+        }
     }
 }
 
@@ -81,6 +138,7 @@ private struct BoardColumn: View {
             ForEach(isOpen ? group.items : Array(group.items.prefix(limit))) { item in
                 WorkCard(model: model, item: item, finished: group.isFinished,
                          selected: model.selection == item.selection)
+                    .id(item.selection)
                     .plansDrop(model, on: group.lane, before: item.id)
                     .transition(.opacity.animation(Motion.swap))
             }

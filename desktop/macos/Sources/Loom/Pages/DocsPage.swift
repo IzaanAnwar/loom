@@ -111,18 +111,22 @@ private struct DocsList: View {
     let pick: (String) -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 1) {
-                SectionLabel("Opened for you", top: 4)
-                ForEach(docs) { doc in
-                    DocRow(doc: doc, isOn: path == doc.path, pick: pick).equatable()
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    SectionLabel("Opened for you", top: 4)
+                    ForEach(docs) { doc in
+                        DocRow(doc: doc, isOn: path == doc.path, pick: pick).equatable().id(doc.path)
+                    }
                 }
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .padding(.bottom, 20)
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 20)
+            .scrollIndicators(.never)
+            .keyList(docs.map(\.path), current: path, pick: pick)
+            .onChange(of: path) { if let path { reader.scrollTo(path) } }
         }
-        .scrollIndicators(.never)
     }
 }
 

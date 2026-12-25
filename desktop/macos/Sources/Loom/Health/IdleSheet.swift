@@ -29,6 +29,8 @@ struct IdleSheet: View {
             footer
         }
         .frame(width: HealthSheetSize.width, height: HealthSheetSize.height)
+        // Esc closes it in every state, the finished one too, whose only button is Done.
+        .closesSheetOnEscape(close)
         .onAppear { picked = Set(rows.map(\.pid)) }
         .task {
             await data.load(model)

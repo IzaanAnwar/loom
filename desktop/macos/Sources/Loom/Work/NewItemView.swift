@@ -46,12 +46,16 @@ struct NewItemView: View {
         .frame(width: Metrics.sheet)
         .navigationTitle("New Shared Item")
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
             ToolbarItem(placement: .confirmationAction) {
                 ActionButton("Create") { await create() }
+                    .keyboardShortcut(.defaultAction)
                     .off(title.trimmed.isEmpty ? "Give it a title first" : nil)
             }
         }
+        .closesSheetOnEscape { dismiss() }
         .onAppear { focused = true }
         .task { await model.loadTeammates() }
     }

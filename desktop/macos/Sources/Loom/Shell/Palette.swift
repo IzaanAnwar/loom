@@ -33,6 +33,7 @@ struct SearchPalette: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .motion(model.search ? Motion.appear : Motion.leave, value: model.search)
+        .closesOnEscape(model.search) { close() }
     }
 
     /// The search is logged before its words are cleared, so a palette closed without a click still counts.

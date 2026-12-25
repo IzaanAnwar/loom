@@ -36,6 +36,8 @@ struct MenuBarPanel: View {
     /// The panel's window, and whether it is open: AppKit says, as its window takes and gives up the keyboard.
     @State private var host: ObjectIdentifier?
     @State private var isOpen = false
+    /// The ask the arrow keys are on; Return opens it in loom.
+    @State private var highlighted: String?
     @Environment(\.colorSchemeContrast) private var contrast
 
     init(model: TodayModel, free: Int64? = nil, floor: Double? = nil) {
@@ -77,7 +79,10 @@ struct MenuBarPanel: View {
             if isHost(note) { opened() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
-            if isHost(note) { isOpen = false }
+            if isHost(note) {
+                isOpen = false
+                highlighted = nil
+            }
         }
         .task(id: model.refreshCount) {
             guard isOpen else { return }
@@ -117,11 +122,13 @@ struct MenuBarPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             header(board, count).padding(.horizontal, Self.edge)
             if let board, board.owner, board.hidden == nil {
+                let top = PanelNeeds.top(board)
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(PanelNeeds.top(board), id: \.id) { need in
-                        PanelNeedRow(model: model, need: need) { open(need.id) }
+                    ForEach(top, id: \.id) { need in
+                        PanelNeedRow(model: model, need: need, highlighted: highlighted == need.id) { open(need.id) }
                     }
                 }
+                .keyList(top.map(\.id), current: highlighted, takesFocus: true) { highlighted = $0 } open: { open($0) }
                 .padding(.horizontal, Self.edge - PanelNeedRow.inset)
                 if count == 0 {
                     Text("Agents ask here when they are stuck.").font(TextStyle.callout).foregroundStyle(Ink.secondary)
@@ -186,7 +193,8 @@ struct MenuBarPanel: View {
             .fixedSize()
             .help("Settings, full throttle options and Quit")
             .accessibilityLabel("More: Settings, full throttle options and Quit")
-            Button("Open loom") { open() }
+            // Return opens the ask the arrows are on, else Today.
+            Button("Open loom") { open(highlighted) }
                 .buttonStyle(PanelButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .help("Open loom’s window (↩)")
@@ -281,6 +289,7 @@ enum PanelNeeds {
 private struct PanelNeedRow: View {
     let model: TodayModel
     let need: Need
+    var highlighted = false
     let open: () -> Void
 
     @Environment(\.colorSchemeContrast) private var contrast
@@ -309,7 +318,7 @@ private struct PanelNeedRow: View {
                     .padding(.vertical, 5)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.row())
+                .buttonStyle(.row(selected: highlighted))
                 .accessibilityLabel("\(spokenFacts): \(need.short)")
                 .accessibilityHint("Opens it in loom")
                 button(action)

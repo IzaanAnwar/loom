@@ -28,6 +28,12 @@ struct NeedList: View {
                     .transition(.reducible(.opacity))
             }
         }
+        .keyList(needs.map(\.id), current: model.openNeed, takesFocus: true, clickFocuses: false) { id in
+            withMotion(Motion.fold) { model.openNeed = id }
+        } open: { id in
+            let isOpen = model.openNeed == id
+            withMotion(isOpen ? Motion.shut : Motion.fold) { model.openNeed = isOpen ? nil : id }
+        }
         .onChange(of: needs.map(\.id), initial: true) { _, ids in update(ids) }
     }
 

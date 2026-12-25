@@ -26,6 +26,8 @@ struct CleanSheet: View {
             footer
         }
         .frame(width: HealthSheetSize.width, height: HealthSheetSize.height)
+        // Esc closes it in every state, the finished one too, whose only button is Done.
+        .closesSheetOnEscape(close)
         .onAppear { show(data.value) }
         .task { await read() }
     }

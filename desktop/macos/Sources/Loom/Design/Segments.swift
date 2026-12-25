@@ -14,8 +14,7 @@ struct Segments<Value: Hashable>: View {
             ForEach(options, id: \.value) { option in
                 let isOn = option.value == current
                 Button {
-                    picked = option.value
-                    afterThisFrame { selection = option.value }
+                    pick(option.value)
                 } label: {
                     Text(option.title)
                         .font(isOn ? TextStyle.rowTitle : TextStyle.body)
@@ -39,8 +38,15 @@ struct Segments<Value: Hashable>: View {
         .padding(2)
         .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
         .fixedSize()
+        // ← and → move the thumb, as in a segmented control.
+        .keyList(options.map(\.value), current: current, axis: .horizontal, pick: pick)
         .accessibilityElement(children: .contain)
         .onChange(of: selection) { _, value in if picked != value { picked = nil } }
+    }
+
+    private func pick(_ value: Value) {
+        picked = value
+        afterThisFrame { selection = value }
     }
 }
 

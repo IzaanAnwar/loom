@@ -422,7 +422,7 @@ struct RoomSecrets: View {
             .pageScroll()
         }
         .sheet(item: Binding(get: { opened.map(OpenedSend.init) }, set: { if $0 == nil { opened = nil } })) { send in
-            OpenedSecret(model: model, value: send.value) { opened = nil }
+            OpenedSecret(model: model, value: send.value) { opened = nil }.closesSheetOnEscape { opened = nil }
         }
     }
 
@@ -473,6 +473,7 @@ struct SecretSendSheet: View {
     @State private var to = ""
     @State private var label = ""
     @State private var value = ""
+    @FocusState private var naming: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -486,7 +487,7 @@ struct SecretSendSheet: View {
                     Text("Choose a teammate").tag("")
                     ForEach(model.teammates) { person in Text(person.label).tag(person.id) }
                 }
-                TextField("What it is", text: $label, prompt: Text("Shown to them"))
+                TextField("What it is", text: $label, prompt: Text("Shown to them")).focused($naming)
                 SecureField("Secret", text: $value)
             }
             .formStyle(.columns)
@@ -507,6 +508,7 @@ struct SecretSendSheet: View {
         }
         .padding(20)
         .frame(width: Metrics.sheet)
+        .onAppear { naming = true }
         .onDisappear { value = "" }
     }
 }

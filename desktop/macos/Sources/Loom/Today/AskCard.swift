@@ -70,7 +70,26 @@ struct AskCard: View {
     /// shown apart, in its block, and why it matters now under it.
     private func body(isCommand: Bool) -> String? {
         let said = isCommand ? ask.commandLeadIn : ask.ask == ask.headline ? nil : ask.ask
-        return [ask.situation, said].compactMap { $0 }.joined(separator: "\n\n").withoutLeading(ask.headline, ask.short)
+        let text = [ask.situation, said].compactMap { $0 }.joined(separator: "\n\n").withoutLeading(ask.headline, ask.short)
+        return text.flatMap { Self.withoutEchoes($0, of: ask.headline) }
+    }
+
+    /// The text without a paragraph's opening sentence that only says the headline again in other words: most of its
+    /// words are the headline's. Nil when nothing else is left.
+    static func withoutEchoes(_ text: String, of headline: String) -> String? {
+        func words(_ text: some StringProtocol) -> [String] {
+            text.lowercased().split { $0.isWhitespace || "(),:;.?!".contains($0) }.map(String.init).filter { $0.count > 2 }
+        }
+        let named = Set(words(headline))
+        let paragraphs = text.components(separatedBy: "\n\n").compactMap { paragraph -> String? in
+            guard let end = paragraph.firstIndex(where: { ".?!\n".contains($0) }) else { return paragraph }
+            let opening = words(paragraph[...end])
+            let echoed = opening.filter(named.contains).count
+            guard opening.count >= 3, Double(echoed) >= Double(opening.count) * 0.6 else { return paragraph }
+            let rest = paragraph[paragraph.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            return rest.isEmpty ? nil : rest
+        }
+        return paragraphs.isEmpty ? nil : paragraphs.joined(separator: "\n\n")
     }
 
     private var header: some View {
