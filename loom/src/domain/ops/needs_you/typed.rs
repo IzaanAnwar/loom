@@ -27,11 +27,13 @@ pub fn owner_types(text: &str) -> Option<String> {
     None
 }
 
-/// A code span that is a command: it starts with a program's name, or it is a script to run.
+/// A code span that is a command: a program's name with what it does (`git push`, not a bare `git`), or a script to
+/// run.
 fn is_command(span: &str) -> bool {
-    let span = span.trim();
-    let first = span.split_whitespace().next().unwrap_or_default();
-    PROGRAMS.contains(&first) || first.starts_with("./") || (first.ends_with(".sh") && first.contains('/'))
+    let words: Vec<&str> = span.split_whitespace().collect();
+    let first = words.first().copied().unwrap_or_default();
+    let program = PROGRAMS.contains(&first) && words.len() > 1;
+    program || first.starts_with("./") || (first.ends_with(".sh") && first.contains('/'))
 }
 
 /// Why `decide ask` refuses an ask the owner would have to type.
@@ -98,8 +100,13 @@ mod tests {
         for t in typed {
             assert!(owner_types(t).is_some(), "{t}");
         }
-        for t in ["Approve the release of `mon.v0.1.9`?", "Keep `config.toml` as it is?", "Which name: cache or store?"]
-        {
+        let plain = [
+            "Approve the release of `mon.v0.1.9`?",
+            "Keep `config.toml` as it is?",
+            "Which name: cache or store?",
+            "Keep the `git` history as it is?",
+        ];
+        for t in plain {
             assert!(owner_types(t).is_none(), "{t}");
         }
     }
