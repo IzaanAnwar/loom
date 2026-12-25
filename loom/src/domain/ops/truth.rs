@@ -364,20 +364,11 @@ mod tests {
     /// Every fact kind loom emits is in `FACT_KINDS`, and nothing else is.
     #[test]
     fn the_fact_kinds_are_every_fact_and_only_facts() {
-        let src = include_str!("../event.rs");
-        let ty = &src[src.find("pub mod ty").unwrap()..];
-        let ty = &ty[..ty.find("\n}\n").unwrap()];
-        let mut kinds = Vec::new();
-        for line in ty.lines().map(str::trim).filter(|l| l.starts_with("pub const ") && l.contains(": &str = \"")) {
-            let v = line.split('"').nth(1).unwrap();
-            kinds.push(v.to_string());
+        for kind in ty::ALL {
+            assert_eq!(is_fact(kind), FACT_KINDS.contains(kind), "{kind}");
         }
-        assert!(kinds.len() > 100, "{}", kinds.len());
-        for k in &kinds {
-            assert_eq!(is_fact(k), FACT_KINDS.contains(&k.as_str()), "{k}");
-        }
-        for k in FACT_KINDS {
-            assert!(kinds.iter().any(|x| x == k), "{k}");
+        for kind in FACT_KINDS {
+            assert!(ty::ALL.contains(kind), "{kind}");
         }
     }
 }

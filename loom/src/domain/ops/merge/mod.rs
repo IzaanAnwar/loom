@@ -198,6 +198,9 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::resul
 /// Why the caller may not merge `pr` at all: someone else's PR; for an agent, a PR the owner merges and didn't hand
 /// it, or a merge without green CI.
 fn refusal(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<Option<String>> {
+    if let Some(b) = pr.branch.as_deref().filter(|b| super::yard::is_yard(b)) {
+        return Ok(Some(super::yard::local_only(b, "be merged")));
+    }
     if let Err(e) = who::refuse_others(ctx.cfg, pr) {
         return Ok(Some(e.message));
     }

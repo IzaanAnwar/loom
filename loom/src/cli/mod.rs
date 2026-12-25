@@ -249,6 +249,17 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<core::throttle::ThrottleCmd>,
     },
+    /// The workshop yard: `loom yard open <slug> --why "<idea>"` gives a subagent a local-only branch for its own
+    /// idea (one builder at a time, 5% of a day's run time, 72h).
+    Yard {
+        #[command(subcommand)]
+        cmd: Option<core::yard::YardCmd>,
+    },
+    /// Laws: the owner's standing grants over one kind of ask; `loom law make config:gh.repos`.
+    Law {
+        #[command(subcommand)]
+        cmd: Option<core::yard::LawCmd>,
+    },
     /// Full access for agents: the owner grants, revokes, anyone reads it.
     #[command(subcommand)]
     Grant(core::grant::GrantCmd),
@@ -337,6 +348,13 @@ pub enum Command {
     /// its classes (classes, class) and per-area counts (areas).
     #[command(subcommand)]
     Mistake(core::mistake::MistakeCmd),
+    /// Prove a limit real (`limit prove`), or list the proved ones: a subagent's report that claims one without proof
+    /// is pushed back while `principles.no_self_limits` is on.
+    #[command(subcommand)]
+    Limit(core::principles::LimitCmd),
+    /// What the first-principles and no-self-limits checks caught (`principles report`).
+    #[command(subcommand)]
+    Principles(core::principles::PrinciplesCmd),
     /// Review findings: a blocker needs a repro, a rerun settles it (add, list, resolve).
     #[command(subcommand)]
     Finding(core::finding::FindingCmd),
@@ -446,6 +464,8 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Comment(a) => core::work::comment(app, a),
         C::Owner { cmd } => core::owner::run(app, cmd),
         C::Throttle { cmd } => core::throttle::run(app, cmd),
+        C::Yard { cmd } => core::yard::run(app, cmd),
+        C::Law { cmd } => core::yard::law(app, cmd),
         C::Run(c) => core::run::run(app, c),
         C::Roadmap(a) => core::work::roadmap(app, a),
         C::Next(a) => core::run::next(app, a),
@@ -521,6 +541,8 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Room(c) => core::room::run(app, c),
         C::Desk(c) => core::desk::run(app, c),
         C::Mistake(c) => core::mistake::run(app, c),
+        C::Limit(c) => core::principles::limit(app, c),
+        C::Principles(c) => core::principles::run(app, c),
         C::Finding(c) => core::finding::run(app, c),
         C::Flake(c) => core::flake::run(app, c),
         C::Usage(c) => core::usage::run(app, c),

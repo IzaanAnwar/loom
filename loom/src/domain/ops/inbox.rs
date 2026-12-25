@@ -5,7 +5,7 @@ use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{EventQuery, Tx};
 
-use super::Ctx;
+use super::{Ctx, Quiet};
 
 /// Undelivered owner actions for the session, oldest first (a detached wait's end is one: `loom inbox` settles the
 /// session's waits first); also a liveness touch for the session, and the wake module's heartbeat (the hooks module
@@ -179,14 +179,14 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str, seqs: &[i64]) -> Result
 
 /// Retargets undelivered items whose session ended, went silent for `runs.lost_after`, or was never set.
 pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<InboxAdopt> {
-    let silent_since = ctx.now.minus(ctx.cfg.lost_after()?);
+    let quiet = Quiet::of(ctx)?;
     let pending = tx.events(&EventQuery { undelivered: true, ..Default::default() })?;
     let mut adopted = Vec::new();
     for e in pending.into_iter().filter(|e| e.kind != ty::MSG_RECEIVED) {
         let dead = match e.to_session.as_deref() {
             None => true,
             Some(s) if s == session_id => false,
-            Some(s) => tx.session(s)?.is_none_or(|s| s.ended_at.is_some() || s.last_seen_at < silent_since),
+            Some(s) => tx.session(s)?.is_none_or(|s| s.ended_at.is_some() || quiet.holds(ctx.now, s.last_seen_at)),
         };
         if dead {
             tx.set_inbox_target(e.seq, session_id)?;

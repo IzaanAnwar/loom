@@ -1,240 +1,138 @@
 import SwiftUI
 
+/// Today: one headline, the asks oldest first with one open at a time, then what is being worked on, then what
+/// finished today. The eye lands on the open ask; everything under it stays quiet.
 struct TodayView: View {
     let model: TodayModel
+    @State private var wide = false
+    /// Whether the last ask is still leaving the list: the asks column stays until it has, so the work column never
+    /// jumps under an ask still fading out. Arriving needs no wait: the data says it in the same frame.
+    @State private var asksLeaving = false
+
+    /// The asks and the work side by side, and the page width from which they fit with the column's margins.
+    private static let sideBySideWidth = Metrics.column + Metrics.sideGap + Metrics.sideColumn
+    private static let wideFrom = sideBySideWidth + Metrics.pageColumnMargins
 
     var body: some View {
-        Group {
-            if let board = model.snapshot {
+        PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) {
+            PresenceControl(model: model)
+        } content: {
+            VStack(alignment: .leading, spacing: 0) {
+                ThrottleNote(model: model)
+                page
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        if let board = model.snapshot {
+            ScrollViewReader { reader in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        NeedsYou(board: board, model: model)
-                        rows("Today’s items", board.today)
-                        rows("In progress", board.inProgress)
-                        rows("Done today", board.doneToday)
-                        ForEach(board.warnings, id: \.self) { warning in
-                            Label(warning, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
-                        }
+                    // Wide, what agents are on and what finished stand beside the asks, all in view at once; narrower,
+                    // or with nothing to answer, they follow the headline in one column. One tree either way, so a
+                    // width change keeps a half-typed reply and a picked answer.
+                    let sideBySide = wide && (board.needsYouCount > 0 || asksLeaving)
+                    let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: Metrics.sideGap))
+                                            : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                    layout {
+                        asks(board).frame(width: sideBySide ? Metrics.column : nil)
+                        work(board, narrow: sideBySide).frame(width: sideBySide ? Metrics.sideColumn : nil)
+                            .padding(.top, sideBySide ? Metrics.sideColumnTop : 0)
                     }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .pageColumn(sideBySide ? Self.sideBySideWidth : Metrics.column)
                 }
-            } else if let error = model.error {
-                ContentUnavailableView("Can’t open Loom", systemImage: "exclamationmark.triangle", description: Text(error))
-            } else {
-                ProgressView("Opening Loom")
+                .pageScroll()
+                .onGeometryChange(for: Bool.self) { [wideFrom = Self.wideFrom] in $0.size.width >= wideFrom } action: { wide = $0 }
+                .onChange(of: board.needsYouCount > 0) { had, has in asksLeaving = had && !has }
+                // With no list of asks in this window, none is left to say it has gone.
+                .onChange(of: board.owner) { _, owner in if !owner { asksLeaving = false } }
+                .onChange(of: model.wantedAsk, initial: true) { _, wanted in
+                    guard let wanted else { return }
+                    let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }
+                    if let need {
+                        withMotion(Motion.fold) { model.openNeed = need.id }
+                        reader.scrollTo(need.id, anchor: .top)
+                    } else {
+                        model.notice = "That ask is no longer open"
+                    }
+                    model.wantedAsk = nil
+                }
             }
+        } else if let error = model.error {
+            ErrorState(title: "loom can’t read its data", reason: error) { await model.refresh() }
+        } else {
+            LoadingMark()
         }
-        .navigationTitle("Today")
     }
 
-    private func rows(_ heading: String, _ cards: [AgentCard]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            SectionHeading(title: heading, count: cards.count)
-            if cards.isEmpty { Text("No items").foregroundStyle(.secondary).padding(.horizontal, 8) }
-            ForEach(cards) { card in AgentRow(card: card, model: model) }
+    private func asks(_ board: TodaySnapshot) -> some View {
+        let needs = Need.all(board)
+        return VStack(alignment: .leading, spacing: 0) {
+            PageHeadline(title: headline(board), lead: lead(board, needs), stakes: board.owner ? held(needs) : nil)
+            if board.owner {
+                NeedList(model: model, needs: needs) { withMotion(Motion.close) { asksLeaving = false } }
+                AnswerHistory(model: model)
+            } else if let hidden = board.hidden {
+                HiddenCard(hidden: hidden)
+            }
         }
+    }
+
+    private func work(_ board: TodaySnapshot, narrow: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ItemSection(model: model, title: "Being worked on", items: model.agentItems.filter { $0.place == .workedOn },
+                        none: "No agent is on an item right now.", narrow: narrow)
+            // Nothing finished yet is no news: the heading comes with the first item that finishes.
+            if !model.finishedToday.isEmpty {
+                ItemSection(model: model, title: "Finished today", items: model.finishedToday,
+                            none: "", finished: true, narrow: narrow)
+            }
+            if board.owner { TodayDigest(model: model, shownAsks: Set(needs(board))) }
+            if let decided = board.decidedForYou, !decided.isEmpty { DecidedSection(lines: decided) }
+        }
+    }
+
+    /// The asks Today already lists, so the digest never lists one twice.
+    private func needs(_ board: TodaySnapshot) -> [String] { Need.all(board).map(\.id) }
+
+    private func headline(_ board: TodaySnapshot) -> String {
+        guard board.owner else { return "Today" }
+        switch board.needsYouCount {
+        case 0: return "Nothing needs you"
+        case 1: return "1 thing needs you"
+        case let n: return "\(n) things need you"
+        }
+    }
+
+    /// What is at stake, not how to use the page: how long the oldest has waited; `held` says how many hold work back.
+    private func lead(_ board: TodaySnapshot, _ needs: [Need]) -> String? {
+        if !board.owner { return "Your asks show only in the window you open yourself." }
+        guard !needs.isEmpty else { return "Agents ask here when they are stuck." }
+        if let oldest = needs.compactMap(\.at).min() { return "Oldest \(age(oldest))" }
+        return held(needs) == nil ? "The oldest comes first." : nil
+    }
+
+    /// How many asks are gates that hold work back, in the waits orange after the lead.
+    private func held(_ needs: [Need]) -> String? {
+        let gates = needs.filter { if case .ask(let ask) = $0.kind { ask.gate != nil } else { false } }.count
+        return gates > 0 ? "\(gates) hold\(gates == 1 ? "s" : "") work back" : nil
     }
 }
 
-/// What waits on the owner, first and in full: decisions (gates before the rest), asks, reviews and blocked items.
-private struct NeedsYou: View {
-    let board: TodaySnapshot
+/// Full throttle's line while it is on, from Today's own read: agents settle what they can and the owner reads
+/// their choices under Decided for you.
+private struct ThrottleNote: View {
     let model: TodayModel
 
-    private var decisions: [OwnerAsk] {
-        board.decisions.filter { $0.gateFor != nil } + board.decisions.filter { $0.gateFor == nil }
-    }
-
-    private var count: Int {
-        board.decisions.count + board.asks.count + board.reviews.count + board.blocked.count
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeading(title: "Needs you", count: count)
-            if !board.owner {
-                Label("Your decisions are hidden: Loom was opened from an agent session.", systemImage: "lock")
-                    .foregroundStyle(.secondary)
-            } else if count == 0 {
-                Text("Nothing needs you.").foregroundStyle(.secondary)
-            }
-            ForEach(decisions) { decision in
-                DecisionCard(decision: decision, disabled: model.isActing) { answer in
-                    Task { await model.answer(decision.id, answer) }
-                }
-            }
-            ForEach(board.asks) { message in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(message.fromName ?? message.id).font(.headline)
-                        Spacer()
-                        Since(text: message.at)
-                    }
-                    Text(message.text).fixedSize(horizontal: false, vertical: true)
-                }
-                .textSelection(.enabled)
-                .card()
-            }
-            ForEach(board.reviews) { review in
-                Link(destination: review.url) {
-                    Label(review.title ?? review.url.absoluteString, systemImage: "arrow.up.right.square")
-                }
-                .card()
-            }
-            ForEach(board.blocked) { item in AgentRow(card: item, model: model) }
+        if let line = model.snapshot?.throttleLine {
+            Label(line, systemImage: "bolt.fill")
+                .font(TextStyle.caption)
+                .foregroundStyle(Ink.secondary)
+                .help("To turn it off, run “loom throttle off” in Terminal.")
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
         }
-    }
-}
-
-struct SectionHeading: View {
-    let title: String
-    let count: Int
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title).font(.title3.weight(.semibold))
-            if count > 0 { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
-        }
-        .padding(.bottom, 4)
-    }
-}
-
-/// One item, compactly: title, stage (from facts), PR with its CI, who is on it, and its id.
-struct AgentRow: View {
-    let card: AgentCard
-    let model: TodayModel
-
-    private var selected: Bool { model.selection == .agent(card.id) }
-
-    var body: some View {
-        Button { model.select(.agent(card.id)) } label: {
-            HStack(spacing: 10) {
-                Text(card.title).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 8)
-                Text(card.stage.words).foregroundStyle(.secondary)
-                if let pr = card.pr {
-                    Label("#\(pr.number)", systemImage: pr.symbol)
-                        .foregroundStyle(pr.tint)
-                        .help("PR #\(pr.number): \(pr.state), CI \(pr.ci)")
-                }
-                if let on = card.on {
-                    Label(on, systemImage: "person").lineLimit(1).foregroundStyle(.secondary)
-                }
-                Text(card.id).foregroundStyle(.secondary).monospaced()
-            }
-            .font(.callout)
-            .padding(.vertical, 5)
-            .padding(.horizontal, 8)
-            .background(selected ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-extension AgentCard.PullRequest {
-    var symbol: String {
-        if state == "merged" { return "arrow.triangle.merge" }
-        switch ci {
-        case "success": return "checkmark.circle"
-        case "failure": return "xmark.circle"
-        case "pending": return "clock"
-        default: return "circle.dashed"
-        }
-    }
-
-    var tint: Color {
-        if state == "merged" { return .purple }
-        switch ci {
-        case "success": return .green
-        case "failure": return .red
-        case "pending": return .orange
-        default: return .secondary
-        }
-    }
-}
-
-private struct Since: View {
-    let text: String
-
-    var body: some View {
-        if let date = text.loomDate {
-            Text(date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct DecisionCard: View {
-    let decision: OwnerAsk
-    let disabled: Bool
-    let answer: (String) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                if let gate = decision.gateFor {
-                    Text("\(gate.capitalized) gate")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.18), in: Capsule())
-                }
-                Text(decision.what).font(.headline)
-                Spacer()
-                Since(text: decision.openedAt)
-            }
-            Text(decision.ask)
-            if let situation = decision.context.situation { Text(situation).foregroundStyle(.secondary) }
-            Text(decision.unblocks).foregroundStyle(.secondary)
-            if let work = decision.work {
-                Label("\(work.title) · \(work.id)", systemImage: "cpu").foregroundStyle(.secondary)
-            }
-            if let session = decision.sessionName {
-                Label("Asked by \(session)", systemImage: "person").foregroundStyle(.secondary)
-            }
-            ForEach(Array((decision.context.fields ?? []).enumerated()), id: \.offset) { entry in
-                LabeledContent(entry.element.name, value: entry.element.value)
-            }
-            if let diff = decision.context.diff {
-                LabeledContent("Before", value: diff.before)
-                LabeledContent("After", value: diff.after)
-            }
-            if let verify = decision.context.verify { Text(verify).foregroundStyle(.secondary) }
-            if decision.options.isEmpty {
-                HStack {
-                    Button("Approve") { answer("Approve") }.buttonStyle(.borderedProminent)
-                    Button("Reject", role: .destructive) { answer("Reject") }
-                }
-                .disabled(disabled)
-            } else {
-                ForEach(decision.options.indices, id: \.self) { index in
-                    HStack(alignment: .firstTextBaseline) {
-                        if index == 0 {
-                            Button(decision.options[index]) { answer(decision.options[index]) }
-                                .buttonStyle(.borderedProminent)
-                        } else {
-                            Button(decision.options[index]) { answer(decision.options[index]) }
-                        }
-                        if decision.context.descriptions.indices.contains(index) {
-                            Text(decision.context.descriptions[index]).foregroundStyle(.secondary)
-                        }
-                    }
-                    .disabled(disabled)
-                }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .textSelection(.enabled)
-        .card()
-    }
-}
-
-extension View {
-    /// A quiet panel for one thing that needs the owner, in light and dark mode.
-    func card() -> some View {
-        padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 }

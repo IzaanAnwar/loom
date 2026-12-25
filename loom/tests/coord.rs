@@ -69,9 +69,12 @@ fn the_builder_limit_queues_with_place_and_eta_and_only_builders_count() {
     }
     hour_long_history(&mut env);
     let live: Vec<String> = (0..3).map(|n| env.work(&format!("live {n}"))).collect();
-    for w in &live {
+    let full = |env: &mut Env| read(env, |r, ctx| ops::coord::view(r, ctx, Vec::new())).builders_full;
+    for (n, w) in live.iter().enumerate() {
+        assert!(!full(&mut env), "{n} of 3 builders leaves room");
         env.builder("s0", w).unwrap();
     }
+    assert!(full(&mut env), "3 of 3 is full, as the queue below says");
     env.advance(20);
     let w1 = env.work("queued one");
     let w2 = env.work("queued two");
@@ -1284,6 +1287,7 @@ fn a_run_with_a_call_in_flight_is_not_lost() {
         agent: Some("ag-1".into()),
         command: "cargo test".into(),
         calls_loom: false,
+        blocks: None,
         at: env.now(),
     };
     env.as_(&human(), |tx, _| ops::call::start(tx, &call));

@@ -143,6 +143,15 @@ pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
     (clip(&head, 220), (!seen.is_empty()).then(|| clip(&seen.join(" · "), 240)))
 }
 
+/// An ask as a list names it: what it is about, without its "From X, ITEM-n (…):" lead, as a short name.
+pub fn short_name(what: &str) -> String {
+    let (_, topic) = split_from(what);
+    let first = sentences(&topic).into_iter().next().unwrap_or(topic);
+    let name = super::epic_rows::short_name(first.trim_end_matches('.'));
+    let mut chars = name.chars();
+    chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+}
+
 /// A "why it matters" loom wrote, not the asker: the pop-up's old "Nami's next step (on ITEM-n)", its "ITEM-n “…”
 /// waits on this answer", or none. The card says it afresh from the item (where it stands now), as no chip.
 pub fn placeholder_why(why: &str) -> bool {
@@ -380,7 +389,9 @@ pub struct MergeFacts {
     /// Screenshot paths or links from the item's evidence, for a PR the owner looks at.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub screenshots: Vec<String>,
-    /// The owner looks at its screenshots before it merges.
+    /// Which line it is: `ready` (the owner merges it) or `look` (its agent merges it once he says it looks good).
+    pub line: super::merge::Line,
+    /// The owner looks at its screenshots before it merges, on either line.
     pub look: bool,
     /// On a "Ready to merge" line, when the PR's base as last synced doesn't require branches to be up to date: what a
     /// push to it in the last seconds would do.
@@ -394,9 +405,9 @@ pub fn merge_headline(m: &MergeFacts) -> String {
         Some(t) => format!("{}: {t}", m.pr_label),
         None => m.pr_label.clone(),
     };
-    match m.look {
-        true => format!("Look at {pr} before it merges"),
-        false => format!("Ready to merge {pr}"),
+    match m.line {
+        super::merge::Line::Look => format!("Look at {pr} before it merges"),
+        super::merge::Line::Ready => format!("Ready to merge {pr}"),
     }
 }
 
@@ -474,6 +485,7 @@ pub fn merge_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<
         reason,
         files_changed: p.detail.changed_files.or((!p.detail.files.is_empty()).then_some(p.detail.files.len() as u32)),
         rounds: p.review_rounds,
+        line: mark.line,
         look,
         base_warning: (mark.line == super::merge::Line::Ready).then(|| super::merge::base_warning(&p)).flatten(),
         ..Default::default()
@@ -518,6 +530,18 @@ pub fn merge_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ask_is_named_by_what_it_is_about() {
+        for (what, name) in [
+            ("From Aki, ENG-298 (Jira OPS-181): run the prod restore drill. The runbook draft is below; everything is in place.", "Run the prod restore drill"),
+            ("Cloud credit balance and expiry, from Kai's cost review", "Cloud credit balance and expiry, from Kai's cost review"),
+            ("Remove our leftover lock on the preprod state; from Nami, ENG-895 (cookie fix)", "Remove our leftover lock on the preprod state"),
+            ("Is the new page right?", "Is the new page right?"),
+        ] {
+            assert_eq!(short_name(what), name);
+        }
+    }
 
     /// D-1014's words: the headline is its header and the sentence that asks; "From Nami, ITEM-607 …" is context.
     #[test]

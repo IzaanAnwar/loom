@@ -168,6 +168,7 @@ fn only_the_chosen_accounts_are_read() {
     assert_eq!((report["read"]["from"].clone(), report["read"]["prompts"].clone()), (serde_json::json!([]), 0.into()));
 }
 
+#[cfg(unix)] // archive moves folders through directory handles, which loom has on Unix only
 #[test]
 fn archive_moves_the_planned_skill_restore_brings_it_back_and_both_are_recorded() {
     let bin = Bin::new("skills-cli-archive");

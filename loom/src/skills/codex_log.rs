@@ -154,7 +154,7 @@ fn message_text(p: &Value) -> String {
 }
 
 /// A call's output as text, whichever shape Codex wrote it in.
-fn output_text(output: &Value) -> String {
+pub(crate) fn output_text(output: &Value) -> String {
     match output {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect(),
@@ -164,7 +164,7 @@ fn output_text(output: &Value) -> String {
 }
 
 /// The call's command text, and the directory it ran in when the call says.
-fn call_text(p: &Value) -> (String, Option<PathBuf>) {
+pub(crate) fn call_text(p: &Value) -> (String, Option<PathBuf>) {
     if let Some(args) = p.get("arguments").and_then(Value::as_str) {
         let parsed: Option<Value> = serde_json::from_str(args).ok();
         let cmd = parsed.as_ref().and_then(|v| v.get("cmd").or_else(|| v.get("command")));
@@ -213,6 +213,7 @@ mod tests {
         let cmd = "sed -n 1,200p /h/.codex/skills/alpha/SKILL.md && cat '/h/.agents/skills/beta/SKILL.md'";
         let got: Vec<&str> = skill_paths(cmd).collect();
         assert_eq!(got, ["/h/.codex/skills/alpha/SKILL.md", "/h/.agents/skills/beta/SKILL.md"]);
-        assert_eq!(absolute("skills/alpha/SKILL.md", Some(Path::new("/h/proj"))), "/h/proj/skills/alpha/SKILL.md");
+        let joined = absolute("skills/alpha/SKILL.md", Some(Path::new("/h/proj")));
+        assert_eq!(Path::new(&joined), Path::new("/h/proj/skills/alpha/SKILL.md"), "{joined}");
     }
 }

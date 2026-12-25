@@ -1,6 +1,5 @@
 # Windows UI tests: drives the published Loom.exe with the WinApp CLI (winapp ui ...), in a light and a dark run, on a
 # scratch database in %TEMP% seeded through the loom command. Every screen gets a screenshot in -Out.
-# Adapted from OpenBoard's windows/tests/ui/run.ps1 (MIT). See THIRD_PARTY_NOTICES.md.
 param(
     [Parameter(Mandatory)] [string] $App,
     [Parameter(Mandatory)] [string] $Out,
@@ -57,7 +56,7 @@ function Shot([string] $name) {
 # The loom command on the scratch database, never the runner's own setup.
 function Loom {
     $env:LOOM_DB = $script:db
-    $env:LOOM_CONFIG = $script:config
+    $env:LOOM_CONFIG = $script:themeConfig
     $env:LOOM_OWNER_PROOF = 'off'
     try {
         $output = & $Loom @args --json 2>&1 | Out-String
@@ -87,22 +86,23 @@ foreach ($theme in @('light', 'dark')) {
     $script:shot = 0
     $folder = Join-Path $env:TEMP "loom-ui-$theme-$([Guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
-    $script:config = Join-Path $folder 'loom.toml'
-    Copy-Item -LiteralPath $Config -Destination $script:config
+    # Not $script:config: PowerShell names ignore case, so that would overwrite -Config.
+    $script:themeConfig = Join-Path $folder 'loom.toml'
+    Copy-Item -LiteralPath $Config -Destination $script:themeConfig
     $script:db = Join-Path $folder 'loom.db'
 
     # Seed: two items planned for now, one started (in progress), and a decision for the owner.
     $notes = Loom work new 'Write the release notes' --repo app --type docs --horizon now
     $login = Loom work new 'Fix the sign-in page' --repo app --type bug --horizon now
-    $script:notes = $notes.id
-    $script:login = $login.id
+    $script:notes = $notes.work.id
+    $script:login = $login.work.id
     $decision = Loom decide ask 'Release plan for the example app (from the UI test)' 'Ship the release notes today?' `
         'The release waits on this answer' --situation 'The notes are written and reviewed' `
         --option 'Ship' --does 'Publishes the notes today' --option 'Wait' --does 'Holds them until tomorrow' --work $script:notes
     $script:decision = $decision.id
     Write-Host "seeded $script:notes, $script:login and $script:decision"
 
-    $process = Start-Process -FilePath $exe -ArgumentList @('--config', "`"$script:config`"", '--db', "`"$script:db`"", '--theme', $theme) -PassThru
+    $process = Start-Process -FilePath $exe -ArgumentList @('--config', "`"$script:themeConfig`"", '--db', "`"$script:db`"", '--theme', $theme) -PassThru
     $script:appId = "$($process.Id)"
     $script:window = $null
 

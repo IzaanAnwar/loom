@@ -89,9 +89,9 @@
       </section>
     </div>
     <section class="meters">
-      <Meter label="Builders" used={2} limit={3} />
-      <Meter label="Heavy runs" used={1} limit={1} />
-      <Meter label="Memory used" used={38} limit={100} unit="%" />
+      <Meter label="Builders" used={2} limit={3} full={false} />
+      <Meter label="Heavy runs" used={1} limit={1} full />
+      <Meter label="Memory used" used={38} limit={100} full={false} unit="%" />
     </section>
     <section>
       <h2>Table</h2>

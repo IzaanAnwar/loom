@@ -177,8 +177,22 @@ mod tests {
         path
     }
 
+    /// Whether `pid` still runs a moment after a kill. A killed process stays a zombie until its new parent reaps it,
+    /// and `kill -0` still finds one: a zombie counts as gone where /proc shows it, and is waited out up to 2 s.
     fn alive(pid: &str) -> bool {
-        Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        let running = || {
+            let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')));
+            !zombie && Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        };
+        let until = Instant::now() + Duration::from_secs(2);
+        while running() {
+            if Instant::now() >= until {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
     }
 
     /// A command past its deadline is cut, and so is every process it started.

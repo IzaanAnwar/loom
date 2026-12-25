@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::claim::{self, CLAIM_TTL};
-use super::{Ctx, live_states, next};
+use super::{Ctx, Quiet, live_states, next};
 use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
@@ -16,7 +16,7 @@ use crate::store::{DecisionQuery, EventQuery, IssueQuery, PrQuery, Reader, RunQu
 
 /// Ended runs stay on the home screen this long when nothing resumed them.
 const GONE_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
-/// A run quiet for this long while its jobs or subagents run is waiting on them.
+/// A run idle for this long while its jobs or subagents run is waiting on them.
 const IDLE_SECS: i64 = 60;
 const UP_NEXT: usize = 12;
 
@@ -123,6 +123,9 @@ pub struct Agent {
     pub children_live: u32,
     /// Quiet while its own background jobs or subagents run.
     pub waiting_on_background: bool,
+    /// Live, but silent past `runs.lost_after`: quiet, as the sidebar and the room say, not at work.
+    #[serde(default)]
+    pub quiet: bool,
     pub resume_command: Option<String>,
     pub session_name: Option<String>,
     /// `Kaze`, or `Kaze/builder-1` for a subagent (`names::run_name`).
@@ -167,7 +170,7 @@ fn session_now(r: &dyn Reader, agents: &[Agent], claims: &[Claim], all: &[Run]) 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionLane {
     pub session: Session,
-    /// live, idle (quiet past `runs.lost_after`), or gone (no word within the claim window).
+    /// live, quiet (silent past `runs.lost_after`), or gone (no word within the claim window).
     pub status: String,
     /// The session's own run first, then its subagents, each after its parent.
     pub runs: Vec<Agent>,
@@ -353,8 +356,7 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let mut decisions = Vec::new();
     let asks = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
     for d in asks {
-        // A shipped or cancelled item's gates are moot.
-        if d.gate_for.is_some() && super::gate::item_shipped(r, d.work_id.as_deref())? {
+        if super::gate::moot(r, &d)? {
             continue;
         }
         let session_name = match &d.asked_by_session {
@@ -455,7 +457,7 @@ pub fn agent_with(r: &dyn Reader, ctx: &Ctx, run: Run, facts: &RunFacts) -> Resu
     }
     open.retain(|j| !ended.contains(j));
     let children_live = facts.children.get(&run.id).copied().unwrap_or(0);
-    let quiet = last.as_ref().is_none_or(|e| ctx.now.secs_since(e.ts) >= IDLE_SECS);
+    let idle = last.as_ref().is_none_or(|e| ctx.now.secs_since(e.ts) >= IDLE_SECS);
     let stop = stop(r, ctx, &run, facts.errors.get(&run.id).as_slice())?;
     let mut resumes = 0;
     let mut cursor = run.resumes_run_id.clone();
@@ -488,7 +490,8 @@ pub fn agent_with(r: &dyn Reader, ctx: &Ctx, run: Run, facts: &RunFacts) -> Resu
         resumes,
         jobs_open: open.len() as u32,
         children_live,
-        waiting_on_background: run.exec_state.is_live() && quiet && (!open.is_empty() || children_live > 0),
+        waiting_on_background: run.exec_state.is_live() && idle && (!open.is_empty() || children_live > 0),
+        quiet: run.exec_state.is_live() && Quiet::of(ctx)?.holds(ctx.now, run.last_seen_at),
         resume_command,
         session_name: session.and_then(|s| s.name),
         run,
@@ -585,12 +588,11 @@ pub fn moot(r: &dyn Reader, run: &Run) -> Result<bool> {
 
 /// One session's lane on home, or none for a session quiet for `CLAIM_TTL` (`live`; `/api/sessions/<id>` reads only
 /// its own).
-fn lane_of(r: &dyn Reader, ctx: &Ctx, s: Session, facts: &RunFacts, lost_after: i64) -> Result<Option<SessionLane>> {
-    let quiet = ctx.now.secs_since(s.last_seen_at);
-    if quiet >= CLAIM_TTL.as_secs() as i64 {
+fn lane_of(r: &dyn Reader, ctx: &Ctx, s: Session, facts: &RunFacts, quiet: Quiet) -> Result<Option<SessionLane>> {
+    if ctx.now.secs_since(s.last_seen_at) >= CLAIM_TTL.as_secs() as i64 {
         return Ok(None);
     }
-    let status = if quiet >= lost_after { "idle" } else { "live" };
+    let status = if quiet.holds(ctx.now, s.last_seen_at) { "quiet" } else { "live" };
     let runs = r.runs(&RunQuery { session_id: Some(s.id.clone()), ..Default::default() })?;
     let all = runs.clone();
     let shown: Vec<Run> = runs
@@ -635,17 +637,16 @@ pub fn lane(r: &dyn Reader, ctx: &Ctx, session: &Session) -> Result<Option<Sessi
     if session.ended_at.is_some() {
         return Ok(None);
     }
-    let lost_after = ctx.cfg.lost_after()?.as_secs() as i64;
-    lane_of(r, ctx, session.clone(), &RunFacts::read(r, ctx)?, lost_after)
+    lane_of(r, ctx, session.clone(), &RunFacts::read(r, ctx)?, Quiet::of(ctx)?)
 }
 
 fn live(r: &dyn Reader, ctx: &Ctx) -> Result<Live> {
-    let lost_after = ctx.cfg.lost_after()?.as_secs() as i64;
+    let quiet = Quiet::of(ctx)?;
     let mut sessions = Vec::new();
     let mut attention = Vec::new();
     let facts = RunFacts::read(r, ctx)?;
     for s in r.live_sessions()? {
-        sessions.extend(lane_of(r, ctx, s, &facts, lost_after)?);
+        sessions.extend(lane_of(r, ctx, s, &facts, quiet)?);
     }
     let gone = r.runs(&RunQuery {
         states: vec![ExecState::Lost, ExecState::Interrupted, ExecState::Killed, ExecState::Stalled],

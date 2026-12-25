@@ -216,13 +216,24 @@ async fn sweep_runs_and_waits(db: worker::DbHandle) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Err(e) = db.write_as(SWEEPER, Source::Sync, ops::run::sweep).await {
+        if let Err(e) = sweep_runs(&db).await {
             crate::errln!("loom serve: lost-run sweep: {}", e.message);
         }
         if let Err(e) = background::settle_waits(&db).await {
             crate::errln!("loom serve: wait sweep: {e}");
         }
     }
+}
+
+/// The run sweep with the transcripts its verdicts need, read between a read and a short write.
+async fn sweep_runs(db: &worker::DbHandle) -> crate::error::Result<()> {
+    let candidates = db.read(|r, ctx| ops::supervise::transcript_candidates(r, ctx.cfg, ctx.now)).await?;
+    let read = tokio::task::spawn_blocking(move || {
+        ops::supervise::read_transcripts(&candidates, &ops::supervise::transcript_roots())
+    });
+    let seen = read.await.map_err(|e| crate::error::Error::internal(format!("transcript read: {e}")))?;
+    db.write_as(SWEEPER, Source::Sync, move |tx, ctx| ops::run::sweep_seen(tx, ctx, &seen)).await?;
+    Ok(())
 }
 
 fn router(state: Shared) -> Router {

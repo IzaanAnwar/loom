@@ -1,4 +1,3 @@
-// Sidebar destinations, adapted from OpenBoard's sidebar sections (MIT). See THIRD_PARTY_NOTICES.md.
 using Windows.System;
 
 namespace Loom.App;
@@ -9,19 +8,9 @@ public enum Destination
     Today,
     Shared,
     Agent,
-    Overview,
-    Modules,
-    Labels,
-    Archive,
-    Decisions,
     Room,
     Runs,
-    Roadmap,
     Insights,
-    Releases,
-    Reviews,
-    Learning,
-    Feed,
     Docs,
     Search,
     Settings,
@@ -31,37 +20,27 @@ public enum Section { Boards, Workspace, Team }
 
 public static class Destinations
 {
-    public sealed record Info(Destination Page, string Title, string Glyph, Section Section, VirtualKey? Key, string Slug);
+    /// <summary>A page: whether the sidebar lists it as one of the five places, and the old names Ctrl+K finds it by.
+    /// Pages that are not places are folded into one (Board's list and filters, Agents' sessions, Insights' tabs) and
+    /// open from Ctrl+K or from inside that place.</summary>
+    public sealed record Info(Destination Page, string Title, string Glyph, Section Section, VirtualKey? Key, string Slug,
+        bool Place = false, string[]? Aliases = null);
 
     public static readonly IReadOnlyList<Info> All =
     [
-        new(Destination.Today, "Today", Ui.GlyphToday, Section.Boards, VirtualKey.Number1, "today"),
-        new(Destination.Shared, "Shared board", Ui.GlyphBoard, Section.Boards, VirtualKey.Number2, "shared"),
-        new(Destination.Agent, "Agent board", Ui.GlyphAgent, Section.Boards, VirtualKey.Number3, "agent"),
-        new(Destination.Overview, "Overview", Ui.GlyphOverview, Section.Workspace, VirtualKey.Number4, "overview"),
-        new(Destination.Modules, "Modules", "\uE7B8", Section.Workspace, null, "modules"),
-        new(Destination.Labels, "Labels", "\uE8EC", Section.Workspace, null, "labels"),
-        new(Destination.Archive, "Archive", "\uE7B8", Section.Workspace, null, "archive"),
-        new(Destination.Decisions, "Needs you", Ui.GlyphDecision, Section.Team, VirtualKey.Number5, "decisions"),
-        new(Destination.Room, "Room", Ui.GlyphRoom, Section.Team, VirtualKey.Number6, "room"),
-        new(Destination.Runs, "Agents and runs", Ui.GlyphRuns, Section.Team, VirtualKey.Number7, "runs"),
-        new(Destination.Roadmap, "Roadmap", Ui.GlyphRoadmap, Section.Workspace, null, "roadmap"),
-        new(Destination.Insights, "Insights", Ui.GlyphInsights, Section.Workspace, null, "insights"),
-        new(Destination.Releases, "Releases", Ui.GlyphReleases, Section.Workspace, null, "releases"),
-        new(Destination.Reviews, "Reviews", Ui.GlyphReviews, Section.Workspace, null, "reviews"),
-        new(Destination.Learning, "Rules and learning", Ui.GlyphLearning, Section.Workspace, null, "learning"),
-        new(Destination.Feed, "Feed", "\uE8FD", Section.Team, VirtualKey.Number8, "feed"),
+        new(Destination.Today, "Today", Ui.GlyphToday, Section.Boards, VirtualKey.Number1, "today", true, ["Needs you", "Decisions", "Home", "Now"]),
+        new(Destination.Shared, "Board", Ui.GlyphBoard, Section.Boards, VirtualKey.Number2, "shared", true, ["Shared board", "Overview", "Modules", "Labels", "Archive", "Roadmap", "Plan"]),
+        new(Destination.Agent, "Agents", Ui.GlyphAgent, Section.Boards, VirtualKey.Number3, "agent", true, ["Agent board"]),
+        new(Destination.Room, "Room", Ui.GlyphRoom, Section.Team, VirtualKey.Number4, "room", true, ["Chat", "Messages", "Threads", "Secrets"]),
+        new(Destination.Insights, "Insights", Ui.GlyphInsights, Section.Workspace, VirtualKey.Number5, "insights", true, ["Releases", "Reviews", "Learning", "Rules", "Mistakes", "KPIs", "Quality", "Team"]),
+        new(Destination.Runs, "Sessions and runs", Ui.GlyphRuns, Section.Team, null, "runs", false, ["Runs", "Coordination", "Capacity"]),
         new(Destination.Docs, "Docs", Ui.GlyphDocs, Section.Workspace, null, "docs"),
-        new(Destination.Search, "Search", Ui.GlyphSearch, Section.Workspace, null, "search"),
+        new(Destination.Search, "Search everything", Ui.GlyphSearch, Section.Workspace, null, "search"),
         new(Destination.Settings, "Settings", Ui.GlyphSettings, Section.Workspace, null, "settings"),
     ];
 
-    public static Info Of(Destination page) => All.First(info => info.Page == page);
+    /// <summary>The five places, in sidebar order.</summary>
+    public static IEnumerable<Info> Places => All.Where(info => info.Place);
 
-    public static string Title(Section section) => section switch
-    {
-        Section.Boards => "Boards",
-        Section.Workspace => "Workspace",
-        _ => "Team",
-    };
+    public static Info Of(Destination page) => All.First(info => info.Page == page);
 }
