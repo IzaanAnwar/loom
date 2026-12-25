@@ -1,64 +1,37 @@
+import AppKit
 import SwiftUI
 
-/// Settings, drawn like the main window: its panes in a quiet sidebar, each pane a column of grouped rows.
+/// Settings, as a Mac settings window: its sections in a sidebar with a search field that finds any setting by its
+/// name or words, each section a column of grouped rows. loom's own settings come from its registry
+/// (`settings.list`), so one loom adds shows here with no app change.
 struct SettingsView: View {
     let model: TodayModel
-    @AppStorage(Preference.settingsPane.rawValue) private var pane = Pane.general
+    @AppStorage(Preference.settingsPane.rawValue) private var pane = SettingsSection.general
+    @State private var query = ""
+    @State private var settings = PageData(.settingsList)
+    @State private var info = PageData(.settingsGet)
+    @FocusState private var searching: Bool
+    @FocusState private var sidebarFocused: Bool
 
-    enum Pane: String, CaseIterable, Identifiable {
-        case general, loom, github
-
-        var id: Self { self }
-
-        var title: String {
-            switch self {
-            case .general: "General"
-            case .loom: "loom"
-            case .github: "GitHub"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .general: "gearshape"
-            case .loom: "slider.horizontal.3"
-            case .github: "arrow.triangle.branch"
-            }
-        }
-    }
+    static let defaultSize = CGSize(width: 1000, height: 700)
+    static let minimumSize = CGSize(width: 860, height: 580)
 
     var body: some View {
+        let data = SettingsData(model: model, settings: settings, info: info)
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(Pane.allCases) { item in
-                    Button { pane = item } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: item.symbol).font(Glyph.pane).foregroundStyle(Ink.secondary).frame(width: 20)
-                            Text(item.title).font(pane == item ? TextStyle.rowTitle : TextStyle.body).foregroundStyle(Ink.label)
-                        }
-                            .padding(.horizontal, 8)
-                            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.row(selected: pane == item))
-                    .accessibilityAddTraits(pane == item ? .isSelected : [])
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 12)
-            .frame(width: 188)
-            .frame(maxHeight: .infinity)
-            .background(Ink.side.ignoresSafeArea())
-            .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1).ignoresSafeArea() }
+            sidebar(data)
+            Rectangle().fill(Ink.line).frame(width: 1).ignoresSafeArea()
             Group {
-                switch pane {
-                case .general: GeneralSettingsView()
-                case .loom: RuntimeSettingsPage(model: model)
-                case .github: GitHubSettingsView(model: model)
+                if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    SettingsResults(query: query.trimmingCharacters(in: .whitespaces), data: data) { section in
+                        query = ""
+                        pane = section
+                    }
+                } else {
+                    PageBody(data: settings, title: "loom’s settings") { _ in content(data) }
                 }
             }
-            .id(pane)
+            .id(query.isEmpty ? pane.rawValue : "search")
             .transition(.pageEnter)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Ink.window)
@@ -66,8 +39,104 @@ struct SettingsView: View {
             .motion(Motion.panel, value: model.failure?.text ?? model.notice)
         }
         .motion(Motion.page, value: pane)
-        .frame(width: 720)
-        .frame(minHeight: 480, idealHeight: 600, maxHeight: 800)
+        .frame(minWidth: Self.minimumSize.width, idealWidth: Self.defaultSize.width, maxWidth: .infinity,
+               minHeight: Self.minimumSize.height, idealHeight: Self.defaultSize.height, maxHeight: .infinity)
+        .background(WindowFrame(name: "LoomSettings", size: Self.defaultSize, minimum: Self.minimumSize))
+        .keepsFresh(settings, model, every: 30)
+        .keepsFresh(info, model, every: 30)
+    }
+
+    private func sidebar(_ data: SettingsData) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Search settings", text: $query, prompt: Text("Search settings"))
+                .textFieldStyle(.roundedBorder)
+                .focused($searching)
+                .onExitCommand { query = "" }
+                .accessibilityLabel("Search settings")
+                .padding(.horizontal, 10)
+            Button("Find") { searching = true }
+                .keyboardShortcut("f")
+                .opacity(0)
+                .allowsHitTesting(false)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(SettingsSection.allCases) { section in sectionRow(section, found: hits(section, data)) }
+                }
+                .padding(.horizontal, 10)
+            }
+            // Up and down move between sections, as in System Settings.
+            .focusable()
+            .focused($sidebarFocused)
+            .focusEffectDisabled()
+            .onMoveCommand { direction in move(direction) }
+        }
+        .padding(.top, 12)
+        .frame(width: 220)
+        .frame(maxHeight: .infinity)
+        .background(Ink.side.ignoresSafeArea())
+    }
+
+    private func sectionRow(_ section: SettingsSection, found: Int?) -> some View {
+        let picked = query.isEmpty && pane == section
+        return Button { query = ""; pane = section } label: {
+            HStack(spacing: 8) {
+                Image(systemName: section.symbol).font(Glyph.pane).foregroundStyle(Ink.secondary).frame(width: 20)
+                Text(section.title).font(picked ? TextStyle.rowTitle : TextStyle.body)
+                    .foregroundStyle(found == 0 ? Ink.tertiary : Ink.label)
+                Spacer(minLength: 4)
+                if let found, found > 0 { Text("\(found)").font(TextStyle.caption).monospacedDigit().foregroundStyle(Ink.secondary) }
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.row(selected: picked))
+        // The focus ring System Settings draws on the picked row while the sidebar has the keyboard.
+        .overlay {
+            if picked && sidebarFocused {
+                RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2)
+            }
+        }
+        .accessibilityLabel(section.title)
+        .accessibilityValue(found.map { "\($0) match\($0 == 1 ? "" : "es")" } ?? "")
+        .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+
+    private func move(_ direction: MoveCommandDirection) {
+        let all = SettingsSection.allCases
+        guard let at = all.firstIndex(of: pane) else { return }
+        switch direction {
+        case .up where at > all.startIndex: pane = all[all.index(before: at)]
+        case .down where all.index(after: at) < all.endIndex: pane = all[all.index(after: at)]
+        default: return
+        }
+        query = ""
+    }
+
+    /// While searching, how many settings in `section` match; nil otherwise.
+    private func hits(_ section: SettingsSection, _ data: SettingsData) -> Int? {
+        let query = query.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return nil }
+        return data.rows(in: section).filter { $0.matches(query) }.count
+            + SettingsPlace.all.filter { $0.section == section && $0.matches(query) }.count
+    }
+
+    @ViewBuilder
+    private func content(_ data: SettingsData) -> some View {
+        switch pane {
+        case .general: GeneralPane()
+        case .autonomy: AutonomyPane(data: data)
+        case .machine: MachinePane(data: data)
+        case .github:
+            GitHubSettingsView(model: model) {
+                FollowedRepos(model: model)
+                SettingRows(title: "Syncing GitHub", rows: data.rows(in: .github), data: settings, model: model)
+            }
+        case .advanced: AdvancedPane(data: data)
+        case .sessions, .team, .agents: RegistryPane(section: pane, data: data)
+        }
     }
 }
 
@@ -80,6 +149,40 @@ extension SettingsView {
         } else if let notice = model.notice {
             FloatingNote(text: notice, isError: false) { model.notice = nil }
         }
+    }
+}
+
+extension TodayModel {
+    /// Opens Settings on one section.
+    func openSettings(_ section: SettingsSection) {
+        UserDefaults.standard.set(section.rawValue, for: .settingsPane)
+        openSettings()
+    }
+}
+
+/// Gives the window it is in a remembered frame: resizable, at least `minimum`, `size` the first time.
+private struct WindowFrame: NSViewRepresentable {
+    let name: String
+    let size: CGSize
+    let minimum: CGSize
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { [weak view] in configure(view?.window) }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private func configure(_ window: NSWindow?) {
+        guard let window, window.frameAutosaveName != name else { return }
+        window.styleMask.insert(.resizable)
+        window.contentMinSize = minimum
+        if !window.setFrameUsingName(name) {
+            window.setContentSize(size)
+            window.center()
+        }
+        window.setFrameAutosaveName(name)
     }
 }
 
@@ -101,6 +204,8 @@ struct SettingsPane<Content: View>: View {
             .padding(.horizontal, 28)
             .padding(.top, 22)
             .padding(.bottom, 40)
+            // Rows stay a readable width however wide the window is.
+            .frame(maxWidth: 780, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -149,39 +254,5 @@ struct SettingsLine<Control: View>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .frame(minHeight: 44)
-    }
-}
-
-private struct GeneralSettingsView: View {
-    @AppStorage(Preference.appearance.rawValue) private var appearance = Appearance.system
-    @AppStorage(Preference.accent.rawValue) private var accent = Accent.system
-
-    var body: some View {
-        SettingsPane(title: "General", lead: "How loom looks on this Mac.") {
-            SettingsGroup {
-                SettingsLine(title: "Appearance", detail: appearance == .system ? "Follows macOS" : nil) {
-                    Segments(selection: $appearance, options: Appearance.allCases.map { ($0, $0.title) })
-                }
-                SettingsLine(title: "Accent colour", detail: accent.title) {
-                    HStack(spacing: 7) {
-                        ForEach(Accent.allCases) { choice in
-                            Button { accent = choice } label: {
-                                Circle()
-                                    .fill(choice.color.map(AnyShapeStyle.init) ?? AnyShapeStyle(AngularGradient(colors: [.red, .orange, .yellow, .green, .blue, .purple, .red], center: .center)))
-                                    .frame(width: 16, height: 16)
-                                    .overlay(Circle().strokeBorder(.black.opacity(0.12)))
-                                    .padding(3)
-                                    .overlay(Circle().strokeBorder(accent == choice ? Ink.strongLine : .clear, lineWidth: 2))
-                            }
-                            .buttonStyle(.plain(scale: 0.9))
-                            .help(choice.title)
-                            .accessibilityLabel(choice.title)
-                            .accessibilityAddTraits(accent == choice ? .isSelected : [])
-                        }
-                    }
-                }
-            }
-            NotificationSettings()
-        }
     }
 }

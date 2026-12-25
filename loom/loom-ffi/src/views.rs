@@ -64,10 +64,15 @@ pub(crate) fn today(app: &mut App, args: TodayArgs, link_refused: bool) -> Resul
         view["flight"] = json!(groups.check(ctx.cfg.me.id.trim(), ctx.now, limit, ship_days));
         view["in_flight"] = json!(groups);
         view["moved_today"] = json!(moved_today::read(r, ctx)?);
-        // Full throttle's line while it is on, and the owner's asks loom answered for him in the last day.
+        // Full throttle: whether it is on, what it would cover, its line and end while on; and the owner's asks loom
+        // answered for him in the last day.
         let throttle = ops::throttle::active(r, ctx.now)?;
-        let line = |t: &loom::domain::model::Throttle| json!({"line": ops::throttle::owner_line(t), "until": t.until});
-        view["throttle"] = json!(throttle.as_ref().map(line));
+        let mut state = json!({"on": throttle.is_some(), "reach": ops::throttle::reach(r, ctx.cfg)?});
+        if let Some(t) = &throttle {
+            state["line"] = json!(ops::throttle::owner_line(t));
+            state["until"] = json!(t.until);
+        }
+        view["throttle"] = state;
         let presence = ops::cockpit::presence(r)?;
         view["presence"] = json!({"away": ops::cockpit::owner_away(r, ctx)?, "away_until": presence.away_until});
         view["decided_for_you"] = if owner { json!(ops::digest::decided_for_you(r, ctx.now)?) } else { json!([]) };
@@ -221,7 +226,9 @@ mod tests {
             assert!(!view[key].is_null(), "{key} missing: {view}");
         }
         assert!(view.get("agents").is_none() && view.get("shared").is_none(), "only when asked for");
-        assert_eq!((&view["throttle"], &view["decided_for_you"]), (&Value::Null, &json!([])), "full throttle is off");
+        let off = (&view["throttle"]["on"], &view["decided_for_you"]);
+        assert_eq!(off, (&json!(false), &json!([])), "full throttle is off");
+        assert!(view["throttle"]["line"].is_null() && view["throttle"]["reach"]["logins"].is_array());
         assert_eq!(view["flight"]["limit"], ops::in_flight::LIMIT);
         let board = agent_board(&mut app, AgentFilter::Open).unwrap();
         assert!(board["items"].as_array().unwrap().is_empty() && board["sessions"].as_array().unwrap().is_empty());
@@ -283,7 +290,7 @@ mod tests {
             })
             .unwrap();
         let view = today(&mut app, TodayArgs::default(), false).unwrap();
-        assert_eq!(view["throttle"]["until"], json!(until));
+        assert_eq!((&view["throttle"]["on"], &view["throttle"]["until"]), (&json!(true), &json!(until)));
         let line = view["throttle"]["line"].as_str().unwrap();
         assert!(line.contains("without asking you") && line.contains("repos under sam-gh"), "{line}");
         assert!(!line.contains("the owner") && !line.contains('`'), "it speaks to the owner: {line}");
