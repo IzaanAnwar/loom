@@ -1428,14 +1428,14 @@ mod tests {
         let facts = crate::domain::health::Facts {
             free_memory_pct: Some(60.0),
             swap_used_bytes: Some(0),
-            disk_free_bytes: Some(11 * GB),
+            disk_free_bytes: Some(12 * GB),
             load_1m: Some(1.0),
             cpus: Some(10),
             memory_total_bytes: Some(16 * GB),
             disk_path: None,
         };
         let guard = crate::domain::health::GuardConfig { min_disk_gb: 8.0, ..Default::default() };
-        // One measured run of repo k: 5 GB of disk, 1 GB of memory.
+        // One measured run of repo k: 3 GB of disk, 1 GB of memory.
         db.write(|tx| {
             let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;
             let claim = lock::Claim {
@@ -1448,7 +1448,7 @@ mod tests {
             lock::acquire_in_turn(tx, &ctx, &claim, 0, &|_| true)?.expect("a slot");
             let usage = crate::domain::build_cost::Sample {
                 repo: "k".into(),
-                disk_peak: 5 * GB,
+                disk_peak: 3 * GB,
                 memory_peak: GB,
                 ..Default::default()
             };
@@ -1475,13 +1475,13 @@ mod tests {
             .unwrap()
         };
         let first = decide(&mut db, 1, &dead);
-        assert!(first.ok, "11 GB less 5 leaves 6 over the hard floor: {first:?}");
+        assert!(first.ok, "12 GB less 3 leaves 9 over the floor: {first:?}");
         let second = decide(&mut db, 2, &dead);
         assert!(
             !second.ok,
-            "11 GB less 5 and 5 leaves 1 under the hard floor; the first run's reservation counts: {second:?}"
+            "12 GB less 3 and 3 leaves 6 under the floor; the first run's reservation counts: {second:?}"
         );
-        assert!(second.why.contains("less 10 GB for builds leaves 1 GB"), "{}", second.why);
+        assert!(second.why.contains("less 6 GB for builds leaves 6 GB"), "{}", second.why);
         let reserved = db.read(|r| heavy::running(r, now, "h", &|_| true)).unwrap();
         assert_eq!(
             reserved.iter().map(|r| (r.pid, r.child_pid)).collect::<Vec<_>>(),
@@ -1497,7 +1497,7 @@ mod tests {
         // Once run 1's loom and command are gone, its reservation stops counting at once.
         let gone: BTreeSet<(i64, String)> = [(1, "h".to_string())].into();
         let third = decide(&mut db, 2, &gone);
-        assert!(third.ok, "the dead run's 5 GB are free again: {third:?}");
+        assert!(third.ok, "the dead run's 3 GB are free again: {third:?}");
         let left = db.read(|r| heavy::running(r, now, "h", &|_| true)).unwrap();
         assert_eq!(left.iter().map(|r| r.pid).collect::<Vec<_>>(), vec![2], "and its record is swept");
         drop(db);
