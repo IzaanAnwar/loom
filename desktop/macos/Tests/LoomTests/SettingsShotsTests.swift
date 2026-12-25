@@ -63,6 +63,9 @@ struct SettingsShotsTests {
     private static let reach: JSON = ["logins": ["sam"], "from": "setting", "covers": ["sam/app"], "misses": ["acme/site"]]
     private static let off: JSON = ["on": false, "reach": reach]
     private static let nowhere: JSON = ["on": false, "reach": ["logins": ["sam-work"], "from": "self", "covers": [], "misses": ["sam/app", "acme/site"]]]
+    private static let staleLogins: JSON = [
+        "on": true, "until": "2026-12-25T21:30:00Z", "line": "Agents merge.",
+        "reach": ["logins": ["sam-work"], "from": "setting", "covers": [], "misses": ["sam/app", "acme/site"], "pending_logins": ["sam"]]]
     private static let on: JSON = [
         "on": true, "reach": reach,
         "line": "Agents merge their own ready PRs and deploy to QA in repos under sam without asking you. Prod, money, secrets, deletes, access and failing checks still wait for you.",
@@ -100,6 +103,8 @@ struct SettingsShotsTests {
         try shoot(ThrottleBar(model: try model(throttle: Self.off)).padding(.top, 20), "today-throttle-off", width: 900, height: 90, dark: dark)
         try shoot(ThrottleBar(model: try model(throttle: Self.on)).padding(.top, 20), "today-throttle-on", width: 900, height: 90, dark: dark)
         try shoot(ThrottleBar(model: try model(throttle: Self.nowhere)).padding(.top, 20), "today-throttle-covers-nothing",
+                  width: 900, height: 170, dark: dark)
+        try shoot(ThrottleBar(model: try model(throttle: Self.staleLogins)).padding(.top, 20), "today-throttle-new-logins",
                   width: 900, height: 170, dark: dark)
     }
 

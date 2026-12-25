@@ -28,17 +28,46 @@ import Testing
         #expect(!reported.isOn && reported.reach.warning == nil, "it would cover a repo, so nothing to warn about")
     }
 
+    @Test func whileOnItSpeaksOfTheLoginsItWasTurnedOnFor() {
+        let until = "2026-12-25T21:30:00Z"
+        // Turned on for logins that cover nothing; the owner has since saved ones that would.
+        let stale = ThrottleState(["on": true, "until": .string(until), "line": "Agents merge.",
+                                   "reach": ["logins": ["sam-work"], "from": "setting", "covers": [], "misses": ["sam/app"],
+                                             "pending_logins": ["sam", "sam-work"]]])
+        #expect(stale.notice == "Full throttle is on for sam-work, which covers none of your repos. Your logins are now sam and sam-work.")
+        #expect(stale.offersNewLogins && stale.untilText == until)
+        let again = OwnerAct.fullThrottleAgain(until: until)
+        #expect(again.operation == .throttleOn && again.args == ["until": .string(until)], "same end, new logins")
+        #expect(stale.reach.inForce == nil && stale.reach.current == ["sam", "sam-work"])
+        // The other way: it covers the repo, and the logins changed away since.
+        let away = ThrottleState(["on": true, "until": .string(until),
+                                  "reach": ["logins": ["sam"], "from": "self", "covers": ["sam/app"], "misses": [],
+                                            "pending_logins": ["sam-work"]]])
+        #expect(away.notice == "Full throttle is on for sam. Your logins are now sam-work.", "no false no-effect warning")
+        #expect(away.reach.inForce == "Empty, so loom uses sam-work from [self] in loom.toml")
+        // On and covering nothing, with no newer logins: add them first.
+        let nothing = ThrottleState(["on": true, "until": .string(until),
+                                     "reach": ["logins": ["sam-work"], "from": "self", "covers": [], "misses": ["sam/app"]]])
+        #expect(nothing.notice?.hasPrefix("Full throttle is on for sam-work, which covers none of your repos.") == true)
+        #expect(!nothing.offersNewLogins)
+        let fine = ThrottleState(["on": true, "until": .string(until),
+                                  "reach": ["logins": ["sam"], "from": "setting", "covers": ["sam/app"], "misses": []]])
+        #expect(fine.notice == nil)
+    }
+
     @Test func aThrottleThatWouldCoverNothingSaysSoAndWhere() {
         let reach = ThrottleReach(["logins": ["sam-work"], "from": "self", "covers": [],
                                    "misses": ["sam/loom", "sam/app", "acme/site"]])
         #expect(reach.coversNothing)
         #expect(reach.warning == "Full throttle has no effect until you add your GitHub logins: none of your repos are under sam-work.")
-        #expect(reach.hint == "Your repos are under sam and acme.")
+        #expect(reach.hint == "Add your personal GitHub login; an organisation’s repos stay with you.", "names no org")
+        #expect(FullThrottleSwitch.turnOnHelp(reach).hasPrefix("Add your GitHub logins first"))
         #expect(reach.inForce == "Empty, so loom uses sam-work from [self] in loom.toml", "the value in force, not Not set")
         let state = ThrottleState(["on": false, "reach": ["logins": ["sam-work"], "from": "self", "covers": [], "misses": ["acme/site"]]])
         #expect(state.spoken(now: Self.now).hasSuffix("none of your repos are under sam-work."), "VoiceOver hears it too")
         let noRepos = ThrottleReach(["logins": ["sam"], "from": "setting", "covers": [], "misses": []])
         #expect(noRepos.warning?.contains("until loom follows a repo") == true && noRepos.inForce == nil)
+        #expect(noRepos.hint == nil && FullThrottleSwitch.turnOnHelp(noRepos).hasPrefix("loom follows no repo yet"))
         #expect(!ThrottleReach(.null).coversNothing, "an older core says nothing, so nothing is claimed")
         let unknown = ThrottleReach(["logins": [], "from": "self", "covers": [], "misses": ["acme/site"]])
         #expect(unknown.warning?.hasSuffix("under no login loom knows.") == true)
