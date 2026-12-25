@@ -181,6 +181,7 @@ private struct GeneralSettingsView: View {
                     }
                 }
             }
+            NotificationSettings()
         }
     }
 }

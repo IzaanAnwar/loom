@@ -345,6 +345,7 @@ final class TodayModel {
         self.client = client
     }
     @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var watching: Task<Void, Never>?
     @ObservationIgnored private var readWanted = false
 
     /// The agent board's open items, or its finished ones, as loom names them.
@@ -362,7 +363,14 @@ final class TodayModel {
         repoNames = Self.shortNames(of: agents.compactMap(\.repo) + shared.compactMap(\.repo))
     }
 
-    /// Opens loom's database and follows it while the window is open. A failure is said and tried again, so a busy
+    /// Follows loom's database for the life of the app, once however often it is asked: the Dock badge, the menu bar
+    /// and notifications keep up while the window is closed.
+    func keepWatching() {
+        guard watching == nil else { return }
+        watching = Task { await watch() }
+    }
+
+    /// Opens loom’s database and follows it until cancelled. A failure is said and tried again, so a busy
     /// database never leaves the page behind for good.
     func watch() async {
         var link = (try? LaunchPaths(CommandLine.arguments))?.open

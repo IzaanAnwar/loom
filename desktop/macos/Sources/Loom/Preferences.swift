@@ -7,6 +7,8 @@ enum Preference: String {
     case avatarColors, roomChannelsOpen, insightsDays, settingsPane
     /// The owner's id and name as loom last said them, for a window that can't read loom yet.
     case ownerID, ownerName
+    /// The asks already notified, the kinds switched off, and whether the Dock icon shows the count.
+    case alertsSeen, alertsOff, dockBadge
 }
 
 extension UserDefaults {
