@@ -131,14 +131,14 @@ nonisolated struct SettingRowModel: Identifiable, Equatable, Sendable {
         return shown.isEmpty ? "Empty by default" : "Default: \(shown)"
     }
 
-    /// "Changed by sam, 25 Dec, 14:02: why", or nil at the default.
+    /// "Changed by sam, 25 Dec, 14:02: why · Default: 30m", or nil at the default, where a row says nothing more.
     func changedLine(now: Date = .now, calendar: Calendar = .current) -> String? {
         guard isChanged else { return nil }
         var line = "Changed"
         if let setBy, !setBy.isEmpty { line += " by \(setBy)" }
         if let setAt { line += ", \(Clock.when(setAt, now: now, calendar: calendar))" }
         if let why, !why.isEmpty { line += ": \(why)" }
-        return line
+        return "\(line) · \(defaultLine)"
     }
 
     /// What VoiceOver says for its value, with the state in words.
@@ -153,9 +153,21 @@ nonisolated struct SettingRowModel: Identifiable, Equatable, Sendable {
         return typed.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ",")
     }
 
-    /// Whether every word of `query` is in its title, description or key.
+    /// Whether every word of `query` is in its title, description, key or value.
     func matches(_ query: String) -> Bool {
-        SettingsSearch.matches(query, in: [title, detail, key, section.title])
+        SettingsSearch.matches(query, in: [title, detail, key, section.title, shownValue])
+    }
+
+    /// Edited as a list of entries, one row each: list settings and the comma-separated logins.
+    var editsAsList: Bool { kind == .list || key == "self.github_logins" }
+
+    /// Its entries, as the list editor shows them.
+    var entries: [String] { SettingList.entries(kind == .list ? Self.withoutRepoIDs(value) : value) }
+
+    /// The reset link's words: "Reset to 30m", "Reset to empty".
+    var resetTitle: String {
+        let shown = kind == .list ? Self.spaced(defaultValue) : defaultValue
+        return "Reset to \(shown.isEmpty ? "empty" : shown)"
     }
 
     private static func spaced(_ list: String) -> String {
@@ -242,6 +254,22 @@ nonisolated struct SettingsPlace: Identifiable, Equatable, Sendable {
         SettingsPlace(title: "Version and config files", words: "version loom.toml config path", section: .advanced),
         SettingsPlace(title: "GitHub account", words: "connect sign in login repositories repos", section: .github),
     ]
+}
+
+/// A list setting's entries: stored comma-separated, edited one by one.
+nonisolated enum SettingList {
+    static func entries(_ value: String) -> [String] {
+        value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    static func joined(_ entries: [String]) -> String { entries.joined(separator: ",") }
+
+    /// The entries with each typed one (comma-separated) added once, in order.
+    static func adding(_ typed: String, to entries: [String]) -> [String] {
+        entries + Self.entries(typed).reduce(into: [String]()) { new, entry in
+            if !entries.contains(entry) && !new.contains(entry) { new.append(entry) }
+        }
+    }
 }
 
 /// Settings search: every word typed must appear in one of a setting's texts, in any case.

@@ -110,18 +110,22 @@ struct AutonomyPane: View {
         let principles = rows.filter { $0.key.hasPrefix("principles.") }
         let shown = Set((keyed(["self.github_logins"]) + whoDecides + principles).map(\.key))
         SettingsPane(title: SettingsSection.autonomy.title, lead: SettingsSection.autonomy.lead) {
-            SettingsGroup(title: "Full throttle",
-                          note: "Each choice asks for your Touch ID. Agents merge only in repos under your GitHub logins; prod, money, secrets, deletes, access and failing checks still wait for you.") {
+            SettingsGroup(title: "Full throttle", note: "Each choice asks for your Touch ID. It covers only repos under your GitHub logins.") {
                 FullThrottleSwitch(model: data.model)
-                ForEach(keyed(["self.github_logins"])) { SettingRow(row: $0, data: data.settings, model: data.model) }
+                ForEach(keyed(["self.github_logins"])) { row in
+                    SettingRow(row: row, data: data.settings, model: data.model,
+                               inForce: ThrottleState(data.model.snapshot?.throttle).reach.inForce)
+                }
             }
             SettingRows(title: "Who decides and merges", rows: whoDecides, data: data.settings, model: data.model)
             SettingRows(title: "Principles", note: "Checks loom holds plans, reviews and agents’ reports to.", rows: principles,
                         data: data.settings, model: data.model)
             lawsGroup
-            if let info = data.info.value {
-                SettingsGroup(title: "Agents’ full access") { grant(info["grant"]) }
-                SettingsGroup(title: "Workshop yard") { yard(info["yard"]) }
+            SettingsGroup(title: "Agents’ full access") {
+                if let info = data.info.value { grant(info["grant"]) } else { reading }
+            }
+            SettingsGroup(title: "Workshop yard") {
+                if let info = data.info.value { yard(info["yard"]) } else { reading }
             }
             SettingRows(title: "More", rows: rows.filter { !shown.contains($0.key) }, data: data.settings, model: data.model)
         }
@@ -148,6 +152,10 @@ struct AutonomyPane: View {
                 }
             }
         }
+    }
+
+    private var reading: some View {
+        SettingsLine(title: "Reading…", detail: data.info.loadError.map { "loom can’t read it: \($0)" }) { EmptyView() }
     }
 
     /// "Answered 4 asks, made 19 Dec" and "Revoked" when it was.
@@ -193,10 +201,16 @@ struct MachinePane: View {
             }
             if let guards = data.info.value?["guard"], !guards.entries.isEmpty {
                 SettingsGroup(title: "Disk, memory and load guards",
-                              note: "loom holds builds back when the Mac runs short. Only you change these, by hand in loom.toml.") {
+                              note: "loom holds builds back when the Mac runs short. Only you change these, by hand in loom.toml: an agent can’t change them from here.") {
                     ForEach(guards.entries, id: \.key) { rule in
-                        FileSettingRow(title: Self.guardTitles[rule.key] ?? rule.key.replacingOccurrences(of: "_", with: " ").sentence,
-                                       value: Self.shown(rule.value), file: data.configFile)
+                        SettingsLine(title: Self.guardTitles[rule.key] ?? rule.key.replacingOccurrences(of: "_", with: " ").sentence) {
+                            Text(Self.shown(rule.value)).font(TextStyle.body).monospacedDigit().foregroundStyle(Ink.secondary)
+                        }
+                    }
+                    SettingsLine(title: "Change them", detail: data.configFile?.path) {
+                        Button("Edit in loom.toml") { ConfigFile.open(data.configFile) }
+                            .buttonStyle(.secondary)
+                            .disabled(data.configFile == nil)
                     }
                 }
             }
@@ -328,6 +342,22 @@ struct SettingsResults: View {
                         ForEach(settings) { SettingRow(row: $0, data: data.settings, model: data.model) }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The repos loom follows, as configured, whether or not GitHub is signed in.
+struct FollowedRepos: View {
+    let model: TodayModel
+
+    var body: some View {
+        SettingsGroup(title: "Repos loom follows", note: "From [gh.repos] in loom.toml. Repos you pick above are added there.") {
+            if model.shell.spaces.isEmpty {
+                SettingsLine(title: "No repos yet", detail: "Connect GitHub above and pick the repos loom should follow.") { EmptyView() }
+            }
+            ForEach(model.shell.spaces) { space in
+                SettingsLine(title: space.repo, detail: space.key == space.name ? nil : "Called \(space.key) in loom") { EmptyView() }
             }
         }
     }

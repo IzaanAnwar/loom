@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var settings = PageData(.settingsList)
     @State private var info = PageData(.settingsGet)
     @FocusState private var searching: Bool
+    @FocusState private var sidebarFocused: Bool
 
     static let defaultSize = CGSize(width: 1000, height: 700)
     static let minimumSize = CGSize(width: 860, height: 580)
@@ -55,7 +56,8 @@ struct SettingsView: View {
                 .padding(.horizontal, 10)
             Button("Find") { searching = true }
                 .keyboardShortcut("f")
-                .hidden()
+                .opacity(0)
+                .allowsHitTesting(false)
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
             ScrollView {
@@ -66,6 +68,7 @@ struct SettingsView: View {
             }
             // Up and down move between sections, as in System Settings.
             .focusable()
+            .focused($sidebarFocused)
             .focusEffectDisabled()
             .onMoveCommand { direction in move(direction) }
         }
@@ -90,6 +93,12 @@ struct SettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.row(selected: picked))
+        // The focus ring System Settings draws on the picked row while the sidebar has the keyboard.
+        .overlay {
+            if picked && sidebarFocused {
+                RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2)
+            }
+        }
         .accessibilityLabel(section.title)
         .accessibilityValue(found.map { "\($0) match\($0 == 1 ? "" : "es")" } ?? "")
         .accessibilityAddTraits(picked ? .isSelected : [])
@@ -122,6 +131,7 @@ struct SettingsView: View {
         case .machine: MachinePane(data: data)
         case .github:
             GitHubSettingsView(model: model) {
+                FollowedRepos(model: model)
                 SettingRows(title: "Syncing GitHub", rows: data.rows(in: .github), data: settings, model: model)
             }
         case .advanced: AdvancedPane(data: data)

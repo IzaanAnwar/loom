@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::json;
 
 use crate::clock::Ts;
@@ -58,9 +59,43 @@ pub fn words(until: Ts, owners: &[String]) -> String {
 
 /// The logins full throttle would cover: the `self.github_logins` setting, else `[self]` in loom.toml.
 fn own_logins(r: &dyn Reader, cfg: &Config) -> Result<Vec<String>> {
+    Ok(logins_in_force(r, cfg)?.0)
+}
+
+/// The logins in force and where they come from: `setting` (`self.github_logins`) or `self` (`[self]`).
+fn logins_in_force(r: &dyn Reader, cfg: &Config) -> Result<(Vec<String>, &'static str)> {
     let set = super::settings::get(r, cfg, OWN_LOGINS)?;
     let set: Vec<String> = set.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-    Ok(if set.is_empty() { cfg.me.logins() } else { set })
+    Ok(if set.is_empty() { (cfg.me.logins(), "self") } else { (set, "setting") })
+}
+
+/// What full throttle would cover if turned on now, for the apps to say before the owner turns it on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Reach {
+    /// The logins in force.
+    pub logins: Vec<String>,
+    /// `setting` (`self.github_logins`) or `self` (`[self]` in loom.toml, used while the setting is empty).
+    pub from: &'static str,
+    /// The configured repos (`owner/name`) under those logins.
+    pub covers: Vec<String>,
+    /// The configured repos under none of them.
+    pub misses: Vec<String>,
+}
+
+pub fn reach(r: &dyn Reader, cfg: &Config) -> Result<Reach> {
+    let (logins, from) = logins_in_force(r, cfg)?;
+    let (mut covers, mut misses) = (Vec::new(), Vec::new());
+    for entry in cfg.gh.repos.values() {
+        let Ok(repo) = cfg.gh.repo_full(entry) else { continue };
+        let owner = repo.split_once('/').map_or("", |(o, _)| o);
+        let list = if logins.iter().any(|l| l.eq_ignore_ascii_case(owner)) { &mut covers } else { &mut misses };
+        if !list.contains(&repo) {
+            list.push(repo);
+        }
+    }
+    covers.sort();
+    misses.sort();
+    Ok(Reach { logins, from, covers, misses })
 }
 
 /// What turning it on would confirm: its end, 24h from now by default and 7 days at most, and the logins it covers.

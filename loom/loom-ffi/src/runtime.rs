@@ -594,6 +594,20 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     static SHOWN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+    /// The database a dialog changes while it is up.
+    #[cfg(not(target_os = "linux"))]
+    static MEDDLE_DB: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+    /// A system check during which another window changes the logins full throttle covers, then says yes.
+    #[cfg(not(target_os = "linux"))]
+    fn meddle(_: &str) -> bool {
+        let path = MEDDLE_DB.lock().unwrap().clone().unwrap();
+        let cfg = Config::layered("", "test").unwrap();
+        let mut other = App::open_embedded(cfg, &path, Caller::default(), Box::new(SystemClock)).unwrap();
+        other.write(Source::Ui, |tx, ctx| settings::set(tx, ctx, "self.github_logins", Some("other"), None)).unwrap();
+        true
+    }
+
     #[cfg(not(target_os = "linux"))]
     fn counted(words: &str) -> bool {
         DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -674,6 +688,19 @@ mod tests {
         let reset = set_setting(&mut app, SettingArgs { key: "room.page".into(), value: None }).unwrap();
         assert_eq!((reset.value.as_str(), reset.from.as_str()), ("50", "default"), "null goes back to the default");
         assert_eq!(dialogs(), 4, "an ordinary reset asks nobody");
+        let unlock = set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: None }).unwrap();
+        assert_eq!((unlock.value.as_str(), dialogs()), ("8h", 5), "a critical reset asks");
+        let shown = SHOWN.lock().unwrap().clone();
+        assert!(shown.contains("owner.unlock_for back to its default (8h)"), "{shown}");
+
+        // The logins full throttle covers change while its dialog is up: nothing is turned on.
+        set_setting(&mut app, SettingArgs { key: "self.github_logins".into(), value: Some("acme".into()) }).unwrap();
+        *MEDDLE_DB.lock().unwrap() = Some(dir.join("loom.db"));
+        loom::owner::testing::fake(meddle);
+        let changed = crate::pages::dispatch(&mut app, Operation::ThrottleOn, json!({"for": "4h"})).unwrap();
+        let changed = changed.unwrap_err();
+        assert!(changed.message.contains("logins full throttle covers changed"), "{}", changed.message);
+        assert!(app.read(|r, ctx| loom::domain::ops::throttle::active(r, ctx.now)).unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

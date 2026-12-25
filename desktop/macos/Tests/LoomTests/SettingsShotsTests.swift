@@ -45,7 +45,8 @@ struct SettingsShotsTests {
     }
 
     private func model(throttle: JSON) throws -> TodayModel {
-        let model = TodayModel()
+        let model = TodayModel(client: SettingsStandIn(settings: try settings(), info: Self.info))
+        model.shell.spaces = [Space(key: "app", repo: "sam/app", name: "app"), Space(key: "site", repo: "acme/site", name: "site")]
         model.snapshot = try JSONDecoder().decode(TodaySnapshot.self, from: JSONEncoder().encode([
             "date": "2026-12-25", "owner": true, "decisions": [], "asks": [], "reviews": [], "blocked": [], "today": [],
             "in_progress": [], "done_today": [], "warnings": [], "hidden": .null, "me": ["id": "sam", "name": "Sam"], "throttle": throttle,
@@ -59,7 +60,11 @@ struct SettingsShotsTests {
         return model
     }
 
+    private static let reach: JSON = ["logins": ["sam"], "from": "setting", "covers": ["sam/app"], "misses": ["acme/site"]]
+    private static let off: JSON = ["on": false, "reach": reach]
+    private static let nowhere: JSON = ["on": false, "reach": ["logins": ["sam-work"], "from": "self", "covers": [], "misses": ["sam/app", "acme/site"]]]
     private static let on: JSON = [
+        "on": true, "reach": reach,
         "line": "Agents merge their own ready PRs and deploy to QA in repos under sam without asking you. Prod, money, secrets, deletes, access and failing checks still wait for you.",
         "until": .string(Date().addingTimeInterval(4 * 3600 + 600).formatted(.iso8601)),
     ]
@@ -92,7 +97,48 @@ struct SettingsShotsTests {
     }
 
     @Test(arguments: [false, true]) func todaysBar(dark: Bool) throws {
-        try shoot(ThrottleBar(model: try model(throttle: .null)).padding(.top, 20), "today-throttle-off", width: 760, height: 90, dark: dark)
-        try shoot(ThrottleBar(model: try model(throttle: Self.on)).padding(.top, 20), "today-throttle-on", width: 760, height: 90, dark: dark)
+        try shoot(ThrottleBar(model: try model(throttle: Self.off)).padding(.top, 20), "today-throttle-off", width: 900, height: 90, dark: dark)
+        try shoot(ThrottleBar(model: try model(throttle: Self.on)).padding(.top, 20), "today-throttle-on", width: 900, height: 90, dark: dark)
+        try shoot(ThrottleBar(model: try model(throttle: Self.nowhere)).padding(.top, 20), "today-throttle-covers-nothing",
+                  width: 900, height: 170, dark: dark)
+    }
+
+    @Test(arguments: [false, true]) func autonomyWhenItWouldCoverNothing(dark: Bool) throws {
+        let model = try model(throttle: Self.nowhere)
+        let stored = UserDefaults.standard.string(forKey: Preference.settingsPane.rawValue)
+        defer { UserDefaults.standard.set(stored, forKey: Preference.settingsPane.rawValue) }
+        UserDefaults.standard.set(SettingsSection.autonomy.rawValue, forKey: Preference.settingsPane.rawValue)
+        try shoot(SettingsView(model: model), "settings-autonomy-covers-nothing", width: 1000, height: 700, dark: dark)
     }
 }
+
+/// loom's answers for the Settings window's reads: its settings, its setup, its laws and a signed-in GitHub.
+private actor SettingsStandIn: LoomCalls {
+    let settings: JSON
+    let info: JSON
+
+    init(settings: JSON, info: JSON) {
+        self.settings = settings
+        self.info = info
+    }
+
+    func call<T: Decodable & Sendable, Args: Encodable & Sendable>(_ op: LoomOp, arguments: Args) throws -> T {
+        let answer: JSON
+        switch op {
+        case .settingsList: answer = settings
+        case .settingsGet: answer = info
+        case .townLaws: answer = [["id": "L-1", "label": "Naming questions", "kind": "routine:naming", "uses": 6, "made_at": "2026-12-20T10:00:00Z"]]
+        case .githubStatus:
+            answer = ["host": "github.com", "via": "api", "login": "sam", "error": .null, "client_id_set": true, "repos": ["sam/app", "acme/site"]]
+        case .githubRepos:
+            answer = [["full_name": "sam/app", "private": true, "archived": false, "key": "app"],
+                      ["full_name": "acme/site", "private": false, "archived": false, "key": "site"],
+                      ["full_name": "sam/notes", "private": true, "archived": false, "key": .null]]
+        default: throw StandInRefusal(op: op)
+        }
+        return try JSONDecoder().decode(T.self, from: JSONEncoder().encode(answer))
+    }
+
+    func poll(after cursor: Int64) throws -> ChangePage { throw StandInRefusal(op: .changesPoll) }
+}
+

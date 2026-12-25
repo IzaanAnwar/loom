@@ -23,11 +23,30 @@ import Testing
         #expect(off.title(now: Self.now, calendar: Self.calendar) == "Full throttle")
         #expect(off.left(now: Self.now) == nil)
         #expect(off.spoken(now: Self.now, calendar: Self.calendar) == "Off. Agents ask you before merging.")
+        #expect(ThrottleState.offLine.hasPrefix("Off. Turn it on to let agents"), "off reads as off")
+        let reported = ThrottleState(["on": false, "reach": ["logins": ["sam"], "from": "setting", "covers": ["sam/app"], "misses": []]])
+        #expect(!reported.isOn && reported.reach.warning == nil, "it would cover a repo, so nothing to warn about")
+    }
+
+    @Test func aThrottleThatWouldCoverNothingSaysSoAndWhere() {
+        let reach = ThrottleReach(["logins": ["sam-work"], "from": "self", "covers": [],
+                                   "misses": ["sam/loom", "sam/app", "acme/site"]])
+        #expect(reach.coversNothing)
+        #expect(reach.warning == "Full throttle has no effect until you add your GitHub logins: none of your repos are under sam-work.")
+        #expect(reach.hint == "Your repos are under sam and acme.")
+        #expect(reach.inForce == "Empty, so loom uses sam-work from [self] in loom.toml", "the value in force, not Not set")
+        let state = ThrottleState(["on": false, "reach": ["logins": ["sam-work"], "from": "self", "covers": [], "misses": ["acme/site"]]])
+        #expect(state.spoken(now: Self.now).hasSuffix("none of your repos are under sam-work."), "VoiceOver hears it too")
+        let noRepos = ThrottleReach(["logins": ["sam"], "from": "setting", "covers": [], "misses": []])
+        #expect(noRepos.warning?.contains("until loom follows a repo") == true && noRepos.inForce == nil)
+        #expect(!ThrottleReach(.null).coversNothing, "an older core says nothing, so nothing is claimed")
+        let unknown = ThrottleReach(["logins": [], "from": "self", "covers": [], "misses": ["acme/site"]])
+        #expect(unknown.warning?.hasSuffix("under no login loom knows.") == true)
     }
 
     @Test func onSaysUntilWhenAndTheTimeLeft() throws {
         let on = ThrottleState(try Self.json(#"{"line": "Agents merge.", "until": "2026-12-25T16:00:00Z"}"#))
-        #expect(on.isOn && on.line == "Agents merge.")
+        #expect(on.isOn && on.line == "Agents merge.", "an older core's line alone means on")
         #expect(on.title(now: Self.now, calendar: Self.calendar) == "Full throttle until 21:30")
         #expect(on.left(now: Self.now) == "3 h 30 min left")
         #expect(on.spoken(now: Self.now, calendar: Self.calendar) == "On, until 21:30, 3 h 30 min left.")
@@ -39,6 +58,7 @@ import Testing
 
     @Test func eachSpanSendsLoomsDurationWithinItsLongest() {
         #expect(ThrottleSpan.allCases.map(\.rawValue) == ["4h", "12h", "24h", "7d"], "7 days is loom's longest")
+        #expect(ThrottleSpan.week.title == "For 7 Days (Longest)", "says what it does")
         #expect(OwnerAct.fullThrottle(.twelveHours).operation == .throttleOn)
         #expect(OwnerAct.fullThrottle(.twelveHours).args == ["for": "12h"])
         #expect(OwnerAct.fullThrottleOff.operation == .throttleOff && OwnerAct.fullThrottleOff.args == [:])
@@ -63,11 +83,12 @@ import Testing
             """#))
         #expect(set.title == "Messages per page in Room", "the app's plain words")
         #expect(set.defaultLine == "Default: 50")
-        #expect(set.changedLine(now: Self.now, calendar: Self.calendar) == "Changed by sam, 14:02: fewer")
+        #expect(set.changedLine(now: Self.now, calendar: Self.calendar) == "Changed by sam, 14:02: fewer · Default: 50")
+        #expect(set.resetTitle == "Reset to 50")
         #expect(set.spokenValue == "40, changed from the default")
         #expect(set.section == .agents)
         let plain = SettingRowModel(try Self.json(#"{"key": "room.page", "kind": "count", "value": "50", "default": "50", "from": "default"}"#))
-        #expect(plain.changedLine() == nil && plain.spokenValue == "50, the default")
+        #expect(plain.changedLine() == nil && plain.spokenValue == "50, the default", "a row at its default says no more")
     }
 
     @Test func aFlagSwitchesWithLoomsOnAndOff() throws {
@@ -83,6 +104,12 @@ import Testing
         #expect(list.stored(" qa , prod,, staging ") == "qa,prod,staging")
         let grant = SettingRowModel(try Self.json(#"{"key": "merge.agent_repos", "kind": "list", "value": "acme/app@1127797815,acme/loom@14496#b01c4af"}"#))
         #expect(grant.shownValue == "acme/app, acme/loom", "names only; loom keeps the ids")
+        #expect(grant.editsAsList && grant.entries == ["acme/app", "acme/loom"])
+        #expect(grant.matches("acme/loom"), "search finds a row by what it holds")
+        let logins = SettingRowModel(["key": "self.github_logins", "kind": "text", "value": "sam, sam-work"])
+        #expect(logins.editsAsList && logins.entries == ["sam", "sam-work"], "the logins are a list too")
+        #expect(SettingList.adding("qa, dev ,qa", to: ["qa", "prod"]) == ["qa", "prod", "dev"], "each new one once")
+        #expect(SettingList.joined(["qa", "prod"]) == "qa,prod")
     }
 
     @Test func everyKeyHasASectionAndNewOnesLandInAdvanced() {

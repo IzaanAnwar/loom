@@ -1069,8 +1069,13 @@ mod tests {
     /// The owner turns full throttle on for a span and off again from the app; a session's window may do neither.
     #[test]
     fn the_owner_turns_full_throttle_on_and_off() {
-        let mut app = scratch_with("throttle", "[self]\nid = \"sam\"\ngh_login = \"sam-gh\"\n");
+        let config = "[self]\nid = \"sam\"\ngh_login = \"sam-gh\"\n\
+                      [gh.repos]\napp = \"acme/app\"\ntools = \"sam-gh/tools\"\n";
+        let mut app = scratch_with("throttle", config);
         let call = |app: &mut App, op: Operation, args: Value| dispatch(app, op, args).unwrap();
+        let reach = app.read(|r, ctx| ops::throttle::reach(r, ctx.cfg)).unwrap();
+        let (covers, misses) = (vec!["sam-gh/tools".to_string()], vec!["acme/app".to_string()]);
+        assert_eq!((reach.from, reach.covers, reach.misses), ("self", covers, misses));
         let on = call(&mut app, Operation::ThrottleOn, json!({"for": "4h"})).unwrap();
         assert_eq!((&on["on"], &on["throttle"]["owners"]), (&json!(true), &json!(["sam-gh"])), "{on}");
         let until: loom::clock::Ts = serde_json::from_value(on["throttle"]["until"].clone()).unwrap();
@@ -1092,6 +1097,24 @@ mod tests {
         assert!(app.read(|r, ctx| ops::throttle::active(r, ctx.now)).unwrap().is_none());
         let again = call(&mut app, Operation::ThrottleOff, json!({})).unwrap();
         assert_eq!(again["was"], Value::Null, "off twice changes nothing");
+    }
+
+    /// With logins that own none of the configured repos, full throttle would cover nothing, and loom says so.
+    #[test]
+    fn full_throttle_says_which_repos_it_would_cover() {
+        let config = "[self]\nid = \"sam\"\ngh_login = \"sam-work\"\n[gh.repos]\napp = \"acme/app\"\n";
+        let mut app = scratch_with("throttle-reach", config);
+        let reach = |app: &mut App| app.read(|r, ctx| ops::throttle::reach(r, ctx.cfg)).unwrap();
+        let none = reach(&mut app);
+        assert_eq!((none.logins, none.from, none.covers.len()), (vec!["sam-work".to_string()], "self", 0));
+        let logins = |tx: &mut dyn loom::store::Tx, ctx: &Ctx| {
+            ops::settings::set(tx, ctx, ops::throttle::OWN_LOGINS, Some("ACME"), None)
+        };
+        app.write(Source::Ui, logins).unwrap();
+        let some = reach(&mut app);
+        assert_eq!((some.from, some.covers, some.misses.len()), ("setting", vec!["acme/app".to_string()], 0));
+        let settings = dispatch(&mut app, Operation::SettingsGet, json!({})).unwrap().unwrap();
+        assert!(settings["grant"].is_null() && settings["yard"]["budget"].as_i64() > Some(0), "{settings}");
     }
 
     /// An item the owner just wrote is found by the app's search at once, with no `loom serve`: the search brings

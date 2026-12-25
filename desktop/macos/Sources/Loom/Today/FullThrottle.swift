@@ -1,9 +1,9 @@
+import AppKit
 import SwiftUI
 
-/// How long the owner turns full throttle on for, as loom's durations. loom ends it after 7 days at most, so
-/// "until I turn it off" asks for that longest span.
+/// How long the owner turns full throttle on for, as loom's durations; 7 days is the longest loom allows.
 nonisolated enum ThrottleSpan: String, CaseIterable, Identifiable, Sendable {
-    case fourHours = "4h", twelveHours = "12h", day = "24h", untilOff = "7d"
+    case fourHours = "4h", twelveHours = "12h", day = "24h", week = "7d"
 
     var id: String { rawValue }
 
@@ -12,27 +12,96 @@ nonisolated enum ThrottleSpan: String, CaseIterable, Identifiable, Sendable {
         case .fourHours: "For 4 Hours"
         case .twelveHours: "For 12 Hours"
         case .day: "For 24 Hours"
-        case .untilOff: "Until I Turn It Off"
+        case .week: "For 7 Days (Longest)"
         }
     }
 }
 
-/// Full throttle as Today's read says it (`throttle {line, until}`, null while off), in the owner's words.
+/// What full throttle would cover if turned on now (`throttle.reach`): the logins in force and the repos under them.
+nonisolated struct ThrottleReach: Equatable, Sendable {
+    let logins: [String]
+    /// The logins come from `[self]` in loom.toml because the setting is empty.
+    let fromSelf: Bool
+    let covers: [String]
+    let misses: [String]
+
+    init(_ json: JSON) {
+        logins = json["logins"].array.compactMap(\.string)
+        fromSelf = json["from"].string == "self"
+        covers = json["covers"].array.compactMap(\.string)
+        misses = json["misses"].array.compactMap(\.string)
+    }
+
+    /// Whether loom knows the reach; an older core sends none, and then the app warns about nothing.
+    var isKnown: Bool { !(logins.isEmpty && covers.isEmpty && misses.isEmpty && !fromSelf) }
+
+    /// Turning it on would change nothing: no repo loom follows is under the logins in force.
+    var coversNothing: Bool { isKnown && covers.isEmpty }
+
+    /// The owners of the repos loom follows that it would miss: "sam and acme".
+    var missedOwners: [String] {
+        var owners: [String] = []
+        for repo in misses {
+            let owner = String(repo.split(separator: "/").first ?? "")
+            if !owner.isEmpty, !owners.contains(owner) { owners.append(owner) }
+        }
+        return owners
+    }
+
+    /// Why it would do nothing, in the owner's words; nil when it covers a repo.
+    var warning: String? {
+        guard coversNothing else { return nil }
+        if misses.isEmpty { return "Full throttle has no effect until loom follows a repo. Add one in GitHub and Repos." }
+        let under = logins.isEmpty ? "no login loom knows" : Self.listed(logins)
+        return "Full throttle has no effect until you add your GitHub logins: none of your repos are under \(under)."
+    }
+
+    /// Where the repos it would miss live, to help pick the logins.
+    var hint: String? {
+        let owners = missedOwners
+        guard coversNothing, !owners.isEmpty else { return nil }
+        return "Your repos are under \(Self.listed(owners))."
+    }
+
+    /// What the logins row says it uses while the setting is empty.
+    var inForce: String? {
+        guard fromSelf, !logins.isEmpty else { return nil }
+        return "Empty, so loom uses \(Self.listed(logins)) from [self] in loom.toml"
+    }
+
+    static func listed(_ items: [String]) -> String {
+        switch items.count {
+        case 0: ""
+        case 1: items[0]
+        default: items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
+        }
+    }
+}
+
+/// Full throttle as Today's read says it (`throttle {on, reach, line?, until?}`), in the owner's words.
 nonisolated struct ThrottleState: Equatable {
     let isOn: Bool
     let until: Date?
     /// loom's line for the owner: what agents do without him and what still waits.
     let line: String?
+    let reach: ThrottleReach
 
     init(_ json: JSON?) {
-        let on = json.map { !$0.isNull } ?? false
+        let json = json ?? .null
+        let line = json["line"].string
+        // An older core sent the line only while on, and null while off.
+        let on: Bool = if case .bool(let flag) = json["on"] { flag } else { line != nil }
         isOn = on
-        until = on ? json?["until"].date : nil
-        line = on ? json?["line"].string : nil
+        until = on ? json["until"].date : nil
+        self.line = on ? line : nil
+        reach = ThrottleReach(json["reach"])
     }
 
     /// What agents may do while it is on.
     static let promise = "Agents merge their own ready PRs and deploy to QA without asking you."
+
+    /// The line under the title while it is off.
+    static let offLine = "Off. Turn it on to let agents merge their own ready PRs and deploy to QA without asking you."
 
     /// "Full throttle until 21:30" while on, else "Full throttle".
     func title(now: Date = .now, calendar: Calendar = .current) -> String {
@@ -53,9 +122,14 @@ nonisolated struct ThrottleState: Equatable {
 
     /// What VoiceOver says after "Full throttle": its state in words, never only a colour.
     func spoken(now: Date = .now, calendar: Calendar = .current) -> String {
-        guard isOn else { return "Off. Agents ask you before merging." }
-        let ends = until.map { "until \(Clock.when($0, now: now, calendar: calendar))" } ?? ""
-        return ["On", ends, left(now: now).map { "\($0)." } ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        let state: String
+        if isOn {
+            let ends = until.map { "until \(Clock.when($0, now: now, calendar: calendar))" } ?? ""
+            state = ["On", ends, left(now: now) ?? ""].filter { !$0.isEmpty }.joined(separator: ", ") + "."
+        } else {
+            state = "Off. Agents ask you before merging."
+        }
+        return [state, reach.warning].compactMap { $0 }.joined(separator: " ")
     }
 }
 
@@ -69,7 +143,8 @@ nonisolated struct ThrottleState: Equatable {
 }
 
 /// The Full throttle switch: off, a menu of how long (each asks for Touch ID); on, until when, the time left and
-/// Turn Off. Today and Settings show the same one.
+/// Turn Off. When it would cover none of the owner's repos it says so, with the logins field right there. Today and
+/// Settings show the same one.
 struct FullThrottleSwitch: View {
     let model: TodayModel
     /// Today's compact bar links to the Autonomy settings; Settings shows loom's full line instead.
@@ -80,20 +155,26 @@ struct FullThrottleSwitch: View {
         // The time left moves by the minute; nothing animates, so Reduce Motion has nothing to stop.
         TimelineView(.everyMinute) { context in
             let state = ThrottleState(model.snapshot?.throttle)
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: state.isOn ? "bolt.fill" : "bolt")
-                    .font(Glyph.pane)
-                    .foregroundStyle(state.isOn ? Ink.ask : Ink.secondary)
-                    .frame(width: 22)
-                    .accessibilityHidden(true)
-                words(state, now: context.date)
-                Spacer(minLength: 12)
-                control(state)
-                if compact {
-                    Button("Options") { model.openSettings(.autonomy) }
-                        .buttonStyle(.quietLink)
-                        .help("Full throttle and the rest of what agents may do on their own, in Settings")
-                        .accessibilityLabel("Full throttle options")
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: state.isOn ? "bolt.fill" : "bolt")
+                        .font(Glyph.pane)
+                        .foregroundStyle(state.isOn ? Ink.ask : Ink.secondary)
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
+                    words(state, now: context.date)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    control(state)
+                    if compact {
+                        Button("Options") { model.openSettings(.autonomy) }
+                            .buttonStyle(.quietLink)
+                            .help("Full throttle and the rest of what agents may do on their own, in Settings")
+                            .accessibilityLabel("Full throttle options")
+                    }
+                }
+                if let warning = state.reach.warning {
+                    ThrottleWarning(model: model, reach: state.reach, warning: warning, showsField: compact)
+                        .padding(.leading, 34)
                 }
             }
             .padding(.horizontal, 12)
@@ -119,7 +200,7 @@ struct FullThrottleSwitch: View {
     }
 
     private func detail(_ state: ThrottleState, now: Date) -> String {
-        guard state.isOn else { return "Off. \(ThrottleState.promise)" }
+        guard state.isOn else { return ThrottleState.offLine }
         let left = state.left(now: now).map { "\($0). " } ?? ""
         return compact ? "\(left)\(ThrottleState.promise)" : "\(left)\(state.line ?? ThrottleState.promise)"
     }
@@ -137,7 +218,6 @@ struct FullThrottleSwitch: View {
                         Button(span.title) { turnOn(span) }
                     }
                 }
-                Text("loom ends it after 7 days at most")
             } label: {
                 Label("Turn On", systemImage: "bolt").labelStyle(.titleAndIcon)
             }
@@ -145,8 +225,9 @@ struct FullThrottleSwitch: View {
             .buttonStyle(.primary)
             .menuIndicator(.hidden)
             .fixedSize()
-            .disabled(busy)
-            .help("Choose how long; loom asks for your Touch ID first")
+            .disabled(busy || state.reach.coversNothing)
+            .help(state.reach.coversNothing ? "Add your GitHub logins first: it would cover none of your repos"
+                                            : "Choose how long; loom asks for your Touch ID first")
             .accessibilityLabel("Turn on full throttle")
             .accessibilityHint("Opens a menu of how long it lasts")
         }
@@ -157,6 +238,50 @@ struct FullThrottleSwitch: View {
         Task {
             await model.perform(.fullThrottle(span))
             busy = false
+        }
+    }
+}
+
+/// Why full throttle would do nothing, with where the owner's repos live and, on Today, the logins field itself.
+private struct ThrottleWarning: View {
+    let model: TodayModel
+    let reach: ThrottleReach
+    let warning: String
+    let showsField: Bool
+    @State private var logins = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label {
+                Text([warning, reach.hint].compactMap { $0 }.joined(separator: " "))
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+            }
+            .font(TextStyle.callout)
+            .foregroundStyle(Ink.ask)
+            if showsField && !reach.misses.isEmpty {
+                HStack(spacing: 8) {
+                    TextField("Your GitHub logins", text: $logins, prompt: Text("Your GitHub logins, comma-separated"))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 320)
+                        .onSubmit { save() }
+                        .accessibilityLabel("Your GitHub logins")
+                    ActionButton("Save", help: "Saving them asks for your Touch ID") { await saveNow() }
+                        .buttonStyle(.secondary)
+                        .disabled(SettingList.entries(logins).isEmpty)
+                }
+            }
+        }
+    }
+
+    private func save() { Task { await saveNow() } }
+
+    private func saveNow() async {
+        let value = SettingList.joined(SettingList.entries(logins))
+        guard !value.isEmpty else { return }
+        if await model.act(.settingsSet, ["key": "self.github_logins", "value": .string(value)], done: "Your GitHub logins are saved") {
+            logins = ""
         }
     }
 }

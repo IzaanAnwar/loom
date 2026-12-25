@@ -1,43 +1,34 @@
 import AppKit
 import SwiftUI
 
-/// One loom setting: its name and what it does on the left, with its default and who changed it; its control and
-/// a reset on the right. A change marked with Touch ID asks for it first (loom does the asking).
+/// The width of every setting's control column, so fields and switches share one edge and one width.
+enum SettingColumn {
+    static let width: CGFloat = 220
+}
+
+/// One loom setting: its name and what it does on the left, its control on the right. A changed one says who
+/// changed it and its default, with a reset beside them. A change marked with Touch ID asks for it first (loom asks).
+/// A list is edited one entry per row, as System Settings tables are.
 struct SettingRow: View {
     let row: SettingRowModel
     /// The `settings.list` read the row came from; it reads itself again after a change.
     let data: PageData
     let model: TodayModel
+    /// What is in force while the setting is empty, when loom falls back to something else.
+    var inForce: String?
     @State private var draft = ""
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(row.title).font(TextStyle.body).foregroundStyle(Ink.label)
-                    if row.needsProof {
-                        Image(systemName: "touchid")
-                            .foregroundStyle(Ink.secondary)
-                            .help("Changing it asks for your Touch ID")
-                            .accessibilityLabel("Asks for Touch ID")
-                    }
-                }
-                if !row.detail.isEmpty {
-                    Text(row.detail).font(TextStyle.detail).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                Text(meta).font(TextStyle.footnote).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            control
-            Group {
-                if row.isChanged {
-                    IconButton("arrow.uturn.backward", help: "Reset to the default (\(row.defaultLine.lowercased()))") { reset() }
-                        .accessibilityLabel("Reset \(row.title) to its default")
-                } else {
-                    Color.clear.accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 16) {
+                words.frame(maxWidth: .infinity, alignment: .leading)
+                if !row.editsAsList {
+                    control.frame(width: SettingColumn.width, alignment: .trailing)
                 }
             }
-            .frame(width: 24)
+            if row.editsAsList {
+                ListEditor(title: row.title, entries: row.entries) { save(SettingList.joined($0)) }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -46,9 +37,32 @@ struct SettingRow: View {
         .onChange(of: row.value, initial: true) { draft = row.shownValue }
     }
 
-    /// Its default, and who changed it and when.
-    private var meta: String {
-        [row.defaultLine, row.changedLine()].compactMap { $0 }.joined(separator: " · ")
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(row.title).font(TextStyle.body).foregroundStyle(Ink.label)
+                if row.needsProof {
+                    Image(systemName: "touchid")
+                        .foregroundStyle(Ink.secondary)
+                        .help("Changing it asks for your Touch ID")
+                        .accessibilityLabel("Asks for Touch ID")
+                }
+            }
+            if !row.detail.isEmpty {
+                Text(row.detail).font(TextStyle.detail).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let changed = row.changedLine() {
+                HStack(spacing: 8) {
+                    Text(changed).font(TextStyle.footnote).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
+                    Button(row.resetTitle) { reset() }
+                        .buttonStyle(.quietLink)
+                        .font(TextStyle.footnote)
+                        .accessibilityLabel("\(row.resetTitle): \(row.title)")
+                }
+            } else if let inForce, row.value.isEmpty {
+                Text(inForce).font(TextStyle.footnote).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     @ViewBuilder
@@ -62,15 +76,12 @@ struct SettingRow: View {
         } else {
             HStack(spacing: 8) {
                 if draft != row.shownValue {
-                    Button("Save") { save(row.stored(draft)) }
-                        .buttonStyle(.secondary)
-                        .transition(.opacity)
+                    Button("Save") { save(row.stored(draft)) }.buttonStyle(.secondary).transition(.opacity)
                 }
                 TextField(row.title, text: $draft, prompt: Text(row.defaultValue.isEmpty ? "Not set" : row.defaultValue))
                     .textFieldStyle(.roundedBorder)
                     .labelsHidden()
-                    .multilineTextAlignment(row.kind == .list || row.kind == .text ? .leading : .trailing)
-                    .frame(width: row.kind == .list || row.kind == .text ? 260 : 110)
+                    .multilineTextAlignment(row.kind == .text ? .leading : .trailing)
                     .onSubmit { save(row.stored(draft)) }
                     .onExitCommand { draft = row.shownValue }
                     .accessibilityLabel(row.title)
@@ -86,6 +97,55 @@ struct SettingRow: View {
 
     private func reset() {
         Task { await data.act(model, .settingsSet, ["key": .string(row.key), "value": .null], done: "\(row.title): back to the default") }
+    }
+}
+
+/// A list setting's entries, one per row with a remove button, and a field to add more.
+struct ListEditor: View {
+    let title: String
+    let entries: [String]
+    let save: ([String]) -> Void
+    @State private var adding = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if entries.isEmpty {
+                Text("None yet").font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.horizontal, 10).padding(.vertical, 7)
+            }
+            ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
+                HStack(spacing: 8) {
+                    Text(entry).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Spacer(minLength: 8)
+                    IconButton("minus.circle", help: "Remove \(entry)") { save(entries.filter { $0 != entry }) }
+                        .accessibilityLabel("Remove \(entry) from \(title)")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                if index < entries.count - 1 { Rectangle().fill(Ink.line).frame(height: 1).padding(.leading, 10) }
+            }
+            Rectangle().fill(Ink.line).frame(height: 1)
+            HStack(spacing: 8) {
+                TextField("Add to \(title)", text: $adding, prompt: Text("Add, comma-separated"))
+                    .textFieldStyle(.plain)
+                    .onSubmit { add() }
+                    .accessibilityLabel("Add to \(title)")
+                Button("Add") { add() }
+                    .buttonStyle(.secondary)
+                    .disabled(SettingList.adding(adding, to: entries) == entries)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
+        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(Ink.fill))
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(Ink.line))
+    }
+
+    private func add() {
+        let next = SettingList.adding(adding, to: entries)
+        guard next != entries else { return }
+        save(next)
+        adding = ""
     }
 }
 
@@ -106,28 +166,17 @@ struct SettingRows: View {
     }
 }
 
-/// A limit only the owner changes, by hand in loom.toml: the app shows it and opens the file, and never writes it.
-struct FileSettingRow: View {
-    let title: String
-    let value: String
-    let file: URL?
-
-    var body: some View {
-        SettingsLine(title: title, detail: "Set in loom.toml, by hand only: an agent can’t change it from here") {
-            Text(value).font(TextStyle.body).monospacedDigit().foregroundStyle(Ink.secondary)
-            Button("Edit in loom.toml") { open() }
-                .buttonStyle(.secondary)
-                .disabled(file == nil)
-                .accessibilityLabel("Edit \(title) in loom.toml")
-        }
-    }
-
-    private func open() {
+/// Opens loom.toml in the app the Mac opens .toml files with, else in TextEdit; reveals its folder when it is missing.
+enum ConfigFile {
+    static func open(_ file: URL?) {
         guard let file else { return }
-        if FileManager.default.fileExists(atPath: file.path) {
-            NSWorkspace.shared.open(file)
-        } else {
+        guard FileManager.default.fileExists(atPath: file.path) else {
             NSWorkspace.shared.activateFileViewerSelecting([file.deletingLastPathComponent()])
+            return
         }
+        let editor = NSWorkspace.shared.urlForApplication(toOpen: file)
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit")
+        guard let editor else { NSWorkspace.shared.activateFileViewerSelecting([file]); return }
+        NSWorkspace.shared.open([file], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
     }
 }
