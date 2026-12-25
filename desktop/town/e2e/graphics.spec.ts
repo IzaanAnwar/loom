@@ -93,6 +93,21 @@ test('at rest no animation frame is even asked for', async ({ page }) => {
   expect(asked).toBe(0);
 });
 
+test('on a 120 Hz display motion still draws at most 60 frames a second', async ({ page }) => {
+  await ready(page, '/harness.html?town=small&theme=light');
+  const gaps = await page.evaluate(() => {
+    const s = (window as any).townPage.stage;
+    s.go({ kind: 'district', id: 'loom' });
+    // drive the loop by hand at 120 Hz: the draws it makes and when
+    const t0 = performance.now() + 50;
+    const at: number[] = [];
+    for (let i = 1; i <= 120; i++) if (s.tick(t0 + (i * 1000) / 120)) at.push(t0 + (i * 1000) / 120);
+    return at.slice(1).map((t, i) => t - at[i]);
+  });
+  expect(gaps.length).toBeGreaterThan(5);
+  expect(Math.min(...gaps)).toBeGreaterThan(1000 / 60 - 2);
+});
+
 test('the minute tick draws nothing unless the light crosses into another phase', async ({ page }) => {
   await ready(page, '/harness.html?town=small&theme=light&hour=10.5');
   const rest = () => expect.poll(() => page.evaluate(() => (window as any).townPage.stage.mode), { timeout: 10_000 }).toBe('rest');

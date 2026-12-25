@@ -60,6 +60,8 @@ export interface Power {
 
 /** Ambient motion (typing, breathing, rain) runs at this rate, and only while it is on screen. */
 export const AMBIENT_MS = 1000 / 30;
+/** Motion draws at most at 60 fps, on a 120 Hz display too. */
+export const ACTIVE_MS = 1000 / 60;
 /** Gentle life settles this long after the last input. */
 export const ATTEND_MS = 20_000;
 /** A Retina screen draws at 1.5 device pixels per point, not 2: the town stays sharp at half the fill. */
@@ -794,6 +796,8 @@ export class TownStage {
     if (!moving && this.wasMoving) this.dirty = true;
     this.wasMoving = moving;
     if (!this.dirty && !moving && !ambient && !this.lookMoving) return false;
+    // the camera stepped; a faster display skips the draw (a 2 ms slack keeps 60 Hz at 60)
+    if (!this.dirty && now - this.lastDrawAt < ACTIVE_MS - 2) return false;
     let adt = 0;
     if (ambient) {
       this.lastAmbient = now;
