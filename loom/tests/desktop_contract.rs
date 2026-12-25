@@ -131,6 +131,7 @@ fn page_operation_args_round_trip() {
             NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | RoomSnapshot
             | SecretWaiting | AgentsList
             | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
+            | NeedsYouGet
             | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList
             | SearchRecent => {
                 empty(name, value)
@@ -147,6 +148,8 @@ fn page_operation_args_round_trip() {
             DecisionSupersede => args::<SupersedeArgs>(name, value),
             PlanApprove => args::<PlanApproveArgs>(name, value),
             PresenceSet => args::<AwayArgs>(name, value),
+            NeedsYouMerge => args::<NeedsYouMergeArgs>(name, value),
+            NeedsYouHold => args::<NeedsYouHoldArgs>(name, value),
             RoomStream => args::<StreamArgs>(name, value),
             RoomRead => args::<ReadArgs>(name, value),
             RoomPost => args::<PostArgs>(name, value),
@@ -282,7 +285,8 @@ const SWIFT_OPS_FILE: &str = "LoomOp.swift";
 /// `github.connect.start` as a Swift case name: `githubConnectStart`.
 fn swift_case(op: &str) -> String {
     let mut out = String::new();
-    for (i, part) in op.split('.').enumerate() {
+    // Dots and underscores both start a new word: `needs_you.get` is `needsYouGet`.
+    for (i, part) in op.split(['.', '_']).enumerate() {
         let mut chars = part.chars();
         if let Some(first) = chars.next() {
             out.extend(if i == 0 { first.to_lowercase().collect::<Vec<_>>() } else { first.to_uppercase().collect() });
