@@ -33,6 +33,8 @@ nonisolated extension Color {
 nonisolated extension EnvironmentValues {
     /// Set by a row while it is picked, pressed or under the pointer: its quiet words step up to stay readable.
     @Entry var rowLifted = false
+    /// Set by a list or board that takes the arrow keys itself: its picked row shows the keyboard's place.
+    @Entry var selectionIsFocus = false
 }
 
 /// Quiet words: tertiary at rest; secondary on a lifted row and under Increase Contrast, where tertiary on the row's

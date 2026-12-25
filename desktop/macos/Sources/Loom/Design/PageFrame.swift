@@ -188,7 +188,7 @@ struct PageHeadline: View {
     var lines: Int?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .displayStyle()
                 .foregroundStyle(titleInk)

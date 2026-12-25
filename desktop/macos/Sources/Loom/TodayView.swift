@@ -131,6 +131,9 @@ private struct ThrottleNote: View {
                 .font(TextStyle.caption)
                 .foregroundStyle(Ink.secondary)
                 .help("To turn it off, run “loom throttle off” in Terminal.")
+                // A reading line, not the window's width.
+                .frame(maxWidth: Metrics.column, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
         }

@@ -48,7 +48,7 @@ struct StatLine: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(stats.enumerated()), id: \.element.id) { index, stat in
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(stat.value)
                         .font(TextStyle.display)
                         .tracking(-0.3)
@@ -166,7 +166,7 @@ struct WeekBars: View {
         let rows = series.compactMap { name in
             points.first { $0.series == name && Calendar.current.isDate($0.week, equalTo: week, toGranularity: .weekOfYear) }
         }
-        return VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 4) {
             Text("Week of \(week.formatted(.dateTime.day().month(.wide)))\(Self.isThisWeek(week) ? ", so far" : "")")
                 .font(TextStyle.eyebrow).foregroundStyle(Ink.label)
             ForEach(rows) { row in

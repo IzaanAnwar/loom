@@ -51,7 +51,7 @@ private struct PlaceRow: View {
 
     var body: some View {
         Button { model.go(to: place) } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 Image(systemName: place.symbol)
                     .font(Glyph.place)
                     .foregroundStyle(Ink.secondary)
@@ -96,7 +96,7 @@ private struct AgentRow: View {
     var body: some View {
         let line = session.sidebarLine(oldestAsk: model.oldestAsk(from: session.name), now: .now)
         Button { model.go(toAgent: session.id) } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 AgentMark(name: session.name, state: session.state, minutes: session.minutes, turns: true,
                           isStopped: session.endedAt != nil)
                 VStack(alignment: .leading, spacing: 1) {
@@ -155,7 +155,7 @@ private struct SidebarFoot: View {
     let model: TodayModel
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 10) {
             Avatar(name: model.me.name, size: 22)
             Text(model.me.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
                 .help(model.hub.detail ?? model.hub.words)

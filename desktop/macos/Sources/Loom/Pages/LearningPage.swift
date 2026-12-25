@@ -73,7 +73,7 @@ private struct RuleRow: View {
     var body: some View {
         let status = rule["status"].string
         let evidence = rule["source"].string.map(PlainWords.Evidence.init)
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(rule["text"].text).font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 Spacer(minLength: 8)

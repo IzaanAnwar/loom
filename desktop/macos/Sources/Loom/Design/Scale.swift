@@ -1,37 +1,38 @@
 import SwiftUI
 
-/// The type scale: SF Pro at the preview's sizes. Body 400, what is read first 510, headings 590. Nothing below 11 pt.
+/// The type scale: SF Pro on the system's text styles, so text follows the Mac's text size where SwiftUI lets it.
+/// Body 400, what is read first 510, headings 590. Six sizes at the default size: 22, 17, 15, 13, 12 and 11.
 nonisolated enum TextStyle {
-    static let display = Font.system(size: 22, weight: .semibold)
+    static let display = Font.system(.title, weight: .semibold)
     /// An item's or a pane's name over its page.
-    static let heading = Font.system(size: 17, weight: .semibold)
-    static let title = Font.system(size: 15, weight: .semibold)
+    static let heading = Font.system(.title2, weight: .semibold)
+    static let title = Font.system(.title3, weight: .semibold)
     /// What is typed into search.
-    static let field = Font.system(size: 15)
+    static let field = Font.system(.title3)
     /// A page's name in its bar.
-    static let barTitle = Font.system(size: 14, weight: .semibold)
-    static let headline = Font.system(size: 13, weight: .semibold)
+    static let barTitle = Font.system(.title3, weight: .semibold)
+    static let headline = Font.system(.body, weight: .semibold)
     /// A row's name, a button, the picked choice: read first in a line.
-    static let rowTitle = Font.system(size: 13, weight: .medium)
-    static let body = Font.system(size: 13)
-    static let callout = Font.system(size: 12)
+    static let rowTitle = Font.system(.body, weight: .medium)
+    static let body = Font.system(.body)
+    static let callout = Font.system(.callout)
     /// A small grey label over a group: "Description", "Repositories".
-    static let label = Font.system(size: 12, weight: .medium)
+    static let label = Font.system(.callout, weight: .medium)
     /// The second line under a row's name.
-    static let detail = Font.system(size: 11.5)
-    static let caption = Font.system(size: 11, weight: .medium)
+    static let detail = Font.system(.subheadline)
+    static let caption = Font.system(.subheadline, weight: .medium)
     /// A hint under a field.
-    static let footnote = Font.system(size: 11)
+    static let footnote = Font.system(.subheadline)
     /// The kind of a card above its words: "Question", "Merge".
-    static let eyebrow = Font.system(size: 11, weight: .semibold)
+    static let eyebrow = Font.system(.subheadline, weight: .semibold)
     /// An item's or a pull request's name, "ITEM-868" or "#728": a name, not code, so in the text face with even digits.
-    static let itemID = Font.system(size: 11, weight: .medium).monospacedDigit()
+    static let itemID = Font.system(.subheadline, weight: .medium).monospacedDigit()
     /// A branch, a tag or a file: code, in the code face.
-    static let mono = Font.system(size: 11, weight: .medium, design: .monospaced)
+    static let mono = Font.system(.subheadline, design: .monospaced, weight: .medium)
     /// A command or a block of code.
-    static let code = Font.system(size: 12, design: .monospaced)
+    static let code = Font.system(.callout, design: .monospaced)
     /// A code to type somewhere else, large enough to read across a room.
-    static let codeDisplay = Font.system(size: 22, weight: .semibold, design: .monospaced)
+    static let codeDisplay = Font.system(.title, design: .monospaced, weight: .semibold)
 }
 
 /// SF Symbols beside text, by the job they do: one size and weight per job everywhere.

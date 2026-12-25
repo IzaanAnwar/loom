@@ -149,7 +149,7 @@ private struct DocRow: View, Equatable {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.row(selected: isOn))

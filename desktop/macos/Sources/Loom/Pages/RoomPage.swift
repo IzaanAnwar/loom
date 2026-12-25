@@ -418,7 +418,7 @@ private struct RoomRow<Mark: View>: View {
                         .foregroundStyle(Ink.label)
                         .lineLimit(1)
                     if let detail, !detail.isEmpty {
-                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.quiet).lineLimit(1)
+                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.quiet).lineLimit(2)
                     }
                 }
                 if count > 0 {

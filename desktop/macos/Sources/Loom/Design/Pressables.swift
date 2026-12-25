@@ -60,10 +60,11 @@ private struct PressBody<Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isFocused) private var isFocused
+    @Environment(\.selectionIsFocus) private var selectionIsFocus
 
     var body: some View {
         styled
-            .overlay { if isFocused { focusRing } }
+            .overlay { if isFocused && !selectionIsFocus { focusRing } }
             // A pick moves at once, as in Mail and Finder, whatever animation the change came in.
             .transaction(value: kind.isSelected) { $0.animation = nil }
             .scaleEffect(isPressed && isEnabled && !reduceMotion ? pressedScale : 1)
@@ -81,7 +82,8 @@ private struct PressBody<Label: View>: View {
         }
     }
 
-    /// The keyboard's place, in the accent, on the control's own outline: Tab and Full Keyboard Access always show it.
+    /// The keyboard's place, in the accent, on the control's own outline. Inside a list that the arrows move through,
+    /// the list holds focus and every row would read as focused, so there the picked row's fill is the place instead.
     private var focusRing: some View {
         RoundedRectangle(cornerRadius: focusRadius, style: .continuous)
             .strokeBorder(Ink.accent, lineWidth: 2)
@@ -137,7 +139,7 @@ private struct PressBody<Label: View>: View {
             label
                 .font(emphasis == .aside ? TextStyle.body : TextStyle.rowTitle)
                 .foregroundStyle(pushInk(emphasis))
-                .padding(.horizontal, 13)
+                .padding(.horizontal, 14)
                 .frame(height: 30)
                 .background(shape.fill(primary ? AnyShapeStyle(Ink.primaryFill) : AnyShapeStyle(isHovered || isPressed ? Ink.selected : Ink.fill)))
                 .overlay { if primary && (isHovered || isPressed) { shape.fill(.white.opacity(isPressed ? 0.12 : 0.07)) } }

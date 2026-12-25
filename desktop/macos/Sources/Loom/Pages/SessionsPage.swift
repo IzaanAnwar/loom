@@ -122,7 +122,7 @@ private struct SessionRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            HealthDot(isRunning ? .working : .gone).padding(.top, 5)
+            HealthDot(isRunning ? .working : .gone).padding(.top, 6)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(name(session)).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(1)

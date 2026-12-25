@@ -82,7 +82,7 @@ struct InlineError: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad)
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad).accessibilityLabel("Failed")
             Text(reason).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if let retry { ActionButton("Try Again", action: retry).buttonStyle(.aside) }

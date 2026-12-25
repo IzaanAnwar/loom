@@ -209,7 +209,7 @@ private struct TrainItem: View {
     var body: some View {
         let id = item["id"].text
         Button { openItem(id) } label: {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Text(model.agents.first { $0.id == id }?.short ?? item["title"].text).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
                     Text(id).font(TextStyle.callout).foregroundStyle(Ink.quiet)

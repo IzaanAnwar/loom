@@ -105,7 +105,7 @@ private struct NeedRow: View {
             Button {
                 withMotion(isOpen ? Motion.shut : Motion.fold) { model.openNeed = isOpen ? nil : need.id }
             } label: {
-                HStack(spacing: 11) {
+                HStack(spacing: 12) {
                     Avatar(name: need.from ?? "loom", size: 18)
                     Text(need.short).font(TextStyle.rowTitle).foregroundStyle(Ink.label).fadesOut()
                     // Who asked by name as well as colour: Kai, Kaminari and Kaze share a first letter. An asker that
@@ -137,7 +137,7 @@ private struct NeedRow: View {
             // the card closes round it; it leaves the hierarchy once the card has closed.
             if isBuilt && (isOpen || isClosing) {
                 content
-                    .padding(.leading, 41)
+                    .padding(.leading, 40)
                     .padding(.trailing, 14)
                     .padding(.top, 2)
                     .padding(.bottom, 14)

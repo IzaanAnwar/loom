@@ -55,9 +55,9 @@ struct RoomBubble: View {
             } else {
                 SpeakerMark(name: isSentForMe ? me.name : name)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 if !continues {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(name).font(TextStyle.headline).foregroundStyle(Ink.label)
                         if let to = recipient { Text("to \(to)").font(TextStyle.callout).foregroundStyle(Ink.quiet) }
                         time
@@ -79,7 +79,7 @@ struct RoomBubble: View {
     }
 
     private var mine: some View {
-        VStack(alignment: .trailing, spacing: 5) {
+        VStack(alignment: .trailing, spacing: 6) {
             HStack(alignment: .center, spacing: 6) {
                 Spacer(minLength: 96)
                 tools.frame(width: 62, alignment: .trailing)
@@ -88,7 +88,7 @@ struct RoomBubble: View {
                     .foregroundStyle(Ink.label)
                     .lineSpacing(3)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 10)
                     .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(isOpen ? Ink.selected : Ink.fill))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 540, alignment: .trailing)
@@ -145,7 +145,7 @@ struct RoomBubble: View {
                         .help("Show the thread")
                 }
             }
-            .padding(.top, 3)
+            .padding(.top, 4)
         }
     }
 

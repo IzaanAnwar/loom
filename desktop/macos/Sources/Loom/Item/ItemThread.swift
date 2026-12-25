@@ -110,7 +110,7 @@ struct ItemThread: View {
                 SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty && !waitsForCard, action: send)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(Ink.card))
             .overlay(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).strokeBorder(Ink.strongLine))
             Text(caption)

@@ -137,7 +137,7 @@ private struct ThreadLine: View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "number").font(Glyph.fact).foregroundStyle(Ink.quiet).frame(width: 18).padding(.top, 2)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(thread["title"].string ?? thread["work"].text).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(1)
                     if showsLast {
                         Text("\(PlainWords.speaker(thread["last_from"].text)): \(PlainWords.Message(thread["last_text"].text).line)")
@@ -152,7 +152,7 @@ private struct ThreadLine: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 9)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.row())
@@ -171,8 +171,8 @@ private struct SharedLine: View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.quiet)
-                    .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 18).padding(.top, 3)
-                VStack(alignment: .leading, spacing: 3) {
+                    .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 18).padding(.top, 4)
+                VStack(alignment: .leading, spacing: 4) {
                     Text("\(PlainWords.speaker(first["last_from"].text)) on \(plural(threads.count, "thread"))")
                         .font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                     Text(PlainWords.Message(first["last_text"].text).line)
@@ -183,7 +183,7 @@ private struct SharedLine: View {
                 Ago(value: first["last_at"])
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 9)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.row())

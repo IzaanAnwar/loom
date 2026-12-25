@@ -62,6 +62,7 @@ struct WorkList<Footer: View>: View {
             .pageScroll()
             .focusable()
             .focusEffectDisabled()
+            .environment(\.selectionIsFocus, true)
             .focused($focused)
             .onKeyPress(.downArrow) { move(1, reader) }
             .onKeyPress(.upArrow) { move(-1, reader) }

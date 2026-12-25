@@ -20,7 +20,7 @@ struct Composer<Extra: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        VStack(spacing: 7) {
+        VStack(spacing: 8) {
             // One line, 44 pt, that grows with what is typed; its tools and Send stay on the last line.
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(placeholder, text: $draft, prompt: Text(placeholder).foregroundStyle(Ink.quiet), axis: .vertical)
@@ -30,7 +30,7 @@ struct Composer<Extra: View>: View {
                     .lineLimit(1...10)
                     .focused($isFocused)
                     .onSubmit(submit)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 6)
                 extra()
                 SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty, size: 28, isSending: isSending, action: submit)
             }

@@ -237,7 +237,7 @@ struct InPlaceFailure: View {
     var body: some View {
         if let failure = model.failure, failure.on == id {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad)
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad).accessibilityLabel("Failed")
                 Text(failure.text).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Button("Dismiss", systemImage: "xmark") { model.failure = nil }

@@ -38,7 +38,7 @@ struct WorkView: View {
                     // Never a zero that means "unknown": the page says the read failed and offers it again.
                     if shell.grouping == .changes, let why = model.workSinceFailure {
                         HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Ink.bad)
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Ink.bad).accessibilityLabel("Failed")
                             Text("Couldn’t read what moved since you looked").foregroundStyle(Ink.label)
                             Spacer(minLength: 8)
                             Button("Try Again") { model.readAgain() }.buttonStyle(.secondary)

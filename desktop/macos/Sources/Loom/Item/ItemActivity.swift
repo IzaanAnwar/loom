@@ -53,7 +53,7 @@ struct ItemActivity: View {
                 .frame(width: 44, alignment: .trailing)
                 .padding(.top, 2)
             TimelineMark(tone: entry.tone)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(entry.title)
                     .font(entry.kind == "stage" ? TextStyle.headline : TextStyle.body)
                     .foregroundStyle(Ink.label)

@@ -50,6 +50,7 @@ struct WorkBoard: View {
         .pageScroll()
         .focusable()
         .focusEffectDisabled()
+        .environment(\.selectionIsFocus, true)
         .focused($focused)
         .onKeyPress(.downArrow) { move(.down) }
         .onKeyPress(.upArrow) { move(.up) }
@@ -118,7 +119,7 @@ private struct BoardColumn: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if let place = group.place { StatusMark(place: place) }
                 Text(group.title).fontWeight(.medium).foregroundStyle(Ink.secondary)
@@ -205,7 +206,7 @@ private struct WorkCard: View {
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }
         .overlay(alignment: .leading) {
             if let hue = item.exceptionHue {
-                Capsule().fill(hue).frame(width: 3).padding(.vertical, 9).padding(.leading, 3).allowsHitTesting(false)
+                Capsule().fill(hue).frame(width: 3).padding(.vertical, 10).padding(.leading, 4).allowsHitTesting(false)
             }
         }
         .help(item.tooltip)

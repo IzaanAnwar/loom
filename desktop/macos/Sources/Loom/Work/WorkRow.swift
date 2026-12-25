@@ -35,7 +35,7 @@ struct WorkRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 12) {
             StatusMark(place: finished ? .readyToShip : item.place, stage: item.stage, ended: item.ended)
             if renaming {
                 TitleField(title: item.title, font: .body) { title in

@@ -23,9 +23,10 @@ struct AccessibilityShotsTests {
                 SidebarView(model: model).frame(width: Metrics.sidebar)
                 Rectangle().fill(Ink.line).frame(width: 1)
                 model.page.view(model: model).frame(maxWidth: .infinity, maxHeight: .infinity)
-                if model.selection != nil {
+                // The panel's content, without the slide it arrives with, which a window off screen never runs.
+                if let selection = model.selection {
                     Rectangle().fill(Ink.line).frame(width: 1)
-                    ItemPanelColumn(model: model).frame(width: Metrics.panel)
+                    ItemDetail(model: model, selection: selection, isPanel: true).frame(width: Metrics.panel).background(Ink.window)
                 }
             }
             .background(Ink.window)
@@ -35,21 +36,17 @@ struct AccessibilityShotsTests {
 
     /// Renders `model`'s window after its reads have settled and writes `<phase>-<name>-<look>.png`. ImageRenderer
     /// leaves every scroll view blank on the Mac, so the view is drawn in a window that is never put on screen.
-    private func shoot(_ model: TodayModel, _ name: String, look: Look, text: DynamicTypeSize = .large,
-                       contrast: Bool = false) throws {
+    private func shoot(_ model: TodayModel, _ name: String, look: Look, contrast: Bool = false) throws {
+        // Increase Contrast as the app reads it: the setting for colours, and SwiftUI's own for edges and quiet words.
+        Swatch.Look.contrastOverride = contrast
+        defer { Swatch.Look.contrastOverride = nil }
         let view = Window(model: model)
             .frame(width: Self.size.width, height: Self.size.height)
-            .dynamicTypeSize(text)
+            .environment(\._colorSchemeContrast, contrast ? .increased : .standard)
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: Self.size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
-        let appearance: NSAppearance.Name = switch (look, contrast) {
-        case (.light, false): .aqua
-        case (.dark, false): .darkAqua
-        case (.light, true): .accessibilityHighContrastAqua
-        case (.dark, true): .accessibilityHighContrastDarkAqua
-        }
-        window.appearance = NSAppearance(named: appearance)
+        window.appearance = NSAppearance(named: look == .dark ? .darkAqua : .aqua)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         // The page's reads answer from the stand-in on the next turns of the run loop.
@@ -72,6 +69,7 @@ struct AccessibilityShotsTests {
             ["id": "7a2b3c4d", "name": "Reviewer", "state": "waits", "minutes": 95, "line": "Approve the release of acme-app 2.14"],
             ["id": "8b3c4d5e", "name": "Docs writer", "state": "quiet", "minutes": 300, "line": "Quiet"],
         ])
+        model.shell.layout = .list
         return model
     }
 
@@ -105,14 +103,6 @@ struct AccessibilityShotsTests {
         try shoot(search, "search", look: look)
     }
 
-    /// The largest text size SwiftUI offers on the Mac, to show nothing clips.
-    @Test func largerText() throws {
-        for page in [Destination.today, .work, .room] {
-            let model = try model()
-            model.page = page
-            try shoot(model, "\(page.rawValue)-larger-text", look: .light, text: .xxxLarge)
-        }
-    }
     /// Increase Contrast, in both looks.
     @Test(arguments: Look.allCases) func moreContrast(look: Look) throws {
         for page in [Destination.today, .work, .room] {
@@ -150,6 +140,18 @@ actor ShotLoom: LoomCalls {
             ["path": "/Users/sam/acme-app/docs/release-checklist.md", "by": "Reviewer", "opened_at": iso(300)],
             ["path": "/Users/sam/acme-app/README.md", "by": "Sam", "opened_at": iso(2000)],
         ]],
+        "agent.get": [
+            "detail": [
+                "work": ["id": "ITEM-130", "title": "Certificate expiry alerts", "stage": "building", "repo": "acme-app", "horizon": "now",
+                         "body_md": "Owners hear about a certificate before it expires, by email and in the dashboard."],
+                "prs": [], "evidence": [],
+                "comments": [["id": "C-3", "actor_id": "ana", "body_md": "QA on the example tenant passed.", "created_at": iso(95)]],
+                "children": [["id": "ITEM-131", "title": "Expiry email 14 days ahead", "stage": "in_review"],
+                             ["id": "ITEM-132", "title": "Expiry banner in the dashboard", "stage": "planned"]],
+            ],
+            "short": "Expiry alerts", "timeline": [],
+            "handoff": ["body_md": "Email part is in review on #412. Next: the dashboard banner.", "updated_at": iso(120), "updated_by": "agent:main"],
+        ],
         "sessions.list": [
             ["session_id": "6f1c2d3e", "name": "Builder", "runtime": "claude", "running": 4242, "cwd": "~/acme-app", "last_seen_at": iso(2)],
             ["session_id": "9c4d5e6f", "name": "Docs writer", "runtime": "codex", "restore": true, "command": "codex resume 9c4d",

@@ -194,7 +194,7 @@ private struct AgentByline: View {
     private var words: String { who.stoppedAt.map { "stopped \(age($0))" } ?? who.state.phrase(minutes: who.minutes) }
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             AgentMark(name: who.name, state: who.state, minutes: who.minutes, size: 18, turns: true, isStopped: who.stoppedAt != nil)
             Text("\(Text(who.name).foregroundStyle(Ink.label)) · \(words)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
         }

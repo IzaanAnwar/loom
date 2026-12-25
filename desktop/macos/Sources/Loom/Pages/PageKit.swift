@@ -287,7 +287,7 @@ struct PageBody<Content: View>: View {
         if data.value != nil, let error = data.loadError {
             Label("Not up to date: \(error)", systemImage: "arrow.clockwise.circle")
                 .font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
-                .padding(.horizontal, 12).padding(.vertical, 7)
+                .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Capsule().fill(Ink.card).elevation(.raised))
                 .overlay(Capsule().strokeBorder(Ink.line))
                 .padding(12)

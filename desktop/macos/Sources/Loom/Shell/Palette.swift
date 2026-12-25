@@ -154,7 +154,7 @@ private struct PaletteCard: View {
     private var keys: some View {
         HStack(spacing: 14) {
             ForEach([("↑↓", "Move"), ("↩", "Open"), ("esc", "Close")], id: \.0) { key, word in
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Text(key).foregroundStyle(Ink.secondary)
                     Text(word).foregroundStyle(Ink.tertiary)
                 }

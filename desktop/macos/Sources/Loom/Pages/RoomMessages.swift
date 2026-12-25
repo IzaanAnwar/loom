@@ -308,7 +308,7 @@ struct ItemContext<Mark: View>: View {
         Button { openItem(work) } label: {
             HStack(alignment: .top, spacing: 10) {
                 mark().frame(width: 18).padding(.top, 1)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(short).font(TextStyle.headline).foregroundStyle(Ink.label)
                         Text(caption ?? work).font(TextStyle.detail).monospacedDigit().foregroundStyle(Ink.quiet)
