@@ -304,46 +304,51 @@ fn added_context(input: &Input, default_event: &str, text: String) -> Out {
     reply(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
 }
 
-fn open_and_answered(r: &dyn Reader) -> Result<Vec<Decision>> {
-    ops::decide::list(
-        r,
-        &DecisionQuery { states: vec![DecisionState::Open, DecisionState::Answered], ..Default::default() },
-    )
-}
-
-/// The owner items a session is shown: its own, with their context, and how many are other sessions'.
+/// What a session is shown of Needs you: the rows it presents, how many rows other sessions present, and the
+/// owner's open notes to it. Never answered decisions.
 struct Shown {
-    mine: Vec<Decision>,
-    briefs: text::Briefs,
+    list: ops::needs_you::NeedsYou,
     others: usize,
+    notes: Vec<Decision>,
 }
 
-fn shown(r: &dyn Reader, now: crate::clock::Ts, session: Option<&str>) -> Result<Shown> {
-    let all = open_and_answered(r)?;
-    let (mine, others) = match session {
-        Some(sid) => ops::cockpit::own_items(r, now, sid, all)?,
-        None => (all, 0),
+fn shown(r: &dyn Reader, ctx: &Ctx, session: Option<&str>) -> Result<Shown> {
+    let all = ops::needs_you::list(r, ctx.cfg, ctx.now)?;
+    let total = all.count;
+    let list = match session {
+        Some(sid) => ops::needs_you::for_session(r, ctx.now, sid, all)?,
+        None => all,
     };
-    let mut briefs = text::Briefs::new();
-    let mut mine = mine;
-    for d in &mut mine {
-        briefs.insert(d.id.clone(), ops::question::brief(r, &d.id)?);
-        // The owner reads every id with what it is.
+    let q = DecisionQuery { states: vec![DecisionState::Open], kinds: vec![DecisionKind::Note], ..Default::default() };
+    let notes = r.decisions(&q)?;
+    let mut notes = match session {
+        Some(sid) => ops::cockpit::own_items(r, ctx.now, sid, notes)?.0,
+        None => notes,
+    };
+    for d in &mut notes {
         d.what = ops::question::named(r, &d.what)?;
-        d.ask = ops::question::named(r, &d.ask)?;
     }
-    Ok(Shown { mine, briefs, others })
+    Ok(Shown { others: total - list.count, list, notes })
 }
 
 impl Shown {
-    /// At start: the session's items and the count of other sessions'.
-    fn text(&self) -> String {
-        text::decisions_for(&self.mine, &self.briefs, self.others)
+    /// The session's rows, the owner's notes to it, and, at start, the count of other sessions' rows.
+    fn text(&self, with_others: bool) -> String {
+        let mut parts = vec![ops::needs_you::block(&self.list, ops::needs_you::BLOCK_CAP), text::notes(&self.notes)];
+        if with_others && self.others > 0 {
+            parts.push(text::others_line(self.others));
+        }
+        parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
     }
 
-    /// On a prompt: the session's items only; the count of other sessions' was given at start.
-    fn own_text(&self) -> String {
-        text::decisions_for(&self.mine, &self.briefs, 0)
+    /// What the session saw: its rows and notes.
+    fn fingerprint(&self) -> String {
+        let notes: Vec<String> = self.notes.iter().map(|d| d.id.clone()).collect();
+        let rows = ops::needs_you::fingerprint(&self.list);
+        match notes.is_empty() {
+            true => rows,
+            false => format!("{rows}|{}", notes.join(",")),
+        }
     }
 }
 
@@ -393,11 +398,16 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
         ops::emit(tx, ctx, ev)?;
         let adopted = ops::inbox::adopt(tx, ctx, sid)?;
         let brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
-        let mine = shown(&*tx, ctx.now, Some(sid))?.mine;
-        remember_reminder(tx, sid, &mine)?;
-        Ok((adopted, brief))
+        ops::needs_you::sweep(tx, ctx)?;
+        // A fresh, cleared or compacted context saw nothing yet; a resumed one keeps what it saw.
+        if how != "resume" {
+            tx.set_meta(&format!("{REMINDER}{sid}"), "")?;
+        }
+        let seen = shown(&*tx, ctx, Some(sid))?;
+        let changed = !remember_reminder(tx, sid, &seen.fingerprint())?;
+        Ok((adopted, brief, changed))
     })?;
-    let (adopted, brief) = adopted;
+    let (adopted, brief, changed) = adopted;
     let warning = (how == "compact").then(|| compact::check(app, input)).flatten();
     let packet = rules::on_session_start(app, input, how).unwrap_or_else(log_rules);
     let text = app.read(|r, ctx| {
@@ -426,7 +436,9 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
         }
         parts.extend(warning);
         parts.extend(packet);
-        parts.push(shown(r, ctx.now, Some(sid))?.text());
+        if changed {
+            parts.push(shown(r, ctx, Some(sid))?.text(true));
+        }
         parts.push(named(b.mine)?);
         let at: usize = parts.iter().filter(|p| !p.is_empty()).map(|p| p.len() + 2).sum();
         let rows: Vec<_> = rows.into_iter().map(|(id, span)| (id, at + span.start..at + span.end)).collect();
@@ -575,13 +587,12 @@ fn resumable(r: &dyn Reader, ctx: &Ctx, sid: &str, items: &[String]) -> Result<(
 
 const REMINDER: &str = "reminder.";
 
-/// Whether the session was last shown exactly these owner items; the set it is shown now is remembered.
-fn remember_reminder(tx: &mut dyn Tx, sid: &str, decisions: &[Decision]) -> Result<bool> {
+/// Whether the session was last shown exactly this list (`Shown::fingerprint`); what it is shown now is remembered.
+fn remember_reminder(tx: &mut dyn Tx, sid: &str, now: &str) -> Result<bool> {
     let key = format!("{REMINDER}{sid}");
-    let now = text::fingerprint(decisions);
-    let same = tx.meta(&key)?.as_deref() == Some(now.as_str());
+    let same = tx.meta(&key)?.as_deref() == Some(now);
     if !same {
-        tx.set_meta(&key, &now)?;
+        tx.set_meta(&key, now)?;
     }
     Ok(same && !now.is_empty())
 }
@@ -624,9 +635,10 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             }
             None => Vec::new(),
         };
-        let decisions = shown(&*tx, ctx.now, input.session_id.as_deref())?;
+        ops::needs_you::sweep(tx, ctx)?;
+        let decisions = shown(&*tx, ctx, input.session_id.as_deref())?;
         let repeated = match input.session_id.as_deref() {
-            Some(sid) if input.agent_id.is_none() => remember_reminder(tx, sid, &decisions.mine)?,
+            Some(sid) if input.agent_id.is_none() => remember_reminder(tx, sid, &decisions.fingerprint())?,
             _ => false,
         };
         let mut named = match input.prompt.as_deref().filter(|p| ops::cockpit::is_loom_prompt(p)) {
@@ -676,7 +688,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             "reason": "loom: those messages were already shown in the last turn (after a tool call); nothing new",
         })));
     }
-    let reminder = if repeated { String::new() } else { decisions.own_text() };
+    let reminder = if repeated { String::new() } else { decisions.text(false) };
     // A prompt mid-turn closes no running call (P3): it only judges what the session's worktrees made so far.
     let claims = match commit_watch::member(input) {
         Some(me) => {
@@ -1931,12 +1943,12 @@ fn stop(app: &mut App, input: &Input) -> Result<Out> {
 
 fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
-    // The reply after a block: a corrected "Needs you" block is recorded, and nothing blocks a second time.
+    // The reply after a block: the list counts as shown, and nothing blocks a second time.
     if input.stop_hook_active {
-        needs_you(app, input, sid)?;
+        needs_you(app, input, sid, true)?;
         return Ok(silent());
     }
-    let reason = match needs_you(app, input, sid)? {
+    let reason = match needs_you(app, input, sid, false)? {
         Some(r) => Some(r),
         None if input.agent_id.is_none() => handoff_nudge(app, sid)?,
         None => None,
@@ -2123,25 +2135,22 @@ fn limit_gate(
 
 /// A reply must carry the "Needs you" block when the owner items this session presents changed since its
 /// last reply that ended (the first reply included); the list it ends with is remembered. Why it must, or `None`.
-fn needs_you(app: &mut App, input: &Input, sid: &str) -> Result<Option<String>> {
+/// `retried`: the reply after a block, whose list counts as shown whatever it says.
+fn needs_you(app: &mut App, input: &Input, sid: &str, retried: bool) -> Result<Option<String>> {
     let key = format!("{NEEDS_YOU}{sid}");
-    let (open, briefs, last_shown) = app.read(|r, ctx| {
-        let s = shown(r, ctx.now, Some(sid))?;
-        let open: Vec<Decision> = text::owner_actionable(&s.mine).cloned().collect();
-        Ok((open, s.briefs, r.meta(&key)?))
-    })?;
-    let now_shown = text::fingerprint(&open);
+    let (list, last_shown) = app.read(|r, ctx| Ok((shown(r, ctx, Some(sid))?.list, r.meta(&key)?)))?;
+    let now_shown = ops::needs_you::fingerprint(&list);
     if last_shown.as_deref() == Some(now_shown.as_str()) {
         return Ok(None);
     }
-    if !open.is_empty() {
+    if list.count > 0 && !retried {
         let last = match &input.last_assistant_message {
             Some(m) => Some(m.clone()),
             None => input.transcript_path.as_deref().and_then(system::last_assistant_text),
         };
         let Some(last) = last.filter(|m| !m.is_empty()) else { return Ok(None) };
         if !last.to_ascii_lowercase().contains("needs you") {
-            return Ok(Some(text::stop_reason_for(&open, &briefs)));
+            return Ok(Some(ops::needs_you::stop_reason(&list)));
         }
     }
     app.write(Source::Hook, |tx, _| tx.set_meta(&key, &now_shown))?;
@@ -2179,7 +2188,7 @@ fn handoff_nudge(app: &mut App, sid: &str) -> Result<Option<String>> {
 const NUDGES_KEPT: usize = 50;
 const HANDOFF_NUDGED: &str = "handoff.nudged.";
 
-/// The owner items a session's last reply presented (`text::fingerprint`): a reply needs a "Needs you" block only
+/// The owner items a session's last reply presented (`needs_you::fingerprint`): a reply needs a "Needs you" block only
 /// when the list differs from it.
 const NEEDS_YOU: &str = "needs_you.";
 
