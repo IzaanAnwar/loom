@@ -287,6 +287,15 @@ fn use_ci(why: &str, details: serde_json::Value) -> Error {
 /// included.
 const ATTEMPT: Duration = Duration::from_secs(30);
 
+/// `ATTEMPT`, or a test's `LOOM_FAULT_ATTEMPT_MS`.
+fn attempt() -> Duration {
+    #[cfg(feature = "test-fault")]
+    if let Some(ms) = std::env::var("LOOM_FAULT_ATTEMPT_MS").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    ATTEMPT
+}
+
 /// Whether the repo loom runs in has CI to test what is pushed: a GitHub workflow or another CI service's file at its
 /// root. Without one a heavy run has nowhere else to go, so it waits.
 fn repo_has_ci() -> bool {
@@ -364,7 +373,7 @@ fn hold_held_back(
     let host = hostname();
     let claim = Claim { domain, ttl, pid, host: &host, command: text };
     let started = Instant::now();
-    let deadline = started + ATTEMPT;
+    let deadline = started + attempt();
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
     let build = if domain == HEAVY { build } else { None };
     if let Some(b) = build.as_ref().filter(|b| b.nested()) {
@@ -1424,5 +1433,26 @@ mod liveness_tests {
         // SAFETY: getpgrp only reads this process's group id.
         l.child_pid = Some(i64::from(unsafe { libc::getpgrp() }));
         assert!(super::holder_alive(&l) && super::command_alive(&l));
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use crate::domain::health::{Check, Verdict};
+
+    fn disk(value: f64, limit: f64) -> Check {
+        Check { name: "disk".into(), value: Some(value), limit, ok: value >= limit, text: String::new() }
+    }
+
+    /// A run short on two disk checks asks to free what passes both, not only the first: 1 GB short of the floor after
+    /// builds and 7 GB short of the owner's floor is 7 GB.
+    #[test]
+    fn a_refusal_frees_enough_for_every_disk_check() {
+        let gb = 1u64 << 30;
+        let checks = vec![disk(1.0, 2.0), disk(3.0, 10.0), disk(50.0, 4.0)];
+        let v = Verdict { ok: false, checks, why: String::new() };
+        assert_eq!(super::disk_short_by(&v), Some(7 * gb));
+        let fine = Verdict { ok: true, checks: vec![disk(50.0, 4.0)], why: String::new() };
+        assert_eq!(super::disk_short_by(&fine), None);
     }
 }

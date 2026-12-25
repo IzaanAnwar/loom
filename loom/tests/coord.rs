@@ -697,6 +697,18 @@ impl Bin {
         self.facts_disk(free, 50)
     }
 
+    /// A git checkout under the test's folder, with a CI workflow or without one.
+    fn repo(&self, name: &str, ci: bool) -> PathBuf {
+        let dir = self.dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        if ci {
+            std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+            std::fs::write(dir.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+        }
+        std::fs::canonicalize(dir).unwrap()
+    }
+
     /// Records one finished heavy run, so later runs have a measured cost and may run beside each other.
     fn measured(&self) {
         let ok = self.facts(60.0);
@@ -2297,24 +2309,40 @@ fn a_heavy_run_the_machine_cannot_take_goes_to_ci_at_once() {
     let b = Bin::new("coord-ci-first", 3);
     b.measured();
     let (ok, low) = (b.facts(60.0), b.facts(10.0));
+    let ci = b.repo("with-ci", true);
     let started = std::time::Instant::now();
-    let out =
-        b.cmd(&["lock", "run", "heavy", "--wait", "5s", "--", "true"], &[("LOOM_HOST_FACTS", &low)]).output().unwrap();
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "5s", "--", "true"], &[("LOOM_HOST_FACTS", &low)])
+        .current_dir(&ci)
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(6), "{err}");
     assert!(started.elapsed() < std::time::Duration::from_secs(4), "answered at once, not after its wait: {err}");
-    assert!(err.contains("the machine can't take this now (free memory 10% (needs 15%)"), "{err}");
+    assert!(err.contains("this heavy run did not start: free memory 10% (needs 15%)"), "{err}");
     assert!(err.contains("push and let CI test it") && err.contains("--local"), "{err}");
+    assert!(err.contains("--wait applies to a run that waits"), "--wait is said to be ignored: {err}");
     assert!(!err.contains("waiting for the machine"), "it never waits: {err}");
     assert_eq!(b.json(&["lock", "list"], &[]).1, json!([]), "it holds nothing");
 
     let out = b
         .cmd(&["lock", "run", "heavy", "--local", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low)])
+        .current_dir(&ci)
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "a run that must be local waits: {err}");
     assert!(err.contains("waiting for the machine"), "{err}");
+
+    // With no CI to push to, a heavy run has nowhere else to go: it waits as a local one does.
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low)])
+        .current_dir(b.repo("without-ci", false))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "a repo without CI waits: {err}");
+    assert!(err.contains("waiting for the machine") && !err.contains("let CI test"), "{err}");
 
     let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
     assert_eq!(code, 0);
@@ -2327,7 +2355,7 @@ fn a_heavy_run_the_machine_cannot_take_goes_to_ci_at_once() {
     until("the holder's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
     let started = std::time::Instant::now();
     let out =
-        b.cmd(&["lock", "run", "heavy", "--wait", "5s", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
+        b.cmd(&["lock", "run", "heavy", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).current_dir(&ci).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(6), "every slot taken: to CI: {err}");
     assert!(started.elapsed() < std::time::Duration::from_secs(4), "{err}");
@@ -2378,6 +2406,85 @@ fn a_run_queued_for_a_slot_holds_no_target_folder() {
     assert!(holder.wait().unwrap().success());
     let out = queued.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "it starts once the slot is its: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A heavy run that goes to CI is answered within its attempt's bound, however long the database stays busy: it never
+/// retries a busy database past it, and its records at the end take one try.
+#[cfg(unix)] // Unix commands in the fixture
+#[test]
+fn a_run_that_goes_to_ci_is_answered_within_its_bound_on_a_busy_database() {
+    let b = Bin::new("coord-ci-bound", 3);
+    b.measured();
+    let ok = b.facts(60.0);
+    let ci = b.repo("with-ci", true);
+    let lock = loom::store::fault::hold_write_lock(&b.dir.join("data/loom.db")).unwrap();
+    let started = std::time::Instant::now();
+    let mut run = b
+        .cmd(
+            &["lock", "run", "heavy", "--", "true"],
+            // Any write outside the bound would wait out this budget, well past the test's limit.
+            &[("LOOM_HOST_FACTS", &ok), ("LOOM_FAULT_ATTEMPT_MS", "2000"), ("LOOM_BUSY_BUDGET_MS", "20000")],
+        )
+        .current_dir(&ci)
+        .stderr(Stdio::piped())
+        .start();
+    let bound = std::time::Duration::from_secs(10);
+    while run.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < bound, "still waiting on the busy database after {bound:?}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let out = run.wait_with_output().unwrap();
+    drop(lock);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(matches!(out.status.code(), Some(3 | 75)), "a busy database, not the machine: {err}");
+    assert!(!err.contains("let CI test"), "a busy database never sends a run to CI: {err}");
+}
+
+/// A run stopped while it waits for a slot leaves the queue at once, and its wait is still counted in Insights.
+#[cfg(unix)] // Unix commands and process signals in the fixture
+#[test]
+fn a_waiter_stopped_by_a_signal_is_counted() {
+    use loom::store::Store;
+    let b = Bin::new("coord-stopped-waiter", 3);
+    b.measured();
+    let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
+    assert_eq!(code, 0, "one heavy slot, so the second run queues");
+    let ok = b.facts(60.0);
+    let release = b.dir.join("release");
+    let hold = format!("i=0; until [ -f '{}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done", release.display());
+    let mut holder = b
+        .cmd(&["lock", "run", "heavy", "--local", "--", "sh", "-c", &hold], &[("LOOM_HOST_FACTS", &ok)])
+        .current_dir(&b.dir)
+        .start();
+    until("the holder's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+    let mut waiter = b
+        .cmd(&["lock", "run", "heavy", "--local", "--", "true"], &[("LOOM_HOST_FACTS", &ok)])
+        .current_dir(&b.dir)
+        .stderr(Stdio::piped())
+        .start();
+    let db = b.dir.join("data/loom.db");
+    let queued = || loom::store::Db::open(&db).unwrap().read(|r| r.lock_waits("heavy")).unwrap();
+    until("the waiter's place in the queue", 5, || !queued().is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // SAFETY: kill(2) on our own unreaped child.
+    unsafe { libc::kill(waiter.id() as libc::pid_t, libc::SIGTERM) };
+    let stopped = std::time::Instant::now();
+    while waiter.try_wait().unwrap().is_none() {
+        assert!(stopped.elapsed() < std::time::Duration::from_secs(3), "the waiter stops at once");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = waiter.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(128 + libc::SIGTERM), "{err}");
+    assert!(queued().is_empty(), "it left the queue");
+    let held = loom::store::Db::open(&db)
+        .unwrap()
+        .read(|r| r.events(&loom::store::EventQuery { kinds: vec!["loom.blocked".into()], ..Default::default() }))
+        .unwrap();
+    let waited = held.iter().find(|e| e.subject.as_deref() == Some("queue")).map(|e| e.data["ms"].as_u64());
+    assert!(waited.flatten().is_some_and(|ms| ms >= 1000), "its wait is recorded: {held:?}");
+    std::fs::write(&release, "").unwrap();
+    assert!(holder.wait().unwrap().success());
 }
 
 /// The machine can fill up while a run waits in the queue: on getting its slot it checks again, gives the slot back
