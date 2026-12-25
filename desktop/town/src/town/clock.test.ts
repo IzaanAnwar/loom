@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ago, clockLine, hourOf, isNightHour, phaseOf, residentMinutes, skyMark } from './clock';
+import { ago, clockLine, day, hourOf, ISO_TIME, isNightHour, phaseOf, residentMinutes, skyMark, when } from './clock';
 import { DEFAULT_PREFS, nextAmbient, prefsOf } from './prefs';
 
 describe('the hour', () => {
@@ -65,5 +65,21 @@ describe('the owner’s settings', () => {
 
   it('cycles ambient motion through its three settings', () => {
     expect([nextAmbient('attended'), nextAmbient('always'), nextAmbient('off')]).toEqual(['always', 'off', 'attended']);
+  });
+});
+
+describe('loom times on a card', () => {
+  const now = new Date(2026, 11, 24, 10, 30);
+  const iso = (d: Date) => d.toISOString();
+  it('shows the time today, the day and time this year, the date before', () => {
+    expect(when(iso(new Date(2026, 11, 24, 9, 58)), now, 'en-GB')).toBe('09:58');
+    expect(when(iso(new Date(2026, 11, 22, 10, 14)), now, 'en-GB')).toBe('22 Dec 10:14');
+    expect(when(iso(new Date(2025, 10, 2, 8, 0)), now, 'en-GB')).toBe('2 Nov 2025');
+    expect(day(iso(new Date(2026, 11, 19, 8, 0)), now, 'en-GB')).toBe('19 Dec');
+  });
+  it('never shows ISO text, and leaves words alone', () => {
+    expect(ISO_TIME.test(when('2026-12-24T10:38:49.885Z', now))).toBe(false);
+    expect(when('yesterday', now)).toBe('yesterday');
+    expect(when(undefined, now)).toBe('');
   });
 });

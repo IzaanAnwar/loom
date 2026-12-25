@@ -991,3 +991,72 @@
 .town .card .err {
   color: #c2332b;
 }
+
+/* a place's or a roadblock's card head: its icon, not letters */
+.town .av.glyph {
+  display: grid;
+  place-items: center;
+}
+.town .av.glyph .ic svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+/* a law's two acts look alike: neither is the card's main act */
+.town .btn.law-act {
+  background: var(--fill);
+  color: var(--label);
+  min-width: 84px;
+}
+
+/* the door: each Needs-you row with its answers under it */
+.town .law.need .row-acts {
+  margin-top: 6px;
+}
+.town .law.need.on_hold b,
+.town .law.need.not_ready b {
+  color: var(--secondary);
+}
+.town .btn[disabled] {
+  opacity: 0.5;
+}
+
+/* what a resident says, over its name for a few seconds */
+.town .say-bubble {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 9px);
+  transform: translateX(-50%);
+  max-width: 220px;
+  width: max-content;
+  white-space: normal;
+  background: #fff;
+  color: #1b1b1d;
+  font: 600 12px/1.35 var(--font);
+  padding: 6px 10px;
+  border-radius: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  animation: say-in 0.18s ease-out;
+}
+.town .say-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  margin-left: -6px;
+  border: 6px solid transparent;
+  border-top-color: #fff;
+}
+@keyframes say-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .town .say-bubble {
+    animation: none;
+  }
+}

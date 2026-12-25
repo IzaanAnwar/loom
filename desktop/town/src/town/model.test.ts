@@ -68,7 +68,7 @@ describe('the town model follows loom op by op', () => {
   });
 
   it('removals delete what they name', () => {
-    const m = new TownModel({ ...smallTown(), yard: [] });
+    const m = new TownModel({ ...smallTown(), yard: [], letters: [] });
     const letter = { id: 'M-1', to: 's-kai', from: 'owner', state: 'offered' as const, at: '10:31', text: 'hi' };
     m.apply({ cursor: cursor(2), ops: [{ op: 'mail', m: letter }, { op: 'yard', p: { id: 'Y-1', repo: 'loom', branch: 'yard/ada/x', by: 'Ada', opened_at: '09:00', expires_at: '09:00', state: 'open' } }] });
     expect([m.letters.size, m.yard.size]).toEqual([1, 1]);

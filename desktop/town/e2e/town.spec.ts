@@ -68,6 +68,8 @@ for (const theme of ['light', 'dark']) {
     await expect(page.locator('.top-bar')).toContainText('6 homes · 12 helpers');
     await expect(page.locator('.top-bar .needpill')).toHaveText('10 need you');
     await expect(page.locator('.lm', { hasText: 'Your door' })).toContainText('10 need you');
+    // the chip names the rain the sky draws
+    await expect(page.locator('.top-bar .wx')).toHaveText('Rain over Weft: CI stopped · disk 41 GB');
     await expect(page.locator('.district', { hasText: 'Loom' })).toContainText('31 shipped · 5 in review · +4 overnight');
     await page.screenshot({ path: `${OUT}/town-city-${theme}.png` });
     await page.evaluate(() => (window as any).townPage.stage.go({ kind: 'district', id: 'loom' }, true));
@@ -181,6 +183,20 @@ test('the owner writes to a resident, runs the hall and the yard, and reads a pl
   // the hall: laws read when it opens; revoke one, make a revoked one again
   await page.evaluate(() => (window as any).townPage.select({ kind: 'place', id: 'hall' }, true));
   await expect(card).toContainText('L-1');
+  await expect(card).toContainText('1 standing law');
+  // no word of the town shows through the card or the bars
+  const through = () => page.evaluate(() => {
+    const glass = [...document.querySelectorAll('.town .glass')].filter((g) => (g as HTMLElement).offsetParent).map((g) => g.getBoundingClientRect()).filter((r) => r.width && r.height);
+    const words = [...document.querySelectorAll('.town .tag, .town .lm, .town .district, .town .chip')].filter((e) => !e.classList.contains('gone') && (e as HTMLElement).offsetParent && getComputedStyle(e).visibility !== 'hidden');
+    return words.filter((e) => {
+      const r = e.getBoundingClientRect();
+      return glass.some((g) => r.left < g.right && r.right > g.left && r.top < g.bottom && r.bottom > g.top);
+    }).map((e) => e.textContent);
+  });
+  await expect.poll(through, { timeout: 5000 }).toEqual([]);
+  // both acts on a law look alike
+  const looks = await card.locator('.btn.law-act').evaluateAll((bs) => bs.map((b) => getComputedStyle(b).backgroundColor));
+  expect(new Set(looks).size).toBe(1);
   await page.screenshot({ path: `${OUT}/hall-light.png` });
   await card.getByRole('button', { name: 'Revoke' }).click();
   await expect.poll(() => fake('args').then((a) => a['town.law.revoke'])).toEqual({ law: 'L-1' });
@@ -193,14 +209,26 @@ test('the owner writes to a resident, runs the hall and the yard, and reads a pl
   // a plaque's record
   await page.evaluate(() => (window as any).townPage.select({ kind: 'place', id: 'memory' }, true));
   await card.getByRole('button', { name: /Ash/ }).click();
-  await expect(card).toContainText('Disk floors for heavy runs');
+  await expect(card).toContainText('2 PRs merged');
+  await expect(card.locator('.law', { hasText: 'github.com' })).toHaveCount(2);
   expect((await fake('args'))['town.plaque']).toEqual({ resident: 'p-ash' });
   await page.screenshot({ path: `${OUT}/plaque-light.png` });
-  // the door lists the asks with what answers each
+  // the door lists Needs you's rows, as many as it counts: a plain ask answers here, the rest open in the app
   await page.evaluate(() => (window as any).townPage.select({ kind: 'place', id: 'door' }, true));
-  await expect(card).toContainText('D-12 waits on you');
-  await expect(card.getByRole('button', { name: 'Make it a law' })).toBeVisible();
+  await expect(card.locator('.law.need')).toHaveCount(10);
+  expect((await fake('calls'))['needs_you.get']).toBe(1);
   await page.screenshot({ path: `${OUT}/door-light.png` });
+  const d12 = card.locator('.law.need', { hasText: 'weftco/weft-cli' });
+  const gate = card.locator('.law.need', { hasText: 'Release BEA-939' });
+  await expect(gate.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+  await gate.getByRole('button', { name: 'Open' }).click();
+  await expect.poll(() => fake('args').then((a) => a['town.clear'])).toEqual({ op: 'decision.card', args: { id: 'D-14' } });
+  await card.locator('.law.need', { hasText: 'load-test notice' }).getByRole('button', { name: 'Open' }).click();
+  await expect.poll(() => fake('args').then((a) => a['town.clear'])).toEqual({ op: 'needs_you.get', args: {} });
+  await d12.getByRole('button', { name: 'Yes' }).click();
+  await expect.poll(() => fake('args').then((a) => a['decision.answer'])).toEqual({ id: 'D-12', answer: 'yes' });
+  await expect(page.locator('.top-bar .needpill')).toHaveText('9 need you');
+  await expect(card.locator('.law.need')).toHaveCount(9);
   // an ask's roadblock offers its law; the answer opens in the app
   await page.evaluate(() => (window as any).townPage.select({ kind: 'block', id: 'ask:D-12' }, true));
   await card.getByRole('button', { name: 'Make it a law' }).click();
@@ -208,6 +236,27 @@ test('the owner writes to a resident, runs the hall and the yard, and reads a pl
   await card.getByRole('button', { name: 'Answer D-12' }).click();
   await expect.poll(() => fake('args').then((a) => a['town.clear'])).toEqual({ op: 'decision.card', args: { id: 'D-12' } });
   await page.screenshot({ path: `${OUT}/ask-law-light.png` });
+  expect(errors).toEqual([]);
+});
+
+test('a resident says something: a bubble over its head for a few seconds, and no frame drawn for it', async ({ page }) => {
+  const errors = await open(page, 'town=small&theme=light');
+  // Haru waits on the owner, so it stands at the owner's door
+  await page.evaluate(() => (window as any).townPage.stage.go({ kind: 'place', id: 'door' }, true));
+  await settle(page);
+  await page.waitForTimeout(1500);
+  const drawn = () => page.evaluate(() => (window as any).townPage.stage.drawn as number);
+  const before = await drawn();
+  await page.evaluate(() => (window as any).fakeTown.push([{ op: 'cue', c: { k: 'talk', from: 's-haru', to: 's-haru/bram', id: 'M-9', kind: 'ask', text: 'Check the threshold before you merge' } }]));
+  const bubble = page.locator('.tag .say-bubble', { hasText: 'Check the threshold' });
+  await expect(bubble).toBeVisible();
+  const box = (await bubble.boundingBox())!;
+  expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= 1440 && box.y + box.height <= 900, 'the bubble is on screen').toBe(true);
+  // past its 0.18 s fade-in
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${OUT}/bubble-light.png` });
+  expect(await drawn(), 'a bubble is page text: the scene is not drawn again for it').toBeLessThanOrEqual(before + 1);
+  await expect(bubble).toHaveCount(0, { timeout: 7000 });
   expect(errors).toEqual([]);
 });
 

@@ -12,6 +12,24 @@ export interface Said {
   plan: RoutePlan;
 }
 
+/** One of Needs you's rows, as `needs_you.get` sends it: what waits on the owner and the buttons that answer it. */
+export interface NeedRow {
+  id: string;
+  kind: 'decision' | 'gate' | 'task' | 'command' | 'look' | 'merge';
+  what: string;
+  unblocks: string;
+  state: 'ready' | 'not_ready' | 'on_hold';
+  actions: { label: string; op: string; args: Record<string, unknown>; touch_id?: boolean }[];
+  under?: NeedRow[];
+  opened_at?: string;
+}
+
+/** Needs you: its rows, most blocking first, and the count every surface shows. */
+export interface NeedsYou {
+  rows: NeedRow[];
+  count: number;
+}
+
 /** A law at the town hall, with what agents did under it. */
 export type HallLaw = LawView & { receipts: { at: string; what: string }[] };
 
@@ -41,6 +59,10 @@ export interface TownTransport {
   makeLaw(kind: string, from?: string[]): Promise<LawView>;
   revokeLaw(law: string): Promise<LawView>;
   yard(): Promise<PlotView[]>;
+  /** What waits on the owner, the same rows and count as the app's Needs you. */
+  needsYou(): Promise<NeedsYou>;
+  /** The owner answers an ask with one of its options. */
+  answer(id: string, answer: string): Promise<unknown>;
   /** A roadblock's clear that the app carries out: open an ask, the queue or settings, or one more builder. */
   clear(c: Clear): Promise<unknown>;
 }
@@ -61,6 +83,8 @@ export function townTransport(call: BridgeCall, open: (resident: string) => void
     makeLaw: (kind, from) => call<LawView>('town.law.make', from?.length ? { kind, from } : { kind }),
     revokeLaw: (law) => call<LawView>('town.law.revoke', { law }),
     yard: () => call<PlotView[]>('town.yard', {}),
+    needsYou: () => call<NeedsYou>('needs_you.get', {}),
+    answer: (id, answer) => call('decision.answer', { id, answer }),
     clear: (c) => call('town.clear', { op: c.op, args: c.args }),
     subscribe,
   };

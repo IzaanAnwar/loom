@@ -10,6 +10,7 @@ import { PAL } from './atlas';
 import { Blocks, releaseAfterUpload, setRange, type Mark, type VoxelMaterials } from './blocks';
 import { fitText, FONT, wrap, type SignSheet, type Slot } from './signs';
 import { makeSea } from './water';
+import { day, when } from '../clock';
 
 const CHUNK = 48;
 /** Heights of the ground: the block you stand on. */
@@ -505,7 +506,7 @@ export function drawEveryone(signs: SignSheet, s: Slot, msg?: { from: string; te
     if (!msg) return;
     g.fillStyle = '#8FA4B3';
     g.font = FONT(12, 700);
-    g.fillText(`${msg.from} · ${msg.at}`, 100, 16);
+    g.fillText(`${msg.from} · ${when(msg.at)}`, 100, 16);
     g.fillStyle = '#FFFFFF';
     g.font = FONT(15, 700);
     wrap(g, msg.text, w - 20)
@@ -631,7 +632,7 @@ function paintPlaque(g: CanvasRenderingContext2D, w: number, h: number, pl: Plaq
   fitText(g, pl.name, w / 2, 19, w - 16, 20, 800);
   g.fillStyle = '#F2E6C9';
   fitText(g, `${pl.role}${pl.of ? ` · ${pl.of}` : ''}`, w / 2, 39, w - 16, 11, 700);
-  fitText(g, `${pl.from} – ${pl.to}`, w / 2, 52, w - 16, 10, 600);
+  fitText(g, `${day(pl.from)} – ${day(pl.to)}`, w / 2, 52, w - 16, 10, 600);
   fitText(g, pl.built, w / 2, 66, w - 14, 10, 700);
 }
 

@@ -851,6 +851,11 @@ export class TownStage {
     this.drawn++;
   }
 
+  /** A speech bubble over a resident; false when its name is not on screen. */
+  say(id: string, text: string): boolean {
+    return this.words.say(id, text);
+  }
+
   /** Draw calls in the last frame. */
   get calls() {
     return this.renderer.info.render.calls;

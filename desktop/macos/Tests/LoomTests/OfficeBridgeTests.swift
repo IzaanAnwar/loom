@@ -54,7 +54,7 @@ import Testing
     }
 
     @Test func onlyTheOwnersWritesReadAgain() {
-        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold, .say, .lawMake, .lawRevoke])
+        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold, .say, .lawMake, .lawRevoke, .answer])
     }
 
     @Test func eachLoomCallGoesOutUnderItsOwnName() {
@@ -91,6 +91,15 @@ import Testing
         #expect(try call(["id": 10, "op": "town.yard"]).op == .yard)
     }
 
+    /// The door reads Needs you as Today does and answers an ask with one of its options.
+    @Test func theDoorReadsAndAnswersNeedsYou() throws {
+        #expect(try call(["id": 1, "op": "needs_you.get"]) == OfficeCall(id: 1, op: .needs, args: [:]))
+        #expect(try call(["id": 2, "op": "decision.answer", "args": ["id": "D-12", "answer": "yes"]]).args == ["id": "D-12", "answer": "yes"])
+        #expect(refused(["id": 3, "op": "needs_you.get", "args": ["all": true]]) == "needs_you.get: unknown argument all")
+        #expect(refused(["id": 4, "op": "decision.answer", "args": ["id": "D-12"]]) == "decision.answer: the answer is 1 to 4000 characters")
+        #expect(refused(["id": 5, "op": "decision.answer", "args": ["id": "D-12", "answer": "yes", "touch_id": false] as Body]) == "decision.answer: unknown argument touch_id")
+    }
+
     @Test func holdsTheLettersAndLawsShapes() {
         #expect(refused(["id": 1, "op": "town.say", "args": ["to": "a_ag-1", "text": ""]]) == "town.say: the letter is 1 to 4000 characters")
         #expect(refused(["id": 1, "op": "town.say", "args": ["to": "a_ag-1", "text": String(repeating: "x", count: 4001)]]) != nil)
@@ -107,6 +116,7 @@ import Testing
         #expect(OfficeClear.read("decision.card", ["id": "D-12"]) == .success(.ask("D-12")))
         #expect(OfficeClear.read("coord.get", [:]) == .success(.coordination))
         #expect(OfficeClear.read("settings.get", [:]) == .success(.settings))
+        #expect(OfficeClear.read("needs_you.get", [:]) == .success(.needsYou))
         #expect(OfficeClear.read("capacity.set", ["builders": 7, "why": "queued"]) == .success(.builders(7, why: "queued")))
         #expect(OfficeClear.read("capacity.set", ["builders": 65]) == .failure(.init(why: "capacity.set takes builders, 1 to 64, and a why")))
         #expect(OfficeClear.read("capacity.set", ["builders": 7, "heavy": 9]) != .success(.builders(7, why: nil)))

@@ -209,6 +209,8 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         switch target {
         case .ask(let id):
             model.showAsk(id)
+        case .needsYou:
+            model.page = .today
         case .coordination:
             model.insightsTab = .coordination
             model.page = .insights

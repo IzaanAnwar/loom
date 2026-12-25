@@ -4,6 +4,7 @@
 // the whole town is a few dozen draws; what changes (lamps, the tank, the boards) keeps its own handle.
 import * as THREE from 'three';
 import { bake } from '../bake';
+import { day, when } from './clock';
 import { put, rng, tiled, type TownKit } from './kit';
 import { isFree, islandCentreZ, lotsOf, padSize, type TownLayout } from './layout';
 import type { DistrictView, PlaqueView, ResidentView } from './types';
@@ -282,7 +283,7 @@ export function drawEveryone(b: Board, msg?: { from: string; text: string; at: s
   if (!msg) return void (b.texture.needsUpdate = true);
   g.fillStyle = '#8FA4B3';
   g.font = '600 44px -apple-system, Helvetica';
-  g.fillText(`${msg.from} · ${msg.at}`, 340, 92);
+  g.fillText(`${msg.from} · ${when(msg.at)}`, 340, 92);
   g.fillStyle = '#FFFFFF';
   g.font = '650 58px -apple-system, Helvetica';
   let line = '',
@@ -448,7 +449,7 @@ function memoryLane(k: TownKit, p: THREE.Object3D, lay: TownLayout, plaques: Pla
     c.fillStyle = '#F2E6C9';
     c.fillText(`${pl.role}${pl.of ? ` · ${pl.of}` : ''}`, ox + PLAQUE_W / 2, oy + 170);
     c.font = '500 30px Georgia, serif';
-    c.fillText(`${pl.from} – ${pl.to}`, ox + PLAQUE_W / 2, oy + 214);
+    c.fillText(`${day(pl.from)} – ${day(pl.to)}`, ox + PLAQUE_W / 2, oy + 214);
     c.font = 'italic 500 28px Georgia, serif';
     c.fillText(pl.built.length > 28 ? `${pl.built.slice(0, 27)}…` : pl.built, ox + PLAQUE_W / 2, oy + 262);
     const px = -15 + i * 6;

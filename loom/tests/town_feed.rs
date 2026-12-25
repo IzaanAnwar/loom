@@ -173,6 +173,22 @@ fn needs_you_is_loom_count_on_every_read() {
     assert_eq!(snapshot(&mut env, &mut t).summary.need_you, 0, "the count goes down to nothing");
 }
 
+/// The town's "need you" is Needs you's own count (`needs_you.get`), an ended helper's question included.
+#[test]
+fn the_towns_count_is_needs_yous_count() {
+    let (mut env, mut t) = town("town-feed-needs-you-count", 2);
+    helper(&mut env, "sa", "ag-count-1");
+    helper(&mut env, "sb", "ag-count-2");
+    ask_owner(&mut env, &agent("sa", "ag-count-1"), "Ship the sync change?");
+    ask_owner(&mut env, &session("sb"), "Move the cache?");
+    ask_owner(&mut env, &agent("sb", "ag-count-2"), "Drop the old index?");
+    end(&mut env, "sb", "ag-count-2");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let needs = env.db_read(|r| ops::needs_you::list(r, &cfg, now)).count;
+    assert_eq!(needs, 3, "every open question, the ended helper's too");
+    assert_eq!(snapshot(&mut env, &mut t).summary.need_you as usize, needs);
+}
+
 /// Each kind of recipient: a live helper is offered its letter once, an ended helper's goes through its parent, and
 /// the letter of a session that ended before reading it comes back.
 #[test]

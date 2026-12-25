@@ -8,9 +8,11 @@ import type { Places } from './layout';
 import type { TownModel } from './model';
 import type { SceneSpec } from './spec';
 import type { BlockView } from './types';
-import { declutter, type Item } from './declutter';
+import { declutter, type Box, type Item } from './declutter';
 
 export const MAX_TAGS = 40;
+/** How long a speech bubble stays over a resident. */
+export const BUBBLE_MS = 5_000;
 /** Helper tags show only this close. */
 export const HELPER_TAGS_WITHIN = 45;
 /** Roadblock chips show only their icon beyond this distance. */
@@ -35,7 +37,7 @@ const ICON: Record<string, string> = {
   block: '<svg viewBox="0 0 20 20"><path d="M10 2l8 15H2z M10 8v4M10 14v1" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
 };
 
-const icon = (k: string) => {
+export const icon = (k: string) => {
   const s = h('span', { class: 'ic', 'aria-hidden': 'true' });
   // the icons are fixed strings of this file, never loom text
   s.innerHTML = ICON[k] ?? '';
@@ -166,9 +168,13 @@ export class Labels {
         items.push({ id: key, kind, rect: r });
         els.set(key, el);
       }
+    const covers = coversOf(els.values().next().value);
     for (const [key, p] of declutter(items)) {
       const el = els.get(key)!;
-      if (p.hidden) el.classList.add('gone');
+      const r = items.find((i) => i.id === key)!.rect;
+      const at = { left: r.left + p.dx, right: r.right + p.dx, top: r.top + p.dy, bottom: r.bottom + p.dy };
+      // a label under the glass (the card, the tools, the bars) hides rather than show through it
+      if (p.hidden || covers.some((c) => overlaps(at, c))) el.classList.add('gone');
       else if (p.led) {
         el.style.translate = `${p.dx}px ${p.dy}px`;
         // the leader runs from the chip back to where it belongs
@@ -179,10 +185,33 @@ export class Labels {
     }
   }
 
+  /** A speech bubble over a resident's name for a few seconds, drawn by the page, not the GPU: no frame is asked
+   *  for. False when the resident's tag is not on screen. */
+  say(id: string, text: string, ms = BUBBLE_MS): boolean {
+    const tag = this.objects.get(`r:${id}`)?.o.element;
+    if (!tag?.isConnected || tag.style.display === 'none' || tag.classList.contains('gone')) return false;
+    const r = tag.getBoundingClientRect();
+    if (r.right < 0 || r.bottom < 0 || r.left > innerWidth || r.top > innerHeight) return false;
+    tag.querySelector('.say-bubble')?.remove();
+    const b = h('span', { class: 'say-bubble', 'aria-hidden': 'true' }, text);
+    tag.append(b);
+    setTimeout(() => b.remove(), ms);
+    return true;
+  }
+
   dispose() {
     for (const { o } of this.objects.values()) o.element.remove();
     this.objects.clear();
   }
 }
+
+/** The town's glass parts on screen now, open ones only. */
+function coversOf(el: HTMLElement | undefined): Box[] {
+  const town = el?.closest('.town');
+  if (!town) return [];
+  return [...town.querySelectorAll<HTMLElement>('.glass')].filter((g) => !g.hidden && g.offsetParent !== null).map((g) => g.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+}
+
+const overlaps = (a: Box, b: Box) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
 const blockText = (b: BlockView) => `${b.title}|${b.severity}|${b.clears[0]?.label ?? ''}`;

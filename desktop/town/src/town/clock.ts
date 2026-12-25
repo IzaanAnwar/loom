@@ -56,3 +56,28 @@ export function skyMark({ storm, clouds, night, hour }: { storm: boolean; clouds
   if (night || isNightHour(hour)) return 'moon';
   return hour >= DUSK - 1.5 || hour < DAWN + 1.25 ? 'sunset' : 'sun';
 }
+
+const MONTH: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short' };
+
+/** One of loom's times (ISO, as the core sends them) for a card: "10:14" today, "22 Dec 10:14" this year, else
+ *  "22 Dec 2025". Text that is not a time comes back as it is. */
+export function when(at: string | undefined, now = new Date(), locale?: string): string {
+  if (!at) return '';
+  const d = new Date(at);
+  if (!/^\d{4}-\d\d-\d\dT/.test(at) || Number.isNaN(d.getTime())) return at;
+  const time = d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return time;
+  if (d.getFullYear() === now.getFullYear()) return `${d.toLocaleDateString(locale, MONTH)} ${time}`;
+  return d.toLocaleDateString(locale, { ...MONTH, year: 'numeric' });
+}
+
+/** A day of loom's ("22 Dec", or "22 Dec 2025" in another year), for spans such as a plaque's dates. */
+export function day(at: string | undefined, now = new Date(), locale?: string): string {
+  if (!at) return '';
+  const d = new Date(at);
+  if (!/^\d{4}-\d\d-\d\dT/.test(at) || Number.isNaN(d.getTime())) return at;
+  return d.toLocaleDateString(locale, d.getFullYear() === now.getFullYear() ? MONTH : { ...MONTH, year: 'numeric' });
+}
+
+/** An ISO timestamp anywhere in a text: what a card must never show. */
+export const ISO_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d/;

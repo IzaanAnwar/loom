@@ -159,7 +159,7 @@ export type PlaqueDetail = PlaqueView & {
 export type HallView = {
   laws: LawView[];               // standing laws first, revoked ones last
   throttle: { on: boolean; until?: string };
-  builders: { live: number; limit: number; queued: number };
+  builders: { live: number; limit: number; queued: number; ceiling?: number };  // ceiling: the owner's, when set
   yard: {
     slots: number; used: number;
     spent: number;               // builder-minutes plot agents ran, for runs last seen in the last day
@@ -190,9 +190,10 @@ export type PlotView = {
 
 export type Summary = {
   homes: number; helpers: number;
-  need_you: number;              // the door's count: open owner questions, each once; the same number as the door
+  need_you: number;              // Needs you's count, the same as `needs_you.get`'s `count`
   letters: number;               // letters not yet confirmed
-  laws: number; plaques: number; yard: number;
+  laws: number;                  // standing laws; revoked ones are listed in the hall but not counted
+  plaques: number; yard: number;
   disk_free_gb?: number;
   everyone?: { from: string; text: string; at: string };  // the last letter to everyone
   light: 'night' | 'dawn' | 'day' | 'dusk';  // from the owner's local hour (5, 8, 17, 20); sent when it changes

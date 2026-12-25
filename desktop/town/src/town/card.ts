@@ -2,12 +2,12 @@
 // district (its tower's numbers), a roadblock (who it stops and what clears it) or a shared place. Every number is
 // a field loom sent.
 import { h } from '../dom';
-import { ago, residentMinutes } from './clock';
+import { ago, day, residentMinutes, when } from './clock';
 import { yardLine } from './yard';
-import type { Target } from './labels';
+import { icon, type Target } from './labels';
 import type { TownModel } from './model';
-import type { HallLaw } from './transport';
-import type { BlockView, Clear, LetterView, PlaqueDetail, PlotView, ResidentView, RoutePlan } from './types';
+import type { HallLaw, NeedRow, NeedsYou } from './transport';
+import type { Clear, LetterView, PlaqueDetail, PlotView, ResidentView, RoutePlan } from './types';
 
 /** What the card fetched or the owner typed: kept by the page, so a redraw on a delta loses none of it. */
 export interface CardState {
@@ -16,6 +16,10 @@ export interface CardState {
   plaque?: PlaqueDetail;
   laws?: HallLaw[];
   yard?: PlotView[];
+  /** Needs you's rows, read when the door opens. */
+  needs?: NeedsYou;
+  /** The ask being answered from the door. */
+  answering?: string;
   /** The last call's failure, in loom's words. */
   error?: string;
 }
@@ -34,6 +38,8 @@ export interface CardActions {
   inside(r: ResidentView): void;
   unpin(r: ResidentView): void;
   clear(c: Clear): void;
+  /** The owner answers a Needs-you row from the door with one of its options. */
+  answer(id: string, answer: string): void;
   close(): void;
   /** The device's time now, epoch ms: ages and resident-minutes are worked out from it. */
   now(): number;
@@ -44,9 +50,26 @@ const STATUS: Record<string, string> = { busy: 'Busy', idle: 'Idle', resting: 'R
 const vendor = (rt?: string) => (rt === 'codex' ? 'Codex' : rt === 'claude' ? 'Claude' : rt ?? '');
 const initials = (n: string) => n.slice(0, 2);
 
-function head(name: string, hue: string, sub: (Node | string)[], badge?: string) {
-  return h('div', { class: 'ph' }, h('div', { class: 'av', style: `background:${hue}`, 'aria-hidden': 'true' }, initials(name)), h('div', {}, h('h2', {}, name, badge ? h('span', { class: 'badge' }, badge) : ''), h('div', { class: 'sub' }, ...sub)));
+/** A card's head: a resident's initials on its district's colour, or a place's or roadblock's icon. */
+function head(name: string, hue: string, sub: (Node | string)[], badge?: string, glyph?: string) {
+  const av = h('div', { class: `av${glyph ? ' glyph' : ''}`, style: `background:${hue}`, 'aria-hidden': 'true' }, glyph ? icon(glyph) : initials(name));
+  return h('div', { class: 'ph' }, av, h('div', {}, h('h2', {}, name, badge ? h('span', { class: 'badge' }, badge) : ''), h('div', { class: 'sub' }, ...sub)));
 }
+
+/** A roadblock's kind in words, for its card's title. */
+const BLOCK: Record<string, string> = {
+  ask: 'An ask waits on you',
+  gate: 'A gate waits on you',
+  disk: 'Disk is nearly full',
+  slot: 'Builders are queued',
+  lock: 'Waiting on a lock',
+  ci: 'CI stopped',
+  hold: 'On hold',
+  limit: 'At its usage limit',
+  reach: "Can't be reached",
+};
+
+const at = (a: CardActions) => new Date(a.now());
 
 const btn = (label: string, onclick: () => void, kind = '') => h('button', { type: 'button', class: `btn ${kind}`.trim(), onclick }, label);
 
@@ -62,7 +85,7 @@ export function cardFor(model: TownModel, t: Target, a: CardActions, st: CardSta
     const lead = r.parent ? model.residents.get(r.parent) : undefined;
     const helpers = r.kind === 'session' ? model.helpersOf(r.id) : [];
     const where: (Node | string)[] = r.kind === 'session' ? ['Session · lives in ', h('b', { style: `color:${hue}` }, d?.name ?? r.district)] : [`${ROLE[r.role ?? ''] ?? r.role ?? 'helper'} · helper of `, lead ? h('button', { type: 'button', class: 'link', onclick: () => a.pick({ kind: 'resident', id: lead.id }) }, lead.name) : ''];
-    if (r.since) where.push(` · ${STATUS[r.status] ?? r.status} since ${r.since}`);
+    if (r.since) where.push(` · ${STATUS[r.status] ?? r.status} since ${when(r.since, at(a))}`);
     return body(
       head(r.name, hue, where, vendor(r.runtime)),
       h('div', { class: 'now' }, h('i', { class: `live ${r.status}` }), h('div', {}, h('b', {}, 'Now: '), r.action ?? STATUS[r.status] ?? r.status, r.action && r.action_at ? h('span', { class: 'tert' }, ` · ${ago(r.action_at, a.now())}`) : '', r.work ? h('div', { class: 'tert' }, `on ${r.work}`) : '')),
@@ -94,8 +117,8 @@ export function cardFor(model: TownModel, t: Target, a: CardActions, st: CardSta
     if (!b) return null;
     const stops = b.stops.map((id) => model.residents.get(id)).filter((r): r is ResidentView => !!r);
     return body(
-      head(b.kind === 'ci' ? 'CI' : b.kind, b.severity === 'stops' ? '#C2332B' : '#B8860B', [b.title]),
-      h('p', { class: 'p' }, `Since ${b.since}. It ${b.severity === 'stops' ? 'stops' : 'slows'} ${b.blast.residents} ${b.blast.residents === 1 ? 'resident' : 'residents'}, ${residentMinutes(b.blast, a.now())} resident-minutes so far.`),
+      head(BLOCK[b.kind] ?? b.kind, b.severity === 'stops' ? '#C2332B' : '#B8860B', [b.title], undefined, 'block'),
+      h('p', { class: 'p' }, `Since ${when(b.since, at(a))}. It ${b.severity === 'stops' ? 'stops' : 'slows'} ${b.blast.residents} ${b.blast.residents === 1 ? 'resident' : 'residents'}, ${residentMinutes(b.blast, a.now())} resident-minutes so far.`),
       stops.length ? h('div', { class: 'eyebrow' }, 'Waiting') : '',
       ...stops.map((r) => h('button', { type: 'button', class: 'law', onclick: () => a.pick({ kind: 'resident', id: r.id }) }, h('i', { style: 'background:#9AA0AA' }), h('div', {}, h('b', {}, r.name), h('div', { class: 'd' }, r.action ?? r.status)))),
       b.clears.length ? h('div', { class: 'eyebrow' }, 'What clears it') : '',
@@ -105,29 +128,23 @@ export function cardFor(model: TownModel, t: Target, a: CardActions, st: CardSta
   if (t.kind === 'place') {
     const s = model.summary;
     const words: Record<string, [string, string, string]> = {
-      door: ['Your door', '#F08A2E', `${s.need_you} need you. Who waits on you, oldest first.`],
-      hall: ['Town hall', '#7C8DA6', `${s.laws} laws: the standing grants agents read before they ask you.`],
-      everyone: ['Everyone', '#0F1A24', s.everyone ? `${s.everyone.from} · ${s.everyone.at}: ${s.everyone.text}` : 'No message to everyone yet.'],
+      door: ['Your door', '#F08A2E', `${s.need_you} need you: the same list as Needs you, most blocking first.`],
+      hall: ['Town hall', '#7C8DA6', `${s.laws} standing ${s.laws === 1 ? 'law' : 'laws'}: the grants agents read before they ask you.`],
+      everyone: ['Everyone', '#0F1A24', s.everyone ? `${s.everyone.from} · ${when(s.everyone.at, at(a))}: ${s.everyone.text}` : 'No message to everyone yet.'],
       yard: ['Workshop yard', '#E8D2A4', `${s.yard} experiments in sandbox branches.`],
       memory: ['Memory lane', '#8C8478', `${s.plaques} plaques: everyone who retired.`],
       disk: ['Disk', '#5FB7D0', s.disk_free_gb === undefined ? '' : `${s.disk_free_gb} GB free.`],
     };
     const [name, hue, line] = words[t.id] ?? [t.id, '#9AA0AA', ''];
-    const waiting = t.id === 'door' ? [...model.residents.values()].filter((r) => r.needs_you).sort((x, y) => (y.needs_you ?? 0) - (x.needs_you ?? 0)) : [];
     const plaques = t.id === 'memory' ? [...model.plaques.values()] : [];
-    // the asks at the door, oldest first, each with what answers it
-    const asks = t.id === 'door' ? [...model.blocks.values()].filter((b) => b.kind === 'ask' || b.kind === 'gate').sort((x, y) => x.blast.since - y.blast.since) : [];
     if (t.id === 'memory' && st.plaque) return body(...plaqueCard(st.plaque, a));
     return body(
-      head(name, hue, [line]),
+      head(name, hue, [line], undefined, t.id),
       t.id === 'yard' && model.hall ? h('p', { class: 'p' }, yardLine(model.hall.yard)) : '',
-      t.id === 'yard' ? plots(st.yard) : '',
+      t.id === 'yard' ? plots(st.yard, at(a)) : '',
       t.id === 'hall' ? laws(st.laws, a) : '',
-      asks.length ? h('div', { class: 'eyebrow' }, 'Asks ', h('span', {}, String(asks.length))) : '',
-      ...asks.map((b) => askRow(b, a)),
-      waiting.length ? h('div', { class: 'eyebrow' }, 'Waiting on you') : '',
-      ...waiting.map((r) => h('button', { type: 'button', class: 'law', onclick: () => a.pick({ kind: 'resident', id: r.id }) }, h('i', { style: `background:${model.districts.get(r.district)?.hue ?? '#9AA0AA'}` }), h('div', {}, h('b', {}, r.name), h('div', { class: 'd' }, r.action ?? r.status)), h('span', { class: 'needpill' }, String(r.needs_you)))),
-      ...plaques.map((p) => h('button', { type: 'button', class: 'law', onclick: () => a.plaque(p.id) }, h('i', { style: 'background:#8C8478' }), h('div', {}, h('b', {}, p.name), ' ', h('span', { class: 'tert' }, `${p.role ?? ''}${p.of ? ` of ${p.of}` : ''}`), h('div', { class: 'd' }, `${p.from} – ${p.to} · ${p.built}`)))),
+      t.id === 'door' ? door(st, a) : '',
+      ...plaques.map((p) => h('button', { type: 'button', class: 'law', onclick: () => a.plaque(p.id) }, h('i', { style: 'background:#8C8478' }), h('div', {}, h('b', {}, p.name), ' ', h('span', { class: 'tert' }, `${p.role ?? ''}${p.of ? ` of ${p.of}` : ''}`), h('div', { class: 'd' }, `${day(p.from, at(a))} – ${day(p.to, at(a))} · ${p.built}`)))),
     );
   }
   return null;
@@ -162,35 +179,37 @@ function letterBox(model: TownModel, r: ResidentView, talk: NonNullable<CardStat
     h('div', { class: 'eyebrow' }, 'Letter ', h('span', {}, cost)),
     field,
     h('div', { class: 'row-acts' }, btn(talk.busy ? 'Sending…' : 'Send', () => a.send(r), 'primary')),
-    ...receipts.map((l) => receiptRow(model, l)),
-    ...mine.filter((l) => !receipts.some((x) => x.id === l.id && x.to === l.to)).map((l) => receiptRow(model, l)),
+    ...receipts.map((l) => receiptRow(model, l, at(a))),
+    ...mine.filter((l) => !receipts.some((x) => x.id === l.id && x.to === l.to)).map((l) => receiptRow(model, l, at(a))),
   );
 }
 
-function receiptRow(model: TownModel, l: LetterView) {
+function receiptRow(model: TownModel, l: LetterView, now: Date) {
   const to = model.residents.get(l.to)?.name ?? l.to;
-  return h('div', { class: 'law receipt' }, h('i', { class: `mail ${l.state}` }), h('div', {}, h('b', {}, `${LETTER[l.state] ?? l.state}`), ` · ${to}`, h('div', { class: 'd' }, `${l.text}${l.via ? ` · ${l.via}` : ''} · ${l.at}`)));
+  return h('div', { class: 'law receipt' }, h('i', { class: `mail ${l.state}` }), h('div', {}, h('b', {}, `${LETTER[l.state] ?? l.state}`), ` · ${to}`, h('div', { class: 'd' }, `${l.text}${l.via ? ` · ${l.via}` : ''} · ${when(l.at, now)}`)));
 }
 
 /** A retired resident's record: what it built, its runs, its merged PRs and finished items. */
 function plaqueCard(p: PlaqueDetail, a: CardActions): (Node | string)[] {
   const back = h('button', { type: 'button', class: 'link', onclick: () => a.pick({ kind: 'place', id: 'memory' }) }, 'Memory lane');
+  const now = at(a);
   return [
-    head(p.name, '#8C8478', [`${p.role ?? 'resident'}${p.of ? ` of ${p.of}` : ''} · ${p.from} – ${p.to}`]),
+    head(p.name, '#8C8478', [`${p.role ?? 'resident'}${p.of ? ` of ${p.of}` : ''} · ${day(p.from, now)} – ${day(p.to, now)}`], undefined, 'memory'),
     h('p', { class: 'p' }, p.built),
-    h('div', { class: 'chips' }, h('span', { class: 'chip land' }, h('b', {}, String(p.prs)), ' PRs merged'), h('span', { class: 'chip' }, `${p.items} items done`)),
+    h('div', { class: 'chips' }, h('span', { class: 'chip land' }, h('b', {}, String(p.prs)), p.prs === 1 ? ' PR merged' : ' PRs merged'), h('span', { class: 'chip' }, `${p.items} ${p.items === 1 ? 'item' : 'items'} done`)),
     p.merged.length ? h('div', { class: 'eyebrow' }, 'Merged') : '',
-    ...p.merged.map((m) => h('div', { class: 'law' }, h('i', { style: 'background:#23845A' }), h('div', {}, h('b', {}, m.title), h('div', { class: 'd' }, `${m.url} · ${m.at}`)))),
+    ...p.merged.map((m) => h('div', { class: 'law' }, h('i', { style: 'background:#23845A' }), h('div', {}, h('b', {}, m.title), h('div', { class: 'd' }, `${m.url} · ${when(m.at, now)}`)))),
     p.done.length ? h('div', { class: 'eyebrow' }, 'Done') : '',
-    ...p.done.map((d) => h('div', { class: 'law' }, h('i', { style: 'background:#7C8DA6' }), h('div', {}, h('b', {}, d.id), ` ${d.title}`, h('div', { class: 'd' }, d.at)))),
+    ...p.done.map((d) => h('div', { class: 'law' }, h('i', { style: 'background:#7C8DA6' }), h('div', {}, h('b', {}, d.id), ` ${d.title}`, h('div', { class: 'd' }, when(d.at, now))))),
     p.runs.length ? h('div', { class: 'eyebrow' }, 'Runs ', h('span', {}, String(p.runs.length))) : '',
-    ...p.runs.map((r) => h('div', { class: 'law' }, h('i', { style: 'background:#9AA0AA' }), h('div', {}, h('b', {}, r.work ?? r.id), h('div', { class: 'd' }, `${r.started}${r.ended ? ` – ${r.ended}` : ''}${r.outcome ? ` · ${r.outcome}` : ''}`)))),
+    ...p.runs.map((r) => h('div', { class: 'law' }, h('i', { style: 'background:#9AA0AA' }), h('div', {}, h('b', {}, r.work ?? r.id), h('div', { class: 'd' }, `${when(r.started, now)}${r.ended ? ` – ${when(r.ended, now)}` : ''}${r.outcome ? ` · ${r.outcome}` : ''}`)))),
     h('div', { class: 'row-acts' }, back),
   ];
 }
 
 /** The town hall's laws: each with its uses and latest receipts; a standing one can be revoked, a revoked one made again. */
 function laws(list: HallLaw[] | undefined, a: CardActions) {
+  const now = at(a);
   if (!list) return h('p', { class: 'p tert' }, 'Reading the laws…');
   if (!list.length) return h('p', { class: 'p tert' }, 'No laws yet. When an ask could stand for its kind, its roadblock offers “Make it a law”.');
   return h('div', {},
@@ -198,20 +217,52 @@ function laws(list: HallLaw[] | undefined, a: CardActions) {
       h('i', { style: `background:${l.revoked_at ? '#9AA0AA' : '#7C8DA6'}` }),
       h('div', {},
         h('b', {}, l.id), ` ${l.label}`,
-        h('div', { class: 'd' }, l.revoked_at ? `Revoked ${l.revoked_at}` : `Made ${l.made_at} · used ${l.uses} ${l.uses === 1 ? 'time' : 'times'}${l.last_used ? `, last ${l.last_used}` : ''}`),
-        ...l.receipts.slice(-3).map((r) => h('div', { class: 'd' }, `${r.at}: ${r.what}`))),
-      l.revoked_at ? btn('Make again', () => a.remake(l.kind), 'ghost') : btn('Revoke', () => a.revoke(l.id), 'danger'))));
+        h('div', { class: 'd' }, l.revoked_at ? `Revoked ${when(l.revoked_at, now)}` : `Made ${when(l.made_at, now)} · used ${l.uses} ${l.uses === 1 ? 'time' : 'times'}${l.last_used ? `, last ${when(l.last_used, now)}` : ''}`),
+        ...l.receipts.slice(-3).map((r) => h('div', { class: 'd' }, `${when(r.at, now)}: ${r.what}`))),
+      l.revoked_at ? btn('Make again', () => a.remake(l.kind), 'law-act') : btn('Revoke', () => a.revoke(l.id), 'law-act'))));
 }
 
 /** The yard's plots: each experiment's branch, who opened it and until when. */
-function plots(list: PlotView[] | undefined) {
+function plots(list: PlotView[] | undefined, now: Date) {
   if (!list) return h('p', { class: 'p tert' }, 'Reading the yard…');
   if (!list.length) return h('p', { class: 'p tert' }, 'No experiments in the yard.');
-  return h('div', {}, ...list.map((p) => h('div', { class: 'law' }, h('i', { style: `background:${p.state === 'open' ? '#E8D2A4' : '#9AA0AA'}` }), h('div', {}, h('b', {}, p.branch), ` · ${p.by}`, h('div', { class: 'd' }, `${p.repo} · ${p.state}${p.work ? ` → ${p.work}` : ''} · until ${p.expires_at}`)))));
+  return h('div', {}, ...list.map((p) => h('div', { class: 'law' }, h('i', { style: `background:${p.state === 'open' ? '#E8D2A4' : '#9AA0AA'}` }), h('div', {}, h('b', {}, p.branch), ` · ${p.by}`, h('div', { class: 'd' }, `${p.repo} · ${p.state}${p.work ? ` → ${p.work}` : ''} · until ${when(p.expires_at, now)}`)))));
 }
 
-/** An ask at the door: loom's words for it and each way to answer it. */
-function askRow(b: BlockView, a: CardActions) {
-  const clears = b.clears.map((c) => h('div', { class: 'clear' }, btn(c.label, () => a.clear(c), c.act === 'prod' ? 'danger' : 'primary')));
-  return h('div', { class: 'law' }, h('i', { style: 'background:#F08A2E' }), h('div', {}, h('b', {}, b.title), ...clears));
+/** Needs you's rows, nested ones included, in its order. */
+function flat(rows: NeedRow[]): NeedRow[] {
+  return rows.flatMap((r) => [r, ...flat(r.under ?? [])]);
+}
+
+/** Inline buttons only for a plain ask that is ready: its few options, none behind Touch ID. Anything else opens. */
+export function inlineAnswers(r: NeedRow): NeedRow['actions'] {
+  const plain = (r.kind === 'decision' || r.kind === 'command') && r.state === 'ready' && r.actions.length > 0 && r.actions.length <= 3;
+  return plain && r.actions.every((x) => x.op === 'decision.answer' && !x.touch_id) ? r.actions : [];
+}
+
+/** The door: every Needs-you row, each with a way to answer it here or open it where it lives. */
+function door(st: CardState, a: CardActions) {
+  if (!st.needs) return h('p', { class: 'p tert' }, 'Reading what needs you…');
+  const rows = flat(st.needs.rows);
+  if (!rows.length) return h('p', { class: 'p tert' }, 'Nothing needs you.');
+  return h('div', {}, ...rows.map((r) => needRow(r, st.answering === r.id, a)));
+}
+
+function needRow(r: NeedRow, busy: boolean, a: CardActions) {
+  const answers = inlineAnswers(r);
+  const decision = r.kind === 'decision' || r.kind === 'gate' || r.kind === 'command';
+  const open: Clear = decision
+    ? { label: 'Open', op: 'decision.card', args: { id: r.id }, act: 'ordinary', proof: false, who: 'owner' }
+    : { label: 'Open', op: 'needs_you.get', args: {}, act: 'ordinary', proof: false, who: 'owner' };
+  const acts = answers.map((x, i) => {
+    const b = btn(x.label, () => a.answer(r.id, String(x.args.answer)), i === 0 ? 'primary' : '');
+    if (busy) b.setAttribute('disabled', '');
+    return b;
+  });
+  return h('div', { class: `law need ${r.state}` },
+    h('i', { style: `background:${r.state === 'ready' ? '#F08A2E' : '#9AA0AA'}` }),
+    h('div', {},
+      h('b', {}, r.what),
+      r.unblocks ? h('div', { class: 'd' }, `Unblocks ${r.unblocks}`) : '',
+      h('div', { class: 'row-acts' }, ...acts, btn('Open', () => a.clear(open), answers.length ? 'ghost' : 'primary'))));
 }

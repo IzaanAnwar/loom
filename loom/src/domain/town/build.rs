@@ -89,10 +89,6 @@ pub fn state(r: &dyn Reader, ctx: &Ctx, cache: &mut Cache, facts: Option<&Facts>
         }
     }
     let asks = room::owner_asks_by_session(&room);
-    let mut door: BTreeSet<String> = BTreeSet::new();
-    for ids in asks.values() {
-        door.extend(ids.iter().cloned());
-    }
 
     let mut helpers_of: BTreeMap<String, u32> = BTreeMap::new();
     let mut shown: BTreeSet<String> = BTreeSet::new();
@@ -170,9 +166,9 @@ pub fn state(r: &dyn Reader, ctx: &Ctx, cache: &mut Cache, facts: Option<&Facts>
     st.summary = Summary {
         homes: st.residents.values().filter(|v| v.kind == view::ResidentKind::Session).count() as u32,
         helpers: st.residents.values().filter(|v| v.kind == view::ResidentKind::Helper).count() as u32,
-        need_you: door.len() as u32,
+        need_you: crate::domain::ops::needs_you::list(r, ctx.cfg, ctx.now)?.count as u32,
         letters: st.letters.values().filter(|l| !l.state.settled()).count() as u32,
-        laws: st.hall.laws.len() as u32,
+        laws: st.hall.laws.iter().filter(|l| l.revoked_at.is_none()).count() as u32,
         plaques: st.plaques.len() as u32,
         yard: st.yard.values().filter(|p| p.state == "open").count() as u32,
         disk_free_gb: facts.and_then(|f| f.disk_free_bytes).map(|b| (b as f64 / 1e9 * 10.0).round() / 10.0),
@@ -379,13 +375,13 @@ fn hall(r: &dyn Reader, ctx: &Ctx) -> Result<HallView> {
         .limits
         .iter()
         .find(|l| l.name == "builders")
-        .map(|l| Builders { live: l.load, limit: l.limit.unwrap_or(0), queued: 0 })
+        .map(|l| Builders { live: l.load, limit: l.limit.unwrap_or(0), ..Builders::default() })
         .unwrap_or_default();
     let queued = crate::domain::ops::queue::queued(r, ctx)?.len() as u32;
     Ok(HallView {
         laws: super::law_views(r, ctx)?,
         throttle,
-        builders: Builders { queued, ..builders },
+        builders: Builders { queued, ceiling: crate::domain::ops::capacity::builders_limit(r, ctx.cfg)?, ..builders },
         yard: super::yard::budget(r, ctx)?,
     })
 }

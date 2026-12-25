@@ -44,10 +44,13 @@ makes `dist`, which the app copies into `Contents/Resources/Room`) in a `WKWebVi
 `{id, op, args}`, where `op` is `town.snapshot {}`, `town.next {cursor: {epoch, seq, tick, v}}`,
 `town.pin {resident, district, x, z}`, `town.unpin {resident}`, `town.hold`, `town.route {to}`,
 `town.say {to, text (1 to 4000 characters), reply_to?}`, `town.receipts {letter}`, `town.plaque {resident}`,
-`town.laws`, `town.law.make {kind, from? (at most 50 ids)}`, `town.law.revoke {law}`, `town.yard`, `room.snapshot`,
+`town.laws`, `town.law.make {kind, from? (at most 50 ids)}`, `town.law.revoke {law}`, `town.yard`, `needs_you.get {}`
+(the door's rows, the same as Today's Needs you), `decision.answer {id, answer}` (a plain ask answered at the door),
+`room.snapshot`,
 `room.events`, `room.desk.pin`, `room.desk.unpin` or `room.desk.hold` with those operations' own arguments and limits,
 `room.open {session}` (the app shows that conversation), `town.clear {op, args}` (a roadblock's clear the app carries
-out: `decision.card {id}` opens the ask on Today, `coord.get {}` the coordination view, `settings.get {}` Settings,
+out: `decision.card {id}` opens the ask on Today, `needs_you.get {}` opens Today's Needs you, `coord.get {}` the
+coordination view, `settings.get {}` Settings,
 and `capacity.set {builders (1 to 64), why?}` sets the builders as Settings does; any other clear is refused), or
 `town.prefs.set {look?, tier?, ambient?}` (the app keeps the owner's town
 settings in its own preferences, never in loom: `look` is `blocks|smooth`, `tier` is `auto|high|balanced|low`,
@@ -399,7 +402,7 @@ type PlaqueDetail = PlaqueView & {
 type HallView = {
   laws: LawView[];               // standing laws first, revoked ones last
   throttle: { on: boolean; until?: string };
-  builders: { live: number; limit: number; queued: number };
+  builders: { live: number; limit: number; queued: number; ceiling?: number };  // ceiling: the owner's, when set
   yard: {
     slots: number; used: number;
     spent: number;               // builder-minutes plot agents ran, for runs last seen in the last day
@@ -430,9 +433,10 @@ type PlotView = {
 
 type Summary = {
   homes: number; helpers: number;
-  need_you: number;              // the door's count: open owner questions, each once; the same number as the door
+  need_you: number;              // Needs you's count, the same as `needs_you.get`'s `count`
   letters: number;               // letters not yet confirmed
-  laws: number; plaques: number; yard: number;
+  laws: number;                  // standing laws; revoked ones are listed in the hall but not counted
+  plaques: number; yard: number;
   disk_free_gb?: number;
   everyone?: { from: string; text: string; at: string };  // the last letter to everyone
   light: 'night' | 'dawn' | 'day' | 'dusk';  // from the owner's local hour (5, 8, 17, 20); sent when it changes
@@ -448,8 +452,8 @@ type Summary = {
 - Ticks the page missed come merged in one answer: their ops in order. Cues are news only on the tick they happen:
   a late page gets the newest tick's cues, and the rest count in `dropped`. A cue older than 5 s is never sent.
 - `town.next` never waits: the core answers each pull on its own thread, so a page has one pull in flight.
-- `needs_you` and `summary.need_you` are recounted by loom from the open decisions and requests whenever the log
-  moves; the page never adds or subtracts.
+- `summary.need_you` is `needs_you::list`'s count (the rows `needs_you.get` answers), and a resident's `needs_you` its
+  session's open questions; both are recounted by loom whenever the log moves; the page never adds or subtracts.
 
 ### Names
 

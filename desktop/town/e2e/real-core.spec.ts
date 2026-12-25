@@ -97,6 +97,45 @@ test.describe('the page on the real town core', () => {
     expect(errors).toEqual([]);
   });
 
+  test('the door is Needs you, and no card shows a raw ISO time', async ({ page, core }) => {
+    const errors = await open(page);
+    const snap = await core.call<TownSnapshot>('town.snapshot');
+    const needs = await core.call<{ rows: unknown[]; count: number }>('needs_you.get');
+    expect(snap.summary.need_you, "the town's count is Needs you's").toBe(needs.count);
+    const card = page.locator('.panel.open');
+    const pick = async (t: { kind: string; id: string }) => {
+      await page.evaluate((t) => (window as any).townPage.select(t, true), t);
+      await expect(card).toBeVisible();
+    };
+    await pick({ kind: 'place', id: 'door' });
+    await expect(card.locator('.law.need')).toHaveCount(needs.count);
+    const seen: string[] = [];
+    const look = async (t: { kind: string; id: string }, ready?: string) => {
+      await pick(t);
+      if (ready) await expect(card).not.toContainText(ready);
+      seen.push(`${t.kind}:${t.id}`);
+      expect(await card.innerText(), `${t.kind} ${t.id}`).not.toMatch(/\d{4}-\d\d-\d\dT\d\d:\d\d/);
+    };
+    await look({ kind: 'place', id: 'door' });
+    const since = snap.residents.find((r) => r.since);
+    if (since) await look({ kind: 'resident', id: since.id });
+    for (const b of snap.blocks) await look({ kind: 'block', id: b.id });
+    await look({ kind: 'place', id: 'hall' }, 'Reading the laws');
+    await look({ kind: 'place', id: 'yard' }, 'Reading the yard');
+    await look({ kind: 'place', id: 'everyone' });
+    await look({ kind: 'place', id: 'memory' });
+    const plaque = snap.plaques[0];
+    if (plaque) {
+      await card.getByRole('button', { name: new RegExp(plaque.name) }).first().click();
+      await expect(card).toContainText(/PRs? merged/);
+      expect(await card.innerText()).not.toMatch(/\d{4}-\d\d-\d\dT\d\d:\d\d/);
+    }
+    expect(seen).toContain('place:door');
+    expect(since, 'the stand-in has a resident with a since').toBeTruthy();
+    expect(snap.blocks.length).toBeGreaterThanOrEqual(1);
+    expect(errors).toEqual([]);
+  });
+
   test('deltas: each kind of change, after the wake, shows as the core says', async ({ page, core }) => {
     test.setTimeout(240_000);
     const errors = await open(page);

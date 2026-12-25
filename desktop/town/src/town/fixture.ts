@@ -1,12 +1,16 @@
 // Fixed towns for the test page and the screenshots, in loom's own shapes: the designer's town of 24 Dec (6
 // homes, 12 helpers) and a generated big town (200 residents). The app never uses these.
-import type { BlockView, DistrictView, HallView, ResidentStatus, ResidentView, TownSnapshot } from './types';
+import type { HallLaw, NeedRow, NeedsYou } from './transport';
+import type { BlockView, DistrictView, HallView, LetterView, PlaqueDetail, PlaqueView, ResidentStatus, ResidentView, TownSnapshot } from './types';
 
 export const LOT_W = 10.5;
 
 /** The fixed day the fixtures describe, Thu 24 Dec at 10:30 local time, in epoch seconds. */
 export const FIXTURE_AT = new Date(2026, 11, 24, 10, 30).getTime() / 1000;
 const minsAgo = (m: number) => FIXTURE_AT - m * 60;
+/** A time `m` minutes before the fixture's moment, as loom sends times: ISO. */
+const isoAgo = (m: number) => new Date((FIXTURE_AT - m * 60) * 1000).toISOString();
+const DAY = 24 * 60;
 
 const lotAt = (d: DistrictView, i: number) => ({ x: d.x + (i - (d.lots - 1) / 2) * LOT_W, z: d.z, pinned: false });
 
@@ -37,17 +41,17 @@ const SESSIONS: { name: string; district: string; lot: number; runtime: string; 
     ['Yuki', 'designer', 'LM-23', 'busy', 'reading code for LM-23'],
     ['Rumi', 'reviewer', 'LM-12', 'busy', 'reading git history for LM-12'],
   ] },
-  { name: 'Kaze', district: 'weft', lot: 0, runtime: 'claude', status: 'waiting', action: 'waiting for CI on WF-20', work: 'WF-20', needs: 0, letters: 5, block: 'ci', helpers: [] },
+  { name: 'Kaze', district: 'weft', lot: 0, runtime: 'claude', status: 'waiting', action: 'waiting for CI on WF-20', work: 'WF-20', needs: 0, letters: 3, block: 'ci', helpers: [] },
   { name: 'Sora', district: 'qd', lot: 0, runtime: 'codex', status: 'busy', action: 'editing checkout.ts for QK-14', work: 'QK-14', needs: 0, helpers: [['Ilse', 'qa', 'QK-14', 'busy', 'running the checkout test']] },
   { name: 'Ren', district: 'cdb', lot: 0, runtime: 'claude', status: 'dark', action: 'running tests for CD-41', work: 'CD-41', needs: 0, helpers: [] },
 ];
 
 const BLOCKS: BlockView[] = [
-  { id: 'slot', kind: 'slot', title: '6 of 6 builder slots · LM-28 waits', stops: ['s-haru'], since: '08:46', root: 'slot', severity: 'slows', blast: { residents: 1, stopped: 1, since: minsAgo(26) }, district: 'loom', facts: [],
-    clears: [{ label: 'Queue', op: 'capacity.set', args: { pool: 'builders', n: 7 }, act: 'ordinary', proof: false, who: 'owner', effect: 'LM-28 starts now' }] },
-  { id: 'ci', kind: 'ci', title: "Weft's CI stopped: billing limit", stops: ['s-kaze'], since: '06:20', root: 'ci', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(232) }, district: 'weft', facts: [],
+  { id: 'slot', kind: 'slot', title: '1 builder waits for a free slot · 6 of 6 in use', stops: ['s-haru'], since: isoAgo(104), root: 'slot', severity: 'slows', blast: { residents: 1, stopped: 1, since: minsAgo(26) }, district: 'loom', facts: [],
+    clears: [{ label: 'Allow one more builder', op: 'capacity.set', args: { builders: 7, why: 'from the town: builders queued' }, act: 'ordinary', proof: false, who: 'owner', effect: 'builders 6 → 7' }] },
+  { id: 'ci', kind: 'ci', title: "Weft's CI stopped: billing limit", stops: ['s-kaze'], since: isoAgo(250), root: 'ci', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(232) }, district: 'weft', facts: [],
     clears: [{ label: 'Open GitHub billing', op: 'open.url', args: { url: 'https://github.com/settings/billing' }, act: 'ordinary', proof: false, who: 'owner' }] },
-  { id: 'ask:D-12', kind: 'ask', title: 'D-12 waits on you: add weftco/weft-cli to the synced repos', stops: ['s-kai'], holder: 'owner', since: '09:58', root: 'ask:D-12', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(32) }, facts: [],
+  { id: 'ask:D-12', kind: 'ask', title: 'D-12 waits on you: add weftco/weft-cli to the synced repos', stops: ['s-kai'], holder: 'owner', since: isoAgo(32), root: 'ask:D-12', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(32) }, facts: [],
     clears: [
       { label: 'Answer D-12', op: 'decision.card', args: { id: 'D-12' }, act: 'ordinary', proof: false, who: 'owner' },
       { label: 'Make it a law', op: 'town.law.make', args: { kind: 'config:gh.repos@weftco', from: ['D-12'] }, act: 'grant', proof: true, who: 'owner', effect: 'Agents may add repos of weftco to what loom syncs, a new [gh.repos] line each; they never change or remove one' },
@@ -67,12 +71,20 @@ function residentsOf(sessions: typeof SESSIONS, districts: DistrictView[]): Resi
   return out;
 }
 
-/** The hall with `laws` standing laws, as loom sends it. */
-function hall(laws: number): HallView {
+/** The hall's laws as `town.laws` answers them: one standing, one revoked. */
+export function fixtureLaws(): HallLaw[] {
+  return [
+    { id: 'L-1', kind: 'config:gh.repos@weftco', label: 'Agents may add repos of weftco to what loom syncs', made_at: isoAgo(2 * DAY + 16), uses: 3, last_used: isoAgo(88), receipts: [{ at: isoAgo(88), what: 'gh.repos.weft-cli = "weftco/weft-cli"' }] },
+    { id: 'L-2', kind: 'config:guard.min_disk_gb', label: 'Agents may lower the disk start floor to 4 GB', made_at: isoAgo(3 * DAY + 950), uses: 0, revoked_at: isoAgo(DAY + 135), receipts: [] },
+  ];
+}
+
+/** The hall as loom sends it, with `laws` its law list. */
+function hall(laws: HallLaw[]): HallView {
   return {
-    laws: Array.from({ length: laws }, (_, i) => ({ id: `L-${i + 1}`, kind: 'config:gh.repos', label: 'Add a repo line to the config', made_at: '20 Dec', uses: i })),
+    laws: laws.map(({ receipts: _, ...l }) => l),
     throttle: { on: false },
-    builders: { live: 4, limit: 6, queued: 1 },
+    builders: { live: 6, limit: 6, queued: 1, ceiling: 6 },
     yard: { slots: 1, used: 1, spent: 12, budget: 72, next_drop_at: new Date((FIXTURE_AT + 3.5 * 3600) * 1000).toISOString(), push: false },
   };
 }
@@ -87,26 +99,77 @@ function hashOf(s: string): number {
 export function smallTown(): TownSnapshot {
   return {
     cursor: { epoch: 'fixture', seq: 1, tick: 1, v: 1 },
-    summary: { homes: 6, helpers: 12, need_you: 10, letters: 5, laws: 4, plaques: 6, yard: 2, disk_free_gb: 41, light: 'day',
-      everyone: { from: 'Kai', text: 'QA is reserved today from 10:45 to 11:45 UTC for the first load test.', at: '08:41' } },
+    summary: { homes: 6, helpers: 12, need_you: NEEDS.length, letters: LETTERS.length, laws: 1, plaques: PLAQUES.length, yard: 1, disk_free_gb: 41, light: 'day',
+      everyone: { from: 'Kai', text: 'QA is reserved today from 10:45 to 11:45 UTC for the first load test.', at: isoAgo(109) } },
     districts: DISTRICTS.map((d) => ({ ...d })),
     residents: residentsOf(SESSIONS, DISTRICTS),
     blocks: BLOCKS.map((b) => ({ ...b })),
-    letters: [],
-    hall: hall(4),
+    letters: LETTERS.map((l) => ({ ...l })),
+    hall: hall(fixtureLaws()),
     yard: [
-      { id: 'Y-3', repo: 'loom', branch: 'yard/juno/sky-shader-lut', by: 'Juno', opened_at: '23 Dec 21:10', expires_at: '26 Dec 21:10', state: 'open' },
-      { id: 'Y-2', repo: 'weft', branch: 'yard/dara/faster-diff', by: 'Dara', opened_at: '22 Dec 14:02', expires_at: '25 Dec 14:02', state: 'promoted', work: 'WF-24' },
+      { id: 'Y-3', repo: 'loom', branch: 'yard/juno/sky-shader-lut', by: 'Juno', opened_at: isoAgo(800), expires_at: isoAgo(800 - 3 * DAY), state: 'open' },
+      { id: 'Y-2', repo: 'weft', branch: 'yard/dara/faster-diff', by: 'Dara', opened_at: isoAgo(DAY + 1228), expires_at: isoAgo(1228 - 2 * DAY), state: 'promoted', work: 'WF-24' },
     ],
-    plaques: [
-      { id: 'p-ash', name: 'Ash', full_name: 'Ash Haru', role: 'builder', of: 'Haru', from: '19 Dec', to: '22 Dec', prs: 0, items: 0, built: 'LM-19 disk floors' },
-      { id: 'p-mira', name: 'Mira', full_name: 'Mira Haru', role: 'reviewer', of: 'Haru', from: '20 Dec', to: '23 Dec', prs: 0, items: 0, built: '14 reviews, 6 bugs caught' },
-      { id: 'p-nico', name: 'Nico', full_name: 'Nico Haru', role: 'builder', of: 'Haru', from: '22 Dec', to: '23 Dec', prs: 0, items: 0, built: 'the round-4 office prototype' },
-      { id: 'p-elm', name: 'Elm', full_name: 'Elm Haru', role: 'research', of: 'Haru', from: '21 Dec', to: '22 Dec', prs: 0, items: 0, built: 'LM-35 full throttle' },
-      { id: 'p-odile', name: 'Odile', full_name: 'Odile Kai', role: 'qa', of: 'Kai', from: '15 Dec', to: '21 Dec', prs: 0, items: 0, built: 'BEA-833 sessions end everywhere' },
-      { id: 'p-sable', name: 'Sable', full_name: 'Sable Codex', role: 'session', of: 'Codex', from: '2 Nov', to: '21 Dec', prs: 0, items: 0, built: '48 items done' },
-    ],
+    plaques: PLAQUES.map((p) => ({ ...p })),
   };
+}
+
+/** Letters on their way to Kaze, who waits on CI: as many as its mailbox shows. */
+const LETTERS: LetterView[] = [
+  { id: 'M-881', to: 's-kaze', from: 's-haru', state: 'offered', at: isoAgo(14), via: 'at its next tool call', text: 'Can you rebase WF-20 once CI is back?' },
+  { id: 'M-884', to: 's-kaze', from: 's-kai', state: 'queued', at: isoAgo(9), text: 'The weft-cli repo is synced now' },
+  { id: 'M-887', to: 's-kaze', from: 's-sora', state: 'queued', at: isoAgo(3), text: 'QK-14 needs the new diff API' },
+];
+
+const PLAQUES: PlaqueView[] = [
+  { id: 'p-ash', name: 'Ash', full_name: 'Ash Haru', role: 'builder', of: 'Haru', from: isoAgo(5 * DAY), to: isoAgo(2 * DAY), prs: 2, items: 1, built: 'LM-19 disk floors · 2 PRs merged' },
+  { id: 'p-mira', name: 'Mira', full_name: 'Mira Haru', role: 'reviewer', of: 'Haru', from: isoAgo(4 * DAY), to: isoAgo(DAY + 120), prs: 0, items: 0, built: '14 reviews, 6 bugs caught' },
+  { id: 'p-nico', name: 'Nico', full_name: 'Nico Haru', role: 'builder', of: 'Haru', from: isoAgo(2 * DAY), to: isoAgo(DAY + 300), prs: 1, items: 1, built: 'the round-4 office prototype · 1 PR merged' },
+  { id: 'p-elm', name: 'Elm', full_name: 'Elm Haru', role: 'research', of: 'Haru', from: isoAgo(3 * DAY), to: isoAgo(2 * DAY + 60), prs: 0, items: 1, built: 'LM-35 full throttle' },
+  { id: 'p-odile', name: 'Odile', full_name: 'Odile Kai', role: 'qa', of: 'Kai', from: isoAgo(9 * DAY), to: isoAgo(3 * DAY), prs: 0, items: 1, built: 'BEA-833 sessions end everywhere' },
+  { id: 'p-sable', name: 'Sable', full_name: 'Sable Codex', role: 'session', of: 'Codex', from: isoAgo(52 * DAY), to: isoAgo(3 * DAY + 200), prs: 3, items: 3, built: '48 items done · 3 PRs merged' },
+];
+
+/** A plaque's record, its lists as long as the plaque's counts. */
+export function fixturePlaque(id: string): PlaqueDetail | undefined {
+  const p = PLAQUES.find((x) => x.id === id);
+  if (!p) return undefined;
+  const work = p.built.split(' ')[0];
+  const what = p.built.split(' · ')[0].replace(`${work} `, '');
+  return {
+    ...p,
+    runs: [{ id: `run-${p.name.toLowerCase()}`, work, started: p.from, ended: p.to, outcome: 'done' }],
+    merged: Array.from({ length: p.prs }, (_, i) => ({ url: `https://github.com/acme/app/pull/${88 + i}`, title: i ? `Follow-up ${i} for ${work}` : what, at: p.to })),
+    done: Array.from({ length: p.items }, (_, i) => ({ id: i ? `${work}-${i}` : work, title: what, at: p.to })),
+    letters: [],
+  };
+}
+
+/** Each session's open questions, as many as its raised hand counts: Kai 7, Shiro 2, Haru 1. */
+const NEEDS: NeedRow[] = [
+  { id: 'D-12', kind: 'decision', what: 'Add weftco/weft-cli to the synced repos?', unblocks: 'Kai on BEA-939', state: 'ready', opened_at: isoAgo(32),
+    actions: [{ label: 'Yes', op: 'decision.answer', args: { id: 'D-12', answer: 'yes' } }, { label: 'No', op: 'decision.answer', args: { id: 'D-12', answer: 'no' } }] },
+  { id: 'D-14', kind: 'gate', what: 'Release BEA-939 to prod', unblocks: 'the Beacon release', state: 'ready', opened_at: isoAgo(70),
+    actions: [{ label: 'Approve', op: 'decision.answer', args: { id: 'D-14', answer: 'Approve' }, touch_id: true }, { label: 'Reject', op: 'decision.answer', args: { id: 'D-14', answer: 'Reject' } }] },
+  { id: 'D-15', kind: 'decision', what: 'Which alarm threshold for BEA-974: 5 or 10 minutes?', unblocks: 'Fenn on BEA-974', state: 'ready', opened_at: isoAgo(44),
+    actions: [{ label: '5 minutes', op: 'decision.answer', args: { id: 'D-15', answer: '5 minutes' } }, { label: '10 minutes', op: 'decision.answer', args: { id: 'D-15', answer: '10 minutes' } }] },
+  { id: 'D-16', kind: 'command', what: 'Run `gh auth refresh -s workflow` on your machine', unblocks: 'Kai pushing workflow files', state: 'ready', opened_at: isoAgo(58),
+    actions: [{ label: 'Done', op: 'decision.answer', args: { id: 'D-16', answer: 'Done' } }, { label: 'Not now', op: 'decision.answer', args: { id: 'D-16', answer: 'Not now' } }] },
+  { id: 'D-17', kind: 'decision', what: 'Keep the prod monitor config as it is?', unblocks: 'Lio on BEA-996', state: 'ready', opened_at: isoAgo(21),
+    actions: [{ label: 'Yes', op: 'decision.answer', args: { id: 'D-17', answer: 'yes' } }, { label: 'No', op: 'decision.answer', args: { id: 'D-17', answer: 'no' } }] },
+  { id: 'D-18', kind: 'task', what: 'Send the load-test notice to the QA channel', unblocks: 'the first load test', state: 'ready', opened_at: isoAgo(95), actions: [] },
+  { id: 'D-19', kind: 'decision', what: 'Retry the flaky checkout test once?', unblocks: 'Dara reviewing BEA-939', state: 'on_hold', opened_at: isoAgo(130),
+    actions: [{ label: 'Off hold', op: 'needs_you.hold', args: { subject: 'D-19' } }] },
+  { id: 'D-20', kind: 'decision', what: 'Ship the alarm digest today?', unblocks: 'Shiro on BEA-943', state: 'ready', opened_at: isoAgo(36),
+    actions: [{ label: 'Yes', op: 'decision.answer', args: { id: 'D-20', answer: 'yes' } }, { label: 'No', op: 'decision.answer', args: { id: 'D-20', answer: 'no' } }] },
+  { id: 'D-21', kind: 'look', what: 'Look at the new alarm page before it merges', unblocks: 'Shiro on BEA-943', state: 'ready', opened_at: isoAgo(40), actions: [] },
+  { id: 'D-22', kind: 'decision', what: 'Allow a seventh builder for LM-28?', unblocks: 'Haru on LM-12', state: 'ready', opened_at: isoAgo(26),
+    actions: [{ label: 'Yes', op: 'decision.answer', args: { id: 'D-22', answer: 'yes' } }, { label: 'No', op: 'decision.answer', args: { id: 'D-22', answer: 'no' } }] },
+];
+
+/** Needs you as `needs_you.get` answers it for the small town: the same count the town shows. */
+export function fixtureNeeds(): NeedsYou {
+  return { rows: structuredClone(NEEDS), count: NEEDS.length };
 }
 
 const GIVEN = ['Ada', 'Bo', 'Cyra', 'Dov', 'Eli', 'Faye', 'Gus', 'Hana', 'Ivo', 'Jia', 'Kip', 'Lena', 'Milo', 'Nell', 'Oz', 'Pema', 'Quin', 'Rhea', 'Sami', 'Tali', 'Uma', 'Vik', 'Wynn', 'Xia', 'Yara', 'Zev'];
@@ -143,12 +206,12 @@ export function bigTown(n = 200): TownSnapshot {
   const sessions = residents.filter((r) => r.kind === 'session').length;
   return {
     cursor: { epoch: 'fixture-big', seq: 1, tick: 1, v: 1 },
-    summary: { homes: sessions, helpers: residents.length - sessions, need_you: residents.reduce((a, r) => a + (r.needs_you ?? 0), 0), letters: 0, laws: 4, plaques: 12, yard: 3, disk_free_gb: 18, light: 'day' },
+    summary: { homes: sessions, helpers: residents.length - sessions, need_you: residents.reduce((a, r) => a + (r.needs_you ?? 0), 0), letters: 0, laws: 1, plaques: 0, yard: 0, disk_free_gb: 18, light: 'day' },
     districts,
     residents,
     blocks: [],
     letters: [],
-    hall: hall(4),
+    hall: hall(fixtureLaws()),
     yard: [],
     plaques: [],
   };

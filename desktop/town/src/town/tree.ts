@@ -3,6 +3,7 @@
 // view without WebGL). Keys: arrows move and open, Enter selects, M moves a home (arrows pick a lot, Enter drops,
 // Esc cancels), B jumps to the next roadblock.
 import { h } from '../dom';
+import { when } from './clock';
 import { lotsOf } from './layout';
 import type { TownModel } from './model';
 import type { ResidentView } from './types';
@@ -89,7 +90,7 @@ export class TownTree {
       ['memory', 'Memory lane', `${s.plaques} plaques`],
     ];
     if (s.disk_free_gb !== undefined) places.push(['disk', 'Disk', `${s.disk_free_gb} GB free`]);
-    const blocks = [...model.blocks.values()].map((b) => row(`block:${b.id}`, `Roadblock: ${b.title}, since ${b.since}, ${b.severity === 'stops' ? 'stops' : 'slows'} ${b.blast.residents} ${b.blast.residents === 1 ? 'resident' : 'residents'}`, b.title, [], 2));
+    const blocks = [...model.blocks.values()].map((b) => row(`block:${b.id}`, `Roadblock: ${b.title}, since ${when(b.since)}, ${b.severity === 'stops' ? 'stops' : 'slows'} ${b.blast.residents} ${b.blast.residents === 1 ? 'resident' : 'residents'}`, b.title, [], 2));
     if (blocks.length) top.push(row('group:blocks', `Roadblocks, ${blocks.length}`, 'Roadblocks', blocks, 1));
     top.push(row('group:places', 'Places', 'Places', places.map(([id, name, v]) => row(`place:${id}`, `${name}, ${v}`, name, [], 2)), 1));
     if (this.list.querySelector(':scope > .notice')) this.list.replaceChildren();

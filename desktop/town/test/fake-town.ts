@@ -5,7 +5,8 @@
 import type { BridgeReply } from '../src/transport';
 import type { Snapshot } from '../src/types';
 import { lotsOf } from '../src/town/layout';
-import type { HallLaw } from '../src/town/transport';
+import { fixtureLaws, fixtureNeeds, fixturePlaque } from '../src/town/fixture';
+import type { HallLaw, NeedsYou } from '../src/town/transport';
 import type { LetterView, PlaqueDetail, RoutePlan, TownCursor, TownDelta, TownOp, TownSnapshot } from '../src/town/types';
 import { answer as officeAnswer } from './fake-bridge';
 
@@ -28,6 +29,8 @@ export interface FakeTown {
   args: Record<string, Record<string, unknown>>;
   /** The town hall's laws, as `town.laws` answers them. */
   laws: HallLaw[];
+  /** Needs you, as `needs_you.get` answers it. */
+  needs: NeedsYou;
 }
 
 export function installFakeTown(win: Window, town: TownSnapshot, office: Snapshot, opts: { oldLoom?: boolean } = {}): FakeTown {
@@ -44,10 +47,8 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
   const fake: FakeTown = {
     calls,
     args,
-    laws: [
-      { id: 'L-1', kind: 'config:gh.repos@weftco', label: 'Agents may add repos of weftco to what loom syncs', made_at: '22 Dec 10:14', uses: 3, last_used: '09:02', receipts: [{ at: '09:02', what: 'gh.repos.weft-cli = "weftco/weft-cli"' }] },
-      { id: 'L-2', kind: 'config:guard.min_disk_gb', label: 'Agents may lower the disk start floor to 4 GB', made_at: '20 Dec 18:40', uses: 0, revoked_at: '23 Dec 08:15', receipts: [] },
-    ],
+    laws: fixtureLaws(),
+    needs: fixtureNeeds(),
     queue(ops) {
       log.push({ tick: ++tick, ops });
     },
@@ -80,7 +81,7 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
           return reply({ id: call.id, ok: true, value: route(String(call.args.to)) });
         case 'town.say': {
           const id = `M-${900 + letters.length}`;
-          const l: LetterView = { id, to: String(call.args.to), from: 'owner', state: 'queued', at: 'now', via: 'at its next tool call', text: String(call.args.text).slice(0, 80) };
+          const l: LetterView = { id, to: String(call.args.to), from: 'owner', state: 'queued', at: new Date().toISOString(), via: 'at its next tool call', text: String(call.args.text).slice(0, 80) };
           letters.push(l);
           fake.push([{ op: 'mail', m: l }]);
           return reply({ id: call.id, ok: true, value: { sent: { id, to: l.to, recipients: [l.to] }, plan: route(l.to) } });
@@ -95,9 +96,20 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
         case 'town.law.make': {
           const law = fake.laws.find((l) => l.id === call.args.law || l.kind === call.args.kind);
           if (!law) throw new Error('no such law');
-          if (call.op === 'town.law.revoke') law.revoked_at = 'now';
+          if (call.op === 'town.law.revoke') law.revoked_at = new Date().toISOString();
           else delete law.revoked_at;
           return reply({ id: call.id, ok: true, value: structuredClone(law) });
+        }
+        case 'needs_you.get':
+          return reply({ id: call.id, ok: true, value: structuredClone(fake.needs) });
+        // an answer closes the row, and loom's count goes down with it
+        case 'decision.answer': {
+          const row = fake.needs.rows.find((r) => r.id === call.args.id);
+          if (!row) throw new Error(`no open ask ${String(call.args.id)}`);
+          fake.needs.rows = fake.needs.rows.filter((r) => r !== row);
+          fake.needs.count = fake.needs.rows.length;
+          fake.push([{ op: 'sum', s: { need_you: fake.needs.count } }]);
+          return reply({ id: call.id, ok: true, value: { id: row.id, answer: call.args.answer } });
         }
         case 'town.yard':
           return reply({ id: call.id, ok: true, value: structuredClone(town.yard) });
@@ -122,9 +134,9 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
     return { to, path: ['queued', 'offered', 'confirmed'], wakes: [], turns: r?.kind === 'helper' ? 0 : 1, note: r?.runtime === 'codex' ? 'at its next prompt' : 'at its next tool call' };
   };
   const plaque = (id: string): PlaqueDetail => {
-    const p = town.plaques.find((x) => x.id === id);
+    const p = fixturePlaque(id);
     if (!p) throw new Error(`no plaque for ${id}`);
-    return { ...p, runs: [{ id: 'run-41', work: 'ACME-7', started: '20 Dec 09:10', ended: '21 Dec 16:02', outcome: 'done' }], merged: [{ url: 'https://github.com/acme/app/pull/88', title: 'Disk floors for heavy runs', at: '21 Dec 15:40' }], done: [{ id: 'ACME-7', title: 'Disk floors', at: '21 Dec 16:02' }], letters: [] };
+    return p;
   };
   // a pin moves the home, swapping with the home already on that lot
   const pin = (args: Record<string, unknown>) => {

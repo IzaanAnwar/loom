@@ -41,6 +41,9 @@ jobs:
           node-version: 24
       - name: Build Loom.app
         run: make -C desktop/macos app
+      # the town's bridge checks every call the page makes; its tests run against the core just built
+      - name: Test the town bridge
+        run: cd desktop/macos && swift test --filter OfficeBridgeTests
       - name: Zip the app
         run: cd desktop/macos/.build && ditto -c -k --keepParent Loom.app Loom-macos.zip
       - uses: actions/upload-artifact@v4

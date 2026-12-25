@@ -5,6 +5,7 @@ import { bake } from '../bake';
 import { put, rng, type TownKit } from './kit';
 import { islandCentreZ, type TownLayout } from './layout';
 import type { TownModel } from './model';
+import { skyOf } from './sky';
 
 interface Shower {
   rain: THREE.InstancedMesh;
@@ -31,18 +32,18 @@ export class Weather {
 
   /** Brings the sky to the roadblocks loom reports. */
   sync(model: TownModel, lay: TownLayout) {
-    const blocks = [...model.blocks.values()];
-    const storm = blocks.some((b) => b.kind === 'disk' && b.severity === 'stops');
-    const ci = storm ? [] : blocks.filter((b) => b.kind === 'ci' && b.district && model.districts.has(b.district)).map((b) => model.districts.get(b.district!)!);
+    const sky = skyOf(model);
+    const storm = !!sky.storm;
+    const ci = sky.rain;
     const key = JSON.stringify([storm, ci.map((d) => [d.id, d.x, d.z]), lay.halfW, lay.halfD]);
     if (key === this.key) return;
     this.key = key;
     this.clear();
     this.storm = storm;
-    const sky = new THREE.Group();
+    const clouds = new THREE.Group();
     for (const d of ci) {
-      cloud(this.k, sky, d.x + 6.5, 8.6, d.z + 3.5, 1.05);
-      cloud(this.k, sky, d.x + 11, 9.2, d.z + 5, 0.85);
+      cloud(this.k, clouds, d.x + 6.5, 8.6, d.z + 3.5, 1.05);
+      cloud(this.k, clouds, d.x + 11, 9.2, d.z + 5, 0.85);
       this.shower(d.x + 8, d.z + 1.5, 6, 6, 8, 340);
     }
     if (storm) {
@@ -51,11 +52,11 @@ export class Weather {
       for (let i = 0; i < 15; i++) {
         const x = -lay.halfW * 0.9 + (i % 5) * ((lay.halfW * 1.8) / 4) + r() * 8,
           z = cz - lay.halfD * 0.9 + Math.floor(i / 5) * lay.halfD * 0.65 + r() * 8;
-        cloud(this.k, sky, x, 25 + r() * 4, z, 1.6 + r() * 0.6);
+        cloud(this.k, clouds, x, 25 + r() * 4, z, 1.6 + r() * 0.6);
       }
       this.shower(0, cz, lay.halfW * 0.95, lay.halfD * 0.95, 24, 3200);
     }
-    this.baked = bake(sky);
+    this.baked = bake(clouds);
     for (const m of this.baked) this.group.add(m);
   }
 

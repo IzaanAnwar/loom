@@ -13,6 +13,7 @@ import type { Ambient, Power, Resume, TierChoice, TownStage, View } from './stag
 import { ReadPacer } from '../pacer';
 import { NEEDS_TOWN, beforeTown, explainTown, type TownTransport } from './transport';
 import { TownTree } from './tree';
+import { skyLine, skyOf } from './sky';
 import type { Clear, Cue, ResidentView, TownDelta } from './types';
 
 export interface TownPageOptions {
@@ -67,6 +68,10 @@ export const SAY_NEEDS_MS = 10_000;
  *  model; it builds the stage again when shown. */
 export const RELEASE_AFTER_MS = 60_000;
 const TOAST_MS = 4_200;
+/** A failed `town.next` is shown only once it fails this many times in a row; a lone failure is just asked again. */
+export const SHOW_AFTER_MISSES = 3;
+/** The wait before asking again after `misses` failures in a row: 1 s, doubling, at most 30 s. */
+export const retryAfter = (misses: number) => Math.min(30_000, 1000 * 2 ** Math.max(0, misses - 1));
 
 export class TownPage {
   readonly el: HTMLDivElement;
@@ -89,6 +94,11 @@ export class TownPage {
   private pick: Target | null = null;
   /** What the open card fetched or the owner typed into it. */
   private desk: CardState = {};
+  /** The count the door's rows were read at. */
+  private needsAt = -1;
+  /** `town.next` failures in a row, and the retry waiting after the last. */
+  private misses = 0;
+  private retry: ReturnType<typeof setTimeout> | undefined;
   private lastSaid = 0;
   private saidNeeds = -1;
   private leaveInside: (() => void) | null = null;
@@ -131,6 +141,8 @@ export class TownPage {
     const p = this.parts;
     this.el = h('div', { class: `town look-${this.prefs.look}${this.night ? ' night' : ''}` }, p.host, p.top, p.tools, this.tree.el, p.panel, p.bar, p.toast, p.live, p.error, p.command, p.inside);
     target.append(this.el);
+    // the card slides in and out: one frame after it lands lays the words out around it again
+    p.panel.addEventListener('transitionend', () => this.stage?.invalidate());
     this.power = opts.power ?? { battery: false, lowPower: false };
     this.stage = this.makeStage();
     // without WebGL the list is the town
@@ -215,6 +227,7 @@ export class TownPage {
   }
 
   private pause() {
+    clearTimeout(this.retry);
     this.running = false;
     this.pacer.stop();
     this.stage?.pause(true);
@@ -228,11 +241,22 @@ export class TownPage {
     try {
       d = await this.opts.transport.next(m.cursor);
     } catch (e) {
-      // a failing loom is not asked again until the page starts over
-      this.running = false;
-      this.pacer.stop();
-      this.fail(e);
+      // a loom from before the town is news, not asked again; any other failure is asked again, further apart each time
+      if (beforeTown(e)) {
+        this.running = false;
+        this.pacer.stop();
+        this.fail(e);
+        return;
+      }
+      this.misses++;
+      if (this.misses >= SHOW_AFTER_MISSES) this.fail(e);
+      clearTimeout(this.retry);
+      this.retry = setTimeout(() => this.pacer.wake(), retryAfter(this.misses));
       return;
+    }
+    if (this.misses) {
+      this.misses = 0;
+      this.parts.error.replaceChildren();
     }
     // a delta that lands while hidden is dropped; the cursor stays, so it is asked for again
     if (this.running && this.model === m) this.applyDelta(d);
@@ -253,6 +277,7 @@ export class TownPage {
     this.tree.sync(m);
     this.renderTop();
     this.renderBar();
+    if (this.pick?.kind === 'place' && this.pick.id === 'door' && m.summary.need_you !== this.needsAt) this.readNeeds();
     if (this.pick) this.renderCard();
     this.el.dataset.ready = 'true';
     // a change to who needs the owner is spoken, at most once per SAY_NEEDS_MS
@@ -272,9 +297,10 @@ export class TownPage {
   private renderTop() {
     const m = this.model!,
       s = m.summary;
-    const storm = [...m.blocks.values()].some((b) => b.kind === 'disk' && b.severity === 'stops');
-    const clouds = [...m.blocks.values()].filter((b) => b.kind === 'ci').length;
-    const weather = storm ? `Storm${s.disk_free_gb !== undefined ? ` · disk ${s.disk_free_gb} GB` : ''}` : clouds ? `Clear · ${clouds} ${clouds === 1 ? 'cloud' : 'clouds'}` : `Clear${s.disk_free_gb !== undefined ? ` · disk ${s.disk_free_gb} GB` : ''}`;
+    const sky = skyOf(m);
+    const storm = !!sky.storm,
+      clouds = sky.rain.length;
+    const weather = skyLine(sky, s.disk_free_gb);
     const mark = skyMark({ storm, clouds, night: this.night, hour: this.hour });
     const clock = clockLine(this.now());
     // the bar is built again only when what it says changed, so a delta leaves it (and any focus in it) alone
@@ -427,6 +453,7 @@ export class TownPage {
       inside: (r) => this.enter(r),
       unpin: (r) => void this.unpin(r),
       clear: (c) => void this.clear(c),
+      answer: (id, answer) => void this.answer(id, answer),
       close: () => this.closeCard(),
       now: () => this.now().getTime(),
     }, this.desk) : null;
@@ -446,6 +473,30 @@ export class TownPage {
     this.desk = {};
     if (t.kind === 'place' && t.id === 'hall') void this.fetch(() => this.opts.transport.laws(), (l) => (this.desk.laws = l));
     if (t.kind === 'place' && t.id === 'yard') void this.fetch(() => this.opts.transport.yard(), (y) => (this.desk.yard = y));
+    if (t.kind === 'place' && t.id === 'door') this.readNeeds();
+  }
+
+  /** The door's rows: Needs you as the app shows it, read again whenever loom's count moves. */
+  private readNeeds() {
+    this.needsAt = this.model?.summary.need_you ?? -1;
+    void this.fetch(() => this.opts.transport.needsYou(), (n) => (this.desk.needs = n));
+  }
+
+  /** The owner answers a row at the door; loom records it as Needs you's own button does. */
+  private async answer(id: string, answer: string) {
+    if (this.desk.answering) return;
+    this.desk.answering = id;
+    this.renderCard();
+    try {
+      await this.opts.transport.answer(id, answer);
+      this.toast(`Answered: ${answer}`);
+      this.desk.answering = undefined;
+      this.readNeeds();
+    } catch (e) {
+      this.desk.answering = undefined;
+      this.desk.error = explainTown(e);
+      this.renderCard();
+    }
   }
 
   /** One read for the open card: its answer, or loom's words for why not, then the card drawn again. */
@@ -605,8 +656,14 @@ export class TownPage {
   private cue(c: Cue) {
     const m = this.model!;
     const name = (id: string) => m.residents.get(id)?.name ?? id;
-    if (c.k === 'talk') this.toast(`${name(c.from)} → ${name(c.to)}: ${c.text}`);
-    else if (c.k === 'ring') this.toast(`${name(c.from)} rings your door: ${c.text}`);
+    // talk shows over the speaker's head when its name is on screen, else as a toast
+    if (c.k === 'talk') {
+      if (!this.stage?.say(c.from, c.text)) this.toast(`${name(c.from)} → ${name(c.to)}: ${c.text}`);
+      this.say(`${name(c.from)} to ${name(c.to)}: ${c.text}`);
+    } else if (c.k === 'ring') {
+      this.stage?.say(c.from, c.text);
+      this.toast(`${name(c.from)} rings your door: ${c.text}`);
+    }
     else if (c.k === 'shipped') this.toast(`${name(c.who)} shipped ${c.pr}`);
     else if (c.k === 'cleared') this.toast(`${name(c.by)} cleared a roadblock`);
   }
