@@ -2113,6 +2113,11 @@ fn handback_line(report: &str) -> serde_json::Value {
     json!({"type": "assistant", "message": {"role": "assistant", "content": [call]}})
 }
 
+/// An assistant line of a transcript: plain text.
+fn text_line(text: &str) -> serde_json::Value {
+    json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+}
+
 /// Ends subagent `agent` of session s1 through the real SubagentStop hook, its transcript ending in a hand-back.
 fn subagent_stop(env: &Env, agent: &str, report: &str) {
     subagent_stop_with(env, agent, &[handback_line(report)]);
@@ -2217,9 +2222,7 @@ fn an_incomplete_pass_is_refused_before_its_hand_back_is_delivered() {
         "{pass}\n## First principles\nThe retry wrapper is habit but right here: GitHub drops calls under load. The \
          change settled for polling where a webhook exists; noted as a follow-up.\n"
     );
-    let text = json!({"type": "assistant", "message": {"role": "assistant",
-                      "content": [{"type": "text", "text": corrected}]}});
-    subagent_stop_with(&env, "reviewer-1", &[handback_line(&pass), text]);
+    subagent_stop_with(&env, "reviewer-1", &[handback_line(&pass), text_line(&corrected)]);
     let found = reviews(&mut env, &w);
     assert!(found.len() == 1 && found[0].ok && found[0].body_md.contains("First principles"), "{found:?}");
 }
@@ -2511,4 +2514,53 @@ fn a_review_counts_only_with_a_first_principles_answer_when_the_switch_is_on() {
     env.advance(1);
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &answered));
     assert!(check_as(&mut env, &human(), PR).ok, "a review with its answer counts");
+}
+
+/// Text after a hand-back replaces it only when it gives a verdict: a FAIL followed by "Done." keeps the FAIL. A report
+/// with a FAIL is delivered whole, never refused, and at the run's end its FAIL is recorded while its unanswered PASS
+/// gets the notice naming what it lacks.
+#[test]
+fn a_closing_line_without_a_verdict_never_replaces_the_report() {
+    let mut env = Env::new("merge-review-done");
+    env.start_session("s1");
+    let (w, w2) = (env.work("Invoices"), env.work("Receipts"));
+    sync(&mut env, &w, Pull { head: FULL, ..Pull::default() });
+    sync(&mut env, &w2, Pull { url: OTHER, head: FULL, ..Pull::default() });
+    let key = ops::principles::FIRST_PRINCIPLES;
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, key, Some("on"), None));
+    env.advance(1);
+
+    subagent_run(&mut env, &w, RunKind::Reviewer, "reviewer-1");
+    let fail = format!("Review verdict: fail\nReviewed: app#560@{FULL}\n");
+    subagent_stop_with(&env, "reviewer-1", &[handback_line(&fail), text_line("Done.")]);
+    assert_eq!(reviews(&mut env, &w).iter().map(|e| e.ok).collect::<Vec<_>>(), [false], "the FAIL is kept");
+
+    subagent_run(&mut env, &w2, RunKind::Reviewer, "reviewer-2");
+    let mixed =
+        format!("Review verdict: fail\nReviewed: app#561@{FULL}\n\nReview verdict: pass\nReviewed: app#560@{FULL}\n");
+    assert_eq!(pre_handback(&env, "reviewer-2", &mixed), serde_json::Value::Null, "a report with a FAIL is delivered");
+    subagent_stop_with(&env, "reviewer-2", &[handback_line(&mixed), text_line("Done.")]);
+    assert_eq!(reviews(&mut env, &w2).iter().map(|e| e.ok).collect::<Vec<_>>(), [false], "its FAIL is kept");
+    assert_eq!(reviews(&mut env, &w).len(), 1, "its unanswered PASS is not recorded");
+    let notice = room_texts(&mut env).into_iter().find(|t| t.contains("not recorded")).unwrap_or_default();
+    assert!(notice.contains("app#560") && notice.contains("First principles"), "it names the part: {notice}");
+}
+
+/// A resumed reviewer repeating the closing lines of a pass loom already recorded is not refused.
+#[test]
+fn a_repeated_recorded_pass_is_not_refused() {
+    let mut env = Env::new("merge-review-repeat");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, Pull { head: FULL, ..Pull::default() });
+    subagent_run(&mut env, &w, RunKind::Reviewer, "reviewer-1");
+    let pass = format!("No findings.\n\nReview verdict: pass\nReviewed: app#560@{FULL}\n");
+    subagent_stop(&env, "reviewer-1", &pass);
+    assert_eq!(reviews(&mut env, &w).len(), 1, "recorded while the rule was off");
+
+    let key = ops::principles::FIRST_PRINCIPLES;
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, key, Some("on"), None));
+    env.advance(1);
+    let lines = format!("Review verdict: pass\nReviewed: app#560@{FULL}\n");
+    assert_eq!(pre_handback(&env, "reviewer-1", &lines), serde_json::Value::Null, "already recorded: not refused");
 }

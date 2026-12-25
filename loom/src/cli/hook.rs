@@ -1872,10 +1872,13 @@ fn review_evidence(app: &mut App, input: &Input, agent: &str, run: &str) {
         }
         let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.clone(), agent: Some(agent.into()) })?;
         let at: Vec<&str> = recorded.refused.iter().map(|r| r.at.as_str()).collect();
+        let mut lacks: Vec<&str> = recorded.refused.iter().flat_map(|r| r.lacks.iter().map(String::as_str)).collect();
+        lacks.sort_unstable();
+        lacks.dedup();
         let text = format!(
-            "loom: {handle}'s pass on {} was not recorded: it lacks a part the merge gate requires (the hook names \
-             it). Ask it to add that and hand back again.",
-            clip(&at.join(", "), 600)
+            "loom: {handle}'s pass on {} was not recorded: it lacks {}. Ask it to add that and hand back again.",
+            clip(&at.join(", "), 600),
+            clip(&lacks.join("; and "), 1200)
         );
         ops::msg::send(tx, ctx, &sid, &text).map(|_| ())
     });
@@ -2062,12 +2065,17 @@ fn pre_handback(app: &mut App, input: &Input) -> Result<Out> {
     Ok(review_refusal(app, input, report)?.map_or_else(silent, refuse_tool))
 }
 
-/// A reviewer's hand-back whose passes lack a part the merge gate requires is refused before it is delivered, naming
-/// each, so the reviewer adds it. Once per report: the same report handed back again goes through (and its pass is
-/// then not recorded). A failed verdict is never refused.
+/// A reviewer's hand-back whose verdicts are all passes, one of them lacking a part the merge gate requires, is
+/// refused before it is delivered, naming each, so the reviewer adds it. Once per report: the same report handed back
+/// again goes through (and that pass is then not recorded). A report with a FAIL is always delivered, so giving up
+/// after a refusal never loses a FAIL: the FAIL is recorded and the session hears of the pass at the run's end.
 fn review_refusal(app: &mut App, input: &Input, report: &str) -> Result<Option<String>> {
     use sha2::Digest;
     let Some(agent) = input.agent_id.as_deref() else { return Ok(None) };
+    let verdicts = ops::review_report::parse(report);
+    if verdicts.is_empty() || verdicts.iter().any(|v| !v.ok) {
+        return Ok(None);
+    }
     let hash: String =
         sha2::Sha256::digest(report.trim().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
     let key = format!("review_refused.{agent}");
@@ -2086,7 +2094,8 @@ fn review_refusal(app: &mut App, input: &Input, report: &str) -> Result<Option<S
         let lines: Vec<String> = refused.iter().map(|r| format!("- {r}")).collect();
         Ok(Some(format!(
             "loom: your review was NOT delivered. The merge gate would refuse its pass:\n{}\nAdd what it lacks to \
-             the report and hand back again. A failed verdict needs none of this.",
+             the report and hand back again. Handing back this same report again goes through, but that pass is then \
+             not recorded. A failed verdict needs none of this.",
             lines.join("\n")
         )))
     })

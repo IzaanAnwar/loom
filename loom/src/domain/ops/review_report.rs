@@ -148,11 +148,15 @@ fn recordable(r: &dyn Reader, cfg: &Config, run: &Run, report: &str) -> Result<V
     Ok(out)
 }
 
-/// What the report's passes lack that the merge gate requires, read before it is delivered: a hand-back is refused
-/// with these, while the reviewer can still add them. A failed verdict is never refused.
+/// What the report's passes not yet recorded lack that the merge gate requires, read before it is delivered: a
+/// hand-back is refused with these, while the reviewer can still add them. A failed verdict is never refused.
 pub fn refusals(r: &dyn Reader, cfg: &Config, run: &Run, report: &str) -> Result<Vec<Refused>> {
     let mut out = Vec::new();
+    // A verdict already recorded (a resumed reviewer repeating its closing lines) is not judged again.
     for x in recordable(r, cfg, run, report)? {
+        if r.meta(&x.key)?.is_some() {
+            continue;
+        }
         let lacks = super::evidence::review_lacks(r, cfg, &super::need_work(r, &x.input.work_id)?, &x.input)?;
         if !lacks.is_empty() {
             out.push(Refused { at: x.at, lacks });
