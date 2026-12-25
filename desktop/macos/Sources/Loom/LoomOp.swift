@@ -29,6 +29,7 @@ nonisolated enum LoomOp: String, Hashable, Sendable {
     case githubDisconnect = "github.disconnect"
     case githubRepos = "github.repos"
     case githubReposPick = "github.repos.pick"
+    case githubCloneSet = "github.clone.set"
     case townSnapshot = "town.snapshot"
     case townNext = "town.next"
     case townPin = "town.pin"

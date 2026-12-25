@@ -55,12 +55,32 @@ import Testing
         #expect(fine.notice == nil)
     }
 
+    @Test func itCoversTheOrganisationsOfTheLoginsAndNamesThem() {
+        let reach = ThrottleReach(["logins": ["sam", "sam-work"], "from": "setting", "orgs": ["acme"],
+                                   "covers": ["acme/site", "sam/app", "sam/loom"], "misses": [],
+                                   "memberships": [["login": "sam-work", "checked_at": "2026-12-25T10:00:00Z",
+                                                    "orgs": [["name": "acme", "on": true], ["name": "games", "on": false]]],
+                                                   ["login": "sam", "checked_at": .null, "orgs": []]]])
+        #expect(reach.reposCovered == "3 repos in sam, sam-work and acme")
+        #expect(reach.memberships.map(\.login) == ["sam-work", "sam"])
+        #expect(reach.memberships[0].orgs == [ThrottleOrg(name: "acme", on: true), ThrottleOrg(name: "games", on: false)])
+        #expect(reach.memberships[1].unchecked && ThrottleOrgs.detail(reach.memberships[1]).hasPrefix("loom asks GitHub"))
+        #expect(ThrottleOrgs.skipList(["games"], "acme", on: false) == ["games", "acme"])
+        #expect(ThrottleOrgs.skipList(["games", "ACME"], "acme", on: true) == ["games"])
+        // On, with an organisation joined since: Use My New Logins picks it up.
+        let joined = ThrottleState(["on": true, "until": "2026-12-25T21:30:00Z",
+                                    "reach": ["logins": ["sam"], "from": "setting", "orgs": [], "covers": ["sam/app"],
+                                              "misses": ["acme/site"], "pending_orgs": ["acme"]]])
+        #expect(joined.offersNewLogins)
+        #expect(joined.notice == "Full throttle is on for sam. Your logins’ organisations are now acme.")
+    }
+
     @Test func aThrottleThatWouldCoverNothingSaysSoAndWhere() {
         let reach = ThrottleReach(["logins": ["sam-work"], "from": "self", "covers": [],
                                    "misses": ["sam/loom", "sam/app", "acme/site"]])
         #expect(reach.coversNothing)
         #expect(reach.warning == "Full throttle has no effect until you add your GitHub logins: none of your repos are under sam-work.")
-        #expect(reach.hint == "Add your personal GitHub login; an organisation’s repos stay with you.", "names no org")
+        #expect(reach.hint == "Add your GitHub logins; the organisations they belong to count too.", "names no org")
         #expect(FullThrottleSwitch.turnOnHelp(reach).hasPrefix("Add your GitHub logins first"))
         #expect(reach.inForce == "Empty, so loom uses sam-work from [self] in loom.toml", "the value in force, not Not set")
         let state = ThrottleState(["on": false, "reach": ["logins": ["sam-work"], "from": "self", "covers": [], "misses": ["acme/site"]]])

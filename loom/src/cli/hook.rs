@@ -704,9 +704,15 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         true => text::waiting_messages(&messages),
         false => text::messages(&messages),
     };
+    let throttle = throttle_line(app)?.map(|l| format!("loom: {l}")).unwrap_or_default();
     let parts: Vec<String> =
-        [answered, named, messages, reminder, claims].into_iter().filter(|p| !p.is_empty()).collect();
+        [answered, named, messages, reminder, claims, throttle].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
+}
+
+/// Full throttle's standing line while it is on, so a session that started or compacted since still knows.
+fn throttle_line(app: &mut App) -> Result<Option<String>> {
+    app.read(|r, ctx| Ok(ops::throttle::active(r, ctx.now)?.map(|t| ops::throttle::line(ctx.cfg, &t))))
 }
 
 /// The decisions the owner answered by typing them in this prompt, each recorded as the owner's own
@@ -1781,8 +1787,8 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     let me = resident.map(|res| ops::resident::introduce(&res, &parent));
     let mut join = text::subagent_join(me.as_deref(), &handle, &parent);
-    if let Some(t) = app.read(|r, ctx| ops::throttle::active(r, ctx.now))? {
-        join.push_str(&format!("\nloom: {}", ops::throttle::line(&t)));
+    if let Some(line) = throttle_line(app)? {
+        join.push_str(&format!("\nloom: {line}"));
     }
     if !lessons.is_empty() {
         join.push_str(&format!(
