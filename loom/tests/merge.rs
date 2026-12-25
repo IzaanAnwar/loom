@@ -1632,8 +1632,8 @@ fn a_clone_found_outside_the_clones_folder_keeps_the_review_across_a_base_merge(
     sync(&mut env, &w, Pull { head: &merged_base, ..Pull::default() });
     let c = check_as(&mut env, &session("s1"), PR);
     assert!(c.ok, "the review carries over a head that only merged the base in: {}", missing(&c));
-    let gh = env.cfg.gh.clone();
-    assert!(env.db.read(|r| loom::gh::clones::look(r, &gh, now)).unwrap().is_none(), "nothing left to look for");
+    let missing = loom::gh::clones::missing(&env.cfg.gh);
+    assert!(!missing.iter().any(|(name, _)| name == "acme-app"), "found, it is no longer looked for: {missing:?}");
 
     env.cfg.gh.clone_dirs.insert("acme-app".into(), "/srv/acme-app".into());
     assert_eq!(env.cfg.gh.clone_dir("acme-app").unwrap(), std::path::PathBuf::from("/srv/acme-app"));
