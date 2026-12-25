@@ -326,8 +326,9 @@ pub fn git_with(dir: &std::path::Path, args: &[&str], io: &GitIo) -> std::io::Re
     out
 }
 
-/// The git commands whose answer depends only on the clone's objects and refs, which only a write changes.
-const READS: &[&str] = &["cat-file", "merge-base", "rev-parse", "rev-list", "ls-tree", "cherry", "merge-tree", "diff"];
+/// The git commands whose answer depends only on the clone's objects and refs, which only a write changes. (`diff` is
+/// not one: without revisions it reads the working tree.)
+const READS: &[&str] = &["cat-file", "merge-base", "rev-parse", "rev-list", "ls-tree", "cherry", "merge-tree"];
 
 type MemoKey = (std::path::PathBuf, Vec<String>);
 
@@ -348,7 +349,7 @@ pub fn git_runs_here() -> u64 {
 }
 
 fn memo_key(dir: &std::path::Path, args: &[&str], io: &GitIo) -> Option<MemoKey> {
-    let plain = io.env.is_empty() && io.stdin.is_none() && !io.isolated;
+    let plain = io.env.is_empty() && io.stdin.is_none() && !io.isolated && io.max_out == u64::MAX;
     (plain && args.first().is_some_and(|a| READS.contains(a)))
         .then(|| (dir.to_path_buf(), args.iter().map(|a| a.to_string()).collect()))
 }
@@ -356,6 +357,7 @@ fn memo_key(dir: &std::path::Path, args: &[&str], io: &GitIo) -> Option<MemoKey>
 /// While held, this thread's git reads are answered once and the answer reused: a sync reads the clones once before
 /// its write transaction (`sync::warm`), and the write then reads the same answers without running git under the
 /// database's write lock. Dropping the last one forgets them.
+#[must_use = "the memo lasts only while the guard is held"]
 pub struct GitMemo {
     first: bool,
 }

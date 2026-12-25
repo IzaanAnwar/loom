@@ -85,13 +85,16 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 }
             };
             let fetched = pipeline::fetch(&plan, app.clock.now());
-            let _memo = gh::cmd::git_memo();
-            if let Ok(got) = &fetched.prs {
-                // Only a speed-up: if this read fails, each write reads the clones itself.
-                let _ = app.read(|r, ctx| gh::sync::warm(r, ctx.cfg, &got.resp, ctx.now));
-            }
-            let mut write = |step: pipeline::Step| app.write(Source::Sync, |tx, ctx| step(tx, ctx));
-            let all = pipeline::apply_steps(&mut write, &plan, fetched)?;
+            let all = {
+                // Held only through the writes: a base read by name must not outlive them.
+                let _memo = gh::cmd::git_memo();
+                if let Ok(got) = &fetched.prs {
+                    // Only a speed-up: if this read fails, each write reads the clones itself.
+                    let _ = app.read(|r, ctx| gh::sync::warm(r, ctx.cfg, &got.resp, ctx.now));
+                }
+                let mut write = |step: pipeline::Step| app.write(Source::Sync, |tx, ctx| step(tx, ctx));
+                pipeline::apply_steps(&mut write, &plan, fetched)?
+            };
             if app.read(|_, ctx| Ok(ctx.is_human()))? {
                 write_back(app)?;
             }

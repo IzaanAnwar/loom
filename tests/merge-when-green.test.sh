@@ -51,6 +51,11 @@ case "$*" in
     echo "{\"pr\":{\"own\":$FAKE_OWN,\"author_id\":\"$FAKE_AUTHOR\",\"work_id\":${FAKE_WORK:-\"ITEM-7\"},\"head_sha\":\"abc123\",\"base\":\"release\"},\"merged_on_local_proof\":$proof}";;
   "sync gh --pr "*) ;;
   "--json gate check --pr "*)
+    # FAKE_GATE_BUSY: that many gate checks pass, then one finds the database busy (exit 75).
+    if [[ -f "$FAKE_DIR/gate_busy" ]]; then
+      n="$(cat "$FAKE_DIR/gate_busy")"; if (( n == 0 )); then rm -f "$FAKE_DIR/gate_busy"; exit 75; fi
+      echo $((n - 1)) >"$FAKE_DIR/gate_busy"
+    fi
     if [[ -n "${FAKE_CLAIM:-}" ]]; then echo "{\"ok\":false,\"claimed_by\":{\"session_id\":\"$FAKE_CLAIM\",\"session_name\":\"landing navbar\"}}"
     elif [[ -n "${FAKE_REFUSED:-}" ]]; then echo "{\"ok\":false,\"refused\":\"$FAKE_REFUSED\"}"
     elif [[ "$FAKE_GATE" == 5 || -f "$FAKE_DIR/opens" ]]; then
@@ -80,6 +85,17 @@ rm -f "$t/busy"
 chk "a busy database is asked again, then the PR merges" "$code" 0
 chk "two busy syncs, then the usual three" "$(grep -c 'loom --json sync gh --pr' "$t/log")" 5
 grep -q "database is busy (loom sync gh); asking again" "$t/err" && ok "says the database is busy" || bad "busy message: $(cat "$t/err")"
+
+echo 1 >"$t/gate_busy"
+MWG_BUSY_PAUSE_SEC=0 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 mwg
+rm -f "$t/gate_busy"
+chk "a busy gate check just before the merge is asked again, then the PR merges" "$code" 0
+grep -q "database is busy (loom gate check); asking again" "$t/err" && ok "says the gate check found it busy" || bad "busy gate message: $(cat "$t/err")"
+chk "it merges once" "$(grep -c 'gh pr merge' "$t/log")" 1
+last_gate="$(grep -n 'loom --json gate check' "$t/log" | tail -1 | cut -d: -f1)"
+merge_at="$(grep -n 'gh pr merge' "$t/log" | cut -d: -f1)"
+chk "the merge follows a gate check that passed" "$(( last_gate < merge_at ))" 1
+chk "the busy check is made again before the merge" "$(grep -c 'loom --json gate check' "$t/log")" 3
 
 echo 99 >"$t/busy"
 MWG_BUSY_PAUSE_SEC=0 MWG_BUSY_TRIES=2 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 mwg

@@ -1,6 +1,8 @@
 //! A GitHub sync holds loom's write lock briefly: a CI wait's refresh runs no git under it, one PR's write stays
 //! under a second on a store of thousands of PRs, and a sync of many PRs writes them in short steps.
 
+#![cfg(feature = "test-fault")]
+
 mod common;
 
 use std::path::Path;
@@ -13,7 +15,7 @@ use loom::domain::model::*;
 use loom::domain::ops;
 use loom::gh::node::Response;
 use loom::gh::{cmd, pipeline, prs, sync};
-use loom::store::{PrQuery, Store};
+use loom::store::{EventQuery, PrQuery, Store};
 use serde_json::{Value, json};
 
 fn url(number: u32) -> String {
@@ -142,12 +144,8 @@ fn one_pr_write_holds_the_lock_under_a_second_in_a_large_store() {
     assert!(held < Duration::from_secs(1), "one PR's write held the lock {held:?}");
 }
 
-/// A sync of many PRs writes them in steps, each PR whole in one, and ends as one write of them all would.
-#[test]
-fn a_sync_of_many_prs_writes_them_in_steps() {
-    let mut env = Env::new("sync-lock-steps");
-    let work = env.work("Invoices");
-    let nodes = (1..=12).map(|n| node(n, &work, &format!("{n:07}abc"))).collect();
+/// A full sync's plan and its read of `nodes`, fetched now.
+fn full_read(env: &mut Env, nodes: Vec<Value>) -> (pipeline::Plan, pipeline::Fetched) {
     let (cfg, now) = (env.cfg.clone(), env.now());
     let plan = env.db.read(|r| pipeline::plan(r, &cfg, now)).unwrap();
     let mut got = prs::Got::from(response(nodes));
@@ -163,15 +161,92 @@ fn a_sync_of_many_prs_writes_them_in_steps() {
         releases: vec![],
         required: vec![],
     };
+    (plan, f)
+}
+
+fn twelve(work: &str) -> Vec<Value> {
+    (1..=12).map(|n| node(n, work, &format!("{n:07}abc"))).collect()
+}
+
+fn open_prs(env: &mut Env) -> Vec<Pr> {
+    env.db_read(|r| r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() }))
+}
+
+/// What a sync left in the store: its PR rows and the kind and subject of each event, in order.
+fn stored(env: &mut Env) -> (Value, Vec<(String, Option<String>)>) {
+    let rows = serde_json::to_value(open_prs(env)).unwrap();
+    let events = env.db_read(|r| r.events(&EventQuery::default()));
+    (rows, events.into_iter().map(|e| (e.kind, e.subject)).collect())
+}
+
+/// A sync of many PRs writes them in steps, one PR whole in each, and leaves what one write of them all leaves.
+#[test]
+fn a_sync_in_steps_leaves_what_one_write_leaves() {
+    let mut stepped = Env::new("sync-lock-steps");
+    let work = stepped.work("Invoices");
+    let (plan, f) = full_read(&mut stepped, twelve(&work));
     let mut writes = 0;
     let mut write = |step: pipeline::Step| {
         writes += 1;
+        stepped.try_as(&human(), Source::Sync, |tx, ctx| step(tx, ctx))
+    };
+    let in_steps = pipeline::apply_steps_every(&mut write, &plan, f, Duration::ZERO).unwrap();
+    assert_eq!(writes, 1 + 12 + 1, "a first write, one per PR, and a last one");
+
+    let mut whole = Env::new("sync-lock-whole");
+    let same = whole.work("Invoices");
+    assert_eq!(same, work);
+    let (plan, f) = full_read(&mut whole, twelve(&work));
+    let at_once = whole.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &plan, f)).unwrap();
+
+    assert_eq!(in_steps.prs, at_once.prs, "the same report");
+    assert_eq!(in_steps.health.ok_at, at_once.health.ok_at, "both count as read");
+    assert!(in_steps.health.ok_at.is_some());
+    assert_eq!(stored(&mut stepped), stored(&mut whole), "the same rows and events");
+}
+
+/// A sync that stops part way leaves the PRs it wrote whole, the rest unwritten, and the sync not counted as read.
+#[test]
+fn a_sync_stopped_part_way_leaves_each_pr_whole_and_is_not_read() {
+    let mut env = Env::new("sync-lock-stopped");
+    let work = env.work("Invoices");
+    let (plan, f) = full_read(&mut env, twelve(&work));
+    let mut writes = 0;
+    let mut write = |step: pipeline::Step| {
+        writes += 1;
+        // The first write, then PRs 1 to 4; the write of PR 5 finds the database gone.
+        if writes == 6 {
+            return Err(loom::error::Error::internal("the database stopped"));
+        }
         env.try_as(&human(), Source::Sync, |tx, ctx| step(tx, ctx))
     };
-    let all = pipeline::apply_steps_every(&mut write, &plan, f, Duration::ZERO).unwrap();
-    assert_eq!(writes, 1 + 12 + 1, "a first write, one per PR, and a last one");
-    assert_eq!(all.prs.as_ref().map(|r| r.prs_seen), Some(12));
-    assert!(all.health.ok_at.is_some(), "the sync counts as read");
-    let open = env.db_read(|r| r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() }));
-    assert_eq!(open.len(), 12);
+    assert!(pipeline::apply_steps_every(&mut write, &plan, f, Duration::ZERO).is_err());
+    let numbers: Vec<i64> = open_prs(&mut env).iter().map(|p| p.number).collect();
+    assert_eq!(numbers.len(), 4, "{numbers:?}");
+    assert!(numbers.iter().all(|n| (1..=4).contains(n)), "{numbers:?}");
+    let health = env.db_read(pipeline::SyncHealth::read);
+    assert!(health.ok_at.is_none(), "an unfinished sync is not a read: the next one is full again");
+}
+
+/// A newer read of one PR written between a full sync's steps stands: the older full read never overwrites it.
+#[test]
+fn a_newer_pr_write_between_steps_stands() {
+    let mut env = Env::new("sync-lock-between");
+    let work = env.work("Invoices");
+    let (plan, f) = full_read(&mut env, twelve(&work));
+    let mut newer = node(5, &work, "0000005abc");
+    newer["title"] = json!("change 5, renamed");
+    let newer = response(vec![newer]);
+    let mut writes = 0;
+    let mut write = |step: pipeline::Step| {
+        writes += 1;
+        if writes == 5 {
+            refresh(&mut env, &newer, 5);
+        }
+        env.try_as(&human(), Source::Sync, |tx, ctx| step(tx, ctx))
+    };
+    pipeline::apply_steps_every(&mut write, &plan, f, Duration::ZERO).unwrap();
+    let row = env.db_read(|r| r.pr(&url(5))).unwrap();
+    assert_eq!(row.title.as_deref(), Some("change 5, renamed"));
+    assert_eq!(open_prs(&mut env).len(), 12);
 }

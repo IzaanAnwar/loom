@@ -103,12 +103,12 @@ pub fn verdict<'a>(n: &'a PrNode, commit: Option<&'a Commit>, now: Ts, facts: Ci
 /// The head's checks, their state and its suites, without those of a push of the same commit to another ref or of a
 /// run a newer run of the same workflow replaced.
 fn on_head<'a>(commit: Option<&'a Commit>, head_ref: &str) -> (CiState, Vec<&'a CheckContext>, Vec<&'a HeadSuite>) {
-    let newest = NewestRuns::of(commit);
+    let newest = NewestRuns::of(commit, head_ref);
     let (state, contexts) = pr_checks(commit.and_then(|c| c.status_check_rollup.as_ref()), head_ref, &newest);
     let suites = commit.and_then(|c| c.check_suites.as_ref()).into_iter().flat_map(|s| s.iter());
     let suites = suites
         .filter(|s| !pushed_elsewhere(s.branch.as_ref(), s.workflow_run.as_ref(), head_ref))
-        .filter(|s| !newest.replaced(s.workflow_run.as_ref()))
+        .filter(|s| !newest.replaced_suite(s.branch.as_ref(), s.workflow_run.as_ref()))
         .collect();
     (state, contexts, suites)
 }
@@ -483,12 +483,17 @@ mod tests {
     }
 
     /// Run `id` of workflow 7, started by `event`, on a check run or suite.
-    fn of_run(mut v: Value, id: i64, event: &str) -> Value {
+    fn of_run(v: Value, id: i64, event: &str) -> Value {
+        of_run_on(v, id, event, None)
+    }
+
+    /// Run `id` of workflow 7, started by `event` for `branch`, on a check run or suite.
+    fn of_run_on(mut v: Value, id: i64, event: &str, branch: Option<&str>) -> Value {
         let run = json!({"event": event, "databaseId": id, "workflow": {"databaseId": 7}});
-        if v.get("checkSuite").is_some() {
-            v["checkSuite"]["workflowRun"] = run;
-        } else {
-            v["workflowRun"] = run;
+        let at = if v.get("checkSuite").is_some() { &mut v["checkSuite"] } else { &mut v };
+        at["workflowRun"] = run;
+        if let Some(b) = branch {
+            at["branch"] = json!({"name": b});
         }
         v
     }
@@ -526,6 +531,34 @@ mod tests {
         let checks: Vec<Value> = rerun.iter().chain([&push]).cloned().collect();
         let (ci, ..) = ci_at(&pr_on(Some("FAILURE"), checks, suites, json!(null)), NOW);
         assert_eq!(ci, CiState::Failure, "a run of another event is not replaced");
+    }
+
+    /// A tag's push run of the same workflow on the same commit is no rerun of the head branch's push: the branch's
+    /// failure stands.
+    #[test]
+    fn a_tag_push_never_replaces_the_branch_push_run() {
+        let failed = of_run_on(run("Tests", ACTIONS_APP, "COMPLETED", Some("FAILURE")), 100, "push", Some("fix"));
+        let tag = of_run_on(run("Tests", ACTIONS_APP, "COMPLETED", Some("SUCCESS")), 101, "push", Some("v1.0.0"));
+        let suites = vec![
+            of_run_on(concluded(ACTIONS_APP, "FAILURE"), 100, "push", Some("fix")),
+            of_run_on(concluded(ACTIONS_APP, "SUCCESS"), 101, "push", Some("v1.0.0")),
+        ];
+        let (ci, ..) = ci_at(&pr_on(Some("FAILURE"), vec![failed, tag], suites, json!(null)), NOW);
+        assert_eq!(ci, CiState::Failure);
+    }
+
+    /// A newer run whose jobs skipped, or that never made them, hides no failure of the run before it.
+    #[test]
+    fn a_newer_run_that_skipped_its_jobs_keeps_the_older_failure() {
+        let failed = pr_run("Tests", "FAILURE", 100);
+        let skipped = [pr_run("Tests", "SKIPPED", 101), pr_run("Label check", "SUCCESS", 101)];
+        let suites = vec![
+            of_run(concluded(ACTIONS_APP, "FAILURE"), 100, "pull_request"),
+            of_run(concluded(ACTIONS_APP, "SUCCESS"), 101, "pull_request"),
+        ];
+        let checks: Vec<Value> = [failed].iter().chain(&skipped).cloned().collect();
+        let (ci, ..) = ci_at(&pr_on(Some("FAILURE"), checks, suites, json!(null)), NOW);
+        assert_eq!(ci, CiState::Failure);
     }
 
     /// More suites than loom reads is no complete read, and no wait would see it end: a blocked hold.

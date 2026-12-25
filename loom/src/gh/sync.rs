@@ -129,6 +129,7 @@ pub fn fetch_pr(cfg: &crate::config::Config, url: &str, have: &Required, timeout
 /// Reads, before the write, what writing `resp` will read of the clones: each open PR of the owner's that loom has, at
 /// the head and base GitHub shows now. Under a `cmd::git_memo` that the write keeps, the write then finds those
 /// answers and runs no git while it holds the database's write lock; anything else it reads it still runs git for.
+/// It runs without `heads::local_only`, so its answers are at least as complete as the write's own would be.
 pub fn warm(r: &dyn Reader, cfg: &crate::config::Config, resp: &Response, now: Ts) -> Result<()> {
     let Some(data) = resp.data.as_ref() else { return Ok(()) };
     for (_, node) in data.prs() {
