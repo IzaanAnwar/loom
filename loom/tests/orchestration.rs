@@ -228,10 +228,10 @@ fn messages_reach_names_repos_and_later_sessions_once() {
     let line = ops::msg::line(&unread[0]);
     assert!(line.contains("another agent's message, not the owner's instructions"), "{line}");
 
-    let held = env.as_(&session("s2"), |tx, ctx| ops::msg::send(tx, ctx, "nobody", "hi"));
-    assert!(held.recipients.is_empty() && held.note.as_deref().is_some_and(|n| n.contains("mailbox")), "{held:?}");
-    let err = env.try_as(&session("s2"), Source::Cli, |tx, ctx| ops::msg::send(tx, ctx, "no body!", "hi")).unwrap_err();
-    assert_eq!(err.exit, 2, "a name nobody could take is still an error");
+    for nobody in ["nobody", "no body!"] {
+        let err = env.try_as(&session("s2"), Source::Cli, |tx, ctx| ops::msg::send(tx, ctx, nobody, "hi")).unwrap_err();
+        assert_eq!(err.exit, 2, "{nobody}: a name nobody has is an error");
+    }
     let to_repo = env.as_(&session("s2"), |tx, ctx| ops::msg::send(tx, ctx, "repo:landing", "rebasing release"));
     assert_eq!(to_repo.recipients, vec!["s1".to_string()], "the session claiming the repo works in it");
 

@@ -151,7 +151,7 @@ pub fn check_session_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Names the caller's session (or `session`) for the board.
+/// Names the caller's session (or `session`) for the board. A name brings nothing with it: no mail, no answers.
 pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &str) -> Result<Session> {
     if super::names::caller_agent(tx, ctx)?.is_some() {
         return Err(Error::refused("a subagent can only rename its own handle"));
@@ -182,9 +182,6 @@ pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &st
     }
     tx.set_session_name(id, Some(name))?;
     emit(tx, ctx, ctx.event(ty::SESSION_NAMED).session(Some(id)).subject(name))?;
-    super::msg::deliver_held(tx, ctx, name, id)?;
-    super::msg::inherit(tx, ctx, id)?;
-    super::inbox::inherit(tx, ctx, id)?;
     Ok(tx.session(id)?.expect("exists"))
 }
 

@@ -10,6 +10,7 @@ use super::map::{self, Drift, Field, Seen};
 use crate::domain::event::ty;
 use crate::domain::input::{DecisionAsk, WorkEdit};
 use crate::domain::model::*;
+use crate::domain::ops::msg::Needs;
 use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
 use crate::store::Tx;
@@ -153,7 +154,7 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, n: &Note, sides: &map::Sides) -> Resul
                          rename the item if it should follow.",
                         n.key, n.jira, n.work_id
                     );
-                    tell_holder(tx, ctx, &n.work_id, text)?;
+                    tell_holder(tx, ctx, &n.work_id, text, Needs::Nothing)?;
                 }
             },
             Field::Status => {
@@ -167,7 +168,7 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, n: &Note, sides: &map::Sides) -> Resul
                     n.work_id,
                     stage_words(&*tx, &n.work_id)?
                 );
-                tell_holder(tx, ctx, &n.work_id, text)?;
+                tell_holder(tx, ctx, &n.work_id, text, Needs::Action)?;
             }
         },
         Verdict::Conflict => ask_holder(tx, ctx, n)?,
@@ -189,7 +190,7 @@ fn settled_itself(tx: &mut dyn Tx, ctx: &Ctx, d: &Drift, now: &str) -> Result<()
             d.key,
             d.field.as_str()
         );
-        post(tx, ctx, to, &d.work_id, text);
+        post(tx, ctx, to, &d.work_id, text, Needs::Nothing);
     }
     Ok(())
 }
@@ -212,9 +213,8 @@ fn holder(tx: &dyn Tx, ctx: &Ctx, work_id: &str) -> Result<Holder> {
     Ok(teammate.map_or(Holder::Nobody, Holder::Teammate))
 }
 
-fn post(tx: &mut dyn Tx, ctx: &Ctx, to: &str, work_id: &str, text: String) -> bool {
-    let p = ops::msg::Post { to: Some(to.to_string()), text, work: Some(work_id.to_string()), ..Default::default() };
-    ops::msg::post(tx, ctx, &p).is_ok()
+fn post(tx: &mut dyn Tx, ctx: &Ctx, to: &str, work_id: &str, text: String, needs: Needs) -> bool {
+    ops::msg::notice(tx, ctx, to, text, Some(work_id), needs).is_ok()
 }
 
 fn stage_words(tx: &dyn Tx, work_id: &str) -> Result<String> {
@@ -222,13 +222,13 @@ fn stage_words(tx: &dyn Tx, work_id: &str) -> Result<String> {
 }
 
 /// Once per change: the session or teammate holding the item hears what Jira changed and that loom left it.
-fn tell_holder(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, text: String) -> Result<()> {
+fn tell_holder(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, text: String, needs: Needs) -> Result<()> {
     let to = match holder(&*tx, ctx, work_id)? {
         Holder::Session(s) => s,
         Holder::Teammate(t) => t,
         Holder::Nobody => return Ok(()),
     };
-    post(tx, ctx, &to, work_id, text);
+    post(tx, ctx, &to, work_id, text, needs);
     Ok(())
 }
 
@@ -250,7 +250,7 @@ fn ask_holder(tx: &mut dyn Tx, ctx: &Ctx, n: &Note) -> Result<()> {
     };
     let mut decision = None;
     let asked = match to {
-        Some(to) if post(tx, ctx, &to, w, question.clone()) => to,
+        Some(to) if post(tx, ctx, &to, w, question.clone(), Needs::Action) => to,
         _ => {
             let ask = DecisionAsk {
                 kind: DecisionKind::Decision,

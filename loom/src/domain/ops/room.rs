@@ -1340,8 +1340,7 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
             one_line(&o.to_label),
             super::cards::ago(ctx.now, o.at)
         );
-        let p = msg::Post { kind: Kind::Fyi, to: Some(to.clone()), text, wakes: true, ..Default::default() };
-        msg::post(tx, &loom, &p)?;
+        msg::notice(tx, &loom, &to, text, None, msg::Needs::Action)?;
         let ev = loom.event(ty::MSG_ESCALATED).subject(o.id.clone()).data(json!({"to": to}));
         emit(tx, &loom, ev.dedupe(format!("escalate:{}", o.id)))?;
         done.escalated += 1;

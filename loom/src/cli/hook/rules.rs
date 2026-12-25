@@ -1,9 +1,10 @@
 //! When a member's repo rules (`ops::repo_rules`) go into its context. Each member (a session's main agent, or one
 //! subagent) has a window: it opens at the start and after a compaction or a clear. A repo's rules go in once per
-//! window, on the member's first edit in it; the advice before an edit or a commit is given once per repo area (top
+//! window, on the member's first edit in it or its first shell command that writes there; the advice before an edit or a commit is given once per repo area (top
 //! folder and file type) per window. Nothing here blocks a call.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -129,6 +130,39 @@ pub fn on_edit(app: &mut App, input: &Input) -> Result<Option<String>> {
         repo_rules::advice(&rules, &rel, &lines, cap).unwrap_or_default()
     };
     Ok(Some(text).filter(|t| !t.is_empty()))
+}
+
+/// PreToolUse on a Bash call that writes in a repo: its rules, when they didn't go in this window yet. An agent that
+/// edits only through the shell gets them too.
+pub fn on_shell_write(app: &mut App, input: &Input, written: &[PathBuf]) -> Result<Option<String>> {
+    let Some(key) = member_key(input) else { return Ok(None) };
+    let mut files: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    for path in written {
+        if let Some(root) = repo_rules::repo_root(path) {
+            let rel = repo_rules::relative(&root, path);
+            files.entry(root).or_default().extend(rel);
+        }
+    }
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let (st, cap) = app.read(|r, ctx| Ok((load(r, &key)?, cap(r, ctx.cfg))))?;
+    let mut out = Vec::new();
+    for (root, files) in files {
+        let root_s = root.display().to_string();
+        if st.shown.contains(&root_s) {
+            continue;
+        }
+        update(app, &key, |st| {
+            st.shown.push(root_s.clone());
+            st.edited.retain(|r| r != &root_s);
+            st.edited.push(root_s.clone());
+        })?;
+        let tree = RepoTree::at(&root);
+        let rules = repo_rules::load(&tree, &repo_name(app, &root));
+        out.push(repo_rules::packet(&rules, &repo_rules::path_lines(&tree, &files), cap));
+    }
+    Ok(Some(out.join("\n")).filter(|t| !t.is_empty()))
 }
 
 /// PreToolUse on a Bash call that commits: the rules for the staged files and AGENTS.md's commit sections, once

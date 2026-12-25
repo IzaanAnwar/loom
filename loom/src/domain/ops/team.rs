@@ -532,7 +532,7 @@ fn accepts(env: &Envelope) -> bool {
 
 /// A line to the owner from the team room: names and kinds, never a teammate's text.
 fn notice(tx: &mut dyn Tx, loom: &Ctx, text: &str) -> Result<()> {
-    msg::post(tx, loom, &Post { to: Some("owner".into()), text: text.to_string(), ..Default::default() })?;
+    msg::notice(tx, loom, "owner", text, None, msg::Needs::Nothing)?;
     Ok(())
 }
 

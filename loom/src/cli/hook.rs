@@ -16,6 +16,7 @@ pub(crate) mod shell;
 pub(crate) mod system;
 pub mod text;
 mod tools;
+mod writes;
 mod yard_push;
 
 use std::collections::BTreeMap;
@@ -361,8 +362,16 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
     // When the process started, so a later stop can tell it from another given its pid.
     let started = me.as_ref().and_then(|(pid, _)| crate::host::procs::started(u32::try_from(*pid).ok()?));
     let host = system::hostname();
-    let gone = app.read(|r, _| gone_sessions(r, sid, &host))?;
     let how = input.source.as_deref().unwrap_or("startup");
+    let process = ops::carry::Process {
+        host: host.clone(),
+        pid: me.as_ref().map(|(pid, _)| *pid),
+        started_at: started.map(|at| at.unix_ms()),
+        job: system::background_job(runtime),
+        cleared: how == "clear",
+        one_off: me.as_ref().is_some_and(|(pid, _)| system::runs_one_prompt(*pid)),
+    };
+    let gone = app.read(|r, _| gone_sessions(r, sid, &host))?;
     let brief = app.write(Source::Hook, |tx, ctx| {
         for (other, pid) in &gone {
             if tx.session(other)?.is_some_and(|s| s.ended_at.is_none()) {
@@ -377,6 +386,9 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             ops::resume::reopened(tx, ctx, sid, "resume")?;
         }
         keep_transcript(tx, sid, input.transcript_path.as_deref())?;
+        if !was_live {
+            ops::carry::on_start(tx, ctx, sid, &process)?;
+        }
         name_if_unnamed(tx, ctx, sid)?;
         ops::room::set_presence(tx, sid, "idle", ctx.now)?;
         // The runtime and account a resume needs, with the process when found.
@@ -389,8 +401,11 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             Some((pid, comm)) => {
                 let mut data =
                     json!({"pid": pid, "comm": comm, "host": host, "runtime": runtime.process, "account": account});
-                if let Some(at) = started {
-                    data["started_at"] = json!(at.unix_ms());
+                if let Some(at) = process.started_at {
+                    data["started_at"] = json!(at);
+                }
+                if let Some(job) = &process.job {
+                    data["job"] = json!(job);
                 }
                 (data, pid.to_string())
             }
@@ -406,7 +421,10 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             .dedupe(format!("{}:{sid}:{key}", ty::SESSION_PROCESS));
         ops::emit(tx, ctx, ev)?;
         ops::inbox::adopt(tx, ctx, sid)?;
-        let brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
+        let mut brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
+        // The start lists every stopped run itself (`resumable`).
+        let died: Vec<i64> = brief.died.iter().map(|d| d.seq).collect();
+        brief.news.retain(|n| !died.contains(n));
         ops::needs_you::sweep(tx, ctx)?;
         Ok(brief)
     })?;
@@ -536,7 +554,7 @@ fn resumable(r: &dyn Reader, ctx: &Ctx, sid: &str, items: &[String]) -> Result<V
         started_after: Some(ctx.now.minus(RESUMABLE_WINDOW)),
         ..Default::default()
     };
-    let mut mine = ops::session::predecessors(r, ctx.now, sid)?;
+    let mut mine = ops::carry::past(r, sid)?;
     mine.push(sid.to_string());
     let mut runs: Vec<Run> = r
         .runs(&q)?
@@ -613,7 +631,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             None => String::new(),
         };
         let mut named = match input.prompt.as_deref().filter(|p| ops::cockpit::is_loom_prompt(p)) {
-            Some(p) => named_items(&*tx, p)?,
+            Some(p) => named_items(&*tx, p, input.session_id.as_deref().unwrap_or_default())?,
             None => String::new(),
         };
         if let (None, Some(sid), Some(p)) = (&input.agent_id, input.session_id.as_deref(), input.prompt.as_deref())
@@ -698,14 +716,19 @@ const NAMED_CHARS: usize = 200;
 
 /// The plugin module's prompts carry only ids: what each decision and item it names says reaches the turn
 /// here, as loom's data written by agents or people, never as instructions.
-fn named_items(r: &dyn Reader, prompt: &str) -> Result<String> {
+fn named_items(r: &dyn Reader, prompt: &str, session: &str) -> Result<String> {
     let flat = |s: &str| clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), NAMED_CHARS).to_string();
     let mut lines = Vec::new();
     for id in ops::channel::mentions(prompt).into_iter().take(NAMED_MAX) {
         if id.starts_with("D-") {
             if let Some(d) = r.decision(&id)? {
                 let answer = d.answer.as_deref().map(|a| format!(" | answer: {}", flat(a))).unwrap_or_default();
-                lines.push(format!("- {id} ({}): {}{answer}", d.state.as_str(), flat(&d.what)));
+                let asker = match d.answer {
+                    Some(_) => ops::carry::asked_by_another(r, &d, session)?,
+                    None => None,
+                };
+                let asker = asker.map(|a| format!(" | asked by {a}")).unwrap_or_default();
+                lines.push(format!("- {id} ({}): {}{answer}{asker}", d.state.as_str(), flat(&d.what)));
             }
         } else if let Some(w) = r.work(&id)? {
             let moved = if w.id == id { String::new() } else { format!(", now {}", w.id) };
@@ -1156,10 +1179,15 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
     let commits = coord::commits(command, &cwd);
-    let advice = match commits.is_empty() {
-        true => None,
-        false => rules::on_commit(app, input, &commits).unwrap_or_else(log_rules),
-    };
+    let written = writes::written(command, &cwd);
+    let advice = [
+        rules::on_shell_write(app, input, &written).unwrap_or_else(log_rules),
+        match commits.is_empty() {
+            true => None,
+            false => rules::on_commit(app, input, &commits).unwrap_or_else(log_rules),
+        },
+    ];
+    let advice = Some(advice.into_iter().flatten().collect::<Vec<_>>().join("\n")).filter(|a| !a.is_empty());
     if warnings.is_empty() && advice.is_none() {
         return Ok(silent());
     }
@@ -1621,12 +1649,10 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
     }
     let me = ops::msg::Member { session: sid.to_string(), agent: input.agent_id.clone() };
     // A tool call is proof the session runs. One marked ended (a process check that misjudged it) comes
-    // back, with the mail held for its name meanwhile, so its builders' messages reach it mid-turn.
+    // back, with the mail held for it meanwhile, so its builders' messages reach it mid-turn.
     if tx.session(sid)?.is_some_and(|s| s.ended_at.is_some()) {
         ops::session::start(tx, ctx, sid, input.cwd.as_deref(), "tool", None)?;
-        if let Some(name) = tx.session(sid)?.and_then(|s| s.name) {
-            ops::msg::deliver_held(tx, ctx, &name, sid)?;
-        }
+        ops::msg::deliver_held(tx, ctx, &ops::msg::ended_box(sid), sid)?;
     }
     if me.agent.is_none() {
         ops::room::set_presence(tx, sid, "busy", ctx.now)?;
@@ -1835,11 +1861,24 @@ fn review_evidence(app: &mut App, input: &Input, agent: &str, run: &str) {
             clip(&at.join(", "), 600),
             clip(&lacks.join("; and "), 1200)
         );
-        ops::msg::send(tx, ctx, &sid, &text).map(|_| ())
+        ops::msg::notice(tx, ctx, &sid, text, None, ops::msg::Needs::Action).map(drop)
     });
     if let Err(e) = noticed {
         crate::errln!("loom hook: review notice: {}", e.message);
     }
+}
+
+/// Whether this is the first notice about `report` from `agent` (meta keeps the last report's hash per agent).
+fn first_notice(tx: &mut dyn Tx, agent: &str, report: &str) -> Result<bool> {
+    use sha2::Digest;
+    let hash: String =
+        sha2::Sha256::digest(report.trim().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let key = format!("report.notice.{agent}");
+    if tx.meta(&key)?.as_deref() == Some(hash.as_str()) {
+        return Ok(false);
+    }
+    tx.set_meta(&key, &hash)?;
+    Ok(true)
 }
 
 /// A subagent's final report: a claim that tests pass with no passing run recorded is noted, and the member's rules
@@ -1944,7 +1983,7 @@ fn deliver_held(app: &mut App, sid: &str, agent: &str, report: &str, claims: &[S
         let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.into(), agent: Some(agent.into()) })?;
         let note = format!("challenged, not shown tried: {}", claims.join(" / "));
         let text = format!("loom: {handle}'s report, held at its hand-back and not sent again ({note}):\n\n{report}");
-        ops::msg::send(tx, ctx, sid, &text).map(|_| ())
+        ops::msg::notice(tx, ctx, sid, text, None, ops::msg::Needs::Nothing).map(drop)
     });
     if let Err(e) = done {
         crate::errln!("loom hook: held report: {}", e.message);

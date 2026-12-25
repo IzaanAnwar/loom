@@ -197,8 +197,8 @@ fn uc5_an_agent_reaches_a_teammates_session_by_item_pr_or_repo() {
         assert!(umi.iter().any(|m| m.contains(t)), "Umi got {t:?}: {umi:?}");
     }
 
-    // A name nobody knows is still a mailbox.
-    assert!(a.send("a1", "NOPE-9", Kind::Fyi, "x").is_ok());
+    // A name nobody knows is refused at once.
+    assert!(a.send("a1", "NOPE-9", Kind::Fyi, "x").unwrap_err().message.contains("no session is called"));
     a.off("team.by_work");
     let err = a.send("a1", &item, Kind::Fyi, "x").unwrap_err();
     assert!(err.message.contains("team.by_work = off"), "{}", err.message);
@@ -477,9 +477,9 @@ fn review_a_teammates_claim_never_takes_a_local_name_and_two_holders_are_refused
         owners: vec![],
     };
     a.owner(|tx, _| team_reach::remember(tx, &k)).unwrap();
-    // `builder-2` is a mailbox here, not an item, whatever a teammate claims.
-    let sent = a.send("a1", "builder-2", Kind::Fyi, "x").unwrap();
-    assert_eq!(sent.to, "builder-2", "{sent:?}");
+    // `builder-2` is no item here, whatever a teammate claims.
+    let err = a.send("a1", "builder-2", Kind::Fyi, "x").unwrap_err();
+    assert!(err.message.contains("no session is called"), "{}", err.message);
     // Two teammates hold ITEM-7: refused with both named; person:ID picks one.
     let err = a.send("a1", "ITEM-7", Kind::Fyi, "x").unwrap_err();
     assert!(err.message.contains("acme-bo/Umi") && err.message.contains("acme-cy/Sora"), "{}", err.message);

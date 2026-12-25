@@ -195,30 +195,8 @@ pub fn wake(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: &str) -> Result<Session> 
 const STILL_ACTING: Duration = Duration::from_secs(30 * 60);
 
 /// Whether a session has ended, and wasn't only marked so while it still runs.
-fn gone(s: &Session, now: Ts) -> bool {
+pub fn gone(s: &Session, now: Ts) -> bool {
     s.ended_at.is_some_and(|end| s.last_seen_at <= end || s.last_seen_at < now.minus(STILL_ACTING))
-}
-
-fn same_name(a: &Session, b: &Session) -> bool {
-    matches!((&a.name, &b.name), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
-}
-
-/// The live session that carries on from `id`: `id` ended, and this one has its name now (a restart gets a new id).
-pub fn successor(r: &dyn Reader, now: Ts, id: &str) -> Result<Option<String>> {
-    let Some(old) = r.session(id)?.filter(|s| s.name.is_some() && gone(s, now)) else { return Ok(None) };
-    Ok(r.live_sessions()?.into_iter().find(|s| s.id != id && !s.is_guest() && same_name(s, &old)).map(|s| s.id))
-}
-
-/// `id`, or the session that carries on from it.
-pub fn current(r: &dyn Reader, now: Ts, id: String) -> Result<String> {
-    Ok(successor(r, now, &id)?.unwrap_or(id))
-}
-
-/// The sessions of the last week that `id` carries on from: ended, with its name.
-pub fn predecessors(r: &dyn Reader, now: Ts, id: &str) -> Result<Vec<String>> {
-    let Some(me) = r.session(id)?.filter(|s| s.ended_at.is_none() && !s.is_guest()) else { return Ok(Vec::new()) };
-    let past = r.sessions_since(now.minus(super::msg::WAITS_FOR))?;
-    Ok(past.into_iter().filter(|s| s.id != id && gone(s, now) && same_name(s, &me)).map(|s| s.id).collect())
 }
 
 /// The one of several live sessions called `name` that its messages go to: a running one before a silent one, then

@@ -169,6 +169,29 @@ fn the_rules_come_back_at_the_first_edit_after_a_compaction() {
     assert!(again.contains("1. Write down the goal."), "{again}");
 }
 
+/// An agent that edits only through the shell gets the rules at its first command that writes in the repo, and again
+/// after a compaction if it goes on writing. A command that only reads brings none.
+#[test]
+fn a_shell_only_editor_gets_the_rules_once_per_window() {
+    let b = Bin::new("rules-shell");
+    b.start("startup");
+    let run = |command: &str| {
+        context(&b.hook(
+            "pre-bash",
+            json!({"session_id": SID, "cwd": b.repo, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_use_id": "sh", "tool_input": {"command": command}}),
+        ))
+    };
+    let write = "cat > internal/billing/charge.go <<'EOF'\npackage billing\nEOF";
+    assert_eq!(run("rg -n charge internal"), "");
+    let first = run(write);
+    assert!(first.contains("acme-api's rules are still in force") && first.contains("CAP review"), "{first}");
+    assert_eq!(run("sed -i '' 's/a/b/' internal/billing/charge.go"), "", "once");
+    b.start("compact");
+    assert_eq!(run("cat internal/billing/charge.go"), "", "reading brings nothing back");
+    assert!(run(write).contains("rules are still in force"), "back at the next write");
+}
+
 #[test]
 fn the_rules_are_cut_to_the_cap() {
     let b = Bin::new("rules-cap");

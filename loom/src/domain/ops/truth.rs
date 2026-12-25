@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Ctx, emit};
+use super::{Ctx, emit, msg};
 use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
@@ -265,8 +265,7 @@ fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, w: &Work, hours: u64) -> Result<()> {
         w.stage.words(),
         w.id
     );
-    let post = super::msg::Post { to: Some(session), text, work: Some(w.id.clone()), ..Default::default() };
-    if super::msg::post(tx, ctx, &post).is_ok() {
+    if msg::notice(tx, ctx, &session, text, Some(&w.id), msg::Needs::Action).is_ok() {
         emit(tx, ctx, ctx.event(ty::WORK_STALE).work(Some(&w.id)).data(json!({"hours": hours})).dedupe(key))?;
     }
     Ok(())
@@ -343,8 +342,7 @@ pub fn checks_missing(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Vec<Strin
             t
         }
     };
-    let post = super::msg::Post { to: Some(to.clone()), text, wakes: true, ..Default::default() };
-    if super::msg::post(tx, ctx, &post).is_ok() {
+    if msg::notice(tx, ctx, &to, text, None, msg::Needs::Action).is_ok() {
         for (rel, age, waiting, _) in &tell {
             let ev = ctx
                 .event(ty::RELEASE_UNCHECKED)

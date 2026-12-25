@@ -383,6 +383,7 @@ fn overlapping_branches_warn_both_sessions_once() {
         let msg = inbox.iter().find(|i| i.text.contains(other)).unwrap_or_else(|| panic!("{sid}: {inbox:?}"));
         assert!(msg.text.contains("overlap in acme-app") && msg.text.contains(tabs), "{}", msg.text);
         assert!(!inbox.iter().any(|i| i.text.contains("item-171-tabs-end")), "a clean merge is no notice");
+        assert!(!msg.quiet, "a real conflict wakes its session");
         assert!(msg.text.contains("loom coord ack acme-app"), "the notice says how to settle it: {}", msg.text);
     }
     assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per pair");

@@ -242,6 +242,8 @@ pub mod ty {
         SYNC_RECOVERED = "sync.recovered";
 
         SESSION_NAMED = "session.named";
+        /// A session carries on from an ended one (subject), by the same process or its folder (data: how).
+        SESSION_CARRIED = "session.carried";
         /// The owner put a session to rest, and it woke (data: why).
         SESSION_RESTED = "session.rested";
         SESSION_WOKE = "session.woke";

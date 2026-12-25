@@ -220,17 +220,10 @@ mod delivery {
     }
 
     #[test]
-    fn mail_to_a_name_nobody_has_yet_waits_for_the_session_that_takes_it() {
+    fn mail_to_the_orchestrator_waits_for_the_session_that_takes_the_role() {
         let mut env = Env::new("delivery-mailbox");
         env.start_session("s1");
-        let sent = say(&mut env, "s1", "Hikari", Kind::Fyi, "the QA route moved to /v2");
-        assert!(sent.recipients.is_empty());
-        assert!(sent.note.as_deref().is_some_and(|n| n.contains("Hikari's mailbox")), "{:?}", sent.note);
         env.start_session("s2");
-        assert!(unread(&mut env, "s2").is_empty());
-        env.as_(&common::session("s2"), |tx, ctx| claim::name_session(tx, ctx, None, "hikari"));
-        assert_eq!(unread(&mut env, "s2"), vec!["the QA route moved to /v2"]);
-        // To the orchestrator role before anyone holds it: delivered when one claims it.
         say(&mut env, "s1", "orchestrator", Kind::Fyi, "train is ready");
         env.as_(&common::session("s2"), |tx, ctx| session::claim_orchestrator(tx, ctx, "s2"));
         assert!(unread(&mut env, "s2").contains(&"train is ready".to_string()));

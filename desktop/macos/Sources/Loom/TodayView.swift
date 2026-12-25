@@ -75,6 +75,7 @@ struct TodayView: View {
             PageHeadline(title: headline(board), lead: lead(board, needs), stakes: board.owner ? held(needs) : nil)
             if board.owner {
                 NeedList(model: model, needs: needs) { withMotion(Motion.close) { asksLeaving = false } }
+                NotPickedUp(model: model, answers: board.notPickedUp ?? [])
                 AnswerHistory(model: model)
             } else if let hidden = board.hidden {
                 HiddenCard(hidden: hidden)

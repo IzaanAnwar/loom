@@ -87,6 +87,10 @@ public sealed class TodayPage(MainWindow shell) : Page(shell)
             foreach (var card in cards) column.Children.Add(AskCard.Build(Shell, card));
             foreach (var ask in board.Asks) column.Children.Add(QuestionCard.Build(Shell, ask));
             if (board.Reviews.Count > 0) column.Children.Add(Reviews(board.Reviews));
+            foreach (var answer in board.NotPickedUp)
+            {
+                column.Children.Add(Ui.Caption($"{answer.Str("id")} {answer.Str("what")}: {answer.Str("answered_words")}"));
+            }
         }
         else if (board.Hidden is { } hidden)
         {

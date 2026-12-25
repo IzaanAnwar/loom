@@ -110,6 +110,8 @@ public sealed record TodaySnapshot
     public List<AgentCard> InProgress { get; init; } = [];
     public List<AgentCard> DoneToday { get; init; } = [];
     public List<string> Warnings { get; init; } = [];
+    /// <summary>The owner's answers no session has read yet.</summary>
+    public List<JsonElement> NotPickedUp { get; init; } = [];
     /// <summary>The owner's open asks as full cards (the core's ask card), answerable where they are shown.</summary>
     public List<JsonElement> Cards { get; init; } = [];
     /// <summary>Why this window shows no decisions: agent_session (with the session's name), no_owner or not_owner.</summary>

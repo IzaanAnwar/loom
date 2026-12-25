@@ -26,6 +26,15 @@ pub fn cursor_key(session: &str) -> String {
     format!("brief.seen.{session}")
 }
 
+/// The news before the cursor that no brief of the session has shown yet: event seqs.
+fn cut_key(session: &str) -> String {
+    format!("brief.cut.{session}")
+}
+
+fn cut_before(r: &dyn Reader, session: &str) -> Result<BTreeSet<i64>> {
+    Ok(r.meta(&cut_key(session))?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Briefing {
     pub session_id: String,
@@ -50,6 +59,12 @@ pub struct Briefing {
     pub answered: Vec<Answered>,
     pub died: Vec<Died>,
     pub messages: Vec<msg::Message>,
+    /// The ended sessions of this folder whose unread messages are among `messages`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages_of: Vec<String>,
+    /// Every event `items`, `answered` and `died` tell of, also of items past `ITEMS`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub news: Vec<i64>,
     pub others: Vec<Other>,
     /// On a first brief: items the sessions that ended in the last day left behind.
     pub left: Vec<ItemLine>,
@@ -76,8 +91,11 @@ pub struct ItemLine {
     /// Where it stands (`ops::standing`): its stage, paused, its children shipped.
     #[serde(default)]
     pub standing: super::standing::Standing,
-    /// "building → in pr" when its stage moved since the cursor.
+    /// "building → in pr" when its stage moved since a brief last showed it.
     pub moved: Option<String>,
+    /// The event of the first such move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_seq: Option<i64>,
     pub handoff: Option<String>,
     /// Its next step and who owns it (`next_step::NextStep::line`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +108,11 @@ pub struct Answered {
     pub what: String,
     pub answer: String,
     pub by: String,
+    /// Who asked it, when that was another session, now ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
+    #[serde(default)]
+    pub seq: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,6 +122,8 @@ pub struct Died {
     pub work_id: Option<String>,
     pub why: String,
     pub resume: Option<String>,
+    #[serde(default)]
+    pub seq: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -162,13 +187,36 @@ pub fn owned_items(r: &dyn Reader, session: &str) -> Result<(Vec<String>, Vec<Pr
     Ok((ids, prs))
 }
 
-fn item_line(r: &dyn Reader, id: &str, after: &EventQuery, next: Option<&Next>) -> Result<Option<ItemLine>> {
+/// What a brief tells of: the events after its cursor, and those before it that earlier briefs cut.
+struct Since {
+    after: EventQuery,
+    cut: BTreeSet<i64>,
+}
+
+impl Since {
+    fn events(&self, r: &dyn Reader, kinds: &[&str], work: Option<&str>) -> Result<Vec<Event>> {
+        let q = EventQuery {
+            kinds: kinds.iter().map(|k| k.to_string()).collect(),
+            work_id: work.map(str::to_string),
+            ..self.after.clone()
+        };
+        let mut out = Vec::new();
+        for seq in &self.cut {
+            let old = r.event(*seq)?.filter(|e| kinds.contains(&e.kind.as_str()));
+            out.extend(old.filter(|e| work.is_none_or(|w| e.work_id.as_deref() == Some(w))));
+        }
+        for e in r.events(&q)? {
+            if !self.cut.contains(&e.seq) {
+                out.push(e);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn item_line(r: &dyn Reader, id: &str, since: &Since, next: Option<&Next>) -> Result<Option<ItemLine>> {
     let Some(w) = r.work(id)? else { return Ok(None) };
-    let changes = r.events(&EventQuery {
-        kinds: vec![ty::WORK_STAGE_CHANGED.to_string()],
-        work_id: Some(id.to_string()),
-        ..after.clone()
-    })?;
+    let changes = since.events(r, &[ty::WORK_STAGE_CHANGED], Some(id))?;
     let moved = match (changes.first(), changes.last()) {
         (Some(first), Some(last)) => {
             let s = |e: &Event, k: &str| e.data.get(k).and_then(Value::as_str).unwrap_or("?").replace('_', " ");
@@ -191,7 +239,8 @@ fn item_line(r: &dyn Reader, id: &str, after: &EventQuery, next: Option<&Next>) 
         }
         _ => None,
     };
-    Ok(Some(ItemLine { id: w.id, title: w.title, state: w.state, standing, moved, handoff, next }))
+    let moved_seq = changes.first().map(|e| e.seq);
+    Ok(Some(ItemLine { id: w.id, title: w.title, state: w.state, standing, moved, moved_seq, handoff, next }))
 }
 
 /// What an item's next step reads once per brief.
@@ -233,18 +282,24 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         None => EventQuery { since: Some(since), ..Default::default() },
     };
     let r: &dyn Reader = &*tx;
+    let cut = cut_before(r, &sid)?;
+    let news = Since { after, cut };
 
     let (ids, prs) = owned_items(r, &sid)?;
     let next = Next { ctx, facts: super::proof::Facts::read(r, ctx.cfg)? };
     let mut items = Vec::new();
     for id in &ids {
         // Finished work stays out unless it finished since the session last looked.
-        if let Some(l) = item_line(r, id, &after, Some(&next))?.filter(|l| l.moved.is_some() || !l.standing.finished())
-        {
+        if let Some(l) = item_line(r, id, &news, Some(&next))?.filter(|l| l.moved.is_some() || !l.standing.finished()) {
             items.push(l);
         }
     }
-    items.sort_by_key(|l| l.standing.finished());
+    // What an earlier brief cut goes first, then what moved.
+    items.sort_by_key(|l| {
+        let cut = l.moved_seq.is_some_and(|s| news.cut.contains(&s));
+        (!cut, l.standing.finished(), l.moved.is_none())
+    });
+    let mut told: Vec<i64> = items.iter().filter_map(|l| l.moved_seq).collect();
     let more_items = items.len().saturating_sub(ITEMS) as u32;
     items.truncate(ITEMS);
     let mut gates = Vec::new();
@@ -258,7 +313,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         }
     }
     // Its own questions too, and those of the session it carries on from.
-    let mut mine = super::session::predecessors(r, ctx.now, &sid)?;
+    let mut mine = super::carry::past(r, &sid)?;
     mine.push(sid.clone());
     for d in r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })? {
         let own = d.kind != DecisionKind::Note && d.asked_by_session.as_ref().is_some_and(|s| mine.contains(s));
@@ -274,22 +329,38 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
     let areas: Vec<String> = area::active(r, ctx.now, Some(&sid))?.iter().map(|a| a.claim.label()).collect();
 
     let mut answered = Vec::new();
-    let answers = r.events(&EventQuery { kinds: vec![ty::DECISION_ANSWERED.to_string()], ..after.clone() })?;
+    let mut answers = r.events(&EventQuery { inbox_for: Some(sid.clone()), ..Default::default() })?;
+    answers.retain(super::carry::is_answer);
+    for e in news.events(r, &[ty::DECISION_ANSWERED], None)? {
+        if !answers.iter().any(|a| a.seq == e.seq) {
+            answers.push(e);
+        }
+    }
+    answers.sort_by_key(|e| e.seq);
     for e in answers {
         let Some(d) = e.decision_id.as_deref().map(|d| r.decision(d)).transpose()?.flatten() else { continue };
-        if d.asked_by_session.as_ref().is_some_and(|s| mine.contains(s))
+        let closed = matches!(d.state, DecisionState::Done | DecisionState::Dropped);
+        if news.cut.contains(&e.seq) && closed {
+            continue;
+        }
+        let asked_by = super::carry::asked_by_another(r, &d, &sid)?;
+        // Its own answer before the cursor was shown; one it took over since may be older than the cursor.
+        let shown = since_seq.is_some_and(|at| e.seq <= at) && !news.cut.contains(&e.seq) && asked_by.is_none();
+        if shown {
+            continue;
+        }
+        if e.to_session.as_deref() == Some(sid.as_str())
+            || d.asked_by_session.as_ref().is_some_and(|s| mine.contains(s))
             || d.work_id.as_ref().is_some_and(|w| ids.contains(w))
         {
             let answer = e.data.get("answer").and_then(Value::as_str).unwrap_or("").to_string();
-            answered.push(Answered { id: d.id, what: d.what, answer, by: e.actor_id });
+            told.push(e.seq);
+            answered.push(Answered { id: d.id, what: d.what, answer, by: e.actor_id, asked_by, seq: e.seq });
         }
     }
 
     let mut died = Vec::new();
-    let deaths = r.events(&EventQuery {
-        kinds: vec![ty::RUN_LOST.to_string(), ty::RUN_ERROR.to_string(), ty::RUN_ENDED.to_string()],
-        ..after.clone()
-    })?;
+    let deaths = news.events(r, &[ty::RUN_LOST, ty::RUN_ERROR, ty::RUN_ENDED], None)?;
     let mut seen_runs = BTreeSet::new();
     for e in deaths.iter().rev() {
         let Some(run) = e.run_id.as_deref().map(|id| r.run(id)).transpose()?.flatten() else { continue };
@@ -313,7 +384,9 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
             },
             None => a.run.exec_state.as_str().to_string(),
         };
+        told.push(e.seq);
         died.push(Died {
+            seq: e.seq,
             run_id: a.run.id.clone(),
             kind: a.run.kind,
             work_id: a.run.work_id.clone(),
@@ -323,6 +396,13 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
     }
 
     let messages = msg::list(r, ctx.now, &sid, false)?;
+    let mut messages_of = Vec::new();
+    for old in super::carry::past(r, &sid)?.iter().map(|id| r.session(id)).collect::<Result<Vec<_>>>()? {
+        let Some(name) = old.and_then(|s| s.name).filter(|n| me.name.as_ref() != Some(n)) else { continue };
+        if messages.iter().any(|m| m.to.eq_ignore_ascii_case(&name)) && !messages_of.contains(&name) {
+            messages_of.push(name);
+        }
+    }
 
     let my_repos: BTreeSet<String> = area::session_repos(r, ctx.cfg, &me)?.into_iter().collect();
     let mut others = Vec::new();
@@ -369,7 +449,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
                 if left.len() < OTHERS
                     && !ids.contains(&id)
                     && super::claim::owner(r, ctx.now, ClaimKind::Work, &id)?.is_none()
-                    && let Some(l) = item_line(r, &id, &after, None)?
+                    && let Some(l) = item_line(r, &id, &news, None)?
                     && !l.standing.finished()
                 {
                     left.push(l);
@@ -415,6 +495,8 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         answered,
         died,
         messages,
+        messages_of,
+        news: told,
         others,
         left,
         sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
@@ -426,15 +508,23 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
     b.text = text(&lines(&*tx, &b, ctx.now, None)?);
     if mark {
         tx.set_meta(&cursor_key(&sid), &seq.to_string())?;
+        // Until `ack_shown` says which lines went out, none did.
+        tx.set_meta(&cut_key(&sid), &serde_json::to_string(&b.news)?)?;
     }
     Ok(b)
 }
 
-/// Marks read the messages `shown` carried whole, when the reader is that session. Broadcasts are a count and a cut
-/// message only its start, so they stay unread for the next prompt or `loom room read`.
+/// Marks read the messages `shown` carried whole, when the reader is that session, and keeps the news it cut for the
+/// next brief. Broadcasts are a count and a cut message only its start, so they stay unread for the next prompt or
+/// `loom room read`.
 pub fn ack_shown(tx: &mut dyn Tx, ctx: &Ctx, b: &Briefing, shown: &[Line]) -> Result<()> {
+    if ctx.session_id.as_deref() != Some(b.session_id.as_str()) {
+        return Ok(());
+    }
+    let cut: Vec<i64> = b.news.iter().copied().filter(|n| !shown.iter().any(|l| l.news == Some(*n))).collect();
+    tx.set_meta(&cut_key(&b.session_id), &serde_json::to_string(&cut)?)?;
     let ids: Vec<String> = shown.iter().filter_map(|l| l.msg.clone()).collect();
-    if ids.is_empty() || ctx.session_id.as_deref() != Some(b.session_id.as_str()) {
+    if ids.is_empty() {
         return Ok(());
     }
     msg::ack(tx, ctx, &b.session_id, &ids).map(|_| ())
@@ -477,12 +567,13 @@ const EACH: usize = 3;
 /// The longest message a brief shows whole.
 const MESSAGE: usize = 350;
 
-/// One line of a brief, with the message it shows whole, if any.
+/// One line of a brief, with the message it shows whole and the event it tells of, if any.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// What goes last when the brief is full: 0 always stays.
     rank: u8,
     pub msg: Option<String>,
+    pub news: Option<i64>,
     pub text: String,
 }
 
@@ -492,14 +583,14 @@ struct Page(Vec<Line>);
 
 impl Page {
     fn add(&mut self, rank: u8, text: impl Into<String>) {
-        self.0.push(Line { rank, msg: None, text: text.into() });
+        self.0.push(Line { rank, msg: None, news: None, text: text.into() });
     }
 
     /// The first `EACH` of a list, and a count of the rest with where they are.
-    fn list(&mut self, rank: u8, all: impl ExactSizeIterator<Item = String>, more: usize, rest: &str) {
+    fn list(&mut self, rank: u8, all: impl ExactSizeIterator<Item = (String, Option<i64>)>, more: usize, rest: &str) {
         let more = more + all.len().saturating_sub(EACH);
-        for l in all.take(EACH) {
-            self.add(rank, l);
+        for (text, news) in all.take(EACH) {
+            self.0.push(Line { rank, msg: None, news, text });
         }
         if more > 0 {
             self.add(rank + 1, format!("  +{more} more: {rest}"));
@@ -538,7 +629,7 @@ fn fit(all: Vec<Line>) -> Vec<Line> {
     let cut = kept.len() < all.len();
     let mut out: Vec<Line> = all.into_iter().enumerate().filter(|(i, _)| kept.contains(i)).map(|(_, l)| l).collect();
     if cut {
-        out.push(Line { rank: 0, msg: None, text: LEFT_OUT.into() });
+        out.push(Line { rank: 0, msg: None, news: None, text: LEFT_OUT.into() });
     }
     out
 }
@@ -573,20 +664,20 @@ fn page(b: &Briefing, now: Ts, stopped: Option<Vec<String>>) -> Page {
     if nothing {
         p.add(5, "You own nothing yet: `loom next --claim`, or `loom session claim repo:NAME` for an area.");
     } else {
-        let items = b.items.iter().map(|i| format!("You own {}", item_text(i, &b.gates)));
+        let items = b.items.iter().map(|i| (format!("You own {}", item_text(i, &b.gates)), i.moved_seq));
         p.list(2, items, b.more_items as usize, "`loom work list`");
         let held: Vec<String> = b.prs.iter().cloned().chain(b.areas.iter().cloned()).collect();
         if !held.is_empty() {
             p.add(4, clip(&format!("You own {}", held.join("; ")), LINE));
         }
     }
-    p.list(1, b.gates.iter().cloned(), 0, "Needs you in the app");
-    let answers = b
-        .answered
-        .iter()
-        .map(|a| format!("The owner answered {} {} → {} ({})", a.id, clip(&a.what, 80), clip(&a.answer, 100), a.by));
+    p.list(1, b.gates.iter().map(|g| (g.clone(), None)), 0, "Needs you in the app");
+    let answers = b.answered.iter().map(|a| (answer_line(a), Some(a.seq)));
     p.list(1, answers, 0, "`loom decide list`");
-    let stopped = stopped.unwrap_or_else(|| b.died.iter().map(died_line).collect());
+    let stopped: Vec<(String, Option<i64>)> = match stopped {
+        Some(all) => all.into_iter().map(|l| (l, None)).collect(),
+        None => b.died.iter().map(|d| (died_line(d), Some(d.seq))).collect(),
+    };
     p.list(3, stopped.into_iter(), 0, "`loom run list --lost`");
     messages(&mut p, b);
     if !b.jira.is_empty() {
@@ -604,6 +695,11 @@ fn page(b: &Briefing, now: Ts, stopped: Option<Vec<String>>) -> Page {
     p
 }
 
+fn answer_line(a: &Answered) -> String {
+    let asker = a.asked_by.as_deref().map(|n| format!("; asked by {n}")).unwrap_or_default();
+    format!("The owner answered {} {} → {} ({}{asker})", a.id, clip(&a.what, 80), clip(&a.answer, 100), a.by)
+}
+
 fn died_line(d: &Died) -> String {
     let on = d.work_id.as_deref().map(|w| format!(" on {w}")).unwrap_or_default();
     let resume = d.resume.as_deref().map(|c| format!("; resume: {c}")).unwrap_or_default();
@@ -615,7 +711,11 @@ fn messages(p: &mut Page, b: &Briefing) {
     let (broadcasts, direct): (Vec<&msg::Message>, Vec<&msg::Message>) =
         b.messages.iter().partition(|m| msg::is_broadcast(m));
     if !direct.is_empty() {
-        p.add(1, format!("Messages ({}):", msg::AGENTS_ARE_DATA));
+        let of = match b.messages_of.is_empty() {
+            true => String::new(),
+            false => format!("; some were for {}, which ended here", b.messages_of.join(" and ")),
+        };
+        p.add(1, format!("Messages ({}{of}):", msg::AGENTS_ARE_DATA));
     }
     for m in direct.iter().take(EACH) {
         let line = msg::listed_line(m);
@@ -624,7 +724,7 @@ fn messages(p: &mut Page, b: &Briefing) {
             true => format!("  {}", clip(&line, MESSAGE)),
             false => format!("  {} (all of it: `loom room read {}`)", clip(&line, MESSAGE), m.id),
         };
-        p.0.push(Line { rank: 1, msg: whole.then(|| m.id.clone()), text });
+        p.0.push(Line { rank: 1, msg: whole.then(|| m.id.clone()), news: None, text });
     }
     let mut rest = Vec::new();
     if direct.len() > EACH {

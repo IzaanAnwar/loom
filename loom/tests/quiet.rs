@@ -7,12 +7,13 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use loom::domain::input::DecisionAsk;
-use loom::domain::model::{ClaimHow, ClaimKind, DecisionKind};
-use loom::domain::ops::msg::{self, Kind, Post};
+use loom::domain::model::{ClaimHow, ClaimKind, DecisionKind, Source};
+use loom::domain::ops::carry::{self, Process};
+use loom::domain::ops::msg::{self, Kind, Needs, Post};
 use loom::domain::ops::{self, briefing};
 use serde_json::{Value, json};
 
-use common::{Env, T0, human, session, stand_in, temp_dir};
+use common::{Env, T0, agent, human, session, stand_in, temp_dir};
 
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 const POLICY: &str = include_str!("../../hooks/core-policy.md");
@@ -40,8 +41,8 @@ fn unread(env: &mut Env, sid: &str) -> Vec<String> {
     })
 }
 
-fn ask(env: &mut Env, sid: &str, what: &str) -> String {
-    let ask = DecisionAsk {
+fn decision(what: &str) -> DecisionAsk {
+    DecisionAsk {
         kind: DecisionKind::Decision,
         what: what.into(),
         ask: format!("{what} Say which."),
@@ -49,8 +50,12 @@ fn ask(env: &mut Env, sid: &str, what: &str) -> String {
         options: vec!["Keep".into(), "Drop".into()],
         gate_for: None,
         work_id: None,
-    };
-    env.as_(&session(sid), |tx, ctx| ops::decide::ask(tx, ctx, &ask)).id
+    }
+}
+
+fn ask(env: &mut Env, sid: &str, what: &str) -> String {
+    let input = decision(what);
+    env.as_(&session(sid), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
 }
 
 /// The decisions whose answer waits for `sid`.
@@ -62,7 +67,7 @@ fn news(env: &mut Env, sid: &str) -> Vec<String> {
 /// The always-on policy stays short and names everything only the owner decides.
 #[test]
 fn the_policy_is_short_and_keeps_every_owner_check() {
-    assert!(POLICY.len() <= 1700, "{} bytes", POLICY.len());
+    assert!(POLICY.len() <= 1800, "{} bytes", POLICY.len());
     for kept in [
         "prod access",
         "production deploys",
@@ -76,6 +81,9 @@ fn the_policy_is_short_and_keeps_every_owner_check() {
         "follow-up items",
         "deleting others' work",
         "never the owner's yes",
+        "--critical",
+        "--routine",
+        "loom evidence add --kind qa_verified",
         "loom room secret",
         "loom lock run release:",
     ] {
@@ -107,57 +115,227 @@ fn a_brief_stays_within_its_lines_and_bytes() {
     }
 }
 
-/// A restarted session (new id, same name) gets what the old one left unread, never what it read.
+/// A session started in `cwd` by process `pid`, as its start hook records it. It gets `name` unless it kept one.
+fn begin(env: &mut Env, sid: &str, name: &str, cwd: &str, pid: i64) {
+    begin_as(env, sid, name, cwd, &process(pid));
+}
+
+fn process(pid: i64) -> Process {
+    Process { host: "mac".into(), pid: Some(pid), started_at: Some(pid), ..Default::default() }
+}
+
+fn begin_as(env: &mut Env, sid: &str, name: &str, cwd: &str, p: &Process) {
+    env.as_(&session(sid), |tx, ctx| {
+        ops::session::start(tx, ctx, sid, Some(cwd), "startup", None)?;
+        carry::on_start(tx, ctx, sid, p)?;
+        let data = json!({"host": p.host, "pid": p.pid, "started_at": p.started_at, "job": p.job});
+        ops::emit(tx, ctx, ctx.event("session.process").session(Some(sid)).data(data))?;
+        if tx.session(sid)?.is_some_and(|s| s.name.is_none()) {
+            ops::claim::name_session(tx, ctx, None, name)?;
+        }
+        Ok(())
+    });
+    env.advance(1);
+}
+
+fn answer(env: &mut Env, id: &str, words: &str) {
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, id, words));
+}
+
+/// Whether `sid`, an agent with no words from the owner, may drop the question.
+fn may_drop(env: &mut Env, sid: &str, id: &str) -> bool {
+    env.try_as(&session(sid), Source::Cli, |tx, ctx| ops::decide::drop(tx, ctx, id, Some("not needed"))).is_ok()
+}
+
+/// The answers the app shows as not picked up.
+fn waiting(env: &mut Env) -> Vec<String> {
+    env.db_read(carry::not_picked_up).into_iter().map(|d| d.id).collect()
+}
+
+const PRICING: &str = "Which pricing table stays?";
+const FOOTER: &str = "Which footer links go on the help page?";
+
+/// Kaze writes to Haru, who asks the owner two questions, reads the first message and ends. The owner answers the
+/// first question.
+fn ended_with_open_ends(env: &mut Env) -> (String, String, String) {
+    begin(env, "peer", "Kaze", "/work/other", 1);
+    begin(env, "old", "Haru", "/work/app", 2);
+    let handled = say(env, "peer", "Haru", "handled");
+    env.as_(&session("old"), |tx, ctx| msg::ack(tx, ctx, "old", &[handled]));
+    let left = say(env, "peer", "Haru", "left unread");
+    let (early, late) = (ask(env, "old", PRICING), ask(env, "old", FOOTER));
+    end(env, "old");
+    answer(env, &early, "Keep");
+    (left, early, late)
+}
+
+/// `/clear` in one process, and a background job started again, are the same session: name, mail, answers and rights.
 #[test]
-fn a_restarted_session_gets_only_what_was_left_unread() {
-    let mut env = Env::new("quiet-restart");
-    named(&mut env, "peer", "Kaze");
-    named(&mut env, "old", "Haru");
-    let handled: Vec<String> = (0..60).map(|i| say(&mut env, "peer", "Haru", &format!("handled {i}"))).collect();
-    env.as_(&session("old"), |tx, ctx| msg::ack(tx, ctx, "old", &handled));
-    let left = say(&mut env, "peer", "Haru", "left unread");
-    end(&mut env, "old");
-    let held = say(&mut env, "peer", "Haru", "sent while nobody was Haru");
-    named(&mut env, "new", "Haru");
+fn the_same_process_or_job_is_the_same_session() {
+    for (name, p) in [
+        ("quiet-clear", Process { cleared: true, ..process(2) }),
+        ("quiet-job", Process { job: Some("job-1".into()), ..process(9) }),
+    ] {
+        let mut env = Env::new(name);
+        begin(&mut env, "peer", "Kaze", "/work/other", 1);
+        begin_as(&mut env, "old", "Haru", "/work/app", &Process { job: Some("job-1".into()), ..process(2) });
+        let left = say(&mut env, "peer", "Haru", "left unread");
+        let (early, late) = (ask(&mut env, "old", PRICING), ask(&mut env, "old", FOOTER));
+        end(&mut env, "old");
+        answer(&mut env, &early, "Keep");
+        // Another folder: only the process or the job links them.
+        begin_as(&mut env, "new", "Sora", "/work/elsewhere", &p);
+        assert_eq!(env.db_read(|r| r.session("new")).unwrap().name.as_deref(), Some("Haru"));
+        assert_eq!(unread(&mut env, "new"), vec![left]);
+        assert_eq!(news(&mut env, "new"), vec![early]);
+        assert!(may_drop(&mut env, "new", &late), "its own question");
+    }
+}
+
+/// A restart in the folder gets the unread mail and the answers at once, now and later, told who asked. It acts on an
+/// answer, but another session's open question isn't its to drop.
+#[test]
+fn a_restart_in_the_same_folder_gets_what_was_left() {
+    let mut env = Env::new("quiet-folder");
+    let (left, early, late) = ended_with_open_ends(&mut env);
+    let held = say(&mut env, "peer", "Haru", "sent while Haru was gone");
+    assert_eq!(waiting(&mut env), vec![early.clone()], "the app shows it");
+    begin(&mut env, "new", "Sora", "/work/app/", 3);
     let mut got = unread(&mut env, "new");
     got.sort();
-    let mut want = vec![left, held];
-    want.sort();
-    assert_eq!(got, want);
-}
-
-/// Taking a live session's name brings none of its messages, old or new.
-#[test]
-fn a_name_taken_twice_never_shares_a_live_sessions_messages() {
-    let mut env = Env::new("quiet-live-name");
-    named(&mut env, "peer", "Kaze");
-    named(&mut env, "first", "Haru");
-    let before = say(&mut env, "peer", "Haru", "for the first Haru");
-    env.advance(1);
-    named(&mut env, "second", "Haru");
-    let after = say(&mut env, "peer", "Haru", "still for the first Haru");
-    assert_eq!(unread(&mut env, "second"), Vec::<String>::new());
-    assert_eq!(unread(&mut env, "first"), vec![before, after]);
-}
-
-/// The owner's answer reaches the session that asked, also when it restarted before or after the answer.
-#[test]
-fn an_answer_reaches_the_session_that_asked_after_a_restart() {
-    let mut env = Env::new("quiet-answer");
-    named(&mut env, "old", "Haru");
-    let early = ask(&mut env, "old", "Which pricing table stays?");
-    let late = ask(&mut env, "old", "Which footer links go on the help page?");
-    end(&mut env, "old");
-    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &early, "Keep"));
-    named(&mut env, "other", "Kaze");
-    env.as_(&session("other"), |tx, ctx| ops::inbox::adopt(tx, ctx, "other"));
-    assert_eq!(news(&mut env, "other"), Vec::<String>::new(), "it waits for its asker");
-    named(&mut env, "new", "Haru");
-    assert_eq!(news(&mut env, "new"), vec![early.clone()]);
+    assert_eq!(got, vec![left, held], "nothing it handled");
+    let items = env.as_(&session("new"), |tx, ctx| ops::inbox::list(tx, ctx, "new"));
+    let told = items.iter().find(|i| i.decision_id.as_ref() == Some(&early)).unwrap();
+    assert!(told.text.contains("asked by Haru, which has ended"), "{}", told.text);
     let b = env.as_(&session("new"), |tx, ctx| briefing::brief(tx, ctx, None, false));
-    assert!(b.text.contains(&late), "its open question shows in the brief: {}", b.text);
-    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &late, "Drop"));
-    assert_eq!(news(&mut env, "new"), vec![early, late]);
+    assert!(b.text.contains("asked by Haru") && b.text.contains("some were for Haru, which ended here"), "{}", b.text);
+    assert!(!may_drop(&mut env, "new", &late), "only with the owner's words");
+    let answers = env.try_as(&session("new"), Source::Cli, |tx, ctx| ops::decide::answer(tx, ctx, &late, "Drop"));
+    assert!(answers.is_err(), "nor does it answer for the owner");
+    answer(&mut env, &late, "Drop");
+    assert_eq!(news(&mut env, "new"), vec![early.clone(), late.clone()]);
+    let seqs: Vec<i64> =
+        env.as_(&session("new"), |tx, ctx| ops::inbox::list(tx, ctx, "new")).iter().map(|i| i.seq).collect();
+    env.as_(&session("new"), |tx, ctx| ops::inbox::ack(tx, ctx, "new", &seqs));
+    assert_eq!(waiting(&mut env), Vec::<String>::new(), "read");
+    env.as_(&session("new"), |tx, ctx| ops::decide::done(tx, ctx, &early));
+    env.as_(&session("new"), |tx, ctx| msg::ack(tx, ctx, "new", &got));
+    // Its own restart in turn gets what comes later for either of them.
+    let after = say(&mut env, "peer", "Haru", "one more");
+    end(&mut env, "new");
+    begin(&mut env, "third", "Umi", "/work/app", 4);
+    assert_eq!(unread(&mut env, "third"), vec![after]);
+}
+
+/// Another folder gets nothing for an hour, then the owner's answers only. The mail still waits for the folder.
+#[test]
+fn elsewhere_only_the_answers_go_and_only_after_an_hour() {
+    let mut env = Env::new("quiet-elsewhere");
+    let (left, early, late) = ended_with_open_ends(&mut env);
+    begin(&mut env, "soon", "Sora", "/work/third", 3);
+    env.as_(&session("soon"), |tx, ctx| ops::inbox::adopt(tx, ctx, "soon"));
+    assert_eq!((news(&mut env, "soon"), unread(&mut env, "soon")), (vec![], vec![]));
+    let row = env.db_read(|r| ops::decide::answered_row(r, "owner", ops::need_decision(r, &early)?));
+    assert!(row.answered_words.ends_with(ops::decide::NOT_PICKED_UP), "{}", row.answered_words);
+    env.advance(60);
+    assert_eq!(waiting(&mut env), vec![early.clone()], "nobody has read it");
+    begin(&mut env, "later", "Umi", "/work/third", 4);
+    assert_eq!(news(&mut env, "later"), vec![early]);
+    assert_eq!(unread(&mut env, "later"), Vec::<String>::new(), "never the mail");
+    assert!(!may_drop(&mut env, "later", &late));
+    begin(&mut env, "back", "Mio", "/work/app", 5);
+    assert_eq!(unread(&mut env, "back"), vec![left]);
+}
+
+/// Taking an ended session's name passes on nothing: no mail, no answer, no say over its questions.
+#[test]
+fn an_ended_sessions_name_carries_nothing() {
+    let mut env = Env::new("quiet-name");
+    let (_, early, late) = ended_with_open_ends(&mut env);
+    say(&mut env, "peer", "Haru", "sent while Haru was gone");
+    begin(&mut env, "new", "Haru", "/work/third", 3);
+    assert_eq!((news(&mut env, "new"), unread(&mut env, "new")), (vec![], vec![]));
+    assert!(!may_drop(&mut env, "new", &late));
+    assert_eq!(waiting(&mut env), vec![early]);
+    let fresh = say(&mut env, "peer", "Haru", "for the Haru here now");
+    assert_eq!(unread(&mut env, "new"), vec![fresh]);
+}
+
+/// A live session keeps its mail and answers, whoever starts in its folder, shares its process or takes its name, and
+/// however long it is silent.
+#[test]
+fn a_live_sessions_mail_never_moves() {
+    let mut env = Env::new("quiet-live");
+    begin(&mut env, "peer", "Kaze", "/work/other", 1);
+    begin(&mut env, "first", "Haru", "/work/app", 2);
+    let before = say(&mut env, "peer", "Haru", "for the first Haru");
+    let early = ask(&mut env, "first", PRICING);
+    answer(&mut env, &early, "Keep");
+    env.advance(3 * 24 * 60);
+    begin(&mut env, "second", "Haru", "/work/app", 2);
+    env.as_(&session("second"), |tx, ctx| ops::inbox::adopt(tx, ctx, "second"));
+    assert_eq!((news(&mut env, "second"), unread(&mut env, "second")), (vec![], vec![]));
+    assert_eq!((news(&mut env, "first"), unread(&mut env, "first")), (vec![early], vec![before]));
+}
+
+/// A name nobody has had takes no mail: the sender hears at once.
+#[test]
+fn a_message_to_a_name_nobody_has_is_refused() {
+    let mut env = Env::new("quiet-unknown");
+    named(&mut env, "s1", "Haru");
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::send(tx, ctx, "Hikari", "hi")).unwrap_err();
+    assert!(err.message.contains("no session is called") && err.message.contains("Haru"), "{}", err.message);
+}
+
+/// What a full brief leaves out comes in the next ones: an answer and a stage move are each shown once.
+#[test]
+fn what_a_brief_cuts_comes_in_the_next() {
+    let mut env = Env::new("quiet-cut");
+    named(&mut env, "s1", "Haru");
+    let mut want = Vec::new();
+    for i in 0..5 {
+        let w = env.work(&format!("Part {i}"));
+        env.builder("s1", &w).ok();
+        want.push(w);
+        let d = ask(&mut env, "s1", &format!("Which of the {i} tables on page {i} stays?"));
+        answer(&mut env, &d, "Keep");
+        want.push(d);
+    }
+    let mut shown = Vec::new();
+    for _ in 0..4 {
+        let text = env.as_(&session("s1"), |tx, ctx| {
+            let b = briefing::brief(tx, ctx, None, true)?;
+            let lines = briefing::lines(&*tx, &b, ctx.now, None)?;
+            briefing::ack_shown(tx, ctx, &b, &lines)?;
+            Ok(briefing::text(&lines))
+        });
+        shown.push(text);
+    }
+    for id in want.iter().filter(|id| id.starts_with("D-")) {
+        let told = shown.iter().filter(|t| t.contains(&format!("The owner answered {id} "))).count();
+        assert_eq!(told, 1, "{id} in\n{}", shown.join("\n---\n"));
+    }
+    for id in want.iter().filter(|id| !id.starts_with("D-")) {
+        let moved = shown.iter().flat_map(|t| t.lines()).filter(|l| l.contains(&format!("{id} ")) && l.contains(" → "));
+        assert!(moved.count() <= 1, "{id} moves once in\n{}", shown.join("\n---\n"));
+    }
+}
+
+/// A subagent's question is on Needs you by itself, for its session too, with nobody lifting it.
+#[test]
+fn a_subagents_question_reaches_needs_you_by_itself() {
+    let mut env = Env::new("quiet-subagent");
+    named(&mut env, "s1", "Haru");
+    let w = env.work("Pricing page");
+    env.subagent("s1", "ag-11bb22cc", &w);
+    let input = decision(PRICING);
+    let id = env.as_(&agent("s1", "ag-11bb22cc"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id;
+    let rows = env.as_(&session("s1"), |tx, ctx| {
+        let all = ops::needs_you::list(&*tx, ctx.cfg, ctx.now)?;
+        assert!(all.flat().any(|r| r.id == id), "the owner's list");
+        ops::needs_you::for_session(&*tx, ctx.now, "s1", all)
+    });
+    assert!(rows.flat().any(|r| r.id == id), "its session's own rows");
 }
 
 /// Only a message that asks for something, answers something or comes from the owner starts a turn.
@@ -184,8 +362,11 @@ fn a_message_that_needs_no_reply_starts_no_turn() {
     assert!(!quiet(&mut env, "s1", &reply), "the answer to a question wakes its asker");
     let owner = env.as_(&human(), |tx, ctx| msg::send(tx, ctx, "Haru", "stop the deploy")).id;
     assert!(!quiet(&mut env, "s1", &owner), "the owner's words always do");
-    let alert = post(&mut env, "s2", Post { wakes: true, ..to("Haru", Kind::Fyi, "your builder stalled") });
-    assert!(!quiet(&mut env, "s1", &alert));
+    let notice = |env: &mut Env, needs: Needs| {
+        env.as_(&session("s2"), |tx, ctx| msg::notice(tx, ctx, "Haru", format!("{needs:?}"), None, needs)).id
+    };
+    let (act, news) = (notice(&mut env, Needs::Action), notice(&mut env, Needs::Nothing));
+    assert!(!quiet(&mut env, "s1", &act) && quiet(&mut env, "s1", &news), "loom's notice wakes when it needs action");
     let owes = env.as_(&session("s1"), |tx, ctx| ops::request::inbox(&*tx, ctx)).owes;
     assert_eq!(owes.into_iter().map(|q| q.id).collect::<Vec<_>>(), vec![request], "only the request is owed");
 }

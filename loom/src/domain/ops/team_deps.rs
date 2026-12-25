@@ -7,8 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::msg::Post;
-use super::{Ctx, emit};
+use super::{Ctx, emit, msg};
 use crate::clock::Ts;
 use crate::domain::model::*;
 use crate::domain::team::shared::{DepRef, DepState, MAX_DEPS};
@@ -175,8 +174,7 @@ pub fn apply(tx: &mut dyn Tx, ctx: &Ctx, states: &[DepState]) -> Result<usize> {
             d.work,
             d.work
         );
-        let post = Post { to: Some(to), text, work: Some(d.work.clone()), wakes: true, ..Default::default() };
-        super::msg::post(tx, &loom, &post)?;
+        msg::notice(tx, &loom, &to, text, Some(&d.work), msg::Needs::Action)?;
     }
     Ok(n)
 }

@@ -17,7 +17,7 @@ use crate::owner::Act;
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
 use super::reask::{self, Match, NewAsk};
-use super::{Ctx, emit, need_decision, settings};
+use super::{Ctx, emit, msg, need_decision, settings};
 
 /// One question of an AskUserQuestion call, as Claude Code sends it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -145,14 +145,10 @@ fn recent_asks(r: &dyn Reader, since: Ts) -> Result<Vec<AskRow>> {
 }
 
 /// Whether `session` asked `d` or joined it: its own question, which it may show the owner again.
-pub fn asked_or_joined(r: &dyn Reader, now: Ts, d: &Decision, session: Option<&str>) -> Result<bool> {
+pub fn asked_or_joined(r: &dyn Reader, d: &Decision, session: Option<&str>) -> Result<bool> {
     let Some(s) = session else { return Ok(false) };
-    if d.asked_by_session.as_deref() == Some(s) {
-        return Ok(true);
-    }
-    // The question of the session it carries on from is its own.
-    if let Some(asker) = &d.asked_by_session
-        && super::session::successor(r, now, asker)?.as_deref() == Some(s)
+    if let Some(asker) = d.asked_by_session.as_deref()
+        && super::carry::is_same(r, s, asker)?
     {
         return Ok(true);
     }
@@ -189,7 +185,7 @@ pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool, incoming: (&s
             None => Verdict::Reuse(reask::owner_answer(d).unwrap_or_default()),
         });
     }
-    let own = asked_or_joined(r, ctx.now, d, ctx.session_id.as_deref())?;
+    let own = asked_or_joined(r, d, ctx.session_id.as_deref())?;
     // Scopes that overlap but differ only ever refuse: joining would give the new question's answer to
     // D-n. The session's own open question (asked, joined, or taken up with `decide present`) named
     // in a pop-up is that question shown to the owner, in whatever words and labels: one approval, one decision.
@@ -340,7 +336,7 @@ fn askers(r: &dyn Reader, now: Ts, d: &Decision, with_joined: bool) -> Result<Ve
     {
         out.push(o.claim.session_id);
     }
-    out.into_iter().map(|s| super::session::current(r, now, s)).collect()
+    out.into_iter().map(|s| super::carry::current(r, s)).collect()
 }
 
 /// The owner items that are `session`'s to present or close: open ones it asked or joined, answered ones
@@ -447,7 +443,7 @@ pub fn present(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
     if ctx.session_id.is_none() {
         return Err(crate::error::Error::usage("present a question from inside a session"));
     }
-    if !asked_or_joined(&*tx, ctx.now, &d, ctx.session_id.as_deref())? {
+    if !asked_or_joined(&*tx, &d, ctx.session_id.as_deref())? {
         let ev = ctx.event(ty::DECISION_JOINED).decision(&d.id).work(d.work_id.as_deref());
         emit(tx, ctx, ev.data(json!({"presented": true, "question": d.ask})))?;
     }
@@ -572,15 +568,7 @@ pub fn tell_waiters(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, cause: &Event) -> 
         if Some(&s) == ctx.session_id.as_ref() || tx.session(&s)?.is_none() {
             continue;
         }
-        let post = super::msg::Post {
-            kind: super::msg::Kind::Fyi,
-            to: Some(s.clone()),
-            text: text.clone(),
-            work: d.work_id.clone(),
-            wakes: true,
-            ..Default::default()
-        };
-        if let Err(e) = super::msg::post(tx, &loom, &post) {
+        if let Err(e) = msg::notice(tx, &loom, &s, text.clone(), d.work_id.as_deref(), msg::Needs::Action) {
             crate::errln!("loom: {} news not sent to {s}: {}", d.id, e.message);
         }
     }
@@ -605,16 +593,8 @@ pub fn share_answer(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
         let close = "You asked the same or waited on it: act on the answer; its asker closes it.";
         let text = format!("{} is answered: \"{answer}\" ({by}). It was: {}. {close}", d.id, d.what);
         let text: String = text.chars().take(super::msg::MAX_CHARS).collect();
-        let post = super::msg::Post {
-            kind: super::msg::Kind::Fyi,
-            to: Some(s.clone()),
-            text,
-            work: d.work_id.clone(),
-            wakes: true,
-            ..Default::default()
-        };
         let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
-        if let Err(e) = super::msg::post(tx, &loom, &post) {
+        if let Err(e) = msg::notice(tx, &loom, &s, text, d.work_id.as_deref(), msg::Needs::Action) {
             crate::errln!("loom: {}'s answer not sent to {s}: {}", d.id, e.message);
         }
     }

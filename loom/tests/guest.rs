@@ -100,7 +100,9 @@ fn names_that_route_elsewhere_or_a_live_session_holds_are_refused() {
 #[test]
 fn a_guest_is_a_member_that_speaks_as_itself_and_gets_its_replies() {
     let mut env = with_session("guest-room");
-    // Mail to the name waits for the guest.
+    // Mail sent while the guest was away waits for it.
+    add(&mut env, "Desk", TOKEN);
+    env.as_(&human(), |tx, ctx| guest::revoke(tx, ctx, "Desk"));
     let early = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "Desk", "are you there?"));
     add(&mut env, "Desk", TOKEN);
 

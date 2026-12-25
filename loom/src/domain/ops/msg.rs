@@ -148,7 +148,7 @@ pub enum To {
     Agent(Member),
     /// The owner (`[self]`'s id): not a session; the board's inbox, and the supervisor while one is set.
     Owner(String),
-    /// A name or role no live session has yet (v3): the message waits in its mailbox for the session that takes it.
+    /// A role no live session holds yet: the message waits in its mailbox for the session that takes it.
     Mailbox(String),
     /// The members a message reached, for its sender's follow-up (`reply` to its own message): a status
     /// change or a cancel goes to whoever got the request. The label is the original's `to`.
@@ -162,13 +162,6 @@ pub enum To {
 
 /// Roles a message can name instead of a session; each resolves to the live session that holds it, else waits.
 pub const ROLES: &[&str] = &["orchestrator", "supervisor"];
-
-fn mailbox_name(spec: &str) -> bool {
-    !spec.is_empty()
-        && spec.chars().count() <= 40
-        && spec.chars().all(|c| c.is_alphanumeric() || "-_".contains(c))
-        && spec.chars().any(|c| c.is_alphabetic())
-}
 
 impl To {
     pub fn parse(r: &dyn Reader, ctx: &Ctx, spec: &str) -> Result<To> {
@@ -221,9 +214,6 @@ impl To {
         }
         if let Some(m) = resident_member(r, ctx.now, spec)? {
             return Ok(m);
-        }
-        if mailbox_name(spec) {
-            return Ok(To::Mailbox(spec.to_string()));
         }
         let names: BTreeSet<String> =
             r.sessions_since(ctx.now.minus(WAITS_FOR))?.into_iter().filter_map(|s| s.name).collect();
@@ -481,8 +471,15 @@ pub struct Post {
     /// A reply that is the original sender's follow-up although loom posts it (a teammate's cancel
     /// of their own message): it goes to whoever got the message, as the sender's own follow-up does.
     pub follow_up: bool,
-    /// loom's own notice that the receiver must act on: it wakes an idle session, as a request does.
-    pub wakes: bool,
+}
+
+/// Whether a notice from loom asks its reader to do something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    /// It does, so it starts a turn in an idle session, as a request does.
+    Action,
+    /// It is only news, read with the next turn.
+    Nothing,
 }
 
 fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
@@ -502,6 +499,19 @@ fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
 /// `loom msg --to X TEXT`: an fyi.
 pub fn send(tx: &mut dyn Tx, ctx: &Ctx, to: &str, text: &str) -> Result<Sent> {
     post(tx, ctx, &Post { to: Some(to.to_string()), text: text.to_string(), ..Default::default() })
+}
+
+/// loom's own message to a session. Every notice goes through here, so each says whether it needs action.
+pub fn notice(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    to: &str,
+    text: impl Into<String>,
+    work: Option<&str>,
+    needs: Needs,
+) -> Result<Sent> {
+    let p = Post { to: Some(to.into()), text: text.into(), work: work.map(str::to_string), ..Default::default() };
+    post_marked(tx, ctx, &p, needs)
 }
 
 /// The `msg.sent` event of `M-n`.
@@ -554,6 +564,12 @@ fn credential_refusal(f: &crate::domain::mask::Found, local: bool, kind: Kind) -
 }
 
 pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
+    let own = ctx.actor.kind == ActorKind::Service && p.kind == Kind::Fyi && p.team.is_none() && p.reply_to.is_none();
+    debug_assert!(!own, "loom's own message says whether it needs action: `msg::notice`");
+    post_marked(tx, ctx, p, Needs::Nothing)
+}
+
+fn post_marked(tx: &mut dyn Tx, ctx: &Ctx, p: &Post, needs: Needs) -> Result<Sent> {
     super::session::ensure(tx, ctx)?;
     let text = p.text.trim();
     if text.is_empty() {
@@ -727,7 +743,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     };
     let mut recipients: Vec<Member> = Vec::new();
     let mut held_for_rest: Vec<Member> = Vec::new();
-    let mut held_for_name: Option<String> = None;
+    let mut held_for_ended: Option<String> = None;
     let mut held_for_item: Option<String> = None;
     // A session's words to the owner are the owner's desk: the supervisor gets the words only of what isn't a
     // session's (loom's own notices); of a desk message, only that one came.
@@ -785,32 +801,26 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                     }
                 }
             }
-            if let To::Session(id) = to
+            // An id, or the last session that had the name: it goes to the one that carries on from it, else it is
+            // held for the ended session itself. One plainly still running (its own live subagent writes to it, or
+            // it acted after it was marked ended) gets it at once.
+            if let To::Session(spec) = to
                 && recipients.is_empty()
-                && let Some(s) = tx.session(id)?
-                && from.as_ref() != Some(&Member::main(id))
-            {
-                // An ended named session (a reply after a usage-limit restart): to the session that carries on
-                // from it, else held for its name.
-                // Unless it is plainly running: its own live subagent is writing to it, or it acted after
-                // it was marked ended (a mid-turn parent once lost its builder's message to the mailbox).
-                let running = from.as_ref().is_some_and(|m| m.session == s.id && m.agent.is_some())
-                    || s.ended_at.is_some_and(|end| s.last_seen_at > end);
-                match (s.ended_at, s.name) {
-                    (Some(_), Some(name)) if !running => match super::session::successor(&*tx, ctx.now, id)? {
-                        Some(next) => recipients.push(Member::main(&next)),
-                        None => held_for_name = Some(name),
-                    },
-                    _ => recipients.push(Member::main(id)),
+                && let Some(s) = match tx.session(spec)? {
+                    Some(s) => Some(s),
+                    None => {
+                        named(&*tx, ctx.now, spec)?.into_iter().find(|s| from.as_ref() != Some(&Member::main(&s.id)))
+                    }
                 }
-            }
-            // A name whose session has ended keeps the message in its mailbox for the next session that
-            // takes the name (a restart, a handoff); before, it reached nobody.
-            if let To::Session(name) = to
-                && recipients.is_empty()
-                && tx.session(name)?.is_none()
+                && from.as_ref() != Some(&Member::main(&s.id))
             {
-                held_for_name = Some(name.clone());
+                let next = super::carry::current(&*tx, s.id.clone())?;
+                let running = from.as_ref().is_some_and(|m| m.session == next && m.agent.is_some());
+                let ended = tx.session(&next)?.is_some_and(|s| s.ended_at.is_some_and(|end| s.last_seen_at <= end));
+                match ended && !running {
+                    true => held_for_ended = Some(next),
+                    false => recipients.push(Member::main(&next)),
+                }
             }
         }
         None => {}
@@ -889,7 +899,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("desk", desk.map(Value::from)),
         ("files", (!p.files.is_empty()).then(|| json!(p.files))),
         ("team", p.team.clone()),
-        ("wakes", p.wakes.then_some(Value::Bool(true))),
+        ("wakes", (needs == Needs::Action).then_some(Value::Bool(true))),
         (
             "team_to",
             match &to {
@@ -990,8 +1000,8 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     if let Some(To::Mailbox(name)) = &to {
         tx.hold_mail(sent.seq, name, ctx.now)?;
     }
-    if let Some(name) = held_for_name.as_ref().or(held_for_item.as_ref()) {
-        tx.hold_mail(sent.seq, name, ctx.now)?;
+    if let Some(name) = held_for_ended.map(|id| ended_box(&id)).or(held_for_item) {
+        tx.hold_mail(sent.seq, &name, ctx.now)?;
     }
     if let (Some(sup), Some(m)) = (tell_supervisor, &from) {
         let who = handle(&*tx, m)?;
@@ -1015,19 +1025,18 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                  decides whether to resume it"
             ))
         }
-        None if held_for_name.is_some() => Some(format!(
-            "{label} has no live session now: it waits in {label}'s mailbox and arrives when a session takes that \
-             name again (a restart or `loom session name {label}`), or hand it over with `loom room handoff`"
+        None if held_for_ended.is_some() => Some(format!(
+            "{label} has ended: it waits in {label}'s mailbox for its restart, or the next session started in its \
+             folder. For an answer now, ask a live session (`loom room who`)"
         )),
         None if held_for_item.is_some() => Some(format!(
             "nobody is on {} now: it waits in the item's mailbox and reaches the next session that takes the item \
              (a run, a claim, a file edit, a handoff or a post on it)",
             work.as_deref().unwrap_or_default()
         )),
-        None if matches!(to, Some(To::Mailbox(_))) => Some(format!(
-            "no live session is called {label} yet: it waits in {label}'s mailbox and arrives when a session takes \
-             that name (`loom session name {label}`)"
-        )),
+        None if matches!(to, Some(To::Mailbox(_))) => {
+            Some(format!("nobody is {label} now: it waits in {label}'s mailbox for the next session with that role"))
+        }
         None if for_owner && p.kind == Kind::Request => Some(OWNER_REQUEST.to_string()),
         note => note,
     };
@@ -1254,14 +1263,15 @@ pub(super) fn deliver(tx: &mut dyn Tx, ctx: &Ctx, sent: &Event, to: &Member) -> 
     Ok(())
 }
 
-/// Delivers what `session` missed while it wasn't there: the mail held for its name, what went to its repos or to
-/// all in the last `BROADCAST_FOR`, and what the session it carries on from left unread. Each message reaches a session once; one for a subagent never waits.
+/// Delivers what `session` missed while it wasn't there: the mail held for it while it was ended, and what went to
+/// its repos or to all in the last `BROADCAST_FOR`, less what the sessions it carries on from read. Each message
+/// reaches a session once; one for a subagent never waits.
 pub fn deliver_pending(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32> {
     let Some(s) = tx.session(session)? else { return Ok(0) };
     let me = Member::main(session);
-    let mut n = match s.name.as_deref().filter(|_| s.ended_at.is_none()) {
-        Some(name) => deliver_held(tx, ctx, name, session)?,
-        None => 0,
+    let mut n = match s.ended_at {
+        None => deliver_held(tx, ctx, &ended_box(session), session)?,
+        Some(_) => 0,
     };
     let sent = tx.events(&EventQuery {
         kinds: vec![ty::MSG_SENT.to_string()],
@@ -1279,7 +1289,7 @@ pub fn deliver_pending(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32>
             continue;
         }
         let Some(to) = m.data.get("to").and_then(Value::as_str) else { continue };
-        // Only broadcasts replay: mail to a name went to the session that had it, or waits in its mailbox.
+        // Only broadcasts replay: mail to a session went to it, or is held for it.
         let to = match to.strip_prefix("repo:") {
             Some(repo) => To::Repo(repo.to_string()),
             None if to == "all" => To::All,
@@ -1290,7 +1300,7 @@ pub fn deliver_pending(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32>
             n += 1;
         }
     }
-    n += inherit(tx, ctx, session)?;
+    read_by_past(tx, ctx, session)?;
     Ok(n)
 }
 
@@ -1742,8 +1752,13 @@ pub fn rest_box(session: &str) -> String {
     format!("rest-{}", &session[..session.len().min(36)])
 }
 
-/// Delivers the mail held for `name` (its own name or role, or its rest digest) to `session`, leaving out what
-/// another session with the name has read.
+/// The mailbox of what was sent to an ended session.
+pub fn ended_box(session: &str) -> String {
+    format!("ended-{session}")
+}
+
+/// Delivers the mail held under `name` (an ended session, a role, a rest digest) to `session`, leaving out what
+/// someone has read.
 pub fn deliver_held(tx: &mut dyn Tx, ctx: &Ctx, name: &str, session: &str) -> Result<u32> {
     let seqs = tx.take_mail(name)?;
     let to = Member::main(session);
@@ -1759,28 +1774,27 @@ pub fn deliver_held(tx: &mut dyn Tx, ctx: &Ctx, name: &str, session: &str) -> Re
     Ok(n)
 }
 
-/// Hands `session` what the ended sessions with its name never read, and marks read the broadcasts they did read.
-/// What they read was theirs to handle, and nothing comes from a session that is still live.
-pub fn inherit(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32> {
-    let me = Member::main(session);
-    let mut n = 0;
-    let past = super::session::predecessors(&*tx, ctx.now, session)?;
-    for old in &past {
-        let old_member = Member::main(old);
-        for e in undelivered(&*tx, old)? {
-            let m = incoming(&e);
-            let Some(seq) = m.id.strip_prefix("M-").and_then(|s| s.parse::<i64>().ok()) else { continue };
-            if is_broadcast(&m) || m.from_session.as_deref() == Some(session) || !mine(&*tx, &old_member, &e)? {
-                continue;
-            }
-            if !tx.has_dedupe(&me.dedupe(seq))? {
-                tx.set_inbox_target(e.seq, session)?;
-                n += 1;
-            }
+/// Hands `session` what the ended session `old` never read. What it read was its to handle.
+pub fn inherit(tx: &mut dyn Tx, ctx: &Ctx, old: &str, session: &str) -> Result<()> {
+    let (me, old_member) = (Member::main(session), Member::main(old));
+    for e in undelivered(&*tx, old)? {
+        let m = incoming(&e);
+        let Some(seq) = m.id.strip_prefix("M-").and_then(|s| s.parse::<i64>().ok()) else { continue };
+        if is_broadcast(&m) || m.from_session.as_deref() == Some(session) || !mine(&*tx, &old_member, &e)? {
+            continue;
+        }
+        if !tx.has_dedupe(&me.dedupe(seq))? {
+            tx.set_inbox_target(e.seq, session)?;
         }
     }
+    read_by_past(tx, ctx, session)
+}
+
+/// Marks read the broadcasts that the sessions `session` carries on from had read.
+fn read_by_past(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<()> {
+    let past = super::carry::past(&*tx, session)?;
     if past.is_empty() {
-        return Ok(n);
+        return Ok(());
     }
     let mut read = Vec::new();
     for m in list(&*tx, ctx.now, session, false)?.into_iter().filter(is_broadcast) {
@@ -1795,9 +1809,9 @@ pub fn inherit(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32> {
         }
     }
     if !read.is_empty() {
-        mark_seen(tx, ctx, &me, &read)?;
+        mark_seen(tx, ctx, &Member::main(session), &read)?;
     }
-    Ok(n)
+    Ok(())
 }
 
 /// "Yuki: done" from Yuki reads "Yuki: Yuki: done" once the room adds the sender, so the prefix goes.

@@ -344,7 +344,7 @@ fn may_reword(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
         return Ok(true);
     }
     let Some(me) = ctx.session_id.as_deref() else { return Ok(false) };
-    if super::cockpit::asked_or_joined(r, ctx.now, d, Some(me))? {
+    if super::cockpit::asked_or_joined(r, d, Some(me))? {
         return Ok(true);
     }
     let waits = r.events(&EventQuery {

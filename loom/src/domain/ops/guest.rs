@@ -186,7 +186,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, name: &str, until: Option<Ts>, token_sha2
         "token_sha256": token_sha256,
     });
     emit(tx, &ctx, ctx.event(ty::GUEST_ADDED).subject(key(name)).data(data))?;
-    msg::deliver_held(tx, &ctx, name, &sid)?;
+    msg::deliver_held(tx, &ctx, &msg::ended_box(&sid), &sid)?;
     find(&*tx, ctx.now, name)
 }
 

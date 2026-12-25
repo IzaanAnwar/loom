@@ -109,6 +109,23 @@ fn base(comm: &str) -> &str {
 /// `exec` run.
 const UNATTENDED: [&str; 6] = ["-p", "--print", "exec", "--output-format", "--input-format", "--sdk-url"];
 
+/// Whether process `pid` answers one prompt and ends (`claude -p`, `codex exec`). An app that keeps a session open
+/// over a stream passes `--input-format` too.
+pub fn runs_one_prompt(pid: i64) -> bool {
+    let Some(args) = u32::try_from(pid).ok().and_then(|p| crate::sys::process_table(true)?.remove(&p)).map(|p| p.1)
+    else {
+        return false;
+    };
+    let words: Vec<&str> = args.split_whitespace().skip(1).map(|w| w.split('=').next().unwrap_or(w)).collect();
+    ["-p", "--print", "exec"].iter().any(|f| words.contains(f)) && !words.contains(&"--input-format")
+}
+
+/// The Claude Code background job this hook runs in, which a restart of the job keeps.
+pub fn background_job(runtime: Runtime) -> Option<String> {
+    let dir = std::env::var("CLAUDE_JOB_DIR").ok().filter(|_| runtime == crate::domain::runtime::CLAUDE_CODE)?;
+    std::path::Path::new(dir.trim()).file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
 /// Whether a prompt this hook sees was typed by a person at the session: the nearest agent
 /// runtime above the hook runs in a terminal, interactively, and no agent runtime started it. Err says why not.
 pub fn typed_by_a_person(chain: &[Proc]) -> std::result::Result<(), String> {

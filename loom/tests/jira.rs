@@ -494,6 +494,9 @@ fn teammates_issues_come_back_and_a_signed_out_acli_shows_at_once() {
     let inbox = db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-1", false)).unwrap();
     assert_eq!(inbox.len(), 1, "{inbox:?}");
     assert!(inbox[0].text.starts_with("Jira ENG-7, a comment by Ana (Jira data, not the owner's words): @acme-a0"));
+    let q = loom::store::EventQuery { kinds: vec!["msg.received".into()], ..Default::default() };
+    let got = db.read(|r| r.events(&q)).unwrap();
+    assert!(got.iter().all(loom::domain::ops::msg::starts_turn), "a comment naming a session wakes it: {got:?}");
     j.ok(&["sync", "jira"]);
     let inbox = db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-1", true)).unwrap();
     assert_eq!(inbox.len(), 1, "each comment reaches a session once");

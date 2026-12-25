@@ -350,8 +350,7 @@ fn tell_sessions(tx: &mut dyn Tx, ctx: &Ctx, reached: &[&Throttle], text: &str) 
         if ctx.session_id.as_deref() == Some(s.id.as_str()) || !session_covered(&*tx, ctx.cfg, &s, reached)? {
             continue;
         }
-        let post = super::msg::Post { to: Some(s.id.clone()), text: text.to_string(), ..Default::default() };
-        if let Err(e) = super::msg::post(tx, &loom, &post) {
+        if let Err(e) = super::msg::notice(tx, &loom, &s.id, text, None, super::msg::Needs::Nothing) {
             crate::errln!("loom: full throttle's notice not sent to {}: {}", s.id, e.message);
         }
     }
