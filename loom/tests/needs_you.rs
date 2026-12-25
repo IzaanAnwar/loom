@@ -1000,14 +1000,15 @@ fn a_script_runs_whole_even_when_a_command_reads_stdin() {
     env.start_session("s1");
     let script = env.dir.join("rotate.sh");
     std::fs::write(&script, "echo first\nread x\necho second\necho third\n").unwrap();
-    let id = ask_run(&mut env, &script, &env.dir.clone()).unwrap();
+    let dir = env.dir.clone();
+    let id = ask_run(&mut env, &script, &dir).unwrap();
     let (answer, tail) = run_now(&mut env, &id);
     assert!(tail.contains("second") && tail.contains("third"), "read never eats the script: {tail}");
     assert_eq!(answer, "Ran", "{tail}");
 
     let script = env.dir.join("drain.sh");
     std::fs::write(&script, "cat\necho \"cat ended: $?\"\nif read x; then echo got; else echo eof; fi\n").unwrap();
-    let id = ask_run(&mut env, &script, &env.dir.clone()).unwrap();
+    let id = ask_run(&mut env, &script, &dir).unwrap();
     let (answer, tail) = run_now(&mut env, &id);
     assert!(tail.contains("cat ended: 0") && tail.contains("eof"), "stdin reads end of input: {tail}");
     assert_eq!(answer, "Ran");
@@ -1078,7 +1079,8 @@ fn a_run_cut_off_by_a_quit_is_answered_interrupted() {
     env.start_session("s1");
     let script = env.dir.join("long.sh");
     std::fs::write(&script, "echo long\n").unwrap();
-    let id = ask_run(&mut env, &script, &env.dir.clone()).unwrap();
+    let dir = env.dir.clone();
+    let id = ask_run(&mut env, &script, &dir).unwrap();
     let sha = row(&list(&mut env), &id).actions[0].args["sha256"].as_str().unwrap().to_string();
     let plan = env.db_read(|r| needs_you::run_plan(r, &id, &sha));
     env.as_(&human(), |tx, ctx| needs_you::started(tx, ctx, &plan));
