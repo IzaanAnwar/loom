@@ -335,7 +335,7 @@ fn every_ready_pr_and_open_decision_has_a_row() {
     for want in ["app#560", "app#561", d1.as_str(), d2.as_str()] {
         assert!(ids.iter().any(|i| i == want), "{want} missing from {ids:?}");
     }
-    let text = needs_you::block(&now, needs_you::BLOCK_CAP);
+    let text = needs_you::block(&now, "", needs_you::BLOCK_CAP);
     for want in ["app#560", "app#561", d1.as_str(), d2.as_str()] {
         assert!(text.contains(&format!("[{want}]")), "{want} missing from {text}");
     }
@@ -450,7 +450,7 @@ fn stale_rows_close_themselves_with_a_note() {
     assert_eq!(env.db_decision(&kept).state, DecisionState::Open, "a live ask stays");
 }
 
-/// The hook text holds only open rows, one line each, at most about 2 KB with a count of the rest; answered
+/// The hook text holds only open rows, one line each, at most about 1 KB with a count of the rest; answered
 /// decisions never appear.
 #[test]
 fn the_hook_text_is_small_and_holds_only_open_rows() {
@@ -473,13 +473,14 @@ fn the_hook_text_is_small_and_holds_only_open_rows() {
     }
     let now = list(&mut env);
     assert_eq!(now.count, 40);
-    let text = needs_you::block(&now, needs_you::BLOCK_CAP);
+    let text = needs_you::block(&now, "", needs_you::BLOCK_CAP);
     assert!(text.len() <= needs_you::BLOCK_CAP, "{} bytes", text.len());
-    assert!(text.lines().last().unwrap().ends_with("more on the board"), "{text}");
+    assert!(text.lines().last().unwrap().ends_with("more in the app"), "{text}");
     let shown = text.lines().filter(|l| l.contains("Open question")).count();
-    let more: usize = text.lines().last().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+    let more: usize = text.lines().last().unwrap().split_whitespace().next().unwrap().trim_start_matches('+').parse().unwrap();
     assert_eq!(shown + more, 40, "{text}");
     assert!(answered.iter().all(|d| !text.contains(&format!("[{d}]"))), "{text}");
+    assert_eq!(needs_you::block(&now, &needs_you::fingerprint(&now), needs_you::BLOCK_CAP), "", "all shown before");
 }
 
 /// A merge no wait clears (evidence or a review missing) says what is missing and who clears it at once; checks still

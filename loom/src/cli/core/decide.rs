@@ -575,7 +575,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 needs_you::sweep(tx, ctx)?;
                 needs_you::list(&*tx, ctx.cfg, ctx.now)
             })?;
-            let text = match needs_you::block(&list, usize::MAX) {
+            let text = match needs_you::block(&list, "", usize::MAX) {
                 t if t.is_empty() => "Nothing needs the owner.".to_string(),
                 t => t.split_once('\n').map(|(_, rows)| rows.to_string()).unwrap_or(t),
             };

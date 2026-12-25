@@ -243,6 +243,19 @@ const fromSub = (seq: number, kind: string) => ({
   data: { kind, from_session: 'sid-1', from_agent: 'ag-1' },
 })
 
+test('a message that needs no reply never wakes a session, idle or past the grace', async ($, on) => {
+  const w = world(on)
+  w.state.inbox = MAIL.map(m => ({ ...m, quiet: true }))
+  await start($)
+  await w.clock.advance(6_000)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await w.clock.advance(90_000)
+  await $.turn.complete({ answer: 'ok', durationMs: 5, isAborted: false, turnId: 't1', reason: 'answer' })
+  await w.clock.advance(3_000)
+  expect(w.submitted).toEqual([])
+  expect(w.loom.some(c => c[0] === 'inbox' && c[1] === 'ack')).toBe(false)
+})
+
 test("its own subagent's request wakes an idle parent once; its fyi, ack and handoff don't", async ($, on) => {
   const w = world(on)
   w.state.inbox = [fromSub(701, 'fyi'), fromSub(703, 'ack'), fromSub(705, 'handoff')]
@@ -281,7 +294,7 @@ test('subagent requests wake at most once per gap; a burst is one wake', async (
   expect(w.submitted.length).toBe(2)
 })
 
-test("another session's subagent still wakes an idle session with any message", async ($, on) => {
+test("another session's subagent wakes an idle session with a message not marked quiet", async ($, on) => {
   const w = world(on)
   w.state.inbox = [{ ...fromSub(731, 'fyi'), data: { kind: 'fyi', from_session: 'sid-other', from_agent: 'ag-7' } }]
   await start($)

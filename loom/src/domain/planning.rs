@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::input::{PlanFile, PlanFileItem, Range3};
-use crate::domain::item_key::ItemKeys;
 
 /// What the checks and the forecast know besides the plan.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1264,10 +1263,6 @@ pub fn score(case: &EvalCase) -> EvalScore {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn eng() -> ItemKeys {
-        ItemKeys::new(["ENG"])
-    }
 
     fn item(key: &str, owner: &str, deps: &[&str], days: f64) -> PlanFileItem {
         toml::from_str::<PlanFileItem>(&format!(

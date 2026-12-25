@@ -742,7 +742,7 @@ fn a_cut_brief_keeps_the_principle_lines() {
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let start = json!({"session_id": SID, "hook_event_name": "SessionStart", "source": "compact", "cwd": "/tmp"});
     let brief = String::from_utf8_lossy(&loom(&env, true, &["hook", "session-start"], Some(start)).stdout).to_string();
-    assert!(brief.contains("cut here to stay short"), "the brief is over its cap: {brief}");
+    assert!(brief.contains("37 more message(s) to you"), "the brief left most out: {brief}");
     assert!(brief.contains("## First principles") && brief.contains("loom limit prove"), "{brief}");
 }
 

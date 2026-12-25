@@ -2705,8 +2705,7 @@ fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
         }
     };
     let first = ask("t1", json!([{"question": long, "header": "Disk", "options": opts}]));
-    let note = first["additionalContext"].as_str().unwrap_or_default().to_string();
-    assert!(note.contains("recorded this as D-1"), "no origin needed, loom records it: {first}");
+    refused(&first, &["loom asked the owner: D-1", "carry on", "the answer arrives as a prompt"]);
     let (code, _, out) = b.json(&["decide", "answer", "D-1", "Clean"], &[]);
     assert_eq!(code, 0, "{out}");
 
@@ -2735,7 +2734,7 @@ fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
         json!({"session_id": "s2", "cwd": "/w", "hook_event_name": "PreToolUse",
         "tool_name": "AskUserQuestion", "tool_use_id": "o1", "tool_input": {"questions": [drill]}}),
     );
-    assert!(asked["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("D-2"), "{asked}");
+    refused(&asked["hookSpecificOutput"], &["loom asked the owner: D-2"]);
     let h = ask("t3", json!([drill, notes]));
     refused(&h, &["\"The staging backup", "D-2", "other 1 question(s) were fine"]);
     let h = ask("t4", json!([drill, notes, {"question": "Clean it?", "header": "Disk", "options": opts}]));
@@ -2770,9 +2769,7 @@ fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
     let spaced = format!("  {other} ");
     let call = json!([{"question": spaced, "header": "Notes", "options": notes["options"]}]);
     let h = ask("t6", call.clone());
-    let note = h["additionalContext"].as_str().unwrap();
-    assert!(h.get("permissionDecision").is_none(), "shown as it was given: {h}");
-    assert!(note.contains("D-3") && note.contains("names D-1") && note.contains("linked"), "{note}");
+    refused(&h, &["D-3", "names D-1", "linked"]);
     let (code, _, said) = b.json(&["decide", "answer", "D-3", "Update"], &[]);
     assert_eq!(code, 0, "{said}");
     let h = ask("t7", call);

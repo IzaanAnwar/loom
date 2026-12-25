@@ -347,9 +347,12 @@ fn a_brief_says_what_changed_since_the_session_last_looked() {
     assert!(b.died[0].why.starts_with("usage_limit"), "{:?}", b.died);
     assert_eq!(b.messages.len(), 1);
     assert_eq!(b.others.len(), 1, "s2 works in the same repo");
-    assert!(b.text.len() < 1536, "under 1.5 KB: {}\n{}", b.text.len(), b.text);
+    assert!(b.text.lines().count() <= ops::briefing::LINES, "{}", b.text);
     // `loom brief` marks read what it showed (`ack_shown`); the brief itself only moves the cursor.
-    env.as_(&session("s1"), |tx, ctx| ops::briefing::ack_shown(tx, ctx, &b, |_| true));
+    env.as_(&session("s1"), |tx, ctx| {
+        let shown = ops::briefing::lines(&*tx, &b, ctx.now, None)?;
+        ops::briefing::ack_shown(tx, ctx, &b, &shown)
+    });
 
     let quiet = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, None, true));
     assert!(quiet.answered.is_empty() && quiet.died.is_empty() && quiet.messages.is_empty(), "seen once");
@@ -510,13 +513,13 @@ fn the_start_brief_puts_the_owners_rules_first_and_counts_broadcasts() {
     assert!(at("You own") < at("a direct hello"), "{text}");
     assert!(text.contains("40 message(s) to all or to a repo: `loom room read`"), "{text}");
     assert!(!text.contains("broadcast 3:"), "{text}");
-    assert!(text.len() <= 8 * 1024, "{} bytes", text.len());
+    assert!(text.len() <= 3 * 1024, "{} bytes", text.len());
     let unread = b.json(&["room", "read"], &[("CLAUDE_CODE_SESSION_ID", "s1")]);
     assert!(unread.to_string().contains("broadcast 3:"), "the broadcasts stay unread: {unread}");
 }
 
 /// A brief marks read only the messages to the session by name that it shows: a brief of broadcasts alone marks
-/// none, and the messages the start brief's size cap cut off stay unread.
+/// none, and the messages it only counted stay unread.
 #[test]
 fn a_brief_marks_read_only_the_messages_it_shows() {
     let b = Bin::new("orch-brief-ack");
@@ -545,17 +548,16 @@ fn a_brief_marks_read_only_the_messages_it_shows() {
     ));
     let (shown, cut): (Vec<String>, Vec<String>) =
         (0..40).map(|i| format!("direct {i:02}:")).partition(|m| text.contains(m.as_str()));
-    assert!(!shown.is_empty() && !cut.is_empty(), "the cap cut some: {text}");
+    assert!(!shown.is_empty() && !cut.is_empty(), "only some are shown: {text}");
     let unread = b.json(&["room", "read"], &as1).to_string();
-    assert!(cut.iter().all(|m| unread.contains(m.as_str())), "what the cap cut stays unread: {unread}");
+    assert!(cut.iter().all(|m| unread.contains(m.as_str())), "what it counted stays unread: {unread}");
     assert!(!shown.iter().any(|m| unread.contains(m.as_str())), "what was shown is read: {unread}");
 }
 
-/// The "Needs you" list is given when it changes: the prompt context repeats nothing while the open rows are what
-/// the session was last shown, other sessions' rows are counted at start only, and Stop asks for the block only when
-/// the list changed since the session's last reply, never twice for one change.
+/// A session hears of each of its open owner items once, never of another session's, and no reply is blocked for
+/// leaving the list out.
 #[test]
-fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
+fn an_owner_item_is_told_once_and_never_blocks_a_reply() {
     let b = Bin::new("orch-needs-you");
     let landing = b.clone_dir("acme-landing");
     b.start("s1", &landing);
@@ -576,41 +578,31 @@ fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
             json!({"session_id": "s1", "cwd": landing, "prompt": "go on", "hook_event_name": "UserPromptSubmit"}),
         ))
     };
-    let stop_as = |reply: &str, retry: bool| {
+    let stop = || {
         b.hook(
             "stop",
-            json!({"session_id": "s1", "hook_event_name": "Stop", "stop_hook_active": retry,
-                   "last_assistant_message": reply}),
+            json!({"session_id": "s1", "hook_event_name": "Stop", "stop_hook_active": false,
+                   "last_assistant_message": "done"}),
         )
     };
-    let stop = |reply: &str| stop_as(reply, false);
+    let start = |source: &str| {
+        context_of(&b.hook(
+            "session-start",
+            json!({"session_id": "s1", "cwd": landing, "source": source, "hook_event_name": "SessionStart"}),
+        ))
+    };
     let listed = prompt();
-    assert!(listed.contains("Needs you changed") && listed.contains("1 open:"), "{listed}");
     assert!(listed.contains(&format!("[{first}]")) && !listed.contains("landing copy"), "own rows only: {listed}");
-    assert!(!listed.contains("belong to other sessions"), "counted at start only: {listed}");
-    let again = prompt();
-    assert!(!again.contains("Needs you"), "nothing changed, nothing sent: {again}");
-    assert_eq!(stop("done")["decision"], "block", "the first reply presents the list");
-    // Claude Code sends the corrected reply's Stop with `stop_hook_active`: it never blocks, and the list counts as
-    // shown even when the reply still leaves it out.
-    assert_eq!(stop_as("done again", true), Value::Null);
-    assert_eq!(stop("done"), Value::Null, "the same list again needs no block");
-    assert_eq!(stop("still nothing new"), Value::Null, "nor on the next reply");
+    assert!(!prompt().contains(&first), "nothing changed, nothing sent");
+    assert_eq!(stop(), Value::Null, "the app keeps the list: no reply is blocked for it");
+    let second = ask("s1", "From s1, ITEM-9: choose the footer links", "Should the footer link the status page?");
+    let news = prompt();
+    assert!(news.contains(&format!("[{second}]")) && !news.contains(&first), "only the new row: {news}");
     b.json(&["decide", "answer", &first, "Yes"], &[]);
-    assert_eq!(stop("done"), Value::Null, "nothing left to present");
     assert!(!prompt().contains(&first), "an answered decision is never sent");
-    ask("s1", "From s1, ITEM-9: choose the footer links", "Should the footer link the status page?");
-    assert_eq!(stop("done")["decision"], "block", "a new row changes the list");
-    let start = context_of(&b.hook(
-        "session-start",
-        json!({"session_id": "s1", "cwd": landing, "source": "startup", "hook_event_name": "SessionStart"}),
-    ));
-    assert!(start.contains("1 more owner item belongs to other sessions"), "{start}");
-    let resumed = context_of(&b.hook(
-        "session-start",
-        json!({"session_id": "s1", "cwd": landing, "source": "resume", "hook_event_name": "SessionStart"}),
-    ));
-    assert!(!resumed.contains("Needs you changed"), "a resumed session saw the list already: {resumed}");
+    let fresh = start("compact");
+    assert!(fresh.contains(&second) && !fresh.contains("landing copy"), "a fresh context hears of its own: {fresh}");
+    assert!(!prompt().contains(&second), "the brief told it already");
 }
 
 /// A git commit on `work`, as the post-tool hook records it for a session's run.

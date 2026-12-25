@@ -1336,7 +1336,7 @@ fn item_561_room_inbox_lists_unread_owed_asked_and_stuck_owner_questions() {
 }
 
 #[test]
-fn item_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
+fn an_owner_question_open_over_an_hour_is_listed_but_never_chased_at_its_asker() {
     use loom::domain::ops::request;
     let mut env = two_sessions("room-561-stuck");
     let d = env.as_(&session("s2"), |tx, ctx| {
@@ -1355,14 +1355,10 @@ fn item_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
         )
     });
     env.advance(30);
-    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).stuck, 0, "not yet");
     assert!(read_as(&mut env, &session("s2"), |r, ctx| request::inbox(r, ctx)).stuck.is_empty());
     env.advance(35);
-    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).stuck, 1);
-    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).stuck, 0, "once");
-    let told = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
-    assert!(told.iter().any(|m| m.text.starts_with(&d.id) && m.text.contains("waited on the owner")), "{told:?}");
-    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false)).is_empty(), "only its asker");
+    env.as_(&human(), |tx, ctx| room::chase(tx, ctx));
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false)).is_empty(), "nothing it can do about it");
     let stuck = read_as(&mut env, &session("s2"), |r, ctx| request::inbox(r, ctx)).stuck;
     assert_eq!(stuck.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec![d.id.as_str()]);
 }

@@ -30,7 +30,6 @@ use crate::cli::app::{App, Caller, Out};
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::input::RunStart;
-use crate::domain::item_key::ItemKeys;
 use crate::domain::mask::mask_command;
 use crate::domain::model::*;
 use crate::domain::ops::file_claim::made::{self, How};
@@ -1726,7 +1725,8 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     let me = resident.map(|res| ops::resident::introduce(&res, &parent));
     let mut join = text::subagent_join(me.as_deref(), &handle, &parent);
-    if let Some(line) = throttle_line(app)? {
+    let throttle = app.read(|r, ctx| Ok(ops::throttle::active(r, ctx.now)?.map(|t| ops::throttle::line(ctx.cfg, &t))))?;
+    if let Some(line) = throttle {
         join.push_str(&format!("\nloom: {line}"));
     }
     if !lessons.is_empty() {
