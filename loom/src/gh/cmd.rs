@@ -287,11 +287,21 @@ pub struct GitIo<'a> {
     /// None of loom's own environment reaches git but what finds programs and temporary files (`KEPT_ENV`): no
     /// config, askpass, SSH command or trace variable of whoever runs loom. `env` sets the rest.
     pub clean: bool,
+    /// The git to run, by full path; None: `git` as PATH finds it.
+    pub program: Option<std::path::PathBuf>,
 }
 
 impl Default for GitIo<'_> {
     fn default() -> Self {
-        GitIo { env: Vec::new(), stdin: None, deadline: GIT_DEADLINE, max_out: u64::MAX, isolated: false, clean: false }
+        GitIo {
+            env: Vec::new(),
+            stdin: None,
+            deadline: GIT_DEADLINE,
+            max_out: u64::MAX,
+            isolated: false,
+            clean: false,
+            program: None,
+        }
     }
 }
 
@@ -372,7 +382,7 @@ pub fn git_runs_here() -> u64 {
 }
 
 fn memo_key(dir: &std::path::Path, args: &[&str], io: &GitIo) -> Option<MemoKey> {
-    let plain = io.stdin.is_none() && io.max_out == u64::MAX;
+    let plain = io.stdin.is_none() && io.max_out == u64::MAX && io.program.is_none() && !io.clean;
     (plain && command(args).is_some_and(|a| READS.contains(&a))).then(|| {
         let env = io.env.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
         (dir.to_path_buf(), args.iter().map(|a| a.to_string()).collect(), env, io.isolated)
@@ -421,7 +431,7 @@ impl Drop for GitMemo {
 }
 
 fn run_git(dir: &std::path::Path, args: &[&str], io: &GitIo) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(io.program.as_deref().unwrap_or(std::path::Path::new("git")));
     if io.clean {
         cmd.env_clear();
         for k in KEPT_ENV {

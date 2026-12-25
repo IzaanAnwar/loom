@@ -279,6 +279,71 @@ fn probes_dir(cfg: &Config) -> Result<PathBuf, String> {
     test_remote(&cfg.gh).map(|r| PathBuf::from(format!("{r}.probes"))).ok_or_else(|| "no test remote".into())
 }
 
+/// Where loom looks for the git it runs for the merge gate: system and Homebrew folders only, never the caller's PATH,
+/// so a `git` someone put first on it never sees loom's GitHub sign-in.
+#[cfg(not(windows))]
+const GIT_PLACES: [&str; 4] =
+    ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git", "/home/linuxbrew/.linuxbrew/bin/git"];
+#[cfg(windows)]
+const GIT_PLACES: [&str; 4] = [
+    r"C:\Program Files\Git\cmd\git.exe",
+    r"C:\Program Files\Git\bin\git.exe",
+    r"C:\Program Files (x86)\Git\cmd\git.exe",
+    r"C:\Program Files\Git\mingw64\bin\git.exe",
+];
+
+/// The first of `places` that is a file.
+fn trusted_git(places: &[&str]) -> Option<PathBuf> {
+    places.iter().map(PathBuf::from).find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
+}
+
+/// Makes `root` a real folder of this user's if it isn't there; refuses a link, anything not a folder, or a folder
+/// another user owns, so the probes are never made where someone else points or can write.
+fn own_folder(root: &std::path::Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = root.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
+            }
+            new_private_dir(root)
+        }
+        Err(e) => Err(format!("cannot read {}: {e}", root.display())),
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => Err(format!(
+            "{} isn't a folder of loom's own (a link or a file): loom won't make probes there",
+            root.display()
+        )),
+        Ok(m) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                // SAFETY: geteuid never fails.
+                if m.uid() != unsafe { libc::geteuid() } {
+                    return Err(format!("{} belongs to another user: loom won't make probes there", root.display()));
+                }
+            }
+            let _ = m;
+            Ok(())
+        }
+    }
+}
+
+/// Removes probes a crash left behind: real folders under `root` with a probe's 32-hex name, untouched for a day.
+/// Links are never followed, nor removed.
+fn sweep_old_probes(root: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let day = Duration::from_secs(24 * 60 * 60);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let is_probe = name.to_str().is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()));
+        let old = std::fs::symlink_metadata(entry.path())
+            .is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age > day)));
+        if is_probe && old {
+            // `remove_dir_all` never follows a link inside the folder.
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Makes `path` as a new folder only this user may enter (0700). Fails if anything is already there, so a folder
 /// someone made or filled beforehand is never used.
 fn new_private_dir(path: &std::path::Path) -> Result<(), String> {
@@ -307,6 +372,7 @@ fn test_remote(gh: &GhConfig) -> Option<String> {
 
 /// A throwaway bare repository with loom's own config only, removed when dropped.
 struct Probe {
+    git: PathBuf,
     dir: PathBuf,
     env: Vec<(&'static str, std::ffi::OsString)>,
     options: Vec<String>,
@@ -321,15 +387,21 @@ impl Probe {
             Some((s, _)) => s.to_ascii_lowercase(),
             None => "file".to_string(),
         };
+        let git = trusted_git(&GIT_PLACES).ok_or_else(|| {
+            format!(
+                "loom found no git in a system or Homebrew folder ({}), and never runs one from the caller's PATH for \
+                 the merge gate: install git there",
+                GIT_PLACES.join(", ")
+            )
+        })?;
         let root = probes_dir(cfg)?;
-        if !root.is_dir() {
-            std::fs::create_dir_all(&root).map_err(|e| format!("cannot make {}: {e}", root.display()))?;
-        }
+        own_folder(&root)?;
+        sweep_old_probes(&root);
         let name = crate::server::random_hex(16).map_err(|e| e.message)?;
         let dir = root.join(name);
         new_private_dir(&dir)?;
         // From here the folder is the probe's, and removed with it.
-        let mut probe = Probe { dir, env: Vec::new(), options: Vec::new(), repo_name: repo.to_string() };
+        let mut probe = Probe { git, dir, env: Vec::new(), options: Vec::new(), repo_name: repo.to_string() };
         new_private_dir(&probe.dir.join("home"))?;
         new_private_dir(&probe.repo())?;
         let home: std::ffi::OsString = probe.dir.join("home").into();
@@ -341,16 +413,21 @@ impl Probe {
             ("GIT_ATTR_NOSYSTEM", "1".into()),
             ("GIT_NO_REPLACE_OBJECTS", "1".into()),
         ];
+        let token = if scheme == "https" { super::host::git_token(gh) } else { None };
+        // With loom's own sign-in, how to reach GitHub comes from the owner's config only; with `gh`'s (which the
+        // caller could run anyway), from loom's environment.
         for k in NETWORK_ENV {
-            if let Some(v) = std::env::var_os(k) {
+            let v = match &token {
+                Some((_, true)) => gh.git_env.get(*k).map(std::ffi::OsString::from),
+                _ => std::env::var_os(k),
+            };
+            if let Some(v) = v {
                 env.push((*k, v));
             }
         }
         // The token reaches git only in its environment, as a header for this host: never in an argument, a URL or
         // a log.
-        if scheme == "https"
-            && let Some(token) = super::host::git_token(gh)
-        {
+        if let Some((token, _)) = token {
             use base64::Engine;
             let basic = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
             env.push(("GIT_CONFIG_COUNT", "1".into()));
@@ -408,7 +485,8 @@ impl Probe {
         all.extend(args);
         let mut env = self.env.clone();
         env.extend(extra.iter().map(|(k, v)| (*k, std::ffi::OsString::from(v))));
-        let io = GitIo { env, deadline, isolated: true, clean: true, ..GitIo::default() };
+        let io =
+            GitIo { env, deadline, isolated: true, clean: true, program: Some(self.git.clone()), ..GitIo::default() };
         git_with(&self.repo(), &all, &io).map_err(|e| format!("cannot run git: {e}"))
     }
 
@@ -422,7 +500,7 @@ impl Probe {
 
     /// Fetches `ids` from GitHub, stopped once it has written `MAX_FETCH_BYTES` or run `FETCH_DEADLINE`.
     fn fetch(&self, ids: &[&str]) -> Result<(), String> {
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = std::process::Command::new(&self.git);
         cmd.env_clear();
         for k in super::cmd::KEPT_ENV {
             if let Some(v) = std::env::var_os(k) {
@@ -467,7 +545,12 @@ impl Probe {
             Some(why) if !why.is_empty() => Err(why),
             Some(_) => {
                 let said = std::fs::read_to_string(&errors).unwrap_or_default();
-                if said.contains("301") || said.contains("302") || said.contains("redirect") {
+                // git's words for a redirect it was told not to follow.
+                let redirected = ["301", "302", "303", "307", "308"]
+                    .iter()
+                    .any(|c| said.contains(&format!("The requested URL returned error: {c}")))
+                    || said.contains("unable to update url base from redirection");
+                if redirected {
                     return Err(format!(
                         "GitHub redirects {}: it was renamed or moved. Put its new owner/name in loom.toml's [gh.repos]",
                         self.repo_name
@@ -721,6 +804,101 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `probes` folder that is a link is refused, and so is a file; a missing one is made, 0700.
+    #[cfg(unix)]
+    #[test]
+    fn the_probes_folder_is_never_a_link() {
+        let base = std::env::temp_dir().join(format!("loom-heads-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("elsewhere")).unwrap();
+        let link = base.join("git-probes");
+        std::os::unix::fs::symlink(base.join("elsewhere"), &link).unwrap();
+        assert!(own_folder(&link).is_err(), "a link is refused");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "").unwrap();
+        assert!(own_folder(&link).is_err(), "a file is refused");
+        std::fs::remove_file(&link).unwrap();
+        own_folder(&link).unwrap();
+        own_folder(&link).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A probe left by a crash goes once it is a day old; a fresh one, another name and a link stay.
+    #[cfg(unix)]
+    #[test]
+    fn probes_left_by_a_crash_are_swept() {
+        let root = std::env::temp_dir().join(format!("loom-heads-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (old, fresh, other) = (root.join("a".repeat(32)), root.join("b".repeat(32)), root.join("keep-me"));
+        let target = root.join("target");
+        for d in [&old, &fresh, &other, &target] {
+            std::fs::create_dir_all(d.join("x")).unwrap();
+        }
+        let linked = root.join("c".repeat(32));
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        let two_days = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+        for d in [&old, &other, &target] {
+            std::fs::File::open(d).unwrap().set_modified(two_days).unwrap();
+        }
+        sweep_old_probes(&root);
+        assert!(!old.exists(), "a day-old probe goes");
+        assert!(fresh.exists() && other.exists(), "a fresh probe and another folder stay");
+        assert!(linked.symlink_metadata().is_ok() && target.join("x").exists(), "a link and what it points at stay");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Only a git in a trusted place is run: a fake `git` first on the caller's PATH never runs, even as the probe
+    /// opens and fetches.
+    #[cfg(all(unix, feature = "test-fault"))]
+    #[test]
+    fn a_git_on_the_callers_path_never_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("LOOM_FAKE_GIT_CHILD").is_some() {
+            let cfg = Config::parse(crate::config::BUILT_IN, "test").unwrap();
+            let probe = Probe::open(&cfg, "acme/app").expect("the probe opens with the trusted git");
+            let head = std::env::var("LOOM_FAKE_GIT_HEAD").unwrap();
+            probe.fetch(&[head.as_str()]).expect("the probe fetches with the trusted git");
+            assert!(probe.has(&head).unwrap());
+            return;
+        }
+        let Some(real) = trusted_git(&GIT_PLACES) else { return };
+        let base = std::env::temp_dir().join(format!("loom-heads-fake-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (bin, remote, work) = (base.join("bin"), base.join("origin.git"), base.join("work"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let marker = base.join("fake-git-ran");
+        let fake = bin.join("git");
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", marker.display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new(&real).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run(&["init", "-q", "--bare", remote.to_str().unwrap()]);
+        run(&["init", "-q", work.to_str().unwrap()]);
+        std::fs::write(work.join("a.txt"), "a").unwrap();
+        let w = work.to_str().unwrap();
+        run(&["-C", w, "add", "."]);
+        run(&["-C", w, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "a"]);
+        run(&["-C", w, "push", "-q", remote.to_str().unwrap(), "HEAD:refs/heads/main"]);
+        let head = run(&["-C", w, "rev-parse", "HEAD"]);
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "gh::heads::tests::a_git_on_the_callers_path_never_runs", "--nocapture"])
+            .env("LOOM_FAKE_GIT_CHILD", "1")
+            .env("LOOM_FAKE_GIT_HEAD", &head)
+            .env("LOOM_TEST_GIT_REMOTE", &remote)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        let ran = std::fs::read_to_string(&marker).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(out.status.success(), "the probe ran: {}", String::from_utf8_lossy(&out.stdout));
+        assert!(ran.is_empty(), "the caller's git ran: {ran}");
     }
 
     #[test]

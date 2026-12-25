@@ -57,6 +57,10 @@ pub struct GhConfig {
     /// The client id of the OAuth app `loom github connect` signs in with (device flow; no secret).
     #[serde(default)]
     pub client_id: String,
+    /// The proxy and certificate variables (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, …) the merge gate's git fetches
+    /// use when they send loom's own GitHub sign-in (`heads`); the caller's environment is never taken then.
+    #[serde(default)]
+    pub git_env: BTreeMap<String, String>,
     /// Where the merge gate fetches a PR's commits instead of GitHub (`heads`): only in a `test-fault` build, for
     /// tests; never read from loom.toml.
     #[serde(skip)]
