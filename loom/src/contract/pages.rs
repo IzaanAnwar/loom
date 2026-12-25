@@ -479,6 +479,9 @@ pub struct FeedArgs {
 pub struct CapacityArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builders: Option<u32>,
+    /// Drops the owner's builder ceiling: builders follow the machine again (the Settings page's "Follow the machine").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_builders: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

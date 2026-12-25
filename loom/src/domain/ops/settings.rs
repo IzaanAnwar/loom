@@ -232,19 +232,23 @@ pub const SPECS: &[Spec] = &[
         key: "scheduler.target_root",
         kind: Kind::Text,
         fallback: "",
-        about: "Each worktree's cargo builds go to <root>/<worktree> unless CARGO_TARGET_DIR is set; empty is off",
-    },
-    Spec {
-        key: "clean.auto_below_gb",
-        kind: Kind::Count,
-        fallback: "12",
-        about: "Below this much free disk, `loom clean` runs on its own before a heavy run and tells the room",
+        about: "A repo's worktrees share one cargo build folder per toolchain, <root>/<repo>-<id>-<toolchain>, \
+                unless CARGO_TARGET_DIR is set: an absolute path, `~/…`, or `cache` for the user's cache folder; \
+                empty is off",
     },
     Spec {
         key: "clean.worktrees",
         kind: Kind::Text,
         fallback: "",
         about: "Where builders' worktrees live; `loom clean` removes the merged, unchanged, unclaimed ones",
+    },
+    Spec {
+        key: "clean.shared_keep_gb",
+        kind: Kind::Count,
+        fallback: "2",
+        about: "GB of workspace build outputs all shared cargo folders keep together, most recently used first; the \
+                older ones go before a heavy run the disk does not admit, and in `loom clean --apply`. A folder unused \
+                for 14 days or for a toolchain no longer installed goes whole",
     },
     Spec {
         key: "rules.reinject_every",
@@ -263,12 +267,6 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Count,
         fallback: "6",
         about: "A person or session holding more open items on now than this is flagged as overloaded on Home and in `loom today`",
-    },
-    Spec {
-        key: "clean.build_idle",
-        kind: Kind::Duration,
-        fallback: "2h",
-        about: "A build folder untouched this long whose worktree is gone is removed by `loom clean` and before heavy runs",
     },
     Spec {
         key: "team.asks",

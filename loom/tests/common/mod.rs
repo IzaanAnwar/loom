@@ -68,7 +68,7 @@ impl Env {
         let mut cfg = Config::parse(TEST_CONFIG, "test").unwrap();
         cfg.gh.clones = Some(dir.join("clones").to_string_lossy().into_owned());
         // The tests count against a limit of 3 whatever loom.toml ships.
-        cfg.capacity.builders = 3;
+        cfg.capacity.builders = Some(3);
         Env { db, cfg, clock: FixedClock::new(T0.parse().unwrap()), dir }
     }
 

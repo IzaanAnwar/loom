@@ -1062,6 +1062,13 @@ fn capacity_set(app: &mut App, a: CapacityArgs) -> Result<Value> {
         changes.push(Change::Builders(n));
         words.push(format!("builders to {n}"));
     }
+    if a.clear_builders == Some(true) {
+        if a.builders.is_some() {
+            return Err(Error::usage("give builders or clear_builders, not both"));
+        }
+        changes.push(Change::ClearBuilders);
+        words.push("drop the builder ceiling (builders follow the machine)".to_string());
+    }
     if let Some(n) = a.heavy {
         changes.push(Change::Holders("heavy".into(), n));
         words.push(format!("heavy runs to {n}"));
@@ -1496,6 +1503,19 @@ mod tests {
         assert_eq!(view["builders"], 2);
         let error = dispatch(&mut app, Operation::CapacitySet, json!({})).unwrap().unwrap_err();
         assert!(error.message.contains("nothing to change"));
+    }
+
+    /// The desktop Settings page's "Follow the machine" sends `clear_builders`; the ceiling goes.
+    #[test]
+    fn the_builder_ceiling_is_dropped_from_the_desktop() {
+        let mut app = scratch("capacity-clear");
+        dispatch(&mut app, Operation::CapacitySet, json!({"builders": 2, "why": "test"})).unwrap().unwrap();
+        let clear = json!({"clear_builders": true, "why": "follow the machine"});
+        let view = dispatch(&mut app, Operation::CapacitySet, clear).unwrap().unwrap();
+        assert!(view["builders"].is_null(), "{view}");
+        let both = json!({"builders": 3, "clear_builders": true});
+        let both = dispatch(&mut app, Operation::CapacitySet, both).unwrap().unwrap_err();
+        assert!(both.message.contains("not both"), "{}", both.message);
     }
 
     /// The docs page shows only allowed files, and reads text kinds as text.
