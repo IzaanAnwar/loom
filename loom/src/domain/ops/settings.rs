@@ -76,7 +76,13 @@ pub const SPECS: &[Spec] = &[
         key: super::throttle::OWN_LOGINS,
         kind: Kind::Text,
         fallback: "",
-        about: "Your own GitHub logins, comma-separated: full throttle lets agents merge only in repos under these, never an organisation's",
+        about: "Your own GitHub logins, comma-separated: full throttle lets agents merge in repos under these and the organisations they belong to",
+    },
+    Spec {
+        key: super::throttle::SKIP_ORGS,
+        kind: Kind::List,
+        fallback: "",
+        about: "Organisations of your GitHub logins that full throttle never covers (`loom setting add` and `rm`)",
     },
     Spec {
         key: "cards.fresh_for",
@@ -410,6 +416,21 @@ pub fn is_default(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Res
 /// A flag setting: on unless it is set (or defaults) to `off`.
 pub fn flag(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<bool> {
     Ok(get(r, cfg, key)?.trim() != "off")
+}
+
+/// When the flag `key` last went from off to on by a stored change; None when no change turned it on.
+pub fn turned_on_at(r: &dyn Reader, key: &str) -> Result<Option<Ts>> {
+    let fallback = spec(key)?.fallback;
+    let q = EventQuery { kinds: vec![ty::SETTING_SET.into()], subject: Some(key.into()), ..Default::default() };
+    let (mut on, mut since) = (fallback.trim() != "off", None);
+    for e in r.events(&q)? {
+        let now_on = e.data.get("value").and_then(|v| v.as_str()).unwrap_or(fallback).trim() != "off";
+        if now_on && !on {
+            since = Some(e.ts);
+        }
+        on = now_on;
+    }
+    Ok(since)
 }
 
 /// Refuses with the way back on when the flag `key` is off; `what` names what it stops.

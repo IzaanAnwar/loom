@@ -95,7 +95,7 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
         return Ok(());
     }
     let merger = who::line_merger(&*tx, ctx.cfg, &pr, ctx.now)?;
-    let throttled = super::super::throttle::covers(&*tx, &pr, ctx.now)?;
+    let throttled = super::super::throttle::covers(&*tx, ctx.cfg, &pr, ctx.now)?;
     let r = readiness(&*tx, ctx.cfg, &pr, merger, false, throttled)?;
     if let Some(v) = &r.council {
         council::record(tx, ctx, &work, v)?;
@@ -120,6 +120,17 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
     // Under full throttle the owner is asked to look only at what it never drops (money UI, a failed check).
     let look_left = checks.iter().any(|c| c.mark == Mark::Owner && !(throttled && super::throttle_drops(c)));
     look::settle(tx, &loom, &pr, &work, &r, merger == Merger::Agent && others_pass && (!throttled || look_left))
+}
+
+/// What `settle` reads of the clones for `pr`, read without writing: run before a write transaction under a
+/// `gh::cmd::git_memo`, it leaves `settle` no git to run while it holds the write lock.
+pub fn warm(r: &dyn Reader, cfg: &crate::config::Config, pr: &Pr, now: crate::clock::Ts) -> Result<()> {
+    if pr.work_id.is_none() || pr.author_id.as_deref() != Some(cfg.me.id.as_str()) {
+        return Ok(());
+    }
+    let merger = who::line_merger(r, cfg, pr, now)?;
+    let throttled = super::super::throttle::covers(r, cfg, pr, now)?;
+    readiness(r, cfg, pr, merger, false, throttled).map(|_| ())
 }
 
 fn ready_line(pr: &Pr, r: &Readiness) -> DecisionAsk {

@@ -51,6 +51,7 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("agent-edit", AgentEdit);
     fixture!("spaces", Vec<Space>);
     fixture!("repo-pick", RepoPickArgs);
+    fixture!("clone-set", CloneSetArgs);
     fixture!("github-status", GithubStatus);
     fixture!("github-repo", GithubRepo);
     let row = fixture!("decision-row", DecisionRow);
@@ -76,6 +77,8 @@ fn an_agent_card_says_when_it_finished() {
         place: None,
         ask: None,
         health: None,
+        stale: false,
+        snoozed_until: Some("2027-01-05".into()),
     };
     assert_eq!(serde_json::to_value(&card).unwrap(), expected);
 }
@@ -101,6 +104,7 @@ fn a_stopped_asker_stays_listed_with_when_it_ended() {
             stage: Stage::Building,
         }),
         ended_at: Some("2026-12-18T22:00:00Z".parse().unwrap()),
+        resting: true,
     };
     assert_eq!(serde_json::to_value(&session).unwrap(), expected);
 }
@@ -192,6 +196,16 @@ fn page_operation_args_round_trip() {
             CleanApply => args::<CleanApplyArgs>(name, value),
             IdleStop => args::<IdleStopArgs>(name, value),
             ThrottleOn => args::<ThrottleOnArgs>(name, value),
+            SessionRest | SessionWake | SessionStop | RunStop | RunResume | WorkStart | WorkUnblock | WorkDoneCheck => {
+                args::<ItemArgs>(name, value)
+            }
+            WorkNew => args::<NewWorkArgs>(name, value),
+            WorkCancel | WorkBlock => args::<ItemsWhyArgs>(name, value),
+            WorkSnooze => args::<SnoozeArgs>(name, value),
+            WorkHorizon => args::<HorizonArgs>(name, value),
+            WorkDone => args::<DoneArgs>(name, value),
+            EvidenceQa => args::<QaArgs>(name, value),
+            SharedArchiveMany => args::<SharedArchiveManyArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
         }
     }
@@ -236,8 +250,6 @@ fn town_operation_args_round_trip() {
 /// Reads only the web board used; the Mac app never called them.
 const NEVER_CALLED: &str = "never called by the Mac app";
 
-/// Search ops the palette calls; it lands with the palette.
-const PALETTE: &str = "the palette calls it; it lands with the palette";
 
 /// Operations the Mac app no longer calls, each with what does its job now. Anything else loom offers the app must
 /// be called from it, so no owner act goes missing in a redesign.
@@ -254,7 +266,6 @@ const REPLACED: &[(&str, &str)] = &[
     ("decision.get", "an ask reads its full card from today.get"),
     ("decision.card", NEVER_CALLED),
     ("work.get", "the item panel reads agent.get"),
-    ("work.why", NEVER_CALLED),
     ("work.burnup", NEVER_CALLED),
     ("work.plan", "lanes move with agent.order, which plans and ranks in one write"),
     ("room.now", NEVER_CALLED),
@@ -262,11 +273,6 @@ const REPLACED: &[(&str, &str)] = &[
     ("room.search", NEVER_CALLED),
     ("room.owner", NEVER_CALLED),
     ("shared.jira", NEVER_CALLED),
-    ("search.query", PALETTE),
-    ("search.preview", PALETTE),
-    ("search.chat", PALETTE),
-    ("search.recent", PALETTE),
-    ("search.log", PALETTE),
 ];
 
 /// The Mac app's typed operation names, generated from `Operation::ALL`.

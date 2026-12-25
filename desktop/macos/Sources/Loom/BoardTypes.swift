@@ -521,7 +521,16 @@ nonisolated struct Space: Decodable, Identifiable, Hashable, Sendable {
     let key: String
     let repo: String
     let name: String
+    /// The local clone loom reads the repo's commits in, if it has one.
+    var clone: String? = nil
+    /// Whether loom found that clone by itself rather than from loom.toml.
+    var cloneFound: Bool? = nil
     var id: String { key }
+
+    private enum CodingKeys: String, CodingKey {
+        case key, repo, name, clone
+        case cloneFound = "clone_found"
+    }
 
     /// Whether an item's repo (a key, a bare name or owner/name) is this space's.
     func holds(_ repo: String?) -> Bool {

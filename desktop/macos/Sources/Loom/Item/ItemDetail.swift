@@ -12,6 +12,8 @@ struct ItemDetail: View {
     @State private var failure: String?
     /// Why a shared card's links could not be read: the card still shows, with the reason where its links go.
     @State private var linksFailure: String?
+    /// The part a search hit asked for, scrolled to once the item has loaded.
+    @State private var spot: SearchOpening.Spot?
     @Environment(\.openWindow) private var openWindow
 
     enum ItemTab: String, CaseIterable { case overview = "Overview", activity = "Activity", thread = "Thread" }
@@ -31,28 +33,38 @@ struct ItemDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let item {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        TitleLine(model: model, item: item)
-                        Steps(stage: stage(of: item), hue: item.place?.hue).padding(.top, 2)
-                        Properties(model: model, item: item, stage: stage(of: item), card: shared, detail: detail, since: since, cause: detail?.movedBy)
-                        Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
-                        switch tab {
-                        case .overview:
-                            if let linksFailure {
-                                InlineError(reason: "loom can’t read this card’s links: \(linksFailure)") { await load() }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            TitleLine(model: model, item: item)
+                            Steps(stage: stage(of: item), hue: item.place?.hue).padding(.top, 2)
+                            Properties(model: model, item: item, stage: stage(of: item), card: shared, detail: detail, since: since, cause: detail?.movedBy)
+                            ItemLevers(model: model, item: item)
+                            Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
+                            switch tab {
+                            case .overview:
+                                if let linksFailure {
+                                    InlineError(reason: "loom can’t read this card’s links: \(linksFailure)") { await load() }
+                                }
+                                ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
+                            case .activity: ItemActivity(entries: activity)
+                            case .thread: ItemThread(model: model, item: item, card: shared, detail: detail)
                             }
-                            ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
-                        case .activity: ItemActivity(entries: activity)
-                        case .thread: ItemThread(model: model, item: item, card: shared, detail: detail)
                         }
+                        .padding(.horizontal, isPanel ? 20 : 28)
+                        .padding(.bottom, 40)
+                        .frame(maxWidth: isPanel ? .infinity : Metrics.column, alignment: .leading)
                     }
-                    .padding(.horizontal, isPanel ? 20 : 28)
-                    .padding(.bottom, 40)
-                    .frame(maxWidth: isPanel ? .infinity : Metrics.column, alignment: .leading)
+                    .scrollIndicators(.automatic)
+                    .pinnedHeader { header(item) }
+                    .task(id: "\(String(describing: spot))|\(detail != nil)") {
+                        guard let wanted = spot, detail != nil else { return }
+                        // The section is laid out a frame after its tab shows.
+                        await Task.yield()
+                        withMotion(Motion.panel) { proxy.scrollTo(wanted, anchor: .top) }
+                        spot = nil
+                    }
                 }
-                .scrollIndicators(.automatic)
-                .pinnedHeader { header(item) }
             } else if let failure {
                 ErrorState(title: "Can’t open this item", reason: failure) { await load() }
             } else {
@@ -66,6 +78,13 @@ struct ItemDetail: View {
         }
         .onExitCommand { if isPanel { model.select(nil) } }
         .task(id: "\(selection)|\(model.refreshCount)") { await load() }
+        .onChange(of: model.openAt, initial: true) { _, wanted in
+            // Only the panel showing the item the hit named takes it; an item's own window leaves it be.
+            guard isPanel, case .item(let id, let part)? = wanted, case .agent(id) = selection else { return }
+            model.openAt = nil
+            tab = part.onThread ? .thread : .overview
+            spot = part == .handoff || part == .links ? part : nil
+        }
     }
 
     /// A linked item takes the inspector's place, or opens beside this window.
@@ -119,6 +138,11 @@ struct ItemDetail: View {
                 if model.hasWaitingParts(item) {
                     Button("Put on Now With Its Parts") { Task { await model.perform(.putOnNow(item.id, short: item.short)) } }
                 }
+                if item.kind == .agent {
+                    Divider()
+                    ItemLeverMenu(model: model, item: item)
+                    Divider()
+                }
                 Button("Copy for an Agent") { Pasteboard.copy(model.agentBrief(for: item)) }
                 Button("Copy Link") { Pasteboard.copy(item.link) }
                 Button("Copy ID") { Pasteboard.copy(item.id) }
@@ -134,7 +158,7 @@ struct ItemDetail: View {
             .buttonStyle(.icon)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Rename, copy, share and archive")
+            .help(item.kind == .agent ? "Rename, hand on, snooze, block, cancel and copy" : "Rename, copy, share and archive")
             if isPanel {
                 IconButton("xmark", help: "Close (Esc)") { model.select(nil) }
             }

@@ -77,6 +77,8 @@ async fn requested(db: &DbHandle) -> bool {
 }
 
 async fn sync_once(db: &DbHandle) -> Result<(), String> {
+    // Only a help: a sync without a clone still reads GitHub.
+    let _ = db.call(|app| app.find_clones()).await;
     let planned = db.read(|r, ctx| Ok((pipeline::plan(r, ctx.cfg, ctx.now)?, ctx.now))).await;
     let (plan, at) = match planned {
         Ok(p) => p,
@@ -92,7 +94,14 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
         tokio::task::spawn_blocking(move || pipeline::fetch(&plan, at)).await.map_err(|e| e.to_string())?
     };
     let all = db
-        .write_as(ACTOR, Source::Sync, move |tx, ctx| pipeline::apply(tx, ctx, &plan, fetched))
+        .steps_as(ACTOR, Source::Sync, move |steps| {
+            // The clones are read before the writes, on this thread, so no step runs git under the lock.
+            let _memo = crate::gh::cmd::git_memo();
+            if let Ok(got) = &fetched.prs {
+                let _ = steps.read(|r, cfg, now| crate::gh::sync::warm(r, cfg, &got.resp, now));
+            }
+            pipeline::apply_steps(&mut |step: pipeline::Step| steps.write(step), &plan, fetched)
+        })
         .await
         .map_err(|e| e.message)?;
     if let Some(e) = all.health.error.filter(|_| all.prs.is_none()) {

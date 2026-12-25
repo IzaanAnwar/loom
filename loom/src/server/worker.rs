@@ -123,6 +123,32 @@ impl DbHandle {
         .await
     }
 
+    /// Several write transactions for the server's background work, as a service actor, on a connection of its own
+    /// on a blocking thread: other writers, the server's own included, get the lock between `f`'s steps. Without a
+    /// clock another thread can own (a test's), the steps run on the write thread.
+    pub async fn steps_as<T, F>(&self, actor_id: &'static str, source: Source, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Steps) -> Result<T> + Send + 'static,
+    {
+        let own = self.call(|app| Ok(app.clock.detached().map(|c| (app.db.path().to_path_buf(), app.cfg.clone(), c))));
+        match own.await? {
+            Some((path, cfg, clock)) => tokio::task::spawn_blocking(move || {
+                let mut db = Db::open(&path)?;
+                f(&mut Steps { db: &mut db, cfg: &cfg, clock: &*clock, actor_id, source })
+            })
+            .await
+            .map_err(|e| Error::internal(e.to_string()))?,
+            None => {
+                self.call(move |app| {
+                    let App { db, cfg, clock, .. } = app;
+                    f(&mut Steps { db, cfg, clock: &**clock, actor_id, source })
+                })
+                .await
+            }
+        }
+    }
+
     pub async fn read<T, F>(&self, f: F) -> Result<T>
     where
         T: Send + 'static,
@@ -235,5 +261,30 @@ mod tests {
         run_one(&mut app, job);
         assert_eq!(read.join().unwrap().unwrap(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A stepped background job's connection: reads, and writes each in a transaction of its own as a service actor.
+pub struct Steps<'a> {
+    db: &'a mut Db,
+    cfg: &'a Config,
+    clock: &'a dyn crate::clock::Clock,
+    actor_id: &'static str,
+    source: Source,
+}
+
+impl Steps<'_> {
+    pub fn read<T>(&mut self, f: impl FnOnce(&dyn Reader, &Config, Ts) -> Result<T>) -> Result<T> {
+        let (cfg, now) = (self.cfg, self.clock.now());
+        self.db.read(|r| f(r, cfg, now))
+    }
+
+    pub fn write(&mut self, step: crate::gh::pipeline::Step) -> Result<()> {
+        let (cfg, now, actor_id, source) = (self.cfg, self.clock.now(), self.actor_id, self.source);
+        self.db.write(|tx| {
+            let actor = ops::actor_for(&*tx, actor_id)?;
+            let (session_id, run_id, grant, on_behalf_of) = (None, None, None, None);
+            step(tx, &Ctx { cfg, now, actor, session_id, run_id, source, grant, on_behalf_of })
+        })
     }
 }

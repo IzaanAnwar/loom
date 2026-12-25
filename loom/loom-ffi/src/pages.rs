@@ -277,6 +277,9 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         }),
         DigestGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::digest::digest(r, ctx)?))),
         SettingsGet => empty(args).and_then(|()| {
+            if app.read(|_, ctx| Ok(require_owner(ctx).is_ok()))? {
+                loom::cli::core::throttle::refresh_orgs(app, Source::Ui)?;
+            }
             read(app, &|r, ctx| {
                 let user_config = loom::config::Config::user_dir().map(|d| d.join("loom.toml").display().to_string());
                 Ok(json!({
@@ -315,6 +318,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         ThrottleOff => empty(args).and_then(|()| {
             owner_write(app, |tx, ctx| Ok(json!({"on": false, "was": ops::throttle::off(tx, ctx)?})))
         }),
+        // The owner's levers on agents and items.
+        op if crate::steer::handles(op) => crate::steer::dispatch(app, op, args),
 
         _ => return None,
     })
@@ -327,16 +332,16 @@ fn throttle_on(app: &mut App, a: ThrottleOnArgs) -> Result<Value> {
         return Err(Error::usage("give `for` or `until`, not both"));
     }
     let span = a.span.as_deref().map(loom::clock::parse_duration).transpose()?;
-    let (until, owners) = app.read(|r, ctx| {
-        require_owner(ctx)?;
-        ops::throttle::terms(r, ctx, a.until.or(span.map(|d| ctx.now.plus(d))))
-    })?;
-    confirm(app, loom::owner::Act::FullThrottle, &ops::throttle::words(until, &owners))?;
+    app.read(|_, ctx| require_owner(ctx))?;
+    loom::cli::core::throttle::refresh_orgs(app, Source::Ui)?;
+    let terms = app.read(|r, ctx| ops::throttle::terms(r, ctx, a.until.or(span.map(|d| ctx.now.plus(d)))))?;
+    confirm(app, loom::owner::Act::FullThrottle, &ops::throttle::words(terms.until, &terms.owners, &terms.orgs))?;
     owner_write(app, |tx, ctx| {
-        if ops::throttle::terms(&*tx, ctx, Some(until))?.1 != owners {
-            return Err(Error::refused("the logins full throttle covers changed. Turn it on again"));
+        if ops::throttle::terms(&*tx, ctx, Some(terms.until))? != terms {
+            let why = "the logins full throttle covers changed, or their organisations did. Turn it on again";
+            return Err(Error::refused(why));
         }
-        Ok(json!({"on": true, "throttle": ops::throttle::on(tx, ctx, Some(until))?}))
+        Ok(json!({"on": true, "throttle": ops::throttle::on(tx, ctx, Some(terms.until))?}))
     })
 }
 
@@ -363,7 +368,7 @@ fn session_describe(app: &mut App, a: SessionDescribeArgs) -> Result<Value> {
 }
 
 /// The `session.terminal` setting, else Ghostty or iTerm when installed, else Terminal.
-fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
+pub(crate) fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
     let setting = app.read(|r, ctx| ops::settings::get(r, ctx.cfg, "session.terminal"))?;
     loom::terminal::choose(&setting, None, &loom::terminal::installed)
 }
@@ -380,12 +385,12 @@ fn sessions_restore(app: &mut App, ids: &[String]) -> Result<Value> {
     value(loom::sessions::restore_sessions(app, Source::Ui, None, Some(ids), terminal)?)
 }
 
-fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {
+pub(crate) fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {
     app.read(|r, ctx| f(r, ctx))
 }
 
 /// A write only the desktop's owner makes, as the board's signed-in owner.
-fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> Result<Value>) -> Result<Value> {
+pub(crate) fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> Result<Value>) -> Result<Value> {
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
         f(tx, ctx)
@@ -404,7 +409,7 @@ pub(crate) fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Resu
 }
 
 /// One line of an owner's text in a confirm dialog.
-fn line(text: &str) -> String {
+pub(crate) fn line(text: &str) -> String {
     let first = text.lines().next().unwrap_or_default().trim();
     if first.chars().count() > 120 { format!("{}…", first.chars().take(119).collect::<String>()) } else { first.into() }
 }
@@ -496,7 +501,7 @@ fn home(app: &mut App) -> Result<Value> {
     })?;
     let (home, locks, grant, cfg, throttle) = home;
     let mut view = value(home)?;
-    view["throttle"] = value(throttle.as_ref().map(|t| json!({"throttle": t, "line": ops::throttle::line(t)})))?;
+    view["throttle"] = value(throttle.as_ref().map(|t| json!({"throttle": t, "line": ops::throttle::line(&cfg, t)})))?;
     view["machine"] = value(loom::server::machine::read(&cfg, locks, grant))?;
     view["demo"] = false.into();
     Ok(view)

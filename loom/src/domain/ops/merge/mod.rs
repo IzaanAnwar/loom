@@ -18,7 +18,7 @@ use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::Reader;
 
-pub use lines::{Line, LineMark, READY, line_mark, retire, settle};
+pub use lines::{Line, LineMark, READY, line_mark, retire, settle, warm};
 pub use look::{
     LOOK, LOOK_OPTIONS, LOOKS_GOOD, answer_look, guard_look, is_look, look_confirmation, look_needs_proof, looked,
     refuse_copy,
@@ -183,7 +183,7 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::resul
     }
     let merger = if ctx.is_human() { Merger::Owner } else { Merger::Agent };
     let waiver = waiver::ci_waiver(pr, pin);
-    let throttled = super::throttle::covers(r, pr, ctx.now)?;
+    let throttled = super::throttle::covers(r, ctx.cfg, pr, ctx.now)?;
     let mut ready = readiness(r, ctx.cfg, pr, merger, waiver == Ok(true), throttled)?;
     if let Err(why) = waiver {
         ready.stuck.push(format!("the owner clears it: {why}"));

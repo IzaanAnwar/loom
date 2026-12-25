@@ -62,6 +62,12 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
     let sharedID: String?
     /// When it finished, by loom's one rule: when it turned done, else when it shipped.
     let finished: String?
+    /// Started, with no session on it and nothing moved for a week: Work's Stale list.
+    var stale: Bool?
+    /// Snoozed until this day (`YYYY-MM-DD`).
+    var snoozedUntil: String?
+    /// Blocked by hand, with a reason on its record.
+    var blocked: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, title, short, stage, place, pr, on, state, horizon, repo, areas, ask, health
@@ -75,6 +81,8 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
         case stageCause = "stage_cause"
         case sharedID = "shared_id"
         case finished = "finished_at"
+        case stale, blocked
+        case snoozedUntil = "snoozed_until"
     }
 
     /// Done, or shipped as loom counts it (verified on QA or in prod): it has a finish time.
@@ -162,11 +170,16 @@ nonisolated struct AgentBoard: Decodable, Sendable {
         let work: Work?
         /// When it stopped, for one still listed because an ask of its waits.
         let endedAt: String?
+        /// The owner put it to rest: only his messages and new work wake it.
+        var resting: Bool?
+
+        var isResting: Bool { resting == true }
 
         enum CodingKeys: String, CodingKey {
             case id, name, state, minutes, line, work
             case askID = "ask_id"
             case endedAt = "ended_at"
+            case resting
         }
     }
 
@@ -315,9 +328,14 @@ final class TodayModel {
     /// Whether this Mac is linked to a hub, as the hub's own answer says.
     var hub: Hub { sharedError.map(Hub.failing) ?? hubLink }
     private var hubLink = Hub.checking
-    /// The place showing. Moving to another one closes the item panel: an item has no context on another page.
+    /// The place showing. Moving to another one closes the item panel, and drops a search's landing that no view
+    /// took: an item has no context on another page, and a request lives for one navigation.
     var page: Destination = .today {
-        didSet { if oldValue != page { select(nil) } }
+        didSet {
+            guard oldValue != page else { return }
+            select(nil)
+            openAt = nil
+        }
     }
     /// The ask Today scrolls to, by its id or its item's, and the session Room opens, by its id or name: from a link,
     /// an item's Open Ask or a session's card. The page takes it and clears it.
@@ -350,9 +368,26 @@ final class TodayModel {
     /// The toolbar's search field: what it holds and whether it has the keyboard.
     var query = ""
     var search = false
+    /// A search hit read where it matched, in a sheet over the window.
+    var previewedHit: SearchHit?
+    /// Where a search hit asked to land: an item's part, a room message, a mistake. Only the view showing that id
+    /// takes it, and clears it; set it after `page`, which drops it.
+    var openAt: SearchOpening?
+
+    /// The message a search found, for the room's everyone conversation once its first page is in. Replies, notes and
+    /// older messages are not on that page, so it opens by id whether the page holds it or not.
+    func takeMessage(channel: String, loaded: Bool) -> String? {
+        guard channel == "all", loaded, case .message(let id)? = openAt else { return nil }
+        openAt = nil
+        return id
+    }
+    /// ⌘K's search, one per window, so its recents and its answer outlive each redraw.
+    @ObservationIgnored private(set) lazy var paletteSearch = PaletteSearch { [weak self] in self?.client as? any SearchClient }
     /// An item to open in its own window; the window shell picks it up.
     var windowRequest: Selection?
     var create = false
+    /// The New Item sheet for agents' items.
+    var createLocal = false
     /// The health sheet open over the window (Free Up Space or Stop Idle), from the strip or the File menu.
     var healthSheet: HealthSheet?
     /// The shell's spaces, filters and editing state.
@@ -392,6 +427,12 @@ final class TodayModel {
     enum Selection: Hashable {
         case shared(String)
         case agent(String)
+
+        var itemID: String {
+            switch self {
+            case .shared(let id), .agent(let id): id
+            }
+        }
     }
 
     private func nameRepos() {
@@ -651,7 +692,8 @@ final class TodayModel {
         case "decision": showAsk(id)
         case "session": showSession(id)
         case "settings": openSettings()
-        case "board", "agents": page = .work
+        case "board": page = .work
+        case "sessions": page = .agents
         // the town is Room's world now
         case "town": page = .room
         default:
@@ -671,6 +713,33 @@ final class TodayModel {
     func documentFolders() async -> [String] {
         guard let client, let recent: JSON = try? await client.call(.docsRecent) else { return [] }
         return recent["roots"].array.compactMap(\.string)
+    }
+
+    /// Opens a search hit where it matched; `ledTo` opens the item a message of the owner's or an agent's led to.
+    func open(_ hit: SearchHit, ledTo: Bool = false) {
+        if ledTo, let item = hit.ledTo { return showItem(item, at: .overview) }
+        switch SearchOpening.of(hit) {
+        case .item(let id, let spot): showItem(id, at: spot)
+        case .ask(let id): showAsk(id)
+        case .session(let id): showSession(id)
+        case .message(let id):
+            page = .room
+            openAt = .message(id)
+        case .mistake(let id):
+            insightsTab = .mistakes
+            page = .insights
+            openAt = .mistake(id)
+        case .link(let url): Task { await LinkPolicy.open(url, in: self) }
+        case .moment, .preview, .run: previewedHit = hit
+        }
+    }
+
+    /// The board with an item open at one of its parts.
+    func showItem(_ id: String, at spot: SearchOpening.Spot) {
+        if shell.grouping == .shared { shell.grouping = .status }
+        page = .work
+        select(.agent(id))
+        openAt = .item(id, spot)
     }
 
     /// Today, scrolled to an ask, by its own id or the item's it waits on.

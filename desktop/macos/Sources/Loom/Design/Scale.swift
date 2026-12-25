@@ -144,6 +144,8 @@ nonisolated enum Metrics {
     /// The command palette, and how tall its list grows before it scrolls.
     static let palette: CGFloat = 600
     static let paletteList: CGFloat = 420
+    /// A search hit read in full: a conversation's moment or a document's section.
+    static let previewHeight: CGFloat = 520
 }
 
 extension View {

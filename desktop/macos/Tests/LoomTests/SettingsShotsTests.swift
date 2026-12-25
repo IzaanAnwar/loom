@@ -14,8 +14,10 @@ struct SettingsShotsTests {
 
     private static let standIn: JSON = [
         ["key": "owner.unlock_for", "kind": "duration", "value": "8h", "default": "8h", "from": "default", "needs_proof": true],
-        ["key": "self.github_logins", "kind": "text", "value": "sam", "default": "", "from": "set", "set_by": "sam",
+        ["key": "self.github_logins", "kind": "text", "value": "sam, sam-work", "default": "", "from": "set", "set_by": "sam",
          "set_at": "2026-12-24T09:00:00Z", "needs_proof": true],
+        ["key": "self.github_skip_orgs", "kind": "list", "value": "games-club", "default": "", "from": "set", "set_by": "sam",
+         "set_at": "2026-12-25T09:00:00Z", "needs_proof": true],
         ["key": "decide.critical_only", "kind": "flag", "value": "on", "default": "on", "from": "default"],
         ["key": "merge.agent_repos", "kind": "list", "value": "app,tools", "default": "", "from": "set", "set_by": "sam",
          "set_at": "2026-12-23T12:00:00Z", "needs_proof": true],
@@ -60,7 +62,11 @@ struct SettingsShotsTests {
         return model
     }
 
-    private static let reach: JSON = ["logins": ["sam"], "from": "setting", "covers": ["sam/app"], "misses": ["acme/site"]]
+    private static let reach: JSON = [
+        "logins": ["sam", "sam-work"], "from": "setting", "orgs": ["acme"], "covers": ["acme/site", "sam/app"], "misses": [],
+        "memberships": [["login": "sam", "checked_at": "2026-12-25T10:00:00Z", "orgs": []],
+                        ["login": "sam-work", "checked_at": "2026-12-25T10:00:00Z",
+                         "orgs": [["name": "acme", "on": true], ["name": "games-club", "on": false]]]]]
     private static let off: JSON = ["on": false, "reach": reach]
     private static let nowhere: JSON = ["on": false, "reach": ["logins": ["sam-work"], "from": "self", "covers": [], "misses": ["sam/app", "acme/site"]]]
     private static let staleLogins: JSON = [
@@ -68,7 +74,7 @@ struct SettingsShotsTests {
         "reach": ["logins": ["sam-work"], "from": "setting", "covers": [], "misses": ["sam/app", "acme/site"], "pending_logins": ["sam"]]]
     private static let on: JSON = [
         "on": true, "reach": reach,
-        "line": "Agents merge their own ready PRs and deploy to QA in repos under sam without asking you. Prod, money, secrets, deletes, access and failing checks still wait for you.",
+        "line": "Agents merge their own ready PRs and deploy to QA in repos under sam, sam-work and acme without asking you. Prod, money, secrets, deletes, access and failing checks still wait for you.",
         "until": .string(Date().addingTimeInterval(4 * 3600 + 600).formatted(.iso8601)),
     ]
 
@@ -106,6 +112,14 @@ struct SettingsShotsTests {
                   width: 900, height: 170, dark: dark)
         try shoot(ThrottleBar(model: try model(throttle: Self.staleLogins)).padding(.top, 20), "today-throttle-new-logins",
                   width: 900, height: 170, dark: dark)
+    }
+
+    @Test(arguments: [false, true]) func autonomyOrganisations(dark: Bool) throws {
+        let model = try model(throttle: Self.on)
+        let stored = UserDefaults.standard.string(forKey: Preference.settingsPane.rawValue)
+        defer { UserDefaults.standard.set(stored, forKey: Preference.settingsPane.rawValue) }
+        UserDefaults.standard.set(SettingsSection.autonomy.rawValue, forKey: Preference.settingsPane.rawValue)
+        try shoot(SettingsView(model: model), "settings-autonomy-orgs", width: 1000, height: 900, dark: dark)
     }
 
     @Test(arguments: [false, true]) func autonomyWhenItWouldCoverNothing(dark: Bool) throws {

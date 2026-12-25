@@ -355,6 +355,8 @@ impl Shown {
 fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let me = system::agent_process();
+    // When the process started, so a later stop can tell it from another given its pid.
+    let started = me.as_ref().and_then(|(pid, _)| crate::host::procs::started(u32::try_from(*pid).ok()?));
     let host = system::hostname();
     let gone = app.read(|r, _| gone_sessions(r, sid, &host))?;
     let how = input.source.as_deref().unwrap_or("startup");
@@ -381,10 +383,14 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             tx.set_session_account(sid, &account)?;
         }
         let (data, key) = match &me {
-            Some((pid, comm)) => (
-                json!({"pid": pid, "comm": comm, "host": host, "runtime": runtime.process, "account": account}),
-                pid.to_string(),
-            ),
+            Some((pid, comm)) => {
+                let mut data =
+                    json!({"pid": pid, "comm": comm, "host": host, "runtime": runtime.process, "account": account});
+                if let Some(at) = started {
+                    data["started_at"] = json!(at.unix_ms());
+                }
+                (data, pid.to_string())
+            }
             None => (
                 json!({"host": host, "runtime": runtime.process, "account": account}),
                 format!("{}:{account}", runtime.process),
@@ -704,9 +710,15 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         true => text::waiting_messages(&messages),
         false => text::messages(&messages),
     };
+    let throttle = throttle_line(app)?.map(|l| format!("loom: {l}")).unwrap_or_default();
     let parts: Vec<String> =
-        [answered, named, messages, reminder, claims].into_iter().filter(|p| !p.is_empty()).collect();
+        [answered, named, messages, reminder, claims, throttle].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
+}
+
+/// Full throttle's standing line while it is on, so a session that started or compacted since still knows.
+fn throttle_line(app: &mut App) -> Result<Option<String>> {
+    app.read(|r, ctx| Ok(ops::throttle::active(r, ctx.now)?.map(|t| ops::throttle::line(ctx.cfg, &t))))
 }
 
 /// The decisions the owner answered by typing them in this prompt, each recorded as the owner's own
@@ -1781,8 +1793,8 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     let me = resident.map(|res| ops::resident::introduce(&res, &parent));
     let mut join = text::subagent_join(me.as_deref(), &handle, &parent);
-    if let Some(t) = app.read(|r, ctx| ops::throttle::active(r, ctx.now))? {
-        join.push_str(&format!("\nloom: {}", ops::throttle::line(&t)));
+    if let Some(line) = throttle_line(app)? {
+        join.push_str(&format!("\nloom: {line}"));
     }
     if !lessons.is_empty() {
         join.push_str(&format!(

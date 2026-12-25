@@ -358,10 +358,15 @@ fn review_at(
     })
 }
 
-/// With `principles.first_principles` on for the PR's repo, a review counts only with its first-principles answer.
+/// With `principles.first_principles` on for the PR's repo, a review counts only with its first-principles answer,
+/// unless it was recorded before the switch was last turned on.
 fn first_principles_answered(r: &dyn Reader, cfg: &Config, pr: &Pr, e: &Evidence) -> Result<bool> {
-    let on = super::principles::on(r, cfg, super::principles::FIRST_PRINCIPLES, Some(&pr.repo))?;
-    Ok(!on || super::principles::review_answers(&e.body_md))
+    let key = super::principles::FIRST_PRINCIPLES;
+    if !super::principles::on(r, cfg, key, Some(&pr.repo))? {
+        return Ok(true);
+    }
+    let before_switch = super::settings::turned_on_at(r, key)?.is_some_and(|on| e.created_at < on);
+    Ok(before_switch || super::principles::review_answers(&e.body_md))
 }
 
 /// A migration file's number: Flyway's `V140__x.sql`, golang-migrate's `000179_x.up.sql`, `0042_ds.sql`.
