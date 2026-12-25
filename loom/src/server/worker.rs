@@ -134,7 +134,8 @@ impl DbHandle {
         let own = self.call(|app| Ok(app.clock.detached().map(|c| (app.db.path().to_path_buf(), app.cfg.clone(), c))));
         match own.await? {
             Some((path, cfg, clock)) => tokio::task::spawn_blocking(move || {
-                let mut db = Db::open(&path)?;
+                // The server's own open migrated the schema: this one only checks it.
+                let mut db = Db::open_peer(&path)?;
                 f(&mut Steps { db: &mut db, cfg: &cfg, clock: &*clock, actor_id, source })
             })
             .await
@@ -232,7 +233,7 @@ pub fn run_one(app: &mut App, job: Job) {
 }
 
 #[cfg(all(test, feature = "test-fault"))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::cli::app::Caller;
 
@@ -260,6 +261,90 @@ mod tests {
         let job = jobs.recv_timeout(std::time::Duration::from_secs(5)).expect("the read went to the write thread");
         run_one(&mut app, job);
         assert_eq!(read.join().unwrap().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    pub(in crate::server) fn app_at(name: &str) -> (std::path::PathBuf, App) {
+        let dir = std::env::temp_dir().join(format!("loom-worker-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        let app = App {
+            db: Db::open(&path).unwrap(),
+            cfg: Config::parse(crate::config::BUILT_IN, "built-in").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-11-03T12:00:00Z".parse().unwrap())),
+            caller: Caller::default(),
+            json: false,
+        };
+        (dir, app)
+    }
+
+    /// Runs `f` on a runtime of its own on another thread.
+    pub(in crate::server) fn on_runtime<T: Send + 'static>(
+        f: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>> + Send + 'static,
+    ) -> std::thread::JoinHandle<T> {
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(f())
+        })
+    }
+
+    /// Between a background job's steps the database is free: an app write queued while a step waits is done
+    /// before that step goes on.
+    #[test]
+    fn an_app_write_runs_between_a_background_jobs_steps() {
+        let (dir, mut app) = app_at("steps");
+        let (handle, jobs) = channel(&app, 0).unwrap();
+        let wait = std::time::Duration::from_secs(10);
+        let (entered, between) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let steps = {
+            let handle = handle.clone();
+            on_runtime(move || {
+                Box::pin(async move {
+                    handle
+                        .steps_as(crate::gh::sync::ACTOR, Source::Sync, move |steps| {
+                            steps.write(&mut |tx, _| tx.set_meta("test.step", "1"))?;
+                            entered.send(()).unwrap();
+                            held.recv_timeout(wait).expect("the test released the job");
+                            steps.write(&mut |tx, _| tx.set_meta("test.step", "2"))?;
+                            steps.read(|r, _, _| r.meta("test.app"))
+                        })
+                        .await
+                })
+            })
+        };
+        // The job asks the write thread only for where the database is, then runs on a connection of its own.
+        run_one(&mut app, jobs.recv_timeout(wait).expect("steps_as asks the write thread once"));
+        between.recv_timeout(wait).expect("the first step was written");
+
+        let write = {
+            let handle = handle.clone();
+            on_runtime(move || Box::pin(async move { handle.write(|tx, _| tx.set_meta("test.app", "written")).await }))
+        };
+        run_one(&mut app, jobs.recv_timeout(wait).expect("the app's write reached the write thread"));
+        write.join().unwrap().expect("the app's write finished while the job waited between its steps");
+        assert_eq!(app.db.read(|r| r.meta("test.step")).unwrap().as_deref(), Some("1"), "the job still waits");
+
+        release.send(()).unwrap();
+        let seen = steps.join().unwrap().unwrap();
+        assert_eq!(seen.as_deref(), Some("written"), "the job's next step sees the app's write");
+        assert_eq!(app.db.read(|r| r.meta("test.step")).unwrap().as_deref(), Some("2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A background job's connection checks the schema and never migrates: one another loom moved is refused and
+    /// left as it was.
+    #[test]
+    fn a_background_jobs_connection_refuses_another_schema_and_leaves_it() {
+        let (dir, app) = app_at("peer");
+        let path = app.db.path().to_path_buf();
+        assert!(Db::open_peer(&path).is_ok());
+        crate::store::fault::set_schema_version(&path, 999).unwrap();
+        let err = Db::open_peer(&path).err().expect("another schema is refused");
+        assert!(err.message.contains("v999"), "{}", err.message);
+        assert_eq!(crate::store::fault::schema_version(&path).unwrap(), 999, "nothing was migrated");
+        drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

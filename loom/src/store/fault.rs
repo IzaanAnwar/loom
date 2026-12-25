@@ -51,6 +51,12 @@ pub fn set_schema_version(path: &Path, version: i64) -> Result<()> {
     c.pragma_update(None, "user_version", version).map_err(|e| Error::internal(e.to_string()))
 }
 
+/// The database's schema version, read without opening it as loom does.
+pub fn schema_version(path: &Path) -> Result<i64> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(|e| Error::internal(e.to_string()))
+}
+
 /// Moves one rollup row off what the log says, as a bug in keeping it would.
 pub fn corrupt_rollup(path: &Path) -> Result<()> {
     let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
