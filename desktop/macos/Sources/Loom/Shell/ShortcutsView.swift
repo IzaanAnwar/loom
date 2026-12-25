@@ -5,23 +5,42 @@ import SwiftUI
 struct ShortcutsView: View {
     let model: TodayModel
 
+    /// One line of the list: the keys, and what they do.
+    struct Row: Hashable {
+        let keys: String
+        let what: String
+
+        init(_ keys: String, _ what: String) {
+            self.keys = keys
+            self.what = what
+        }
+    }
+
+    /// One menu's commands that have keys.
+    struct Menu {
+        let menu: String
+        let rows: [Row]
+    }
+
     /// Keys a page answers that no menu item stands for.
-    static let pageKeys: [(keys: String, what: String)] = [
-        ("↑ ↓", "Move through a list, search results or a board column"),
-        ("← →", "Move across board columns"),
-        ("↩", "Open the picked item in its own window, or run the picked result"),
-        ("esc", "Close search, a sheet or the item panel"),
-        ("⌥↑ ⌥↓", "Previous or next conversation in Room"),
-        ("⌘↩", "Answer an ask with its first option"),
-        ("tab", "Move between controls (turn on Keyboard Navigation in System Settings to reach every one)"),
+    static let pageKeys: [Row] = [
+        Row("↑ ↓", "Move through a list, search results or a board column"),
+        Row("← →", "Move across board columns"),
+        Row("↩", "Open the picked item in its own window, or run the picked result"),
+        Row("esc", "Close search, a sheet or the item panel"),
+        Row("⌥↑ ⌥↓", "Previous or next conversation in Room"),
+        Row("⌘↩", "Answer an ask with its first option"),
+        Row("tab", "Move between controls (turn on Keyboard Navigation in System Settings to reach every one)"),
     ]
 
     /// Each menu's commands with their keys, in menu order.
-    static func menus(_ actions: [AppAction]) -> [(menu: String, rows: [(keys: String, what: String)])] {
-        AppAction.Menu.allCases.compactMap { menu in
-            let rows = actions.filter { $0.menu == menu && !$0.shortcutText.isEmpty }.map { ($0.shortcutText, $0.title) }
-            return rows.isEmpty ? nil : (menu.rawValue, rows)
+    static func menus(_ actions: [AppAction]) -> [Menu] {
+        var menus: [Menu] = []
+        for menu in AppAction.Menu.allCases {
+            let rows = actions.filter { $0.menu == menu && !$0.shortcutText.isEmpty }.map { Row($0.shortcutText, $0.title) }
+            if !rows.isEmpty { menus.append(Menu(menu: menu.rawValue, rows: rows)) }
         }
+        return menus
     }
 
     var body: some View {
@@ -38,10 +57,10 @@ struct ShortcutsView: View {
         .background(Ink.window)
     }
 
-    private func group(_ title: String, _ rows: [(keys: String, what: String)]) -> some View {
+    private func group(_ title: String, _ rows: [Row]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(TextStyle.headline).foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
-            ForEach(rows, id: \.what) { row in
+            ForEach(rows, id: \.self) { row in
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(row.keys).font(TextStyle.body.monospacedDigit()).foregroundStyle(Ink.secondary)
                         .frame(width: 72, alignment: .trailing)
