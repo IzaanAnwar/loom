@@ -97,7 +97,6 @@ struct NeedList: View {
 /// it; the card grows and its contents are revealed as it does.
 private struct NeedRow: View {
     let model: TodayModel
-    @Environment(SendLater.self) private var later: SendLater?
     let need: Need
     let isFirst: Bool
     let showsAsker: Bool
@@ -126,7 +125,7 @@ private struct NeedRow: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withMotion(isOpen ? Motion.shut : Motion.fold) { model.openNeed = isOpen ? nil : need.id }
-                model.chosenNeed = isOpen ? nil : need.id
+                if !isOpen { model.drafts.choose(need.id) }
             } label: {
                 HStack(spacing: 11) {
                     Avatar(name: need.from ?? "loom", size: 18)
@@ -161,11 +160,7 @@ private struct NeedRow: View {
                 if let board = model.snapshot {
                     ForEach(Array(NeedChoice.of(need, in: board).enumerated()), id: \.offset) { _, choice in
                         Button(choice.touchID ? "\(choice.label), with Touch ID" : choice.label) {
-                            if let later {
-                                later.choose(choice, for: need.id, model: model)
-                            } else {
-                                Task { await model.act(choice.op, choice.args, done: "\(need.id): \(choice.label)") }
-                            }
+                            model.drafts.send(choice, for: need.id)
                         }
                     }
                 }
@@ -218,7 +213,7 @@ private struct NeedRow: View {
                 NeedsYouCard(row: row, model: model, detail: ask.lead, card: ask.card)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
+                    AskCard(ask: ask, model: model, inList: true)
                     if let row = model.snapshot?.needsYouRow(ask.id) { SameSubject(row: row) }
                 }
             }

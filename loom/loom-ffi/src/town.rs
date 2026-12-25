@@ -159,7 +159,7 @@ impl Place {
                     let list = ops::needs_you::list(r, ctx.cfg, ctx.now)?;
                     ops::needs_you::answerable_in_place(&list, &a.id, &a.answer)
                 })?;
-                value(crate::runtime::answer(app, DecisionAnswerArgs { id: a.id, answer: a.answer })?)
+                value(crate::runtime::answer(app, DecisionAnswerArgs { id: a.id, answer: a.answer, seen: None })?)
             }
             _ => Err(loom::error::Error::internal("not a town operation")),
         }

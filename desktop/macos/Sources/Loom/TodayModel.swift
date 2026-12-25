@@ -286,7 +286,9 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
 @MainActor
 @Observable
 final class TodayModel {
-    var snapshot: TodaySnapshot?
+    var snapshot: TodaySnapshot? {
+        didSet { if let snapshot { drafts.see(Need.all(snapshot)) } }
+    }
     var error: String?
     var sharedError: String?
     var shared: [SharedCard] = [] {
@@ -367,11 +369,8 @@ final class TodayModel {
     var wantedAsk: String?
     /// The ask open on Today and on an agent's page: one at a time.
     var openNeed: String?
-    /// The option the owner picked on each ask's card, by ask id: what its Send and ⌘Return both send.
-    var picks: [String: Int] = [:]
-    /// The row the owner himself opened, moved to or picked on. Only it takes ⌘Return: a row that opened by itself
-    /// after an answer waits for one of those first.
-    var chosenNeed: String?
+    /// Every row's answer in the making: what he saw, picked and typed, and what waits for Undo.
+    let drafts = Drafts()
     /// The agent whose page shows, by its session's id.
     var shownAgent: String?
     var wantedSession: String?
@@ -431,6 +430,9 @@ final class TodayModel {
     /// A window's model; with `client`, one that calls it instead of opening loom's database.
     init(client: (any LoomCalls)? = nil) {
         self.client = client
+        drafts.deliver = { [weak self] id, choice in
+            await self?.act(choice.op, choice.args, done: "\(id): \(choice.label)") ?? false
+        }
     }
 
     /// Operations that walk the disk or wait on processes for seconds to minutes. They run on a connection of their

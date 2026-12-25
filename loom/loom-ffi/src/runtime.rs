@@ -512,6 +512,11 @@ pub(crate) fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::do
     let (decision, gate, ask) = app.read(|r, ctx| {
         require_owner(ctx)?;
         let decision = need_decision(r, &args.id)?;
+        if let Some(seen) = &args.seen
+            && (seen.what != decision.what || seen.ask != decision.ask || seen.options != decision.options)
+        {
+            return Err(Error::refused("this question changed since you read it: look at it again"));
+        }
         let gate = if decision.gate_for.is_none() {
             None
         } else if decide::gate_approves(decision.kind, &decision.options, &args.answer) {
@@ -740,7 +745,7 @@ mod tests {
         };
         let dialogs = || DIALOGS.load(Ordering::SeqCst);
         let release = gate(&mut app, GateFor::Release);
-        answer(&mut app, DecisionAnswerArgs { id: release.clone(), answer: "Reject".into() }).unwrap();
+        answer(&mut app, DecisionAnswerArgs { id: release.clone(), answer: "Reject".into(), seen: None }).unwrap();
         assert_eq!(dialogs(), 0, "turning a gate down");
         set_setting(&mut app, SettingArgs { key: "room.page".into(), value: Some("40".into()) }).unwrap();
         assert_eq!(dialogs(), 0, "a setting");
@@ -760,10 +765,10 @@ mod tests {
         crate::pages::dispatch(&mut app, Operation::RuleConfirm, json!({"id": rule})).unwrap().unwrap();
         assert_eq!(dialogs(), 0, "a rule");
         let done = gate(&mut app, GateFor::Done);
-        answer(&mut app, DecisionAnswerArgs { id: done.clone(), answer: "Approve".into() }).unwrap();
+        answer(&mut app, DecisionAnswerArgs { id: done.clone(), answer: "Approve".into(), seen: None }).unwrap();
         assert_eq!(dialogs(), 0, "approving a done gate");
         let other = gate(&mut app, GateFor::Release);
-        answer(&mut app, DecisionAnswerArgs { id: other, answer: "Approve".into() }).unwrap();
+        answer(&mut app, DecisionAnswerArgs { id: other, answer: "Approve".into(), seen: None }).unwrap();
         assert_eq!(dialogs(), 1, "approving a release gate");
         let dropped = gate(&mut app, GateFor::Release);
         crate::pages::dispatch(&mut app, Operation::DecisionDrop, json!({"id": dropped})).unwrap().unwrap();

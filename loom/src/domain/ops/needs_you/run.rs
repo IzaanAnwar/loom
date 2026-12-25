@@ -91,8 +91,8 @@ fn folder_id(dir: &std::path::Path) -> Option<String> {
 }
 
 /// A script's bytes as text loom may show and run: UTF-8 with no NUL and nothing invisible but tabs and line ends,
-/// so what the owner reads is what bash runs; no `$0` or `BASH_SOURCE`, which name no file under `bash -c`; and a
-/// shebang, if any, naming bash or sh.
+/// so what the owner reads is what bash runs; nothing that looks for its own file, which has none under `bash -c`;
+/// and a shebang, if any, naming bash or sh.
 pub fn checked_text(bytes: &[u8]) -> std::result::Result<&str, String> {
     if bytes.contains(&0) {
         return Err("it holds a NUL byte".into());
@@ -103,11 +103,23 @@ pub fn checked_text(bytes: &[u8]) -> std::result::Result<&str, String> {
             return Err(format!("line {} holds an invisible character (U+{:04X})", n + 1, c as u32));
         }
     }
-    if let Some(name) = ["$0", "${0", "BASH_SOURCE"].iter().find(|n| text.contains(**n)) {
-        return Err(format!("it reads {name}, which names no file when loom runs it: use full paths instead"));
+    if let Some(line) = text.lines().find(|l| names_itself(l)) {
+        return Err(format!(
+            "it finds its own file (`{}`), and there is none when loom runs it: use full paths instead",
+            line.trim()
+        ));
     }
     Shell::of(text)?;
     Ok(text)
+}
+
+/// A line that takes the script's own path: `BASH_SOURCE`, `${0…}`, or `$0` handed to dirname, basename, readlink or
+/// realpath. `$0` elsewhere (awk's `{print $0}`, a price like `$0.50`) is left alone.
+fn names_itself(line: &str) -> bool {
+    let path_tools = ["dirname", "basename", "readlink", "realpath"];
+    line.contains("BASH_SOURCE")
+        || line.contains("${0")
+        || (line.contains("$0") && path_tools.iter().any(|t| line.contains(t)))
 }
 
 /// The shell a script runs under, from its shebang: bash when it names none, with the shebang's options kept.

@@ -11,7 +11,6 @@ struct NeedsYouCard: View {
     /// The ask's card, for its fields to copy.
     var card: JSON?
 
-    @Environment(SendLater.self) private var later: SendLater?
 
     private var state: String { row["state"].string ?? "ready" }
 
@@ -97,14 +96,9 @@ struct NeedsYouCard: View {
         return now
     }
 
-    /// Sends a button's act through Needs you's one path (`SendLater.choose`); off Needs you it goes at once.
+    /// Sends a button's act the one way Needs you sends answers (`Drafts.send`).
     private func send(_ choice: NeedChoice) {
-        let (model, id) = (model, row["id"].text)
-        if let later {
-            later.choose(choice, for: id, model: model)
-        } else {
-            Task { await model.act(choice.op, choice.args, done: "\(id): \(choice.label)") }
-        }
+        model.drafts.send(choice, for: row["id"].text)
     }
 }
 

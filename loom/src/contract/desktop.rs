@@ -301,6 +301,18 @@ pub struct CloneSetArgs {
 pub struct DecisionAnswerArgs {
     pub id: String,
     pub answer: String,
+    /// The ask as the owner saw it when he answered: refused if it has been reworded since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<AskSeen>,
+}
+
+/// An ask's words and options as a page showed them.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSeen {
+    pub what: String,
+    pub ask: String,
+    pub options: Vec<String>,
 }
 
 /// `settings.set`: a new value, or null to go back to the default.

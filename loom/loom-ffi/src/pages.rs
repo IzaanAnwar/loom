@@ -2148,6 +2148,36 @@ mod tests {
         }
     }
 
+    /// An answer carries the ask as the owner saw it; loom refuses it once the ask reads differently.
+    #[test]
+    fn an_answer_to_a_reworded_ask_is_refused() {
+        let mut app = scratch("needs-seen");
+        let ask = loom::domain::input::DecisionAsk {
+            kind: DecisionKind::Decision,
+            what: "Name the export".into(),
+            ask: "Short or long name?".into(),
+            unblocks: "the export ships".into(),
+            options: vec!["Short".into(), "Long".into()],
+            gate_for: None,
+            work_id: None,
+        };
+        let id = app.write(Source::Ui, |tx, ctx| Ok(decide::ask(tx, ctx, &ask)?.id)).unwrap();
+        let answer = |ask: &str| DecisionAnswerArgs {
+            id: id.clone(),
+            answer: "Short".into(),
+            seen: Some(AskSeen {
+                what: "Name the export".into(),
+                ask: ask.into(),
+                options: vec!["Short".into(), "Long".into()],
+            }),
+        };
+        let refused = crate::runtime::answer(&mut app, answer("Short name?"));
+        assert!(refused.unwrap_err().message.contains("changed"), "a reworded ask refuses the answer");
+        crate::runtime::answer(&mut app, answer("Short or long name?")).unwrap();
+        let d = app.read(|r, _| need_decision(r, &id)).unwrap();
+        assert_eq!(d.answer.as_deref(), Some("Short"));
+    }
+
     /// Apply sets the asked value through the settings path, then answers the ask.
     #[test]
     fn apply_sets_the_value_shown_and_answers() {

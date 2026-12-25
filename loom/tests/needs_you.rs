@@ -1034,8 +1034,14 @@ fn a_script_is_shown_exactly_as_it_runs() {
     assert!(refused(&mut env, "latin1.sh", b"echo caf\xe9\n").contains("UTF-8"));
     assert!(refused(&mut env, "py.sh", b"#!/usr/bin/env python3\nprint(1)\n").contains("not bash or sh"));
     assert!(refused(&mut env, "opts.sh", b"#!/bin/bash -c\necho hi\n").contains("shebang passes"));
-    assert!(refused(&mut env, "self.sh", b"cd \"$(dirname \"$0\")\"\n").contains("$0"));
+    assert!(refused(&mut env, "self.sh", b"cd \"$(dirname \"$0\")\"\n").contains("its own file"));
     assert!(refused(&mut env, "source.sh", b"here=${BASH_SOURCE[0]}\n").contains("BASH_SOURCE"));
+    assert!(refused(&mut env, "trim.sh", b"name=${0##*/}\n").contains("its own file"));
+    for (name, text) in [("awk.sh", "awk '{print $0}' list.txt\n"), ("price.sh", "echo 'costs $0.50'\n")] {
+        let script = dir.join(name);
+        std::fs::write(&script, text).unwrap();
+        assert!(ask_run(&mut env, &script, &dir).is_ok(), "{name}: $0 that isn't the script's own path is fine");
+    }
 
     let script = dir.join("strict.sh");
     std::fs::write(&script, "#!/bin/bash -e\nfalse\necho not-reached\n").unwrap();

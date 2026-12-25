@@ -10,7 +10,6 @@ struct TodayView: View {
     /// jumps under an ask still fading out. Arriving needs no wait: the data says it in the same frame.
     @State private var asksLeaving = false
     /// An answer sent from the keyboard, waiting 10 seconds for Undo.
-    @State private var later = SendLater()
     /// The row H is holding, while its reason is asked.
     @State private var holding: Need?
     @State private var holdReason = ""
@@ -58,15 +57,17 @@ struct TodayView: View {
                     .pageColumn(sideBySide ? asksWidth + Metrics.sideGap + Self.sideColumn : Metrics.column)
                 }
                 .pageScroll()
-                .modifier(NeedKeys(model: model, needs: board.owner ? Need.all(board) : [], later: later, holding: $holding))
-                .environment(later)
-                // An ordinary setting's Apply asks here, whether a click, a key or VoiceOver pressed it.
-                .confirmationDialog(later.confirming?.choice.confirm?.title ?? "Apply?",
-                                    isPresented: Binding(get: { later.confirming != nil }, set: { if !$0 { later.confirming = nil } })) {
-                    Button("Apply") { later.confirmed(model: model) }
-                    Button("Cancel", role: .cancel) { later.confirming = nil }
-                } message: {
-                    Text(later.confirming?.choice.confirm?.message ?? "")
+                .modifier(NeedKeys(model: model, needs: board.owner ? Need.all(board) : [], holding: $holding))
+                // An ordinary setting's Apply asks here, whether a click, a key or VoiceOver pressed it. The button acts
+                // on the request it was shown for, so the sheet closing first can't lose it.
+                .confirmationDialog(model.drafts.confirming?.choice.confirm?.title ?? "Apply?",
+                                    isPresented: Binding(get: { model.drafts.confirming != nil },
+                                                         set: { if !$0 { model.drafts.confirming = nil } }),
+                                    presenting: model.drafts.confirming) { pending in
+                    Button("Apply") { model.drafts.confirmed(pending) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { pending in
+                    Text(pending.choice.confirm?.message ?? "")
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .alert("Hold \(holding?.id ?? "it")", isPresented: Binding(get: { holding != nil }, set: { if !$0 { holding = nil } })) {
@@ -84,7 +85,7 @@ struct TodayView: View {
                     let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }
                     if let need {
                         withMotion(Motion.fold) { model.openNeed = need.id }
-                        model.chosenNeed = need.id
+                        model.drafts.choose(need.id)
                         reader.scrollTo(need.id, anchor: .top)
                     } else {
                         model.notice = "That ask is no longer open"
@@ -104,8 +105,8 @@ struct TodayView: View {
         return VStack(alignment: .leading, spacing: 0) {
             PageHeadline(title: headline(board), lead: lead(board, needs), stakes: board.owner ? held(needs) : nil)
             if board.owner {
-                SendLaterBar(later: later)
-                BulkBar(model: model, bulk: board.bulk)
+                SendLaterBar(drafts: model.drafts)
+                NeedsBulkBar(model: model, bulk: board.bulk)
                 RanScripts(runs: board.ranScripts)
                 NeedList(model: model, needs: needs) { withMotion(Motion.close) { asksLeaving = false } }
                 if !needs.isEmpty { NeedKeysHint() }
