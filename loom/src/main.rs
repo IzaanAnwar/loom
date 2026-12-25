@@ -7,6 +7,9 @@ use loom::cli::{self, Cli, app::App};
 use loom::error::ErrorBody;
 
 fn main() -> ExitCode {
+    if cli::core::cargo_shim::invoked_as_cargo() {
+        return ExitCode::from(cli::core::cargo_shim::run().clamp(0, 255) as u8);
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {

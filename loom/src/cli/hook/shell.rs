@@ -7,8 +7,22 @@ const MAX_DEPTH: usize = 4;
 /// The simple commands of `line`, split on `;`, `&`, `&&`, `||`, `|`, newlines and parentheses, quotes removed and
 /// heredoc bodies skipped.
 pub fn commands(line: &str) -> Vec<Vec<String>> {
+    pieces(line).into_iter().map(|p| p.words).collect()
+}
+
+/// One simple command of a line and the separators on either side of it (`&&`, `|`, `(`; empty at the line's ends).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub before: String,
+    pub words: Vec<String>,
+    pub after: String,
+}
+
+/// `commands`, with the separators around each command.
+pub fn pieces(line: &str) -> Vec<Piece> {
     let chars: Vec<char> = line.chars().collect();
-    let mut out = Vec::new();
+    let mut out: Vec<Piece> = Vec::new();
+    let mut ops = String::new();
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
@@ -68,11 +82,22 @@ pub fn commands(line: &str) -> Vec<Vec<String>> {
                 }
                 heredocs.push((delim, strip_tabs));
             }
+            // A redirect's `&` (`2>&1`, `<&3`, `&>log`) is part of the word, not a command separator: `cargo test 2>&1`
+            // is one command, never `cargo test 2>` and a program named `1`.
+            '&' if in_word && word.ends_with(['>', '<']) || chars.get(i) == Some(&'>') => {
+                in_word = true;
+                word.push('&');
+            }
             ';' | '&' | '|' | '\n' | '(' | ')' => {
                 flush(&mut words, &mut word, &mut in_word);
                 if !words.is_empty() {
-                    out.push(std::mem::take(&mut words));
+                    out.push(Piece {
+                        before: std::mem::take(&mut ops),
+                        words: std::mem::take(&mut words),
+                        after: String::new(),
+                    });
                 }
+                ops.push(c);
                 if c == '\n' {
                     i = skip_heredocs(&chars, i, &mut heredocs);
                 }
@@ -86,7 +111,13 @@ pub fn commands(line: &str) -> Vec<Vec<String>> {
     }
     flush(&mut words, &mut word, &mut in_word);
     if !words.is_empty() {
-        out.push(words);
+        out.push(Piece { before: std::mem::take(&mut ops), words, after: String::new() });
+    }
+    for i in 1..out.len() {
+        out[i - 1].after = out[i].before.clone();
+    }
+    if let Some(last) = out.last_mut() {
+        last.after = ops;
     }
     out
 }
@@ -139,6 +170,9 @@ const WRAPPERS: &[Wrapper] = &[
     },
     Wrapper { name: "caffeinate", value_flags: &["-t", "-w"], leading_words: 0 },
     Wrapper { name: "stdbuf", value_flags: &["-i", "-o", "-e"], leading_words: 0 },
+    // `lockf [-kns] [-t secs] file command` and `flock [opts] file command`: the file is no program.
+    Wrapper { name: "lockf", value_flags: &["-t"], leading_words: 1 },
+    Wrapper { name: "flock", value_flags: &["-w", "--timeout", "-E", "--conflict-exit-code"], leading_words: 1 },
 ];
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
 /// Shell words that open a compound command; the program comes after them (`if git push …`, `{ git push …; }`).
@@ -177,11 +211,13 @@ pub struct Prefix<'a> {
     pub assigned: Vec<(&'a str, Option<&'a str>)>,
     pub unset: Vec<&'a str>,
     pub clears_env: bool,
+    /// A wrapper runs the program in another folder (`env -C`) or many times over (`xargs`).
+    pub moves: bool,
     pub program: &'a [String],
 }
 
 pub fn prefix(cmd: &[String]) -> Prefix<'_> {
-    let mut p = Prefix { assigned: Vec::new(), unset: Vec::new(), clears_env: false, program: &[] };
+    let mut p = Prefix { assigned: Vec::new(), unset: Vec::new(), clears_env: false, moves: false, program: &[] };
     let mut i = 0;
     while i < cmd.len() {
         let w = cmd[i].as_str();
@@ -195,6 +231,7 @@ pub fn prefix(cmd: &[String]) -> Prefix<'_> {
             continue;
         }
         let Some(wrapper) = WRAPPERS.iter().find(|wr| wr.name == basename(w)) else { break };
+        p.moves |= wrapper.name == "xargs";
         i += 1;
         while i < cmd.len() && cmd[i].starts_with('-') && !is_assignment(&cmd[i]) {
             let flag = cmd[i].as_str();
@@ -203,6 +240,12 @@ pub fn prefix(cmd: &[String]) -> Prefix<'_> {
                 break;
             }
             if wrapper.name == "env" {
+                let short = flag.strip_prefix('-').filter(|f| !f.starts_with('-'));
+                if flag.starts_with("--chdir")
+                    || short.is_some_and(|f| f.split('u').next().is_some_and(|f| f.contains('C')))
+                {
+                    p.moves = true;
+                }
                 if CLEAR_ENV.contains(&flag) {
                     p.clears_env = true;
                 } else if let Some(name) = flag.strip_prefix("--unset=") {
@@ -638,6 +681,20 @@ pub fn quote(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Each command carries the separators around it, so a reader can tell `&&` from a pipe or a subshell.
+    #[test]
+    fn a_line_splits_into_commands_with_their_separators() {
+        let p = pieces("cd a && cargo test 2>&1 | tail -5; (cd b) &");
+        let around: Vec<(&str, &str, &str)> =
+            p.iter().map(|p| (p.before.as_str(), p.words[0].as_str(), p.after.as_str())).collect();
+        assert_eq!(around, [("", "cd", "&&"), ("&&", "cargo", "|"), ("|", "tail", ";("), (";(", "cd", ")&")]);
+        assert_eq!(p[1].words, ["cargo", "test", "2>&1"], "a redirect's & is no separator");
+        assert!(prefix(&["env".into(), "-C".into(), "../b".into(), "cargo".into()]).moves);
+        assert!(prefix(&["env".into(), "--chdir=../b".into(), "cargo".into()]).moves);
+        assert!(!prefix(&["env".into(), "-u".into(), "X".into(), "cargo".into()]).moves);
+        assert!(prefix(&["xargs".into(), "cargo".into()]).moves);
+    }
+
     fn words(line: &str) -> Vec<Vec<String>> {
         commands(line)
     }
@@ -688,6 +745,13 @@ mod tests {
     }
 
     #[test]
+    fn a_redirects_ampersand_splits_no_command() {
+        assert_eq!(words("cargo test 2>&1 | tail -5"), [vec!["cargo", "test", "2>&1"], vec!["tail", "-5"]]);
+        assert_eq!(words("make e2e &>log && ls"), [vec!["make", "e2e", "&>log"], vec!["ls"]]);
+        assert_eq!(words("sleep 1 & ls"), [vec!["sleep", "1"], vec!["ls"]], "a background `&` still ends one");
+    }
+
+    #[test]
     fn heredoc_bodies_are_skipped() {
         assert_eq!(words("cat > a <<EOF\nrm -rf /\nEOF\nls"), [vec!["cat", ">", "a"], vec!["ls"]]);
         assert_eq!(words("cat <<'X'\nx\nX"), [vec!["cat"]]);
@@ -695,9 +759,15 @@ mod tests {
 
     #[test]
     fn wrappers_with_their_options() {
-        for line in
-            ["timeout 900 cargo test", "timeout -k 5 1h cargo test", "xargs -n 1 cargo test", "stdbuf -o L cargo test"]
-        {
+        for line in [
+            "timeout 900 cargo test",
+            "timeout -k 5 1h cargo test",
+            "xargs -n 1 cargo test",
+            "stdbuf -o L cargo test",
+            "lockf -k /t/.lock cargo test",
+            "lockf -t 30 /t/.lock cargo test",
+            "flock -w 5 /t/.lock cargo test",
+        ] {
             assert_eq!(split_program(&words(line)[0]).unwrap().0, "cargo", "{line}");
         }
     }

@@ -68,8 +68,12 @@ ancestors = ["claude", "codex"]
 lost_after = "15m"
 
 # Checked by `run start` and `next`; shown on the board strip as load against the limit.
+# Builders follow the machine: as many as free disk above `[guard] min_disk_gb` and free memory hold builds
+# of the size loom measured, and an account with none live always starts one. Until a heavy run was measured (or where
+# loom can't read the machine), one builder per heavy slot (`[domain.heavy] holders`). `builders = N` here (or `loom capacity set builders N`, dropped with `loom
+# capacity unset builders`) is a ceiling on top, never a default. Each Claude account runs up to 4 builders, every pool
+# together (in code): a ceiling or a pool lowers that, never raises it.
 [capacity]
-builders = 4
 review.owner = 6
 review.team = 8
 # PRs with no activity (commits, reviews, comments) for this many days are "stale", not owner load.
@@ -425,12 +429,12 @@ roots = []
 "delivery.escalate_after" = "10m"
 "delivery.unreachable_after" = "5m"
 "scheduler.cache_ttl" = "24h"
-"clean.auto_below_gb" = "12"
-"clean.build_idle" = "2h"
 "rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
-# Paths and repos that are yours to set: "scheduler.target_root" (each worktree's cargo builds), "clean.worktrees"
-# (where builders' worktrees live), "rules.loom_repo" (the repo key loom-scoped rules apply to).
+# Paths and repos that are yours to set: "scheduler.target_root" (where a repo's worktrees share one cargo folder per
+# toolchain: an absolute path, `~/…`, or `cache` for the user's cache folder; empty, the default, is off),
+# "clean.shared_keep_gb" (how much of the workspace's own outputs all shared folders keep together), "clean.worktrees" (where builders' worktrees live), "rules.loom_repo" (the repo key
+# loom-scoped rules apply to).
 
 # Older `name@marketplace` ids of this plugin: `loom plugin update` moves a config dir that has one to `loom@loom`.
 [plugin]
