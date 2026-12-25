@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { h } from '../dom';
+import { ago } from './clock';
 import type { Places } from './layout';
 import type { TownModel } from './model';
 import type { SceneSpec } from './spec';
@@ -51,8 +52,14 @@ export class Labels {
   private objects = new Map<string, { o: CSS2DObject; key: string }>();
   /** Resident tags in priority order, for decluttering. */
   private tagOrder: string[] = [];
+  /** Tags speaking now, with the timer that ends their words. */
+  private readonly speaking = new Map<string, number>();
+  private lastDistance = 0;
 
-  constructor(private readonly onPick: (t: Target) => void) {}
+  constructor(
+    private readonly onPick: (t: Target) => void,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   /** One label per key: made once, its content replaced only when its text changes. */
   private place(key: string, at: [number, number, number], content: string, make: () => HTMLElement) {
@@ -81,10 +88,13 @@ export class Labels {
     const seen = new Set<string>();
     const keep = (key: string) => seen.add(key);
     for (const d of model.districts.values()) {
-      const stats = `${d.shipped} shipped · ${d.review} in review${d.landed ? ` · +${d.landed} overnight` : ''}`;
+      // a street with nobody home says who worked there last, and when
+      const last = d.lots === 0 && d.last ? `${d.last.by ? `${d.last.by} · ` : ''}${ago(Date.parse(d.last.at) / 1000, this.now())}` : '';
+      const stats = last ? `${d.shipped} shipped${d.review ? ` · ${d.review} in review` : ''}` : `${d.shipped} shipped · ${d.review} in review${d.landed ? ` · +${d.landed} today` : ''}`;
+      const said = last ? `${stats}; last worked ${last.includes(' · ') ? `by ${last.replace(' · ', ', ')}` : last}` : stats;
       keep(`d:${d.id}`);
-      this.place(`d:${d.id}`, [d.x, 0.6, d.z + 11.2], d.name + stats + d.hue, () => {
-        const b = this.button('district', { kind: 'district', id: d.id }, `${d.name}: ${stats}`, h('span', { class: 'name' }, d.name), h('span', { class: 'stats' }, stats));
+      this.place(`d:${d.id}`, [d.x, 0.6, d.z + 11.2], d.name + stats + last + d.hue, () => {
+        const b = this.button(`district${last ? ' quiet' : ''}`, { kind: 'district', id: d.id }, `${d.name}: ${said}`, h('span', { class: 'name' }, d.name), h('span', { class: 'stats' }, stats), last ? h('span', { class: 'stats last' }, `last worked: ${last}`) : '');
         b.style.setProperty('--hue', d.hue);
         return b;
       });
@@ -95,7 +105,7 @@ export class Labels {
       this.place(`p:${id}`, at, title + value + urgent, () => this.button(`lm${urgent ? ' urgent' : ''}`, { kind: 'place', id }, `${title}: ${value}`, icon(id), h('b', {}, title), value ? h('span', { class: 'v' }, value) : ''));
     };
     lm('door', 'Your door', `${s.need_you} need you`, [places.owner.x, 12.2, places.owner.z], s.need_you > 0);
-    lm('hall', 'Town hall', `${s.laws} laws`, [places.hall.x, 13.8, places.hall.z]);
+    lm('hall', 'Town hall', `${s.laws} ${s.laws === 1 ? 'law' : 'laws'}`, [places.hall.x, 13.8, places.hall.z]);
     lm('everyone', 'Everyone', 'the plaza', [0, 3.8, 3.5]);
     lm('yard', 'Workshop yard', `${s.yard} experiments`, [places.yard.x, 4.6, places.yard.z - places.yard.d / 2]);
     lm('memory', 'Memory lane', `${s.plaques} plaques`, [0, 3.2, places.memory.z + 4]);
@@ -146,6 +156,7 @@ export class Labels {
   /** Lays the labels out so none covers another (see `declutter.ts`), and shrinks roadblock chips to their icon
    *  from city distance. It reads the laid-out boxes. */
   declutter(camDistance: number) {
+    this.lastDistance = camDistance;
     const far = camDistance > FAR_LABELS_M;
     const items: Item[] = [];
     const els = new Map<string, HTMLElement>();
@@ -160,7 +171,9 @@ export class Labels {
       const kind: Item['kind'] = key.startsWith('r:') ? 'name' : key.startsWith('d:') || key.startsWith('p:') ? 'fixed' : 'chip';
       byKind[kind].push({ key, el });
     }
-    byKind.name.sort((a, b) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0));
+    // who is speaking now wins its place: its words must show
+    const speaking = (k: string) => (this.speaking.has(k) ? 0 : 1);
+    byKind.name.sort((a, b) => speaking(a.key) - speaking(b.key) || (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0));
     for (const kind of ['fixed', 'name', 'chip'] as const)
       for (const { key, el } of byKind[kind]) {
         const r = el.getBoundingClientRect();
@@ -185,21 +198,38 @@ export class Labels {
     }
   }
 
+  /** Moves resident `id`'s tag over its walking body. */
+  follow(id: string, x: number, z: number) {
+    const o = this.objects.get(`r:${id}`)?.o;
+    if (o) o.position.set(x, o.position.y, z);
+  }
+
   /** A speech bubble over a resident's name for a few seconds, drawn by the page, not the GPU: no frame is asked
    *  for. False when the resident's tag is not on screen. */
   say(id: string, text: string, ms = BUBBLE_MS): boolean {
-    const tag = this.objects.get(`r:${id}`)?.o.element;
-    if (!tag?.isConnected || tag.style.display === 'none' || tag.classList.contains('gone')) return false;
+    const key = `r:${id}`;
+    const tag = this.objects.get(key)?.o.element;
+    if (!tag?.isConnected || tag.style.display === 'none') return false;
     const r = tag.getBoundingClientRect();
     if (r.right < 0 || r.bottom < 0 || r.left > innerWidth || r.top > innerHeight) return false;
     tag.querySelector('.say-bubble')?.remove();
     const b = h('span', { class: 'say-bubble', 'aria-hidden': 'true' }, text);
     tag.append(b);
-    setTimeout(() => b.remove(), ms);
+    // a tag another hid comes forward while it speaks
+    clearTimeout(this.speaking.get(key));
+    this.speaking.set(
+      key,
+      window.setTimeout(() => {
+        b.remove();
+        this.speaking.delete(key);
+      }, ms),
+    );
+    if (tag.classList.contains('gone')) this.declutter(this.lastDistance);
     return true;
   }
 
   dispose() {
+    for (const t of this.speaking.values()) clearTimeout(t);
     for (const { o } of this.objects.values()) o.element.remove();
     this.objects.clear();
   }

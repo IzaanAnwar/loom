@@ -2,7 +2,7 @@
 // target can interrupt a move at any frame. Under reduced motion nothing eases, loops stop and walks become
 // fades. Pure numbers: the stage applies them to three.js objects.
 
-export type Pose = 'type' | 'lean' | 'sleep' | 'wave' | 'bye' | 'wait' | 'talk' | 'coffee' | 'walk' | 'carry';
+export type Pose = 'type' | 'lean' | 'sleep' | 'wave' | 'bye' | 'wait' | 'talk' | 'coffee' | 'walk' | 'carry' | 'raise';
 
 /** Joint targets in radians, and the body's height. */
 export interface Joints {
@@ -22,7 +22,7 @@ export interface Joints {
   standOff: number;
 }
 
-export const SEATED: ReadonlySet<Pose> = new Set(['type', 'lean', 'sleep']);
+export const SEATED: ReadonlySet<Pose> = new Set(['type', 'lean', 'sleep', 'raise']);
 
 /** The share of the way to its target a value moves this frame: 1 (a jump) under reduced motion. */
 export function ease(dt: number, k: number, reduced: boolean): number {
@@ -66,6 +66,10 @@ export function poseTargets(pose: Pose, ph: number, scale: number, reduced: bool
       break;
     case 'lean':
       Object.assign(t, { torsoX: -0.3, headX: -0.18, aLx: -2.65, aLz: 0.55, aRx: -2.65, aRz: -0.55, lLt: -1.25, lRt: -1.25, lLk: 1.1, lRk: 1.1 });
+      break;
+    case 'raise':
+      // seated at the desk, one hand up high and swaying a little: a question for the owner
+      Object.assign(t, sit, { torsoX: 0.04, headX: -0.12, aLx: -1.2, aRx: -3.05, aRz: -0.12 + Math.sin(ph * 3) * 0.14 * loop });
       break;
     case 'sleep':
       Object.assign(t, sit, { torsoX: 0.5, headX: 0.42, headZ: 0.28, aLx: -1.05, aRx: -1.05 });

@@ -3,8 +3,8 @@
 // two draws. A resident's boxes ride an invisible skeleton posed by the shared motion rules; up close (the street
 // tier) it moves, from the district it holds its pose.
 import * as THREE from 'three';
-import { eyeOpen, poseTargets, type Pose as RigPose } from '../../motion';
-import { RIG_POSE } from '../poses';
+import { eyeOpen, poseTargets, walkSpeed, type Pose as RigPose } from '../../motion';
+import { RIG_POSE, WALK_MAX, walkTop } from '../poses';
 import type { ResidentNode } from '../spec';
 import { Blocks, type VoxelMaterials } from './blocks';
 import { mix } from './world';
@@ -186,7 +186,20 @@ interface Person {
   node: ResidentNode;
   /** The node's fields when last posed, to skip a still resident. */
   posed: string;
+  /** Where the body is now: it walks to the node's spot when that moves. */
+  x: number;
+  z: number;
+  yaw: number;
+  /** Walking: its speed, its top speed for this walk, and how far it went (the stride's phase). */
+  v: number;
+  top: number;
+  walked: number;
 }
+
+/** Further than this, a resident is simply there: across the whole town. */
+const WALK_FAR = 260;
+/** A move shorter than this is a step in place, not a walk. */
+const ARRIVED = 0.05;
 
 function skeleton(): Rig {
   const g = () => new THREE.Group();
@@ -299,6 +312,10 @@ export class VoxelPeople {
         this.people.set(n.key, (p = made));
       }
       p.node = n;
+      // a new spot is walked to; under reduced motion, or from far away, it is a jump
+      const far = Math.hypot(n.x - p.x, n.z - p.z);
+      if (reduced || n.lod < 1 || far > WALK_FAR) Object.assign(p, { x: n.x, z: n.z, yaw: n.yaw, v: 0 });
+      else if (far > ARRIVED) p.top = walkTop(far);
       const state = `${n.x},${n.z},${n.yaw},${n.pose},${n.lod}`;
       if (state !== p.posed) {
         p.posed = state;
@@ -317,6 +334,45 @@ export class VoxelPeople {
         any = true;
       }
     if (any) this.commit();
+  }
+
+  /** Whether anyone is walking: the stage draws at the motion rate until all arrive. */
+  get walking() {
+    for (const p of this.people.values()) if (this.walks(p)) return true;
+    return false;
+  }
+
+  private walks(p: Person) {
+    return Math.hypot(p.node.x - p.x, p.node.z - p.z) > ARRIVED;
+  }
+
+  /** Moves every walker `dt` seconds along; true while someone still walks. */
+  step(dt: number, reduced: boolean, t: number): boolean {
+    let any = false,
+      moved = false;
+    for (const p of this.people.values()) {
+      if (!this.walks(p)) continue;
+      const dx = p.node.x - p.x,
+        dz = p.node.z - p.z,
+        remain = Math.hypot(dx, dz);
+      p.v = walkSpeed(p.v, dt, remain, p.top);
+      const d = Math.min(remain, p.v * dt);
+      p.x += (dx / remain) * d;
+      p.z += (dz / remain) * d;
+      p.walked += d;
+      p.yaw = Math.atan2(dx, dz);
+      if (!this.walks(p)) Object.assign(p, { x: p.node.x, z: p.node.z, yaw: p.node.yaw, v: 0 });
+      else any = true;
+      this.pose(p, t, reduced);
+      moved = true;
+    }
+    if (moved) this.commit();
+    return any;
+  }
+
+  /** Where each walker's body is now, for its name tag to follow. */
+  *walkers(): Iterable<{ id: string; x: number; z: number }> {
+    for (const p of this.people.values()) if (p.v > 0 || this.walks(p)) yield { id: p.node.id, x: p.x, z: p.z };
   }
 
   get fullCount() {
@@ -355,14 +411,15 @@ export class VoxelPeople {
     this.heads.setColorAt(slot, color.set(c.skin));
     this.cubes.instanceColor!.needsUpdate = this.heads.instanceColor!.needsUpdate = true;
     this.top = Math.max(this.top, slot + 1);
-    return { slot, rig, parts, scale, phase: (h % 100) / 16, beat: 1 + (h % 37) / 9, node: n, posed: '' };
+    return { slot, rig, parts, scale, phase: (h % 100) / 16, beat: 1 + (h % 37) / 9, node: n, posed: '', x: n.x, z: n.z, yaw: n.yaw, v: 0, top: WALK_MAX, walked: 0 };
   }
 
   private pose(p: Person, t: number, reduced: boolean) {
     const r = p.rig,
       n = p.node,
-      pose: RigPose = RIG_POSE[n.pose];
-    const T = poseTargets(pose, t + p.phase, p.scale, reduced);
+      walking = this.walks(p),
+      pose: RigPose = walking ? 'walk' : RIG_POSE[n.pose];
+    const T = poseTargets(pose, t + p.phase, p.scale, reduced, p.walked);
     r.body.position.y = T.body;
     r.torso.rotation.x = T.torsoX;
     r.head.rotation.set(T.headX, 0, T.headZ);
@@ -373,13 +430,13 @@ export class VoxelPeople {
     r.shinL.rotation.x = T.lLk;
     r.shinR.rotation.x = T.lRk;
     r.eyes.scale.y = n.lod === 2 ? eyeOpen(pose, t, p.beat, reduced) : pose === 'sleep' ? 0.12 : 1;
-    r.root.position.set(n.x, 0, n.z);
-    r.root.rotation.y = n.yaw;
+    r.root.position.set(p.x, 0, p.z);
+    r.root.rotation.y = walking ? p.yaw : n.yaw;
     r.root.updateMatrixWorld(true);
     p.parts.forEach((q, k) => this.cubes.setMatrixAt(p.slot * PARTS + k, M.multiplyMatrices(q.bone.matrixWorld, q.m)));
     this.heads.setMatrixAt(p.slot, M.multiplyMatrices(r.head.matrixWorld, HEAD));
     const b = 0.95 * p.scale;
-    this.blobs.setMatrixAt(p.slot, B4.compose(BV.set(n.x, this.ground(n.x, n.z, 0.35) + 0.02, n.z), BQ, BS.set(b, 1, b)));
+    this.blobs.setMatrixAt(p.slot, B4.compose(BV.set(p.x, this.ground(p.x, p.z, 0.35) + 0.02, p.z), BQ, BS.set(b, 1, b)));
   }
 
   /** Visits every box of resident `id` (the head too), as the outline draws them. */
@@ -394,7 +451,7 @@ export class VoxelPeople {
   /** Where resident `id` stands and its drawn scale. */
   feet(id: string) {
     const p = this.byId(id);
-    return p ? { x: p.node.x, y: 0, z: p.node.z, scale: p.scale } : null;
+    return p ? { x: p.x, y: 0, z: p.z, scale: p.scale } : null;
   }
 
   private byId(id: string): Person | null {

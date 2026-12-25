@@ -652,6 +652,8 @@ final class TodayModel {
         case "session": showSession(id)
         case "settings": openSettings()
         case "board", "agents": page = .work
+        // the town is Room's world now
+        case "town": page = .room
         default:
             if let place = Destination(rawValue: host) { page = place }
         }

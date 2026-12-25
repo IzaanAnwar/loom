@@ -3,7 +3,7 @@
 // wait, and chimney smoke while the session is busy. A home is one mesh, rebuilt only when its shape changes;
 // windows and desk lamps switch in place.
 import * as THREE from 'three';
-import { seatAt } from '../layout';
+import { COFFEE, seatAt } from '../layout';
 import type { HomeNode, Pane } from '../spec';
 import { PAL } from './atlas';
 import { Blocks, setRange, type Mark, type Tiles, type VoxelMaterials } from './blocks';
@@ -67,6 +67,17 @@ function desk(B: Blocks, signs: SignSheet, x: number, z: number, w: number, hue:
   const s = item ? signs.card(item) : null;
   if (s) B.box(x - 0.45, 0.24, z + 0.36, x + 0.45, 0.58, z + 0.37, 'sign', '#ffffff', { faces: ['pz'], rect: s.rect });
   return { glow, card: s ? item : undefined };
+}
+
+/** The coffee corner beside the house: a counter with a machine and two cups, where idle helpers stand. */
+function coffeeCorner(B: Blocks) {
+  const { x, z } = COFFEE;
+  B.box(x - 0.4, 0, z - 0.4, x + 0.4, 0.95, z + 0.4, 'plank', '#9A6A48');
+  B.box(x - 0.48, 0.95, z - 0.48, x + 0.48, 1.03, z + 0.48, 'darkwood');
+  B.box(x - 0.22, 1.03, z - 0.3, x + 0.18, 1.5, z + 0.05, 'iron');
+  B.box(x - 0.12, 1.22, z + 0.05, x + 0.08, 1.3, z + 0.14, 'glow', '#F2B84B', { faces: ['pz'] });
+  B.box(x + 0.22, 1.03, z + 0.1, x + 0.34, 1.16, z + 0.22, 'white', '#F7F3EA');
+  B.box(x - 0.34, 1.03, z + 0.18, x - 0.22, 1.16, z + 0.3, 'white', '#E86A5C');
 }
 
 export class VoxelHomes {
@@ -204,6 +215,7 @@ export class VoxelHomes {
     const own = desk(B, this.signs, 0, -0.42, 1.75, n.hue);
     // a stall per helper, two rows of four
     B.at(0, base, 0);
+    coffeeCorner(B);
     const cards: string[] = [];
     const stalls: Mark[] = [];
     const lot = { x: n.x, z: n.z, pinned: false };

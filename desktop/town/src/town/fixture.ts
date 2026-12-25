@@ -49,7 +49,7 @@ const SESSIONS: { name: string; district: string; lot: number; runtime: string; 
 const BLOCKS: BlockView[] = [
   { id: 'slot', kind: 'slot', title: '1 builder waits for a free slot · 6 of 6 in use', stops: ['s-haru'], since: isoAgo(104), root: 'slot', severity: 'slows', blast: { residents: 1, stopped: 1, since: minsAgo(26) }, district: 'loom', facts: [],
     clears: [{ label: 'Allow one more builder', op: 'capacity.set', args: { builders: 7, why: 'from the town: builders queued' }, act: 'ordinary', proof: false, who: 'owner', effect: 'builders 6 → 7' }] },
-  { id: 'ci', kind: 'ci', title: "Weft's CI stopped: billing limit", stops: ['s-kaze'], since: isoAgo(250), root: 'ci', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(232) }, district: 'weft', facts: [],
+  { id: 'ci', kind: 'ci', title: 'CI stopped in weft: GitHub refused to start the jobs of #20' , stops: ['s-kaze'], since: isoAgo(250), root: 'ci', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(232) }, district: 'weft', facts: [],
     clears: [{ label: 'Open GitHub billing', op: 'open.url', args: { url: 'https://github.com/settings/billing' }, act: 'ordinary', proof: false, who: 'owner' }] },
   { id: 'ask:D-12', kind: 'ask', title: 'D-12 waits on you: add weftco/weft-cli to the synced repos', stops: ['s-kai'], holder: 'owner', since: isoAgo(32), root: 'ask:D-12', severity: 'stops', blast: { residents: 1, stopped: 1, since: minsAgo(32) }, facts: [],
     clears: [
@@ -217,6 +217,96 @@ export function bigTown(n = 200): TownSnapshot {
   };
 }
 
+/** A town shaped like a real owner's on a busy day: 12 homes and 55 helpers over 9 repos, four of them with nobody
+ *  home, one repo with 22 shipped and 9 in review, and 11 questions open (6 Kai, 3 Shiro, 2 Haru). */
+export function ownerTown(): TownSnapshot {
+  const repos: [id: string, name: string, hue: string, shipped: number, review: number, lastMins: number, by: string][] = [
+    ['pki-infra', 'pki-infra', '#4A80DD', 22, 9, 3, 'Kai'],
+    ['loom', 'loom', '#8C67D6', 31, 4, 1, 'Haru'],
+    ['pki-app', 'pki-app', '#E15D6A', 8, 3, 12, 'Shiro'],
+    ['pki-agent', 'pki-agent', '#2FA7A0', 5, 2, 40, 'Kaze'],
+    ['columnardb', 'columnardb', '#C9A13B', 3, 1, 90, 'Ren'],
+    ['domains', 'domains', '#5FAE4E', 2, 1, 2 * DAY + 200, 'Kai'],
+    ['landing', 'landing', '#C25AA0', 4, 0, 5 * DAY, 'Shiro'],
+    ['notifier', 'notifier', '#5468C9', 1, 0, 9 * DAY, 'Kaze'],
+    ['engineering', 'engineering', '#7A8A9A', 0, 0, 21 * DAY, 'Haru'],
+  ];
+  const districts: DistrictView[] = repos.map(([id, name, hue, shipped, review, lastMins, by], i) => ({
+    id, name, hue, x: (i - 4) * 30, z: 0, pinned: false, lots: 0, shipped, review, landed: i < 2 ? 2 : 0,
+    items: [
+      ...Array.from({ length: Math.min(review, 12) }, (_, k) => ({ id: `${id.slice(0, 3).toUpperCase()}-${900 + k}`, title: REVIEW_TITLES[(i + k) % REVIEW_TITLES.length], state: 'review' as const, at: isoAgo(30 + k * 70) })),
+      ...Array.from({ length: Math.min(shipped, 12) }, (_, k) => ({ id: `${id.slice(0, 3).toUpperCase()}-${800 + k}`, title: SHIPPED_TITLES[(i * 3 + k) % SHIPPED_TITLES.length], state: 'shipped' as const, at: isoAgo(200 + k * 900) })),
+    ],
+    last: { at: isoAgo(lastMins), item: `${id.slice(0, 3).toUpperCase()}-900`, by },
+  }));
+  type S = { name: string; district: string; status: ResidentStatus; needs: number; helpers: number; action: string; block?: string };
+  const sessions: S[] = [
+    { name: 'Kai', district: 'pki-infra', status: 'busy', needs: 6, helpers: 9, action: 'reading the terraform plan for PKI-412' },
+    { name: 'Shiro', district: 'pki-app', status: 'busy', needs: 3, helpers: 6, action: 'editing issuer.ts for PKI-377' },
+    { name: 'Haru', district: 'loom', status: 'busy', needs: 2, helpers: 12, action: 'reviewing the town PR' },
+    { name: 'Kaze', district: 'pki-agent', status: 'busy', needs: 0, helpers: 5, action: 'running the agent tests' },
+    { name: 'Ren', district: 'columnardb', status: 'idle', needs: 0, helpers: 2, action: 'read the bench results' },
+    { name: 'Sora', district: 'pki-infra', status: 'busy', needs: 0, helpers: 4, action: 'applying the staging plan' },
+    { name: 'Mika', district: 'pki-infra', status: 'waiting', needs: 0, helpers: 3, action: 'waiting for CI on PKI-420' },
+    { name: 'Tomo', district: 'pki-infra', status: 'idle', needs: 0, helpers: 0, action: 'done with PKI-401' },
+    { name: 'Yori', district: 'loom', status: 'busy', needs: 0, helpers: 6, action: 'editing stage.ts' },
+    { name: 'Nao', district: 'loom', status: 'resting', needs: 0, helpers: 2, action: 'finished the sync fix' },
+    { name: 'Aki', district: 'pki-app', status: 'busy', needs: 0, helpers: 4, action: 'running the e2e suite' },
+    { name: 'Hiro', district: 'pki-agent', status: 'dark', needs: 0, helpers: 2, action: 'running tests' },
+  ];
+  const statuses: ResidentStatus[] = ['busy', 'busy', 'idle', 'busy', 'waiting', 'busy', 'idle'];
+  const residents: ResidentView[] = [];
+  const perLot = new Map<string, number>();
+  let k = 0;
+  for (const s of sessions) {
+    const d = districts.find((x) => x.id === s.district)!;
+    const lot = perLot.get(d.id) ?? 0;
+    perLot.set(d.id, lot + 1);
+    const id = `s-${s.name.toLowerCase()}`;
+    residents.push({ id, kind: 'session', name: s.name, full_name: s.name, handle: s.name, runtime: 'claude', district: d.id, lot: { x: d.x + lot * LOT_W, z: d.z, pinned: false }, status: s.status, action: s.action,
+      action_at: minsAgo(1 + (hashOf(id) % 9)), work: `${d.id.slice(0, 3).toUpperCase()}-${400 + lot}`, needs_you: s.needs || undefined, look_seed: hashOf(id) });
+    for (let h = 0; h < s.helpers; h++, k++) {
+      const given = GIVEN[(k * 7) % GIVEN.length];
+      residents.push({ id: `${id}/${given.toLowerCase()}${h}`, kind: 'helper', name: given, full_name: `${given} ${s.name}`, handle: `${s.name}/${ROLES[k % ROLES.length]}-${h + 1}`, role: ROLES[k % ROLES.length], runtime: 'claude', parent: id,
+        district: d.id, seat: h, status: statuses[k % statuses.length], action: 'running tests', action_at: minsAgo(k % 6), work: `${d.id.slice(0, 3).toUpperCase()}-${500 + k}`, look_seed: hashOf(`${id}/${h}`) });
+    }
+  }
+  for (const d of districts) d.lots = perLot.get(d.id) ?? 0;
+  const homes = residents.filter((r) => r.kind === 'session').length;
+  return {
+    cursor: { epoch: 'fixture-owner', seq: 1, tick: 1, v: 1 },
+    summary: { homes, helpers: residents.length - homes, need_you: OWNER_NEEDS.length, letters: 0, laws: 1, plaques: 0, yard: 0, disk_free_gb: 6, light: 'day' },
+    districts,
+    residents,
+    blocks: [],
+    letters: [],
+    hall: hall(fixtureLaws()),
+    yard: [],
+    plaques: [],
+  };
+}
+
+const REVIEW_TITLES = ['Rotate the intermediate CA', 'Issuer health endpoint', 'Split the renewal worker', 'Retry ACME orders on 429', 'Audit log export', 'Terraform state locking', 'Agent heartbeat backoff'];
+const SHIPPED_TITLES = ['OCSP stapling', 'CRL cache', 'Key escrow alarms', 'Staging plan diff', 'Cert inventory page', 'Renewal dashboard', 'DNS-01 solver', 'Billing webhooks', 'Agent self-update', 'Fleet tags', 'SSO login', 'Bulk revoke'];
+
+/** The owner town's 11 open questions: 6 from Kai, 3 from Shiro, 2 from Haru. */
+const OWNER_NEEDS: NeedRow[] = [
+  ...['Apply the staging plan for PKI-412?', 'Raise the issuer rate limit to 50/s?', 'Which region for the new HSM?', 'Merge PKI-405 on local proof?', 'Drop the legacy CRL path?', 'Ship PKI-420 to QA today?'].map(
+    (what, i): NeedRow => ({ id: `D-${30 + i}`, kind: 'decision', what, unblocks: 'Kai on PKI-412', state: 'ready', opened_at: isoAgo(10 + i * 17),
+      actions: [{ label: 'Yes', op: 'decision.answer', args: { id: `D-${30 + i}`, answer: 'yes' } }, { label: 'No', op: 'decision.answer', args: { id: `D-${30 + i}`, answer: 'no' } }] })),
+  ...['Keep the old issuer UI behind a flag?', 'Use the new colour for expired certs?', 'Release PKI-377 to prod'].map(
+    (what, i): NeedRow => ({ id: `D-${40 + i}`, kind: i === 2 ? 'gate' : 'decision', what, unblocks: 'Shiro on PKI-377', state: 'ready', opened_at: isoAgo(25 + i * 30),
+      actions: [{ label: i === 2 ? 'Approve' : 'Yes', op: 'decision.answer', args: { id: `D-${40 + i}`, answer: i === 2 ? 'Approve' : 'yes' }, touch_id: i === 2 }, { label: i === 2 ? 'Reject' : 'No', op: 'decision.answer', args: { id: `D-${40 + i}`, answer: i === 2 ? 'Reject' : 'no' } }] })),
+  ...['Allow a 13th builder?', 'Plan for the town play: 5 items'].map(
+    (what, i): NeedRow => ({ id: `D-${50 + i}`, kind: 'decision', what, unblocks: 'Haru on the town', state: 'ready', opened_at: isoAgo(5 + i * 12), plan: i === 1 || undefined,
+      actions: [{ label: i ? 'Approve' : 'Yes', op: 'decision.answer', args: { id: `D-${50 + i}`, answer: i ? 'Approve' : 'yes' } }, { label: i ? 'Change it' : 'No', op: 'decision.answer', args: { id: `D-${50 + i}`, answer: i ? 'Change it' : 'no' } }] })),
+];
+
+/** Needs you for the owner town. */
+export function ownerNeeds(): NeedsYou {
+  return { rows: structuredClone(OWNER_NEEDS), count: OWNER_NEEDS.length };
+}
+
 export function townNamed(name: string): TownSnapshot {
-  return name === 'big' ? bigTown(200) : smallTown();
+  return name === 'big' ? bigTown(200) : name === 'owner' ? ownerTown() : smallTown();
 }

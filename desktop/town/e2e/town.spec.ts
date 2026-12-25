@@ -69,8 +69,8 @@ for (const theme of ['light', 'dark']) {
     await expect(page.locator('.top-bar .needpill')).toHaveText('10 need you');
     await expect(page.locator('.lm', { hasText: 'Your door' })).toContainText('10 need you');
     // the chip names the rain the sky draws
-    await expect(page.locator('.top-bar .wx')).toHaveText('Rain over Weft: CI stopped · disk 41 GB');
-    await expect(page.locator('.district', { hasText: 'Loom' })).toContainText('31 shipped · 5 in review · +4 overnight');
+    await expect(page.locator('.top-bar .wx')).toHaveText("Rain over Weft: GitHub won't start CI · disk 41 GB");
+    await expect(page.locator('.district', { hasText: 'Loom' })).toContainText('31 shipped · 5 in review · +4 today');
     await page.screenshot({ path: `${OUT}/town-city-${theme}.png` });
     await page.evaluate(() => (window as any).townPage.stage.go({ kind: 'district', id: 'loom' }, true));
     await settle(page);
@@ -246,8 +246,8 @@ test('the owner writes to a resident, runs the hall and the yard, and reads a pl
 
 test('a resident says something: a bubble over its head for a few seconds, and no frame drawn for it', async ({ page }) => {
   const errors = await open(page, 'town=small&theme=light');
-  // Haru waits on the owner, so it stands at the owner's door
-  await page.evaluate(() => (window as any).townPage.stage.go({ kind: 'place', id: 'door' }, true));
+  // Haru at its desk, a hand up for the owner; Bram works in the same home, so nobody walks
+  await page.evaluate(() => (window as any).townPage.stage.go({ kind: 'home', id: 's-haru' }, true));
   await settle(page);
   await page.waitForTimeout(1500);
   const drawn = () => page.evaluate(() => (window as any).townPage.stage.drawn as number);
@@ -361,14 +361,17 @@ test('the keyboard walks the tree and moves a home to another lot', async ({ pag
   await page.keyboard.press('Enter');
   await expect(page.locator('.panel.open')).toContainText('Talk to Kai');
   await page.keyboard.press('m');
-  await expect(page.locator('.sr[aria-live]')).toContainText('Moving Kai’s home in Beacon: lot 1 of 3');
+  await expect(page.locator('.sr[aria-live]')).toContainText('Moving Kai’s home in Beacon: lot 1 of 2');
   await page.keyboard.press('ArrowRight');
-  await expect(page.locator('.sr[aria-live]')).toContainText('Lot 2 of 3, swaps with Shiro');
+  await expect(page.locator('.sr[aria-live]')).toContainText('Lot 2 of 2, swaps with Shiro');
   await page.keyboard.press('Enter');
+  // loom gets its own lot, Shiro's, and swaps the two; the street then draws Shiro first
+  await expect.poll(() => page.evaluate(() => !!(window as any).fakeTown.args['town.pin'])).toBe(true);
+  expect(await page.evaluate(() => (window as any).fakeTown.args['town.pin'])).toEqual({ resident: 's-kai', district: 'beacon', x: 36.25, z: -14 });
   await expect.poll(() => page.evaluate(() => {
     const m = (window as any).townPage.model;
-    return [m.residents.get('s-kai').lot.x, m.residents.get('s-kai').lot.pinned, m.residents.get('s-shiro').lot.x];
-  })).toEqual([31, true, 20.5]);
+    return [m.homesIn('beacon').map((r: any) => r.id), m.residents.get('s-kai').lot.pinned];
+  })).toEqual([['s-shiro', 's-kai'], true]);
 });
 
 test('a loom without the town feed shows the list with the news, never an error', async ({ page }) => {

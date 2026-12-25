@@ -1,5 +1,5 @@
-// The Room page's town: loom town from desktop/town in a web view, so WebGL draws through Metal; a home's inside is
-// the office. Its files come from the app's resources, never a server; its calls go to loom's core through the
+// Room's world: loom town from desktop/town in a web view, so WebGL draws through Metal; a home's inside is the
+// office. Its files come from the app's resources, never a server; its calls go to loom's core through the
 // window's client, as the owner, like every other page's actions.
 import IOKit.ps
 import SwiftUI
@@ -7,14 +7,16 @@ import WebKit
 
 struct RoomOffice: View {
     let model: TodayModel
-    /// Opens a session's conversation: the office's "Open conversation".
+    /// The session whose conversation the dock shows: the town lights its resident.
+    var focus: String?
+    /// Opens a session's conversation in the dock: a click on a resident.
     let open: (String) -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if OfficeFiles.root.map({ FileManager.default.fileExists(atPath: $0.appending(path: "index.html").path) }) == true {
-            OfficeWeb(model: model, night: scheme == .dark, reduced: reduceMotion, wakes: model.refreshCount, open: open)
+            OfficeWeb(model: model, night: scheme == .dark, reduced: reduceMotion, wakes: model.refreshCount, focus: focus, open: open)
         } else {
             ContentUnavailableView("The town isn't in this build", systemImage: "cube.transparent",
                                    description: Text("Build the app with build.sh, which bundles the town."))
@@ -28,6 +30,7 @@ private struct OfficeWeb: NSViewRepresentable {
     let reduced: Bool
     /// Counts what happened in loom: each change wakes the office to read its feed.
     let wakes: Int
+    let focus: String?
     let open: (String) -> Void
 
     func makeCoordinator() -> OfficeHost { OfficeHost(model: model) }
@@ -40,6 +43,7 @@ private struct OfficeWeb: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {
         context.coordinator.open = open
         context.coordinator.update(night: night, reduced: reduced, wakes: wakes)
+        context.coordinator.focus(focus)
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: OfficeHost) {
@@ -93,7 +97,7 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         config.userContentController.add(self, contentWorld: .page, name: Self.handler)
         // the office keeps nothing between launches: no cookies, no storage
         config.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = TownWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.underPageBackgroundColor = .windowBackgroundColor
         web.setAccessibilityLabel("loom town")
@@ -141,6 +145,15 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
     }
 
+    private var focused: String?
+
+    /// Lights the resident of `session` in the town, once per change.
+    func focus(_ session: String?) {
+        guard let session, session != focused else { return }
+        focused = session
+        run("window.loomTown && window.loomTown.focus(session)", ["session": session])
+    }
+
     func tearDown(_ view: WKWebView) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: Self.handler, contentWorld: .page)
         view.navigationDelegate = nil
@@ -180,6 +193,11 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             clear(call)
             return
         }
+        // an Esc the town had nothing to close for closes the conversation dock; with none open it does nothing
+        if call.op == .escape {
+            store.set(false, forKey: Preference.roomDockShown.rawValue)
+            return
+        }
         guard let op = call.op.loom else { return }
         guard let client = model.client else {
             answer(call.id, .failure("loom is not open yet"))
@@ -209,6 +227,8 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         switch target {
         case .ask(let id):
             model.showAsk(id)
+        case .item(let id):
+            model.select(.agent(id))
         case .needsYou:
             model.page = .today
         case .coordination:
@@ -241,6 +261,11 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// The page's process died (memory pressure or a crash): load the town again, with the current look, at most
     /// three times in ten minutes; after that it opens stopped, as the list with a Reopen button.
+    /// A page loaded again (a reopen, a crash) lights the dock's resident again.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let focused { run("window.loomTown && window.loomTown.focus(session)", ["session": focused]) }
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         let look = look ?? (false, false)
         let again = crashes.reload(at: .now)
@@ -255,4 +280,10 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private func run(_ script: String, _ arguments: [String: Any] = [:]) {
         web?.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page, completionHandler: nil)
     }
+}
+
+/// The town's web view keeps Esc: the town closes its own panels with it, and an Esc it let through must never reach
+/// the window, where it would leave full screen.
+final class TownWebView: WKWebView {
+    override func cancelOperation(_ sender: Any?) {}
 }

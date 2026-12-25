@@ -43,6 +43,13 @@ export interface LookPeople {
   sync(nodes: Iterable<ResidentNode>, reduced: boolean): void;
   /** Moves the street tier to time `t`. */
   animate(t: number, reduced: boolean): void;
+  /** Walks whoever is on the way to a new spot `dt` seconds on; true while someone still walks. Looks without
+   *  walking put residents straight on their spot. */
+  step?(dt: number, reduced: boolean, t: number): boolean;
+  /** Someone is on the way to a new spot. */
+  readonly walking?: boolean;
+  /** Where each walking body is now, for its tag. */
+  walkers?(): Iterable<{ id: string; x: number; z: number }>;
   readonly fullCount: number;
   dispose(): void;
 }

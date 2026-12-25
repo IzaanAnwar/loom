@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest';
+import { ownerTown } from './fixture';
+import { TownModel } from './model';
+import { QUIET_W, arrange, lotsIn, streetW } from './place';
+
+describe('the packed streets', () => {
+  const town = ownerTown();
+  const homes = (id: string) => town.residents.filter((r) => r.kind === 'session' && r.district === id).length;
+  const spots = arrange(town.districts, homes);
+
+  it('gives every repo a spot, one lot per home, and a quiet repo a small lawn with its tower', () => {
+    expect(spots.size).toBe(9);
+    for (const d of town.districts) expect(spots.get(d.id)!.lots).toBe(homes(d.id));
+    expect(streetW(0)).toBe(QUIET_W);
+  });
+
+  it('never lets two streets overlap', () => {
+    const boxes = [...spots.entries()].map(([id, s]) => ({ id, x0: s.x - streetW(s.lots) / 2, x1: s.x + streetW(s.lots) / 2, z: s.z }));
+    for (const a of boxes) for (const b of boxes) if (a !== b && a.z === b.z) expect(a.x1 <= b.x0 || b.x1 <= a.x0, `${a.id} and ${b.id}`).toBe(true);
+  });
+
+  it('puts the busiest streets nearest the middle and the quiet ones at the edge', () => {
+    const reach = (id: string) => Math.abs(spots.get(id)!.x);
+    const busy = Math.max(...['pki-infra', 'loom'].map(reach));
+    for (const quiet of ['landing', 'notifier', 'engineering', 'domains']) expect(reach(quiet)).toBeGreaterThan(busy);
+  });
+
+  it('keeps loom\'s order of homes along a street', () => {
+    const m = new TownModel(ownerTown());
+    const d = m.districts.get('pki-infra')!;
+    expect(m.homesIn('pki-infra').map((r) => r.name)).toEqual(['Kai', 'Sora', 'Mika', 'Tomo']);
+    expect(m.homesIn('pki-infra').map((r) => r.lot!.x)).toEqual(lotsIn(d).map((l) => l.x));
+  });
+});

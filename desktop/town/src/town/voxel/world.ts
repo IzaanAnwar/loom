@@ -4,7 +4,7 @@
 // is a part of its own (each tower's top and crane, the hall's banners, the yard's sheds, memory lane's plaques),
 // rebuilt alone when its count changes; tower floors are instances. Numbers on signs keep a slot.
 import * as THREE from 'three';
-import { islandCentreZ, isFree, lotsOf, padSize, type TownLayout } from '../layout';
+import { islandCentreZ, isFree, lotsOf, padSize, towerAt, type TownLayout } from '../layout';
 import type { DistrictView, PlaqueView, ResidentView, Summary } from '../types';
 import { PAL } from './atlas';
 import { Blocks, releaseAfterUpload, setRange, type Mark, type VoxelMaterials } from './blocks';
@@ -86,11 +86,7 @@ interface Ctx {
 }
 
 /** A tower stands at the back corner of its district, away from the plaza. */
-export function towerPos(d: DistrictView) {
-  const { w } = padSize(d),
-    side = d.x < 0 ? -1 : 1;
-  return { x: d.x + side * (w / 2 - 3.2), z: d.z - 12.6, side };
-}
+export const towerPos = (d: DistrictView) => towerAt(d);
 
 /** The lane in front of a district's homes. */
 export const laneZ = (d: DistrictView) => d.z + 8.1;

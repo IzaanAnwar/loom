@@ -62,9 +62,14 @@ import Testing
             if let loom = op.loom {
                 #expect(loom.rawValue == op.rawValue)
             } else {
-                #expect([OfficeOp.open, .prefs, .reopen, .clear].contains(op))
+                #expect([OfficeOp.open, .prefs, .reopen, .clear, .escape].contains(op))
             }
         }
+    }
+
+    @Test func anEscTheTownLeftCarriesNothing() throws {
+        #expect(try call(["id": 9, "op": "town.escape"]) == OfficeCall(id: 9, op: .escape, args: [:]))
+        #expect(refused(["id": 9, "op": "town.escape", "args": ["key": "x"]]) == "town.escape: unknown argument key")
     }
 
     @Test func readsTheTownsOperations() throws {
@@ -114,6 +119,8 @@ import Testing
 
     @Test func clearsOnlyWhatTheAppCarriesOut() throws {
         #expect(OfficeClear.read("decision.card", ["id": "D-12"]) == .success(.ask("D-12")))
+        #expect(OfficeClear.read("work.get", ["id": "LM-12"]) == .success(.item("LM-12")))
+        #expect(OfficeClear.read("work.get", ["id": "LM-12", "state": "done"]) == .failure(.init(why: "work.get takes the item's id")))
         #expect(OfficeClear.read("coord.get", [:]) == .success(.coordination))
         #expect(OfficeClear.read("settings.get", [:]) == .success(.settings))
         #expect(OfficeClear.read("needs_you.get", [:]) == .success(.needsYou))
@@ -268,15 +275,15 @@ import Testing
     }
 
     @Test func thePageStartsInTheWindowsLook() {
-        #expect(OfficeFiles.page(night: true, reduced: false).absoluteString == "loom-room://office/index.html?theme=dark&rm=0&look=blocks&tier=auto&ambient=attended")
-        #expect(OfficeFiles.page(night: false, reduced: true).absoluteString.hasPrefix("loom-room://office/index.html?theme=light&rm=1&"))
+        #expect(OfficeFiles.page(night: true, reduced: false).absoluteString == "loom-room://office/index.html?theme=dark&rm=0&dock=1&look=blocks&tier=auto&ambient=attended")
+        #expect(OfficeFiles.page(night: false, reduced: true).absoluteString.hasPrefix("loom-room://office/index.html?theme=light&rm=1&dock=1&"))
     }
 
     @Test func thePageCarriesTheSettingsAndTheHour() {
         var prefs = OfficePrefs()
         prefs.values["tier"] = "low"
         let url = OfficeFiles.page(night: false, reduced: false, prefs: prefs, clock: OfficeClock(hour: 21.5, battery: true, lowPower: false))
-        #expect(url.absoluteString == "loom-room://office/index.html?theme=light&rm=0&look=blocks&tier=low&ambient=attended&hour=21.50&power=battery&lp=0")
+        #expect(url.absoluteString == "loom-room://office/index.html?theme=light&rm=0&dock=1&look=blocks&tier=low&ambient=attended&hour=21.50&power=battery&lp=0")
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
         #expect(OfficeClock.hour(of: Date(timeIntervalSince1970: 21 * 3600 + 30 * 60), in: calendar) == 21.5)

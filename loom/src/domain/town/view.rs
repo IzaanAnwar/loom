@@ -96,7 +96,36 @@ pub struct DistrictView {
     pub shipped: u32,
     pub review: u32,
     pub landed: u32,
+    /// The newest items behind the counts: those in review, then those shipped this month, at most
+    /// `DISTRICT_ITEMS` of each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<DistrictItem>,
+    /// When someone last worked on the repo, and who.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastWork>,
 }
+
+/// One item of a district's tower: a floor shipped, or a crate on the crane while in review.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DistrictItem {
+    pub id: String,
+    pub title: String,
+    /// `shipped` or `review`.
+    pub state: String,
+    pub at: Ts,
+}
+
+/// The last work in a repo: when, on which item, and the session that ran it when one did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LastWork {
+    pub at: Ts,
+    pub item: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// At most this many items of each kind travel with a district.
+pub const DISTRICT_ITEMS: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

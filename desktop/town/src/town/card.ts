@@ -22,6 +22,8 @@ export interface CardState {
   answering?: string;
   /** The last call's failure, in loom's words. */
   error?: string;
+  /** The app's dock holds the conversation: the card has no letter box of its own. */
+  docked?: boolean;
 }
 
 export interface CardActions {
@@ -63,7 +65,7 @@ const BLOCK: Record<string, string> = {
   disk: 'Disk is nearly full',
   slot: 'Builders are queued',
   lock: 'Waiting on a lock',
-  ci: 'CI stopped',
+  ci: "CI won't start",
   hold: 'On hold',
   limit: 'At its usage limit',
   reach: "Can't be reached",
@@ -93,10 +95,10 @@ export function cardFor(model: TownModel, t: Target, a: CardActions, st: CardSta
       r.block ? blockLine(model, r.block, a) : '',
       helpers.length ? h('div', { class: 'eyebrow' }, 'Helpers ', h('span', {}, `${helpers.length} at its stalls`)) : '',
       helpers.length ? h('div', { class: 'helpers' }, ...helpers.map((x) => h('button', { type: 'button', class: `hp ${x.status}`, 'aria-label': `${x.name}, ${ROLE[x.role ?? ''] ?? x.role}, ${x.status}`, onclick: () => a.pick({ kind: 'resident', id: x.id }) }, h('div', { class: 'av', style: `background:${hue}` }, initials(x.name)), h('b', {}, x.name), h('span', {}, ROLE[x.role ?? ''] ?? x.role ?? '')))) : '',
-      st.talk?.to === r.id ? letterBox(model, r, st.talk, a) : '',
+      !st.docked && st.talk?.to === r.id ? letterBox(model, r, st.talk, a) : '',
       h('div', { class: 'row-acts' },
-        st.talk?.to === r.id ? null : btn(`Talk to ${r.name}`, () => a.talk(r), 'primary'),
-        btn('Open conversation', () => a.conversation(r)),
+        st.docked || st.talk?.to === r.id ? null : btn(`Talk to ${r.name}`, () => a.talk(r), 'primary'),
+        st.docked ? null : btn('Open conversation', () => a.conversation(r)),
         btn('Inside', () => a.inside(r)),
         r.lot?.pinned ? btn('Let loom place it', () => a.unpin(r), 'ghost') : null),
     );
@@ -105,11 +107,25 @@ export function cardFor(model: TownModel, t: Target, a: CardActions, st: CardSta
     const d = model.districts.get(t.id);
     if (!d) return null;
     const homes = model.homesIn(d.id);
+    const items = d.items ?? [];
+    const review = items.filter((i) => i.state === 'review'),
+      shipped = items.filter((i) => i.state === 'shipped');
+    const open = (id: string) => a.clear({ label: id, op: 'work.get', args: { id }, act: 'ordinary', proof: false, who: 'anyone' });
+    const row = (i: (typeof items)[number]) =>
+      h('button', { type: 'button', class: 'law', title: `Open ${i.id}`, onclick: () => open(i.id) }, h('i', { style: `background:${i.state === 'review' ? '#E5B53B' : d.hue}` }), h('div', {}, h('b', {}, i.id), ' ', h('span', { class: 'd' }, i.title), h('div', { class: 'd' }, `${i.state === 'review' ? 'in review since' : 'shipped'} ${when(i.at, at(a))}`)));
+    const more = (shown: number, all: number) => (all > shown ? h('div', { class: 'tert more' }, `and ${all - shown} more`) : '');
+    const last = d.last ? `Last worked ${ago(Date.parse(d.last.at) / 1000, a.now())}${d.last.by ? ` by ${d.last.by}` : ''} on ${d.last.item}.` : 'Nobody has worked here yet.';
     return body(
-      head(d.name, d.hue, ['One floor per item in prod this month; a crane while items are in review.']),
-      h('div', { class: 'chips' }, h('span', { class: 'chip land' }, h('b', {}, String(d.shipped)), ' floors'), h('span', { class: 'chip' }, `${d.review} on the crane`), d.landed ? h('span', { class: 'chip land' }, `+${d.landed} overnight`) : ''),
-      h('div', { class: 'eyebrow' }, 'Homes ', h('span', {}, `${homes.length} of ${d.lots} lots`)),
+      head(d.name, d.hue, [homes.length ? `${homes.length} ${homes.length === 1 ? 'home' : 'homes'} · ${last}` : `Nobody home. ${last}`]),
+      h('div', { class: 'chips' }, h('span', { class: 'chip land' }, h('b', {}, String(d.shipped)), d.shipped === 1 ? ' floor: shipped this month' : ' floors: shipped this month'), h('span', { class: 'chip' }, h('b', {}, String(d.review)), ' on the crane: in review'), d.landed ? h('span', { class: 'chip land' }, `+${d.landed} today`) : ''),
+      homes.length ? h('div', { class: 'eyebrow' }, 'Homes') : '',
       ...homes.map((r) => h('button', { type: 'button', class: 'law', onclick: () => a.pick({ kind: 'resident', id: r.id }) }, h('i', { style: `background:${d.hue}` }), h('div', {}, h('b', {}, r.name), h('div', { class: 'd' }, r.action ?? r.status)), r.needs_you ? h('span', { class: 'needpill' }, String(r.needs_you)) : '')),
+      review.length ? h('div', { class: 'eyebrow' }, 'On the crane ', h('span', {}, 'in review')) : '',
+      ...review.map(row),
+      more(review.length, d.review),
+      shipped.length ? h('div', { class: 'eyebrow' }, 'Floors ', h('span', {}, 'shipped this month')) : '',
+      ...shipped.map(row),
+      more(shipped.length, d.shipped),
     );
   }
   if (t.kind === 'block') {

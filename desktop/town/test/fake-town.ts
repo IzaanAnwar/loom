@@ -4,7 +4,6 @@
 // loom's change counter moves. Office calls go to the office's fake.
 import type { BridgeReply } from '../src/transport';
 import type { Snapshot } from '../src/types';
-import { lotsOf } from '../src/town/layout';
 import { fixtureLaws, fixtureNeeds, fixturePlaque } from '../src/town/fixture';
 import type { HallLaw, NeedsYou } from '../src/town/transport';
 import type { LetterView, PlaqueDetail, RoutePlan, TownCursor, TownDelta, TownOp, TownSnapshot } from '../src/town/types';
@@ -146,7 +145,9 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
     if (!r?.lot || !d) throw new Error(`no home for ${String(args.resident)}`);
     const x = Number(args.x),
       z = Number(args.z);
-    if (!lotsOf(d).some((l) => Math.hypot(l.x - x, l.z - z) < 1)) throw new Error('not a lot of that district');
+    // loom's own lots, centred on the district as it places them; the page draws its own
+    const lots = Array.from({ length: d.lots }, (_, i) => ({ x: d.x + (i - (d.lots - 1) / 2) * 10.5, z: d.z }));
+    if (!lots.some((l) => Math.hypot(l.x - x, l.z - z) < 1)) throw new Error('not a lot of that district');
     const other = town.residents.find((o) => o !== r && o.kind === 'session' && o.district === d.id && o.lot && Math.hypot(o.lot.x - x, o.lot.z - z) < 1);
     const old = r.lot;
     r.lot = { x, z, pinned: true };

@@ -4,8 +4,9 @@
 import Foundation
 
 /// What the page may ask: loom's own operations for the town and the office; `open`, which asks the app to show
-/// a session's conversation; `town.prefs.set`, which asks the app to keep the owner's town settings; and
-/// `town.clear`, a roadblock's clear the app carries out under its own rules.
+/// a session's conversation; `town.prefs.set`, which asks the app to keep the owner's town settings;
+/// `town.clear`, a roadblock's clear the app carries out under its own rules; and `town.escape`, an Esc the page
+/// left to the app.
 nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case snapshot = "room.snapshot"
     case events = "room.events"
@@ -31,6 +32,8 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case clear = "town.clear"
     case needs = "needs_you.get"
     case answer = "town.answer"
+    /// An Esc the page had nothing to close for: the app closes what it has open, never the window.
+    case escape = "town.escape"
 
     /// The owner's writes: the page reads the room again after one.
     var writes: Bool { [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold, .say, .lawMake, .lawRevoke, .answer].contains(self) }
@@ -58,7 +61,7 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
         case .yard: .townYard
         case .needs: .needsYouGet
         case .answer: .townAnswer
-        case .open, .prefs, .reopen, .clear: nil
+        case .open, .prefs, .reopen, .clear, .escape: nil
         }
     }
 
@@ -105,6 +108,8 @@ nonisolated struct OfficeCrashes: Sendable {
 /// live, and one more builder is set as Settings sets it. Nothing else a clear names goes through.
 nonisolated enum OfficeClear: Equatable, Sendable {
     case ask(String)
+    /// An item the town named, shown in the item panel.
+    case item(String)
     case needsYou
     case coordination
     case settings
@@ -126,6 +131,11 @@ nonisolated enum OfficeClear: Equatable, Sendable {
                 return .failure(Refused(why: "decision.card takes the ask's id"))
             }
             return .success(.ask(id))
+        case "work.get":
+            guard keys == ["id"], case .string(let id)? = args["id"], !id.isEmpty, id.count <= OfficeBridge.nameMax else {
+                return .failure(Refused(why: "work.get takes the item's id"))
+            }
+            return .success(.item(id))
         case "coord.get", "settings.get", "needs_you.get":
             guard keys.isEmpty else { return .failure(Refused(why: "\(op) takes no arguments")) }
             return .success(op == "coord.get" ? .coordination : op == "settings.get" ? .settings : .needsYou)
@@ -239,7 +249,7 @@ nonisolated enum OfficeBridge {
             try only(["secs"])
             guard let secs = whole(args["secs"]), (0...holdMax).contains(secs) else { throw refuse("secs is 0 to \(holdMax)") }
             return OfficeCall(id: id, op: op, args: ["secs": .number(Double(secs))])
-        case .town, .reopen, .laws, .yard, .needs:
+        case .town, .reopen, .laws, .yard, .needs, .escape:
             try only([])
             return OfficeCall(id: id, op: op, args: [:])
         case .delta:
@@ -376,7 +386,9 @@ nonisolated enum OfficeFiles {
         parts.scheme = scheme
         parts.host = host
         parts.path = "/index.html"
-        parts.queryItems = [URLQueryItem(name: "theme", value: night ? "dark" : "light"), URLQueryItem(name: "rm", value: reduced ? "1" : "0")]
+        // `dock`: a resident's conversation opens in Room's dock beside the town
+        parts.queryItems = [URLQueryItem(name: "theme", value: night ? "dark" : "light"), URLQueryItem(name: "rm", value: reduced ? "1" : "0"),
+                            URLQueryItem(name: "dock", value: "1")]
             + prefs.queryItems + (clock?.queryItems ?? []) + (stopped ? [URLQueryItem(name: "stopped", value: "1")] : [])
         return parts.url!
     }

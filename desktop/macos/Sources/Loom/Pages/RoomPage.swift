@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The room as a chat app: the conversations on the left (a catch-up, questions waiting on a reply, channels, this
-/// Mac's sessions, teammates and item threads), the one picked on the right, its message box at the foot.
+/// The room: loom town is the place itself, where the owner, every session and every helper live and talk. Its
+/// conversations sit in a dock at the side: a click on a resident opens that resident's conversation there, with the
+/// reply box at its foot; the full list of conversations can be pinned beside it.
 struct RoomPage: View {
     let model: TodayModel
     @State private var who = PageData(.roomWho)
@@ -14,9 +15,20 @@ struct RoomPage: View {
     @State private var follow = 0
     @State private var sendingSecret = false
     @State private var list = RoomDirectory()
+    /// The session the town shows picked, so a conversation opened from the list lights its resident.
+    @State private var inTown: String?
+    /// Whether the conversation dock shows; remembered.
+    @AppStorage(Preference.roomDockShown.rawValue) private var dockShown = true
+    /// Whether the conversation list is pinned open beside the conversation; remembered.
+    @AppStorage(Preference.roomListPinned.rawValue) private var listPinned = false
 
     var body: some View {
-        PageFrame(title: "Room", subtitle: name(of: picked)) {
+        PageFrame(title: "Room", subtitle: dockShown ? name(of: picked) : nil) {
+            Button(dockShown ? "Hide Conversations" : conversationsLabel, systemImage: "bubble.left.and.bubble.right") {
+                withMotion(Motion.panel) { dockShown.toggle() }
+            }
+            .buttonStyle(.secondary)
+            .help(dockShown ? "Show the town alone" : "Show the conversations beside the town")
             Button("Send a Secret", systemImage: "lock") { sendingSecret = true }
                 .buttonStyle(.secondary)
                 .help("Send a teammate a password or key, sealed so only they can read it")
@@ -29,12 +41,11 @@ struct RoomPage: View {
     private var page: some View {
         ItemHost(model: model) {
             HStack(spacing: 0) {
-                RoomList(model: model, list: list, target: picked, follow: follow, pick: pick)
-                    .listPane()
-                conversation
-                    .id(target)
-                    .transition(.pageEnter)
+                RoomOffice(model: model, focus: inTown) { session in open(.session(session)) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if dockShown {
+                    dock.transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
         }
         .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model) }
@@ -43,13 +54,64 @@ struct RoomPage: View {
             guard let wanted = model.wantedSession, let members = who.value?["members"].array else { return }
             model.wantedSession = nil
             let session = members.first { $0["session_id"].string == wanted || $0["handle"].string == wanted }
-            if let id = session?["session_id"].string { show(.session(id)) } else { model.notice = "That session has ended" }
+            if let id = session?["session_id"].string { open(.session(id)) } else { model.notice = "That session has ended" }
         }
         .keepsFresh(who, model, every: 5)
         .keepsFresh(channels, model, every: 5)
         .keepsFresh(waiting, model, every: 15)
         .onChange(of: [who.revision, channels.revision, waiting.revision, model.refreshCount], initial: true) { list = directory() }
     }
+
+    /// The conversation dock: the pinned list, then the conversation with its reply box.
+    private var dock: some View {
+        HStack(spacing: 0) {
+            if listPinned {
+                RoomList(model: model, list: list, target: picked, follow: follow, pick: pick)
+                    .listPane()
+            }
+            VStack(spacing: 0) {
+                dockBar
+                conversation
+                    .id(target)
+                    .transition(.pageEnter)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(width: Self.dockWidth)
+        }
+        .background(Ink.window)
+        .overlay(alignment: .leading) { Rectangle().fill(Ink.line).frame(width: 1) }
+    }
+
+    /// The dock's head: the list toggle, what the conversation is, and the close button.
+    private var dockBar: some View {
+        HStack(spacing: 8) {
+            IconButton(listPinned ? "sidebar.left" : "list.bullet", help: listPinned ? "Hide the conversation list" : "Show every conversation") {
+                withMotion(Motion.panel) { listPinned.toggle() }
+            }
+            .accessibilityLabel(listPinned ? "Hide Conversation List" : "Show Conversation List")
+            Text(name(of: picked))
+                .font(TextStyle.headline)
+                .foregroundStyle(Ink.label)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if !listPinned, list.unread > 0 {
+                Text("\(list.unread) unread").font(TextStyle.detail).foregroundStyle(Ink.tertiary).monospacedDigit()
+            }
+            IconButton("xmark", help: "Close the conversation; the town stays") {
+                withMotion(Motion.panel) { dockShown = false }
+            }
+            .accessibilityLabel("Close Conversation")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
+    }
+
+    /// The dock's button while it is closed: what waits unread.
+    private var conversationsLabel: String { list.unread > 0 ? "Conversations · \(list.unread)" : "Conversations" }
+
+    /// Wide enough for a thread to read in full beside the town.
+    private static let dockWidth: CGFloat = 440
 
     /// Made again only when one of its answers changes.
     private func directory() -> RoomDirectory { RoomDirectory(model: model, who: who.value, channels: channels.value, waiting: waiting.value) }
@@ -59,6 +121,7 @@ struct RoomPage: View {
     private func pick(_ next: RoomTarget) {
         guard next != picked else { return }
         picked = next
+        if case .session(let id) = next { inTown = id }
         Task { @MainActor in
             if let args = RoomConversation.streamArgs(next) {
                 await PageData.readAhead(model, .roomStream, args: args)
@@ -77,14 +140,21 @@ struct RoomPage: View {
         follow += 1
     }
 
+    /// A conversation opened from the town or a link: the dock shows it, and the town lights its resident.
+    private func open(_ next: RoomTarget) {
+        show(next)
+        if case .session(let id) = next { inTown = id }
+        if !dockShown { withMotion(Motion.panel) { dockShown = true } }
+    }
+
     /// ⌥↑ and ⌥↓ step through the conversations, as in Mail and Messages: the Navigate menu's items while Room is open.
     private var steps: RoomSteps {
         let order = list.order
         let at = order.firstIndex(of: target)
         return RoomSteps {
-            if let at, at > 0 { show(order[at - 1]) }
+            if let at, at > 0 { open(order[at - 1]) }
         } next: {
-            if let at, at + 1 < order.count { show(order[at + 1]) } else if at == nil, let first = order.first { show(first) }
+            if let at, at + 1 < order.count { open(order[at + 1]) } else if at == nil, let first = order.first { open(first) }
         }
     }
 
@@ -196,6 +266,9 @@ struct RoomDirectory {
             + (sessions.isEmpty ? [] : [.sessions]) + people.map { .person($0) }
             + teammateSessions.map { .teammateSession($0.address) } + threads.map { .channel($0.id) }
     }
+
+    /// What waits to be read: unread messages in every channel and thread, and the questions waiting on a reply.
+    var unread: Int { (shared + threads).reduce(asks.count) { $0 + $1.unread } }
 
     func channel(_ id: String) -> RoomChannel? { channels[id] }
     func session(_ id: String) -> RoomMember? { sessions.first { $0.sessionId == id } }
