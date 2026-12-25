@@ -18,8 +18,9 @@ actor DesktopClient: LoomCalls {
     private let core: DesktopCore
     private let decoder = JSONDecoder()
 
-    init() throws {
-        let launch = try LaunchPaths(CommandLine.arguments)
+    /// Opens loom as the app's launch arguments say: `--config` and `--db` pin a scratch store.
+    init(arguments: [String] = CommandLine.arguments) throws {
+        let launch = try LaunchPaths(arguments)
         let paths = desktopPaths(config: launch.config, database: launch.database)
         let defaults = try JSONSerialization.jsonObject(with: Data(paths.utf8))
         guard let envelope = defaults as? [String: Any], let options = envelope["ok"] else {

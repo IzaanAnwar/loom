@@ -57,16 +57,27 @@ struct MenuBarShotsTests {
         switch look {
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
-        case .lightContrast: NSAppearance(named: .accessibilityHighContrastAqua)
-        case .darkContrast: NSAppearance(named: .accessibilityHighContrastDarkAqua)
+        // macOS builds no high-contrast appearance by name (it hands back the plain one), so Increase Contrast is
+        // given to SwiftUI directly below.
+        case .lightContrast: NSAppearance(named: .aqua)
+        case .darkContrast: NSAppearance(named: .darkAqua)
         }
     }
 
     /// Draws a view in a window never put on screen, after SwiftUI has settled, and writes it as a PNG. The window
     /// reports itself key, so switches draw as they do in front, on or off, never greyed as inactive.
-    private func shoot(_ view: some View, _ name: String, width: CGFloat, height: CGFloat? = nil, look: Look) throws {
-        let sized = view.frame(width: width).frame(height: height, alignment: .top).fixedSize(horizontal: false, vertical: height == nil)
-        let host = NSHostingView(rootView: sized.background(Ink.window).environment(\.controlActiveState, .key))
+    private func shoot(_ view: some View, _ name: String, width: CGFloat, height: CGFloat? = nil, look: Look, caption: String? = nil) throws {
+        let framed = VStack(spacing: 0) {
+            view
+            if let caption {
+                Text(caption).font(.system(size: 11)).foregroundStyle(Ink.secondary).frame(maxWidth: .infinity).padding(8)
+                    .background(Ink.fill)
+            }
+        }
+        let sized = framed.frame(width: width).frame(height: height, alignment: .top).fixedSize(horizontal: false, vertical: height == nil)
+        let increased = look == .lightContrast || look == .darkContrast
+        let host = NSHostingView(rootView: sized.background(Ink.window).environment(\.controlActiveState, .key)
+            .environment(\._colorSchemeContrast, increased ? .increased : .standard))
         let window = KeyLookingWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height ?? 200), styleMask: [.borderless],
                                       backing: .buffered, defer: false)
         window.appearance = Self.appearance(look)
@@ -83,6 +94,9 @@ struct MenuBarShotsTests {
         try png.write(to: folder.appending(path: "\(name)-\(look.rawValue).png"))
         window.contentView = nil
     }
+
+    /// Off screen the test process is never the active app, so macOS draws every switch grey, on or off.
+    private static let switches = "Drawn off screen: macOS greys every switch here. A knob on the right is on."
 
     @Test func menuBarPanel() throws {
         let model = try Self.model()
@@ -120,12 +134,16 @@ struct MenuBarShotsTests {
         Attention.current = attention
         defer { Attention.current = nil }
         for look in [Look.light, .dark] {
-            try shoot(NotificationSettings(), "settings-notifications", width: 720, height: 820, look: look)
+            try shoot(NotificationSettings(), "settings-notifications", width: 720, height: 860, look: look, caption: Self.switches)
         }
+        #expect(attention.permission == .allowed)
         let denied = RecordingOutlet()
         denied.answer = .denied
-        Attention.current = Attention(model: model, outlet: denied, defaults: defaults)
-        try shoot(NotificationSettings(), "settings-notifications-denied", width: 720, height: 820, look: .light)
+        // `current` is weak: the shot holds it.
+        let refused = Attention(model: model, outlet: denied, defaults: defaults)
+        Attention.current = refused
+        try shoot(NotificationSettings(), "settings-notifications-denied", width: 720, height: 860, look: .light, caption: Self.switches)
+        withExtendedLifetime(refused) {}
     }
 }
 
@@ -134,3 +152,4 @@ private final class KeyLookingWindow: NSWindow {
     override var isKeyWindow: Bool { true }
     override var isMainWindow: Bool { true }
 }
+

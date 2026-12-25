@@ -173,7 +173,7 @@ final class Attention {
             // A notification that launched loom arrives before its first read: wait for it before deciding.
             await model.firstRead()
             guard let id = response.ask else { return show(response) }
-            let ask = model.snapshot?.cards.map(Ask.init(card:)).first { $0.id == id }
+            let ask = model.snapshot?.shownCards.map(Ask.init(card:)).first { $0.id == id }
             guard let ask, ask.gate != nil, ask.plan == nil, !ask.isReadyToMerge else { return show(response) }
             if ask.needsProof { show(response) }
             // A refused answer says why on the ask's card, so he sees it where he can act on it.

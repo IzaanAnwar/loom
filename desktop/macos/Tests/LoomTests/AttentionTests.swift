@@ -269,21 +269,64 @@ import Testing
         #expect(await core.starts == 1)
     }
 
-    @Test func unseenLoomAsksWhatChangedOnlyEveryTwentySeconds() async throws {
-        let core = CountingLoom()
-        let model = TodayModel(client: core)
-        model.isSeen = { false }
-        model.keepWatching()
-        try await Task.sleep(for: .seconds(2.5))
-        model.stopWatching()
-        #expect(await core.polls == 0)
-        let seen = CountingLoom()
-        let watched = TodayModel(client: seen)
-        watched.isSeen = { true }
-        watched.keepWatching()
-        try await Task.sleep(for: .seconds(2.5))
-        watched.stopWatching()
-        #expect(await seen.polls >= 4)
+    @Test func unseenLoomIsAskedEveryTwentySecondsAndNoSooner() {
+        #expect(TodayModel.unseenPoll >= .seconds(20))
+        for since in [Duration.zero, .seconds(3), .seconds(19.9)] { #expect(!TodayModel.asks(seen: false, since: since)) }
+        #expect(TodayModel.asks(seen: false, since: .seconds(20)))
+        #expect(TodayModel.asks(seen: true, since: .zero))
+    }
+
+    @Test func unseenLoomReadsAndRetriesNoFasterThanItAsks() throws {
+        #expect(TodayModel.retry(seen: false) >= .seconds(20))
+        #expect(TodayModel.retry(seen: true) == .seconds(3))
+        #expect(try #require(TodayModel.readPause(facts: true, seen: false)) >= .seconds(20))
+        #expect(try #require(TodayModel.readPause(facts: false, seen: false)) >= .seconds(20))
+    }
+
+    // MARK: Which windows count as seen
+
+    @Test func theKeyPanelAndUncoveredNormalWindowsCountTheMenuBarItemNever() {
+        typealias W = LoomWindows.Facts
+        // The main window, an item's window or Settings, on screen and uncovered.
+        #expect(LoomWindows.counts(W(normalLevel: true, visible: true, key: false, uncovered: true)))
+        // The open menu bar panel: above the normal level, holding the keyboard.
+        #expect(LoomWindows.counts(W(normalLevel: false, visible: true, key: true, uncovered: true)))
+        // The menu bar item: on screen, above the normal level, never key.
+        #expect(!LoomWindows.counts(W(normalLevel: false, visible: true, key: false, uncovered: true)))
+        // A closed panel kept by SwiftUI, a covered window, a minimised one.
+        #expect(!LoomWindows.counts(W(normalLevel: false, visible: false, key: false, uncovered: false)))
+        #expect(!LoomWindows.counts(W(normalLevel: true, visible: true, key: false, uncovered: false)))
+        #expect(!LoomWindows.counts(W(normalLevel: true, visible: true, key: true, uncovered: true, minimised: true)))
+    }
+
+    // MARK: Merges
+
+    @Test func aMergeIsNeverOneClickFromTheMenuBarOrANotification() async throws {
+        var board = try Self.board(cards: [
+            Self.ask("D-1", "Merge app#41?", gate: "done"),
+            Self.ask("D-2", "Release 2", gate: "release"),
+        ])
+        board.needsYou = ["rows": [["id": "app#41", "kind": "merge", "what": "Merge app#41"]], "hidden": ["D-1"]]
+        let actions = Dictionary(uniqueKeysWithValues: PanelNeeds.top(board, limit: 5).map { ($0.id, PanelNeeds.Action($0)) })
+        #expect(actions["app#41"] == .open)
+        #expect(actions["D-1"] == nil, "the merge row stands for it")
+        #expect(Alerts.make(board, sessions: []).map(\.key) == ["ask:D-2"])
+
+        let (model, core, attention, revealed) = try await Self.approving([])
+        model.snapshot = board
+        await attention.handle(AlertResponse(choice: .approve, ask: "D-1", session: nil))
+        #expect(await core.sent.isEmpty)
+        #expect(revealed.count == 1)
+    }
+
+    @Test func aReadyToMergeLineIsNeverApprovedFromANotification() async throws {
+        var ready = Self.ask("D-7", "app#42 is ready to merge", gate: "done")
+        ready = .object(ready.object.merging(["merge": ["line": "ready", "pr": "app#42"]]) { _, new in new })
+        let (_, core, attention, revealed) = try await Self.approving([ready])
+        #expect(Ask(card: ready).isReadyToMerge)
+        await attention.handle(AlertResponse(choice: .approve, ask: "D-7", session: nil))
+        #expect(await core.sent.isEmpty)
+        #expect(revealed.count == 1)
     }
 
     // MARK: Notifications through Attention

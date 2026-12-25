@@ -70,8 +70,9 @@ enum Alerts {
     /// tells him anything.
     static func make(_ board: TodaySnapshot?, sessions: [AgentBoard.LiveSession]) -> [Alert] {
         guard let board, board.owner, board.hidden == nil else { return [] }
-        let asks = board.cards.map(Ask.init(card:))
-        let found = asks.compactMap(alert(for:)) + sessions.compactMap { agent($0, asks: asks) }
+        // Only the asks Needs you lists: one a merge row stands for notifies as that row never does.
+        let shown = board.shownCards.map(Ask.init(card:))
+        let found = shown.compactMap(alert(for:)) + sessions.compactMap { agent($0, asks: shown) }
         var keys = Set<String>()
         let unique = found.filter { keys.insert($0.key).inserted }
         return unique.enumerated().sorted { ($0.element.kind.rank, $0.offset) < ($1.element.kind.rank, $1.offset) }.map(\.element)
@@ -94,12 +95,13 @@ enum Alerts {
     static func agent(_ session: AgentBoard.LiveSession, asks: [Ask]) -> Alert? {
         let stopped = session.endedAt != nil
         guard stopped ? session.askID != nil : session.state == .waits && session.minutes >= stuckAfterMinutes else { return nil }
+        // An ask Needs you doesn't list (a merge row stands for it) opens the agent's page instead.
         let ask = session.askID.flatMap { id in asks.first { $0.id == id } }
         let title = stopped ? "\(session.name) stopped, waiting on you" : "\(session.name) has waited on you for \(age(minutes: session.minutes))"
         return Alert(key: session.askID.map { key(ask: $0) } ?? "\(AlertLedger.sessionPrefix)\(session.id)", kind: .agent,
                      thread: thread(work: session.work?.id, asker: session.name, fallback: session.id),
                      title: title, subtitle: session.work?.short ?? AlertKind.agent.label,
-                     body: clipped(ask?.headline ?? session.line), ask: session.askID, session: session.id, approval: .none)
+                     body: clipped(ask?.headline ?? session.line), ask: ask?.id, session: session.id, approval: .none)
     }
 
     /// What kind of news an ask is: its stakes as loom says them, else its gate, else its own words.

@@ -36,8 +36,11 @@ struct NotificationSettings: View {
 
     private func notifications(_ attention: Attention) -> some View {
         let denied = attention.permission == .denied || attention.permission == .unknown
-        let note = denied ? "These switches work once macOS lets loom notify you."
-                          : "Each ask notifies once, grouped by its item. Focus decides when they show."
+        let note = switch attention.permission {
+        case .denied: "These switches work once macOS lets loom notify you."
+        case .unknown: "These switches work in loom opened as an app."
+        default: "Each ask notifies once, grouped by its item. Focus decides when they show."
+        }
         return SettingsGroup(title: "Notifications", note: note) {
             permission(attention)
             ForEach(AlertKind.allCases) { kind in

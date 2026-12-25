@@ -11,7 +11,7 @@ struct WatchCostProbe {
     private static var seconds: Double { Double(ProcessInfo.processInfo.environment["LOOM_WATCH_PROBE"] ?? "") ?? 60 }
 
     @Test(arguments: [false, true]) func watch(seen: Bool) async throws {
-        let core = BusyLoom()
+        let core = try Self.core()
         let model = TodayModel(client: core)
         model.isSeen = { seen }
         let start = Self.cpu()
@@ -19,14 +19,25 @@ struct WatchCostProbe {
         try await Task.sleep(for: .seconds(Self.seconds))
         model.stopWatching()
         let used = Self.cpu() - start
-        let (polls, reads) = await (core.polls, core.reads)
+        // loom's own core counts no polls; its reads are the model's.
+        let busy = core as? BusyLoom
+        let polls = await busy?.polls ?? -1
+        let reads = await busy?.reads ?? model.refreshCount
+        let real = busy == nil
         let perMinute = 60 / Self.seconds
         print("""
-            watch-probe seen=\(seen) seconds=\(Int(Self.seconds)) polls/min=\(Int((Double(polls) * perMinute).rounded())) \
+            watch-probe core=\(real ? "loom" : "stand-in") seen=\(seen) seconds=\(Int(Self.seconds)) polls/min=\(Int((Double(polls) * perMinute).rounded())) \
             reads/min=\(Int((Double(reads) * perMinute).rounded())) cpu=\(String(format: "%.3f", used))s \
             cpu%=\(String(format: "%.3f", used / Self.seconds * 100))
             """)
         #expect(reads > 0 || !seen)
+    }
+
+    /// loom's own core on the scratch store `LOOM_WATCH_STORE` names (its `loom.db` and `loom.toml`), counted; else a
+    /// stand-in whose reads cost nothing.
+    private static func core() throws -> any LoomCalls {
+        guard let store = ProcessInfo.processInfo.environment["LOOM_WATCH_STORE"], !store.isEmpty else { return BusyLoom() }
+        return try DesktopClient(arguments: ["loom", "--config", "\(store)/loom.toml", "--db", "\(store)/loom.db"])
     }
 
     /// This process's user and system time, in seconds.

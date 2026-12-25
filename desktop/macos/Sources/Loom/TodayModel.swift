@@ -408,8 +408,6 @@ final class TodayModel {
     /// Whether the owner can see loom: one of its windows on screen, or the menu bar panel open. It sets how often
     /// loom is asked what changed; a test stands in for it.
     @ObservationIgnored var isSeen: () -> Bool = { LoomWindows.seen() }
-    /// The menu bar panel is open.
-    @ObservationIgnored var panelShown = false
 
     /// Opens loom’s database and follows it until cancelled. A failure is said and tried again, so a busy
     /// database never leaves the page behind for good.
@@ -432,9 +430,9 @@ final class TodayModel {
                 while !Task.isCancelled {
                     // Seen, loom is asked what changed about three times a second; unseen, every 20 s, with a glance
                     // each second at whether a window has come back.
-                    let seen = isSeen() || panelShown
+                    let seen = isSeen()
                     try await Task.sleep(for: seen ? Self.seenPoll : Self.glance)
-                    guard seen || isSeen() || panelShown || asked + Self.unseenPoll <= .now else { continue }
+                    guard Self.asks(seen: seen || isSeen(), since: .now - asked) else { continue }
                     asked = .now
                     var change: ChangePage
                     repeat {
@@ -442,7 +440,7 @@ final class TodayModel {
                         cursor = change.nextSeq
                         waiting = max(waiting, change.hasFacts ? .facts : change.changed ? .liveness : .none)
                     } while change.hasMore
-                    guard let pause = waiting.pause(seen: isSeen() || panelShown), read + pause <= .now else { continue }
+                    guard let pause = waiting.pause(seen: isSeen()), read + pause <= .now else { continue }
                     let facts = waiting == .facts
                     waiting = .none
                     await refresh(facts: facts)
@@ -452,7 +450,8 @@ final class TodayModel {
                 return
             } catch {
                 self.error = error.localizedDescription
-                try? await Task.sleep(for: .seconds(3))
+                // A database that stays busy or unreadable is tried again at the pace loom is followed.
+                try? await Task.sleep(for: Self.retry(seen: isSeen()))
             }
         }
     }
@@ -460,6 +459,21 @@ final class TodayModel {
     static let seenPoll: Duration = .milliseconds(350)
     static let unseenPoll: Duration = .seconds(20)
     private static let glance: Duration = .seconds(1)
+
+    /// Whether to ask loom what changed, `since` the last ask: at every turn while seen, else every 20 s.
+    static func asks(seen: Bool, since: Duration) -> Bool {
+        seen || since >= unseenPoll
+    }
+
+    /// How long after a failed open or read loom is tried again.
+    static func retry(seen: Bool) -> Duration {
+        seen ? .seconds(3) : unseenPoll
+    }
+
+    /// How long after a change loom is read again, nil when nothing needs a read.
+    static func readPause(facts: Bool, seen: Bool) -> Duration? {
+        (facts ? Change.facts : Change.liveness).pause(seen: seen)
+    }
 
     /// What changed in loom's database since the last read, and how long after it the next read may start: agents
     /// write many times a second, and reading after each write kept a processor core busy.
