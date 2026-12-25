@@ -41,8 +41,6 @@ extension TodayModel {
         let shared = item?.kind == .shared
         // Only Work shows one repo at a time.
         let picksRepo = page == .work && !shell.spaces.isEmpty
-        // A second sheet would queue behind the one up and show later, so actions that open one wait.
-        let sheetUp = create || healthSheet != nil || previewedHit != nil
         var list: [AppAction] = [
             AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n", isEnabled: canShare) { [self] in create = true },
             AppAction(id: "refresh", menu: .file, title: "Refresh", symbol: "arrow.clockwise", key: "r") { [self] in
@@ -139,6 +137,9 @@ extension TodayModel {
 }
 
 extension TodayModel {
+    /// A second sheet would queue behind the one up and show later, so actions that open one wait while one is up.
+    var sheetUp: Bool { create || healthSheet != nil || previewedHit != nil }
+
     /// Whether any window shows a sheet now, the ones pages open themselves too.
     static var sheetIsOpen: Bool { NSApplication.shared.windows.contains { $0.attachedSheet != nil } }
 }
