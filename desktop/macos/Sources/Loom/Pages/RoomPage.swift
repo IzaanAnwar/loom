@@ -211,13 +211,13 @@ struct RoomPage: View {
     private func show(_ next: RoomTarget) {
         picked = next
         target = next
+        inTown = Self.session(of: next)
         follow += 1
     }
 
     /// A conversation opened from the town or a link: the dock shows it, and the town lights its resident.
     private func open(_ next: RoomTarget) {
         show(next)
-        inTown = Self.session(of: next)
         if !dockShown { withMotion(Motion.panel) { dockShown = true } }
     }
 
