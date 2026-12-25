@@ -280,8 +280,9 @@ struct FullThrottleSwitch: View {
                 .compactMap { $0 }.joined(separator: " ")
         }
         let left = state.left(now: now).map { "\($0). " } ?? ""
+        // Today's bar names what it covers; Settings shows loom's line, which already does.
         let covers = state.reach.reposCovered.map { "Covers \($0). " } ?? ""
-        return compact ? "\(left)\(covers)\(ThrottleState.promise)" : "\(left)\(covers)\(state.line ?? ThrottleState.promise)"
+        return compact ? "\(left)\(covers)\(ThrottleState.promise)" : "\(left)\(state.line ?? ThrottleState.promise)"
     }
 
     @ViewBuilder
