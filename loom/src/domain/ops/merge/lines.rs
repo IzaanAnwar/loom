@@ -129,7 +129,7 @@ pub fn warm(r: &dyn Reader, cfg: &crate::config::Config, pr: &Pr, now: crate::cl
         return Ok(());
     }
     let merger = who::line_merger(r, cfg, pr, now)?;
-    let throttled = super::super::throttle::covers(r, pr, now)?;
+    let throttled = super::super::throttle::covers(r, cfg, pr, now)?;
     readiness(r, cfg, pr, merger, false, throttled).map(|_| ())
 }
 
