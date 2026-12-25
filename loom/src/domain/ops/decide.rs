@@ -512,6 +512,7 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     if agent {
         typed_refusals(input, extra)?;
     }
+    super::needs_you::check_kind(input.kind, extra.run.is_some(), extra.apply.is_some())?;
     if agent {
         principle_gaps(&*tx, ctx, input, extra)?;
     }
@@ -597,7 +598,6 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
         data["pr"] = ctx.cfg.gh.pr_url(pr)?.into();
     }
     let run = extra.run.as_deref().map(str::trim).filter(|p| !p.is_empty());
-    super::needs_you::check_kind(input.kind, run.is_some(), extra.apply.is_some())?;
     if let Some(path) = run {
         data["run"] = super::needs_you::script(path, extra.run_cwd.as_deref())?;
     }

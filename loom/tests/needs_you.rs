@@ -859,7 +859,7 @@ fn a_run_answers_its_ask_and_never_runs_twice() {
     let folder = env.dir.join("repo");
     std::fs::create_dir_all(&folder).unwrap();
     let script = env.dir.join("switch.sh");
-    std::fs::write(&script, "echo \"in $(pwd)\"\necho \"path=$PATH\"\necho \"as=$LOOM_ACTOR\"\nexit 3\n").unwrap();
+    std::fs::write(&script, "echo \"in $(pwd)\"\necho \"path: $PATH\"\necho \"as: $LOOM_ACTOR\"\nexit 3\n").unwrap();
     let input = DecisionAsk {
         kind: DecisionKind::Task,
         what: format!("From s1, {w}: switch the docs host"),
@@ -893,9 +893,9 @@ fn a_run_answers_its_ask_and_never_runs_twice() {
     let (answer, tail) = needs_you::execute(&plan, bytes, needs_you::RUN_TIMEOUT);
     assert_eq!(answer, "Failed (exit 3)");
     assert!(tail.lines().any(|l| l.starts_with("in /") && l.ends_with("/repo")), "it runs in the asked folder: {tail}");
-    assert!(tail.contains(&format!("path={}", needs_you::RUN_PATH)), "{tail}");
+    assert!(tail.contains(&format!("path: {}", needs_you::RUN_PATH)), "{tail}");
     assert!(
-        tail.contains(&format!("as={}", plan.actor)) && !plan.actor.is_empty(),
+        tail.contains(&format!("as: {}", plan.actor)) && !plan.actor.is_empty(),
         "loom inside acts as the asker: {tail}"
     );
     env.as_(&human(), |tx, ctx| needs_you::ended(tx, ctx, &id, &answer, &tail));
