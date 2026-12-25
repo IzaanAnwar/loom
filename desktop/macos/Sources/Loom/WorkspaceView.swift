@@ -46,7 +46,7 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             Task { await model.refresh() }
         }
-        .task { await model.watch() }
+        .onAppear { model.keepWatching() }
         .task(id: model.client != nil) { await model.loadTeammates() }
         .onChange(of: model.windowRequest) { _, request in
             guard let request else { return }
