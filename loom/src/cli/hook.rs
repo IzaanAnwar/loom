@@ -1846,24 +1846,52 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     Ok(silent())
 }
 
-/// Records a reviewer run's final report as its review evidence (`ops::review_report`).
+/// Records a reviewer run's final report as its review evidence (`ops::review_report`): its last hand-back, or the
+/// plain text it wrote after one.
 fn review_evidence(app: &mut App, input: &Input, agent: &str, run: &str) {
     let transcript = input
         .agent_transcript_path
         .clone()
         .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
-    let handback = transcript.as_deref().and_then(system::last_handback);
-    let Some(report) = handback.or_else(|| input.last_assistant_message.clone()) else { return };
+    let last = transcript.as_deref().and_then(system::last_report);
+    let Some(report) = last.or_else(|| input.last_assistant_message.clone()) else { return };
     let done = app.write(Source::Hook, |tx, ctx| {
-        let Some(run) = tx.run(run)? else { return Ok(Vec::new()) };
-        ops::review_report::record(tx, ctx, &run, &report)
+        let Some(run) = tx.run(run)? else { return Ok((Default::default(), None)) };
+        Ok((ops::review_report::record(tx, ctx, &run, &report)?, run.session_id))
     });
-    match done {
-        Ok(ids) if !ids.is_empty() => {
-            crate::errln!("loom: recorded the reviewer's verdicts as review evidence {}", ids.join(", "))
+    let (recorded, sid) = match done {
+        Ok(done) => done,
+        Err(e) => {
+            crate::errln!("loom hook: review evidence from the report: {}", e.message);
+            return;
         }
-        Ok(_) => {}
-        Err(e) => crate::errln!("loom hook: review evidence from the report: {}", e.message),
+    };
+    if !recorded.ids.is_empty() {
+        crate::errln!("loom: recorded the reviewer's verdicts as review evidence {}", recorded.ids.join(", "));
+    }
+    for why in &recorded.refused {
+        crate::errln!("loom: {why}");
+    }
+    // The session hears of refused passes in one short notice, on its own: a notice that fails never undoes a verdict.
+    let (Some(sid), false) = (sid, recorded.refused.is_empty()) else { return };
+    let noticed = app.write(Source::Hook, |tx, ctx| {
+        if !first_notice(tx, agent, &report)? {
+            return Ok(());
+        }
+        let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.clone(), agent: Some(agent.into()) })?;
+        let at: Vec<&str> = recorded.refused.iter().map(|r| r.at.as_str()).collect();
+        let mut lacks: Vec<&str> = recorded.refused.iter().flat_map(|r| r.lacks.iter().map(String::as_str)).collect();
+        lacks.sort_unstable();
+        lacks.dedup();
+        let text = format!(
+            "loom: {handle}'s pass on {} was not recorded: it lacks {}. Ask it to add that and hand back again.",
+            clip(&at.join(", "), 600),
+            clip(&lacks.join("; and "), 1200)
+        );
+        ops::msg::send(tx, ctx, &sid, &text).map(|_| ())
+    });
+    if let Err(e) = noticed {
+        crate::errln!("loom hook: review notice: {}", e.message);
     }
 }
 
@@ -2037,11 +2065,48 @@ fn pre_handback(app: &mut App, input: &Input) -> Result<Out> {
         return Ok(silent());
     };
     let gated = limit_gate(app, input, sid, Check::Fresh, Some(report), |_| report.to_string())?;
-    Ok(gated.challenge.map_or_else(silent, |c| {
-        refuse_tool(format!(
+    if let Some(c) = gated.challenge {
+        return Ok(refuse_tool(format!(
             "{c}\n\nYour report was NOT delivered: try it, or show the failed call, then hand back again."
-        ))
-    }))
+        )));
+    }
+    Ok(review_refusal(app, input, report)?.map_or_else(silent, refuse_tool))
+}
+
+/// A reviewer's hand-back whose verdicts are all passes, one of them lacking a part the merge gate requires, is
+/// refused before it is delivered, naming each, so the reviewer adds it. Once per report: the same report handed back
+/// again goes through (and that pass is then not recorded). A report with a FAIL is always delivered, so giving up
+/// after a refusal never loses a FAIL: the FAIL is recorded and the session hears of the pass at the run's end.
+fn review_refusal(app: &mut App, input: &Input, report: &str) -> Result<Option<String>> {
+    use sha2::Digest;
+    let Some(agent) = input.agent_id.as_deref() else { return Ok(None) };
+    let verdicts = ops::review_report::parse(report);
+    if verdicts.is_empty() || verdicts.iter().any(|v| !v.ok) {
+        return Ok(None);
+    }
+    let hash: String =
+        sha2::Sha256::digest(report.trim().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let key = format!("review_refused.{agent}");
+    let refused = app.read(|r, ctx| {
+        let Some(run) = r.run_by_agent(agent)?.filter(|r| r.kind == RunKind::Reviewer) else { return Ok(vec![]) };
+        if r.meta(&key)?.as_deref() == Some(hash.as_str()) {
+            return Ok(vec![]);
+        }
+        ops::review_report::refusals(r, ctx.cfg, &run, report)
+    })?;
+    if refused.is_empty() {
+        return Ok(None);
+    }
+    app.write(Source::Hook, |tx, _| {
+        tx.set_meta(&key, &hash)?;
+        let lines: Vec<String> = refused.iter().map(|r| format!("- {r}")).collect();
+        Ok(Some(format!(
+            "loom: your review was NOT delivered. The merge gate would refuse its pass:\n{}\nAdd what it lacks to \
+             the report and hand back again. Handing back this same report again goes through, but that pass is then \
+             not recorded. A failed verdict needs none of this.",
+            lines.join("\n")
+        )))
+    })
 }
 
 /// What a limit check does: challenge a new claim, settle the challenge waiting, settle one if one waits and else

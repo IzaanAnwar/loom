@@ -251,6 +251,9 @@ gate() {
       refused="$(jq -r '.refused // empty' <<<"$checked" 2>/dev/null || true)"
       if [[ -n "$refused" ]]; then
         echo "$repo#$pr is not yours to merge: $refused" >&2
+        # What else it lacks is said with it, so one run names everything.
+        missing="$(jq -r '.ready.missing // [] | map("  " + .) | join("\n")' <<<"$checked" 2>/dev/null || true)"
+        if [[ -n "$missing" ]]; then printf 'It also lacks:\n%s\n' "$missing" >&2; fi
         exit 5
       fi
       # A claims conflict (or a change loom can't judge) won't clear by waiting: stop now. A claims check that ran

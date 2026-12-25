@@ -175,12 +175,11 @@ pub fn throttle_drops(c: &council::CheckResult) -> bool {
     c.kind == CheckKind::Owner && c.id == PLAIN_LOOK
 }
 
-/// Before a merge of `pr` by the caller, from one read: refused (`refusal`), or where it stands at exactly the head
-/// and base the merge pins, with the owner's own waiver of CI (`waiver`). `Ok(Err(why))` is a refusal no wait clears.
-pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::result::Result<Readiness, String>> {
-    if let Some(why) = refusal(r, ctx, pr, pin)? {
-        return Ok(Err(why));
-    }
+/// Before a merge of `pr` by the caller, from one read: why it may never merge it (`refusal`, which no wait clears),
+/// and where it stands at exactly the head and base the merge pins, with the owner's own waiver of CI (`waiver`).
+/// Both are read, so one answer says everything missing.
+pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<(Option<String>, Readiness)> {
+    let refused = refusal(r, ctx, pr, pin)?;
     let merger = if ctx.is_human() { Merger::Owner } else { Merger::Agent };
     let waiver = waiver::ci_waiver(pr, pin);
     let throttled = super::throttle::covers(r, ctx.cfg, pr, ctx.now)?;
@@ -191,7 +190,7 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::resul
     }
     ready.missing.extend(pin_mismatches(pr, pin));
     ready.ready = ready.missing.is_empty();
-    Ok(Ok(ready))
+    Ok((refused, ready))
 }
 
 /// Why the caller may not merge `pr` at all: someone else's PR; for an agent, a PR the owner merges and didn't hand
