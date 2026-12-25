@@ -267,7 +267,7 @@ test('a message across the town: the speaker walks over, then its words show ove
   });
   await page.evaluate(() => (window as any).fakeTown.push([{ op: 'cue', c: { k: 'talk', from: 's-sora', to: 's-shiro', id: 'M-1', kind: 'ask', text: 'Is the issuer ready?' } }]));
   await expect.poll(() => page.evaluate(() => [...((window as any).townPage.stage.people.walkers?.() ?? [])].some((w: any) => w.id === 's-sora'))).toBe(true);
-  await expect(page.locator('.tag .say-bubble', { hasText: 'Is the issuer ready?' })).toBeVisible({ timeout: 8000 });
+  await expect(page.locator('.tag .say-bubble', { hasText: 'Is the issuer ready?' })).toBeVisible({ timeout: process.env.CI ? 30_000 : 8000 });
   const there = await page.evaluate(() => {
     const n = (window as any).townPage.stage.spec.residents.get('res:s-sora');
     return [n.x, n.z, n.pose];

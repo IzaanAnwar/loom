@@ -48,13 +48,14 @@ export class PickGrid {
   }
 }
 
-/** A body's and a house's size for picking, as upright cylinders: radius and height in metres. */
+/** A body's size for picking, as an upright cylinder: radius and height in metres. */
 const BODY = { session: [0.8, 1.9], helper: [0.7, 1.6] } as const;
-const HOUSE = { r: 4.6, h: 6.5, back: 3 };
+/** A house as drawn (voxel/homes.ts), as a box beside its lot's centre: its walls, roof and base. */
+const HOUSE = { x0: -3, x1: 3, z0: -7.1, z1: -2.4, h: 6.2 };
 
 /** How much nearer than a house a body counts: one standing at its porch or in a doorway wins over the wall around
  *  it, one behind a wall does not. */
-const BODY_FIRST_M = 2.5;
+const BODY_FIRST_M = 1.5;
 
 /** The resident whose body or house `ray` meets first; a body counts a little nearer than it is. */
 export function standingAt(ray: Pick<THREE.Ray, 'origin' | 'direction'>, spec: SceneSpec): string | null {
@@ -67,7 +68,7 @@ export function standingAt(ray: Pick<THREE.Ray, 'origin' | 'direction'>, spec: S
     const t = upright(ray, n.x, n.z, r, h);
     consider(n.id, t === null ? null : t - BODY_FIRST_M);
   }
-  for (const home of spec.homes.values()) consider(home.id, upright(ray, home.x, home.z - HOUSE.back, HOUSE.r, HOUSE.h));
+  for (const home of spec.homes.values()) consider(home.id, boxed(ray, home.x + HOUSE.x0, home.x + HOUSE.x1, home.z + HOUSE.z0, home.z + HOUSE.z1, HOUSE.h));
   return (best as { id: string } | null)?.id ?? null;
 }
 
@@ -99,4 +100,23 @@ function upright(ray: Pick<THREE.Ray, 'origin' | 'direction'>, x: number, z: num
     if (px * px + pz * pz <= r * r) take(t);
   }
   return first;
+}
+
+/** Where along `ray` it first meets a box standing on the ground, x0..x1 by z0..z1 and `h` high, or null. */
+function boxed(ray: Pick<THREE.Ray, 'origin' | 'direction'>, x0: number, x1: number, z0: number, z1: number, h: number): number | null {
+  const { origin: o, direction: d } = ray;
+  let near = 0,
+    far = Infinity;
+  for (const [p, v, lo, hi] of [[o.x, d.x, x0, x1], [o.y, d.y, 0, h], [o.z, d.z, z0, z1]]) {
+    if (Math.abs(v) < 1e-9) {
+      if (p < lo || p > hi) return null;
+      continue;
+    }
+    const a = (lo - p) / v,
+      b = (hi - p) / v;
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+    if (near > far) return null;
+  }
+  return near;
 }
