@@ -25,6 +25,7 @@
   "github.disconnect",
   "github.repos",
   "github.repos.pick",
+  "github.clone.set",
   "town.snapshot",
   "town.next",
   "town.pin",

@@ -51,6 +51,7 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("agent-edit", AgentEdit);
     fixture!("spaces", Vec<Space>);
     fixture!("repo-pick", RepoPickArgs);
+    fixture!("clone-set", CloneSetArgs);
     fixture!("github-status", GithubStatus);
     fixture!("github-repo", GithubRepo);
     let row = fixture!("decision-row", DecisionRow);
