@@ -83,7 +83,7 @@ fn sync(env: &mut Env, p: &Pull) {
     });
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let at = env.now();
-    let renames = loom::gh::sync::prefetch(&env.cfg.gh, &env.cfg.me.logins(), &resp, at);
+    let renames = loom::gh::sync::prefetch(&env.cfg.me.logins(), &resp, at);
     let url = p.url();
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &renames, at, Some(&url)));
     // The body as the thread sync stores it.

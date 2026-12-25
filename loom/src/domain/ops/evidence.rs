@@ -87,6 +87,21 @@ pub fn share_qa_deploys(tx: &mut dyn Tx, ctx: &Ctx, pr: &Pr, to: &str) -> Result
     Ok(out.into_iter().map(|(_, r)| r).collect())
 }
 
+/// Reads, before the write, what adding `input` asks of GitHub's commits (a review's short ids, a QA verification's
+/// carrier PRs): the write holds the lock and fetches nothing, so it then finds these answers. Only a speed-up: a
+/// failure here leaves the write to refuse as it would.
+pub fn warm(r: &dyn Reader, ctx: &Ctx, input: &EvidenceAdd) {
+    match input.kind {
+        EvidenceKind::Review => {
+            let _ = short_review_ids(r, ctx.cfg, &input.work_id, input.reference.as_deref());
+        }
+        EvidenceKind::QaVerified if input.ok => {
+            let _ = undeployed_merges(r, ctx, &input.work_id);
+        }
+        _ => {}
+    }
+}
+
 /// What a passing review lacks that the merge gate requires of its body: while the first-principles rule is on for
 /// its repo, a "First principles" section of its own words. Checked when it is recorded, so a review is refused then,
 /// not at the merge.
@@ -167,6 +182,9 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         if !lacks.is_empty() {
             return Err(Error::usage(format!("the review is not recorded. It needs {}", lacks.join("; and "))));
         }
+    }
+    if input.kind == EvidenceKind::Review {
+        short_review_ids(&*tx, ctx.cfg, &input.work_id, input.reference.as_deref())?;
     }
     if input.kind == EvidenceKind::QaVerified {
         let problems = verification_problems(&input.body_md);
@@ -509,6 +527,30 @@ fn known_commits(r: &dyn Reader, work_id: &str) -> Result<Vec<String>> {
         out.extend(sha.filter(|s| s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit())));
     }
     Ok(out)
+}
+
+/// Each short `<pr>@<sha>` in a review's ref must name a commit loom knows: one of the item's, or the head or merge
+/// of the PR it names. A short id loom can't widen is refused: it says which head was read no better than a guess,
+/// and a git that resolved it could read it as a ref. The full 40-character id always goes. (A short revision is
+/// held to `revision_known`, and the gate widens one only from heads it saw.)
+fn short_review_ids(r: &dyn Reader, cfg: &crate::config::Config, work_id: &str, reference: Option<&str>) -> Result<()> {
+    let known = known_commits(r, work_id)?;
+    for (target, sha) in annotated_heads(reference) {
+        if crate::gh::heads::is_full(&sha) || known.iter().any(|k| same_commit(k, &sha)) {
+            continue;
+        }
+        let pr = super::proof::pr_url(cfg, &target).map(|u| r.pr(&u)).transpose()?.flatten();
+        let theirs = pr.iter().flat_map(|p| [p.head_sha.as_deref(), p.merge_sha.as_deref()]).flatten();
+        if theirs.into_iter().any(|k| same_commit(k, &sha)) {
+            continue;
+        }
+        return Err(Error::refused(format!(
+            "{sha} is a short commit id loom doesn't know for this review: give the full 40-character head you read \
+             (`gh pr view <n> --json headRefOid`)"
+        ))
+        .with_details(json!({"unknown_revision": sha})));
+    }
+    Ok(())
 }
 
 fn same_commit(a: &str, b: &str) -> bool {

@@ -939,10 +939,10 @@ fn a_release_recorded_meanwhile_stops_a_whole_history_range() {
 }
 
 /// A reviewed head carries over each later head that only merges the base in, also when the same process
-/// (a long-lived `loom serve`) already fetched the PR once: every new head is fetched, so evidence is not re-asked.
+/// (a long-lived `loom serve`) already read the PR once: each new head is read from GitHub, so evidence is not re-asked.
 #[test]
 fn each_base_only_merge_head_carries_the_review_in_one_process() {
-    let env = Env::new("lineage-carry-heads");
+    let mut env = Env::new("lineage-carry-heads");
     let root = env.dir.join("clones");
     let origin = env.dir.join("origin.git");
     let work = env.dir.join("work");
@@ -967,17 +967,27 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
     git(&env.dir, &["clone", "-q", origin.to_str().unwrap(), clone.to_str().unwrap()]);
 
     let mut cfg = env.cfg.clone();
-    cfg.gh.clones = Some(root.to_string_lossy().into_owned());
-    let pr = |head: &str| Pr {
-        state: PrState::Open,
-        merge_sha: None,
-        merged_at: None,
-        head_sha: Some(head.into()),
-        base: Some("release".into()),
-        ..merged_pr("ITEM-1", env.now())
+    cfg.gh.git_remote = Some(origin.to_string_lossy().into_owned());
+    // The base tip is GitHub's, as a sync reads it.
+    let now = env.now();
+    let pr = |head: &str, base: &str| {
+        let mut pr = Pr {
+            state: PrState::Open,
+            merge_sha: None,
+            merged_at: None,
+            head_sha: Some(head.into()),
+            base: Some("release".into()),
+            ..merged_pr("ITEM-1", now)
+        };
+        pr.detail.base_sha = Some(base.into());
+        pr
     };
-    // The first look fetches the PR's head once.
-    assert!(loom::gh::heads::PrClone::open(&cfg.gh, &pr(&reviewed)).is_some_and(|c| c.carries(&reviewed)));
+    let base = git(&work, &["rev-parse", "release"]);
+    let mut carries = |head: &str, base: &str| {
+        let pr = pr(head, base);
+        env.db.read(|r| Ok(loom::gh::heads::PrCommits::of(r, &cfg, &pr).is_some_and(|c| c.carries(&reviewed)))).unwrap()
+    };
+    assert!(carries(&reviewed, &base));
     // Twice more the base moves and the PR merges it in ("update branch"): each new head is fetched and carries.
     for n in 0..2 {
         git(&work, &["checkout", "-q", "release"]);
@@ -985,12 +995,12 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
         git(&work, &["add", "."]);
         commit(&work, "base moves");
         git(&work, &["push", "-q", "origin", "release"]);
+        let base = git(&work, &["rev-parse", "release"]);
         git(&work, &["checkout", "-q", "item-1-x"]);
         git(&work, &["merge", "-q", "--no-edit", "release"]);
         let head = git(&work, &["rev-parse", "HEAD"]);
         git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/9/head"]);
-        let c = loom::gh::heads::PrClone::open(&cfg.gh, &pr(&head));
-        assert!(c.is_some_and(|c| c.carries(&reviewed)), "merge head {n} carries the review on {reviewed}");
+        assert!(carries(&head, &base), "merge head {n} carries the review on {reviewed}");
     }
 }
 
