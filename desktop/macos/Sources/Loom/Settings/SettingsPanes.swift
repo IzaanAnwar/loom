@@ -195,97 +195,11 @@ struct MachinePane: View {
     var body: some View {
         let rows = data.rows(in: .machine)
         SettingsPane(title: SettingsSection.machine.title, lead: SettingsSection.machine.lead) {
-            if let info = data.info.value { CapacityGroup(model: data.model, info: data.info, now: info["capacity"]) }
+            if data.info.value != nil { CapacityEditor(model: data.model, info: data.info) }
             ForEach(RegistryPane.groups(rows), id: \.title) { group in
                 SettingRows(title: group.title, rows: group.rows, data: data.settings, model: data.model)
             }
-            if let guards = data.info.value?["guard"], !guards.entries.isEmpty {
-                SettingsGroup(title: "Disk, memory and load guards",
-                              note: "loom holds builds back when the Mac runs short. Only you change these, by hand in loom.toml: an agent can’t change them from here.") {
-                    ForEach(guards.entries, id: \.key) { rule in
-                        SettingsLine(title: Self.guardTitles[rule.key] ?? rule.key.replacingOccurrences(of: "_", with: " ").sentence) {
-                            Text(Self.shown(rule.value)).font(TextStyle.body).monospacedDigit().foregroundStyle(Ink.secondary)
-                        }
-                    }
-                    SettingsLine(title: "Change them", detail: data.configFile?.path) {
-                        Button("Edit in loom.toml") { ConfigFile.open(data.configFile) }
-                            .buttonStyle(.secondary)
-                            .disabled(data.configFile == nil)
-                    }
-                }
-            }
-        }
-    }
-
-    static let guardTitles = [
-        "min_disk_gb": "Free disk floor, in GB",
-        "min_free_memory_gb": "Free memory floor, in GB",
-        "max_swap_gb": "Most swap in use, in GB",
-        "max_load": "Highest load average",
-    ]
-
-    private static func shown(_ value: JSON) -> String {
-        switch value {
-        case .null: "Not set"
-        case .array(let items): items.map(\.text).joined(separator: ", ")
-        case .object: "Set"
-        default: value.text
-        }
-    }
-}
-
-/// Builders at once and heavy runs at once, with why, through `capacity.set`. Builders at 0 means no ceiling.
-private struct CapacityGroup: View {
-    let model: TodayModel
-    let info: PageData
-    let now: JSON
-    @State private var builders = 0
-    @State private var heavy = 0
-    @State private var why = ""
-
-    var body: some View {
-        let current = now["builders"].int
-        let changed = builders != (current ?? 0) || heavy != now["heavy"].int
-        SettingsGroup(title: "Builders and heavy runs", note: "Builders past the limit wait in the queue; heavy runs take the machine lock one at a time.") {
-            SettingsLine(title: "Follow the machine", detail: "No builder ceiling: the machine’s measured room decides") {
-                Toggle("Follow the machine", isOn: Binding(get: { builders == 0 }, set: { builders = $0 ? 0 : (current ?? 2) }))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-            }
-            if builders > 0 {
-                SettingsLine(title: "Builders at once", detail: now["builders_default"].isNull ? "loom.toml sets no ceiling" : "\(now["builders_default"].text) unless you change it") {
-                    Stepper(value: $builders, in: 1...16) { Text("\(builders)").monospacedDigit().frame(minWidth: 20, alignment: .trailing) }
-                        .accessibilityLabel("Builders at once")
-                        .accessibilityValue("\(builders)")
-                }
-            }
-            SettingsLine(title: "Heavy runs at once", detail: "\(now["heavy_default"].text) unless you change it") {
-                Stepper(value: $heavy, in: 1...8) { Text("\(heavy)").monospacedDigit().frame(minWidth: 20, alignment: .trailing) }
-                    .accessibilityLabel("Heavy runs at once")
-                    .accessibilityValue("\(heavy)")
-            }
-            if changed {
-                SettingsLine(title: "Why") {
-                    TextField("Why", text: $why, prompt: Text("Say why, for the record")).textFieldStyle(.roundedBorder).labelsHidden().frame(width: 220)
-                    ActionButton("Apply") {
-                        let args = JSON.args([
-                            "builders": builders == 0 || builders == current ? nil : .number(Double(builders)),
-                            "clear_builders": builders == 0 && current != nil ? .bool(true) : nil,
-                            "heavy": heavy == now["heavy"].int ? nil : .number(Double(heavy)),
-                            "why": Optional(why).json,
-                        ])
-                        if await info.act(model, .capacitySet, args, done: "Capacity set") { why = "" }
-                    }
-                    .buttonStyle(.primary)
-                }
-                .transition(.opacity)
-            }
-        }
-        .motion(Motion.fold, value: changed)
-        .onChange(of: [now["builders"], now["heavy"]], initial: true) {
-            builders = now["builders"].int ?? 0
-            heavy = now["heavy"].int ?? heavy
+            GuardRows(info: data.info)
         }
     }
 }

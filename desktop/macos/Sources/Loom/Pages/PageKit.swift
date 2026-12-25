@@ -153,7 +153,7 @@ final class PageData {
     @discardableResult
     static func readAhead(_ model: TodayModel, _ operation: LoomOp, args: JSON, limit: Duration = .milliseconds(500)) async -> JSON? {
         let key = key(operation, args)
-        guard model.answers[key] == nil, let client = model.client else { return model.answers[key] }
+        guard model.answers[key] == nil, let client = model.caller(for: operation) else { return model.answers[key] }
         // A pointer passing the same row again joins the read already under way rather than sending a second.
         let reading = Self.readsAhead[key] ?? Task { @MainActor in
             if let answer: JSON = try? await client.call(operation, arguments: args) { model.answers[key] = answer }
@@ -184,7 +184,7 @@ final class PageData {
     private static var readsAhead: [JSON: Task<Void, Never>] = [:]
 
     func load(_ model: TodayModel) async {
-        guard let client = model.client else { return }
+        guard let client = model.caller(for: operation) else { return }
         let asked = args
         let key = Self.key(operation, asked)
         if shown != asked, let last = model.answers[key] {
@@ -207,7 +207,7 @@ final class PageData {
     @discardableResult
     func act(_ model: TodayModel, _ operation: LoomOp, _ args: JSON, done: String? = nil) async -> Bool {
         let call: JSON = ["operation": .string(operation.rawValue), "args": args]
-        guard let client = model.client else { return false }
+        guard let client = model.caller(for: operation) else { return false }
         guard running.insert(call).inserted else {
             model.notice = "Still saving your last change"
             return false
@@ -230,7 +230,7 @@ final class PageData {
     /// Calls an operation and hands back its answer without reloading. A failure is kept in `error` for a sheet to
     /// show in place, and goes to the window's foot.
     func fetch(_ model: TodayModel, _ operation: LoomOp, _ args: JSON) async -> JSON? {
-        guard let client = model.client else { return nil }
+        guard let client = model.caller(for: operation) else { return nil }
         do {
             return try await client.call(operation, arguments: args)
         } catch {
