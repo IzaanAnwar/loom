@@ -292,6 +292,19 @@ fn decision_row(
         _ => section::of(kind),
     };
     let (run, apply) = run::asked(r, &d.id)?;
+    let mut script = run.as_ref().map(run::shown_script);
+    // A script the owner already ran never offers Run again, even after a restart.
+    if let (Some(s), Some(at)) = (script.as_mut(), run::started_at(r, &d.id)?) {
+        s["started"] = at.to_string().into();
+    }
+    let apply = match apply {
+        Some(a) => {
+            let key = a["key"].as_str().unwrap_or_default();
+            let current = crate::domain::ops::settings::get(r, cfg, key).unwrap_or_default();
+            Some(json!({"key": key, "value": a["value"], "current": current}))
+        }
+        None => None,
+    };
     let mut subjects = subject::refs(cfg, &facts.keys, &format!("{}\n{}\n{}", d.what, d.ask, d.unblocks));
     if let Some(url) = pr_url.as_ref().filter(|u| !subjects.contains(u)) {
         subjects.insert(0, url.clone());
@@ -324,7 +337,7 @@ fn decision_row(
         actions: match (&hold, state) {
             (Some((subject, _)), _) => vec![off_hold(subject)],
             (None, RowState::NotReady) => Vec::new(),
-            _ if section == Section::Do => chore_actions(d, run.as_ref(), apply.as_ref()),
+            _ if section == Section::Do => chore_actions(d, script.as_ref(), apply.as_ref()),
             _ => answer_actions(d, chat.as_deref()),
         },
         state,
@@ -349,29 +362,35 @@ fn decision_row(
         same: Vec::new(),
         subjects,
         stale: still::is_stale(r, d, facts.now)?,
+        script,
+        apply,
     })
 }
 
-/// A chore's buttons: its Run or Apply under Touch ID when it asks one, else Done; then Remind me and Can't.
-fn chore_actions(d: &Decision, run: Option<&serde_json::Value>, apply: Option<&serde_json::Value>) -> Vec<Action> {
+/// A chore's buttons: its Run (Touch ID, while the script still holds what was asked) or its Apply first when it
+/// asks one, then Done, Remind me and Can't.
+fn chore_actions(d: &Decision, script: Option<&serde_json::Value>, apply: Option<&serde_json::Value>) -> Vec<Action> {
     let mut out = section::chore_actions(&d.id);
-    let first = match (run, apply) {
-        (Some(run), _) => Some(Action {
+    let first = match (script, apply) {
+        (Some(s), _) if s.get("changed").is_none() && s.get("started").is_none() => Some(Action {
             label: "Run".into(),
             op: super::RUN_OP.into(),
-            args: json!({"id": d.id, "sha256": run["sha256"]}),
+            args: json!({"id": d.id, "sha256": s["sha256"]}),
             touch_id: true,
         }),
-        (None, Some(apply)) => Some(Action {
-            label: format!("Apply {}", apply["key"].as_str().unwrap_or("the setting")),
-            op: super::APPLY_OP.into(),
-            args: json!({"id": d.id}),
-            touch_id: crate::owner::Act::of_key(apply["key"].as_str().unwrap_or_default()).critical(),
-        }),
-        (None, None) => None,
+        (None, Some(a)) => {
+            let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+            Some(Action {
+                label: format!("Apply {} = {}", text("key"), text("value")),
+                op: super::APPLY_OP.into(),
+                args: json!({"id": d.id}),
+                touch_id: run::apply_act(&text("key")).critical(),
+            })
+        }
+        _ => None,
     };
     if let Some(first) = first {
-        out[0] = first;
+        out.insert(0, first);
     }
     out
 }
@@ -539,5 +558,7 @@ fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr, missing: Vec<
         same: Vec::new(),
         subjects: vec![pr.url.clone()],
         stale: false,
+        script: None,
+        apply: None,
     })
 }

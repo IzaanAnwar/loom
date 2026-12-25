@@ -743,7 +743,17 @@ fn a_bulk_button_covers_exactly_its_rows() {
     let batch = check(&mut env, needs_you::BulkKind::Approve, &approve.items).unwrap();
     assert_eq!(batch.gates.len(), 4);
     assert_eq!(batch.act, loom::owner::Act::Prod, "a prod gate's approval is critical");
-    assert!(approve.items.iter().all(|i| batch.words.contains(&i.what) || batch.words.contains("approve")));
+    for item in &approve.items {
+        assert!(batch.words.contains(&format!("- {} ", item.id)), "{} has its own line: {}", item.id, batch.words);
+    }
+    assert_eq!(batch.words.lines().count(), 1 + approve.items.len(), "a header and one line a gate: {}", batch.words);
+    assert!(approve.items.iter().all(|i| i.subject.is_some() && !i.what.is_empty()), "{approve:?}");
+    let merged = check(&mut env, needs_you::BulkKind::Merge, &merge.items).unwrap();
+    for item in &merge.items {
+        let number = item.id.rsplit('/').next().unwrap();
+        assert!(merged.words.contains(&format!("#{number} into main at 1234567")), "{}", merged.words);
+    }
+    assert!(merged.act.critical() && batch.act.critical(), "a batch always takes the system check");
     let moved: Vec<needs_you::BulkItem> = merge
         .items
         .iter()
@@ -763,6 +773,7 @@ fn a_bulk_button_covers_exactly_its_rows() {
 
 /// The owner never types: a command ask, a pasted `!` script or a backticked command is refused, a script becomes a
 /// Run button with Touch ID pinned to its contents, and a time of day needs `--until`.
+#[cfg(unix)]
 #[test]
 fn asks_the_owner_would_type_are_refused_and_scripts_become_run_buttons() {
     let mut env = Env::new("needs-typed");
@@ -805,8 +816,16 @@ fn asks_the_owner_would_type_are_refused_and_scripts_become_run_buttons() {
 
     let script = env.dir.join("docs-switch.sh");
     std::fs::write(&script, "#!/bin/sh\necho switched\n").unwrap();
-    let run = ops::decide::AskContext { run: Some(script.display().to_string()), ..Default::default() };
-    let asked = ask_with(&mut env, DecisionKind::Task, "Run the docs switch", run).unwrap();
+    let run = |dir: &std::path::Path| ops::decide::AskContext {
+        run: Some(script.display().to_string()),
+        run_cwd: Some(dir.display().to_string()),
+        ..Default::default()
+    };
+    let not_task = ask_with(&mut env, DecisionKind::Decision, "May I switch the docs host now?", run(&env.dir.clone()));
+    refused(not_task, "--kind task");
+    let asked =
+        ask_with(&mut env, DecisionKind::Task, "Switch the docs host with the script below", run(&env.dir.clone()))
+            .unwrap();
     let id = match asked {
         ops::decide::Asked::New(d) => d.id,
         _ => panic!("not asked anew"),
@@ -814,11 +833,126 @@ fn asks_the_owner_would_type_are_refused_and_scripts_become_run_buttons() {
     let r = row(&list(&mut env), &id);
     let button = &r.actions[0];
     assert_eq!((button.label.as_str(), button.op.as_str(), button.touch_id), ("Run", needs_you::RUN_OP, true));
+    let labels: Vec<&str> = r.actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["Run", "Done", "Remind me", "Can't"], "Done stays for a chore done another way");
+    let shown = r.script.as_ref().expect("the card shows the script");
+    assert_eq!(shown["text"], "#!/bin/sh\necho switched\n", "the whole text the owner confirms");
     let sha = button.args["sha256"].as_str().unwrap().to_string();
-    assert!(env.db_read(|r| needs_you::run_words(r, &id, &sha)).0.contains("docs-switch.sh"));
+    let plan = env.db_read(|r| needs_you::run_plan(r, &id, &sha));
+    assert!(plan.words.contains("docs-switch.sh") && plan.cwd == env.dir.display().to_string(), "{plan:?}");
+    // The bytes are read once, after the owner's check, and refused unless they are the ones he was shown.
     std::fs::write(&script, "#!/bin/sh\nrm -rf ~\n").unwrap();
-    let changed = env.db_read(|r| Ok(needs_you::run_words(r, &id, &sha)));
-    assert!(changed.is_err_and(|e| e.message.contains("changed")), "a changed script never runs");
+    let swapped = needs_you::pinned_bytes(&plan);
+    assert!(swapped.is_err_and(|e| e.message.contains("changed")), "a swapped script never runs");
+    let r = row(&list(&mut env), &id);
+    assert!(r.actions.iter().all(|a| a.op != needs_you::RUN_OP), "no Run for a script that changed: {r:?}");
+}
+
+/// A Run ask runs the confirmed bytes in the folder it was asked from, with a short fixed environment and as the
+/// asking agent; its end answers the ask with the last lines kept, and it never offers Run again.
+#[cfg(unix)]
+#[test]
+fn a_run_answers_its_ask_and_never_runs_twice() {
+    let mut env = Env::new("needs-run");
+    env.start_session("s1");
+    let w = env.work("Docs site move");
+    let folder = env.dir.join("repo");
+    std::fs::create_dir_all(&folder).unwrap();
+    let script = env.dir.join("switch.sh");
+    std::fs::write(&script, "echo \"in $(pwd)\"\necho \"path=$PATH\"\necho \"as=$LOOM_ACTOR\"\nexit 3\n").unwrap();
+    let input = DecisionAsk {
+        kind: DecisionKind::Task,
+        what: format!("From s1, {w}: switch the docs host"),
+        ask: "Switch the docs host with the script below".into(),
+        unblocks: "the docs site can leave the old host".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let extra = ops::decide::AskContext {
+        situation: Some("the new host is ready".into()),
+        critical: Some("it changes a public site".into()),
+        why_not_agent: Some("the switch needs the owner's account at the host, which agents never hold".into()),
+        run: Some(script.display().to_string()),
+        run_cwd: Some(folder.display().to_string()),
+        ..Default::default()
+    };
+    let asked = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra));
+    let id = match asked.unwrap() {
+        ops::decide::Asked::New(d) => d.id,
+        _ => panic!("not asked anew"),
+    };
+    let sha = row(&list(&mut env), &id).actions[0].args["sha256"].as_str().unwrap().to_string();
+    let plan = env.db_read(|r| needs_you::run_plan(r, &id, &sha));
+    env.as_(&human(), |tx, ctx| needs_you::started(tx, ctx, &plan));
+    let again = env.try_as(&human(), Source::Ui, |tx, ctx| needs_you::started(tx, ctx, &plan));
+    assert!(again.is_err(), "a script runs once");
+    assert!(row(&list(&mut env), &id).actions.iter().all(|a| a.op != needs_you::RUN_OP), "Run never comes back");
+
+    let bytes = needs_you::pinned_bytes(&plan).unwrap();
+    let (answer, tail) = needs_you::execute(&plan, bytes, needs_you::RUN_TIMEOUT);
+    assert_eq!(answer, "Failed (exit 3)");
+    assert!(tail.lines().any(|l| l.starts_with("in /") && l.ends_with("/repo")), "it runs in the asked folder: {tail}");
+    assert!(tail.contains(&format!("path={}", needs_you::RUN_PATH)), "{tail}");
+    assert!(
+        tail.contains(&format!("as={}", plan.actor)) && !plan.actor.is_empty(),
+        "loom inside acts as the asker: {tail}"
+    );
+    env.as_(&human(), |tx, ctx| needs_you::ended(tx, ctx, &id, &answer, &tail));
+    let d = env.db_read(|r| r.decision(&id)).unwrap();
+    assert_eq!((d.state, d.answer.as_deref()), (DecisionState::Answered, Some("Failed (exit 3)")));
+    let now = list(&mut env);
+    assert!(now.flat().all(|r| r.id != id), "answered, it leaves Needs you");
+    assert!(now.ran.iter().any(|r| r.id == id && r.answer == "Failed (exit 3)" && r.tail == tail), "{:?}", now.ran);
+
+    std::fs::write(&script, "sleep 30\n").unwrap();
+    let slow = needs_you::RunPlan { sha256: needs_you::sha256(b"sleep 30\n"), ..plan.clone() };
+    let bytes = needs_you::pinned_bytes(&slow).unwrap();
+    let (answer, _) = needs_you::execute(&slow, bytes, std::time::Duration::from_secs(1));
+    assert_eq!(answer, "Failed (stopped after 1s)", "a script past its time is stopped");
+}
+
+/// An Apply ask shows `key = value (now …)` and checks the value when asked; an owner-only key takes the system
+/// check even when its setting has none of its own.
+#[test]
+fn an_apply_shows_the_value_it_sets() {
+    let mut env = Env::new("needs-apply");
+    env.start_session("s1");
+    let w = env.work("Worktree cleanup");
+    let ask = |env: &mut Env, apply: &str| {
+        let input = DecisionAsk {
+            kind: DecisionKind::Task,
+            what: format!("From s1, {w}: clean worktrees daily"),
+            ask: "Apply the cleanup setting".into(),
+            unblocks: "old worktrees stop filling the disk".into(),
+            options: vec![],
+            gate_for: None,
+            work_id: Some(w.clone()),
+        };
+        let extra = ops::decide::AskContext {
+            situation: Some("the disk is nearly full".into()),
+            critical: Some("it deletes worktrees".into()),
+            why_not_agent: Some("settings are the owner's, and agents never change them".into()),
+            apply: Some(apply.into()),
+            ..Default::default()
+        };
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra))
+    };
+    assert!(ask(&mut env, "capacity.laptop_builders=lots").is_err(), "a value its setting refuses fails when asked");
+    let id = match ask(&mut env, "capacity.laptop_builders=3").unwrap() {
+        ops::decide::Asked::New(d) => d.id,
+        _ => panic!("not asked anew"),
+    };
+    let r = row(&list(&mut env), &id);
+    assert_eq!(r.actions[0].label, "Apply capacity.laptop_builders = 3");
+    let apply = r.apply.as_ref().expect("the card shows the setting");
+    assert_eq!((apply["key"].as_str(), apply["value"].as_str()), (Some("capacity.laptop_builders"), Some("3")));
+    let cfg = env.cfg.clone();
+    let plan = env.db_read(|r| needs_you::apply_plan(r, &cfg, &id));
+    assert!(plan.words.starts_with("Apply capacity.laptop_builders = 3 (now "), "{}", plan.words);
+    assert_eq!(needs_you::apply_act("principles.ask_alternatives"), loom::owner::Act::OwnerSetting);
+    assert_eq!(needs_you::apply_act("self.gh_login"), loom::owner::Act::OwnerIdentity);
+    assert!(!needs_you::apply_act("capacity.laptop_builders").critical(), "an ordinary key gets the app's sheet");
 }
 
 /// After two quiet days loom asks the asker once whether its ask is still needed; unconfirmed, the row moves to the
@@ -835,13 +969,65 @@ fn an_unconfirmed_old_ask_moves_to_the_stale_fold() {
     sweep(&mut env);
     let q = loom::store::EventQuery { kinds: vec![needs_you::STILL_ASKED.into()], ..Default::default() };
     let asked = env.db_read(|r| r.events(&q));
-    assert_eq!(asked.len(), 6, "each ask asked about once: {asked:?}");
+    assert_eq!(asked.len(), 2, "each plain ask asked about once, never a gate: {asked:?}");
     env.as_(&session("s1"), |tx, ctx| needs_you::still(tx, ctx, &kept));
     env.advance(13 * 60);
     let now = list(&mut env);
     assert!(now.stale.iter().any(|r| r.id == quiet) && now.flat().all(|r| r.id != quiet), "{now:?}");
     assert!(now.flat().any(|r| r.id == kept), "the asker kept it");
-    assert_eq!(now.count, 1, "stale rows count nowhere: {now:?}");
+    assert_eq!(now.count, 5, "stale rows count nowhere; the four gates still do: {now:?}");
     let (cfg, at) = (env.cfg.clone(), env.now());
     assert_eq!(env.db_read(|r| needs_you::count(r, &cfg, at)), now.count, "the one count is the list's");
+}
+
+/// A prod gate whose asking session ended stays on Needs you and in the count, however old: only plain questions and
+/// chores go stale, and only their asker says they are still needed.
+#[test]
+fn a_prod_gate_never_goes_stale() {
+    let mut env = Env::new("needs-gate-stale");
+    env.start_session("s1");
+    let ids = live_asks(&mut env);
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "finished", None));
+    env.advance(5 * 24 * 60);
+    env.as_(&human(), |tx, ctx| needs_you::sweep(tx, ctx));
+    env.advance(13 * 60);
+    let now = list(&mut env);
+    for gate in ["pr-gate-1", "pr-gate-2", "tag-gate-1", "tag-gate-2"] {
+        assert!(now.flat().any(|r| r.id == ids[gate]), "{gate} stays: {now:?}");
+        assert!(now.stale.iter().all(|r| r.id != ids[gate]), "{gate} is never stale");
+    }
+    assert!(now.stale.iter().any(|r| r.id == ids["chore"]), "a chore whose asker ended goes stale");
+    assert!(now.stale.iter().any(|r| r.id == ids["alike"]), "so does a plain question");
+    assert_eq!(now.count, 4, "the four gates still count: {now:?}");
+    let other = env.try_as(&human(), Source::Cli, |tx, ctx| needs_you::still(tx, ctx, &ids["alike"]));
+    assert!(other.is_err(), "only the asking session says an ask is still needed");
+}
+
+/// The hooks' block relays every ask the count includes: asks folded into another by subject get their own lines.
+#[test]
+fn the_text_block_names_folded_asks() {
+    let mut env = Env::new("needs-text-same");
+    env.start_session("s1");
+    let ids = live_asks(&mut env);
+    let now = list(&mut env);
+    // A cap wide enough for all six: the cap itself is tested apart.
+    let text = needs_you::block(&now, 64 * 1024);
+    for id in ids.values() {
+        assert!(text.contains(&format!("[{id}]")), "{id} is relayed: {text}");
+    }
+    assert!(text.contains(&format!("same subject as {}", ids["pr-gate-1"])), "{text}");
+}
+
+/// Folding by subject never chains: an ask sharing a tag with the first and a PR with a third pulls only itself in.
+#[test]
+fn a_fold_never_chains_through_another_rows_subjects() {
+    let mut env = Env::new("needs-fold-chain");
+    env.start_session("s1");
+    let a = ask(&mut env, "Ship the mon.v1.2.3 release notes", "mon.v1.2.3 goes out with notes", None, None);
+    let b = ask(&mut env, "Retag mon.v1.2.3 after app#77", "mon.v1.2.3 and app#77 line up", None, None);
+    let c = ask(&mut env, "Rename the button in app#77", "app#77 can merge", None, None);
+    let now = list(&mut env);
+    let top = now.rows.iter().find(|r| r.id == a).expect("a is a top row");
+    assert_eq!(top.same.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![b], "{now:?}");
+    assert!(now.rows.iter().any(|r| r.id == c), "c shares nothing with a: {now:?}");
 }

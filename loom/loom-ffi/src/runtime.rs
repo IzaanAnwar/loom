@@ -479,6 +479,17 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 }
 
 pub(crate) fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
+    let act = loom::owner::Act::of_key(&args.key);
+    set_setting_for(app, args, act, None)
+}
+
+/// A setting changed under `act`'s system check, its dialog led by `lead` when given (an Apply ask's own words).
+pub(crate) fn set_setting_for(
+    app: &mut App,
+    args: SettingArgs,
+    act: loom::owner::Act,
+    lead: Option<&str>,
+) -> Result<settings::Setting> {
     let edit = settings::Edit::To(Some(&args.value));
     let repo_ids =
         |app: &mut App| app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, edit))?.complete(loom::gh::repo_id);
@@ -492,7 +503,11 @@ pub(crate) fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::
         return app.read(|r, ctx| settings::unchanged(r, ctx.cfg, &args.key, edit));
     };
     if native {
-        loom::owner::confirm_action(loom::owner::Act::of_key(&args.key), &confirmation.words)?;
+        let words = match lead {
+            Some(lead) => format!("{lead}: {}", confirmation.words),
+            None => confirmation.words.clone(),
+        };
+        loom::owner::confirm_action(act, &words)?;
     }
     let ids_after = repo_ids(app)?;
     // A critical key, who merges included, takes the owner's system check; any other takes his click.

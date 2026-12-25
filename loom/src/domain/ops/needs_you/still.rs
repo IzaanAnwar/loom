@@ -5,7 +5,7 @@
 use serde_json::json;
 
 use crate::clock::Ts;
-use crate::domain::model::{Decision, DecisionState};
+use crate::domain::model::{Decision, DecisionKind, DecisionState};
 use crate::domain::ops::{Ctx, emit, gate};
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
@@ -19,6 +19,15 @@ pub const STILL_NEEDED: &str = "needs_you.still_needed";
 const CHECK_AFTER: std::time::Duration = std::time::Duration::from_secs(48 * 3600);
 /// How long the asker has to say it is still needed.
 const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+
+/// Whether `d` can go stale at all: only a plain question or a chore. A gate, an approval and any prod or security
+/// ask wait for the owner however long it takes, whatever became of their asker.
+fn may_go_stale(d: &Decision) -> bool {
+    let plain =
+        matches!(d.kind, DecisionKind::Decision | DecisionKind::Task | DecisionKind::Command | DecisionKind::Note);
+    let stakes = super::order::stakes_of(&format!("{}\n{}", d.what, d.unblocks));
+    plain && d.gate_for.is_none() && stakes == super::Stakes::Normal
+}
 
 /// When loom last asked about `d`, and when its asker last said it is still needed.
 fn last(r: &dyn Reader, d: &Decision) -> Result<(Option<Ts>, Option<Ts>)> {
@@ -40,7 +49,7 @@ pub fn check(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<String>> {
     let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
     let mut due = Vec::new();
     for d in tx.decisions(&q)? {
-        let Some(asker) = d.asked_by_session.clone() else { continue };
+        let Some(asker) = d.asked_by_session.clone().filter(|_| may_go_stale(&d)) else { continue };
         let (asked, kept) = last(&*tx, &d)?;
         let since = [Some(d.opened_at), kept].into_iter().flatten().max().unwrap_or(d.opened_at);
         let already = asked.is_some_and(|a| a >= since);
@@ -68,6 +77,10 @@ pub fn check(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<String>> {
 
 /// Whether `d` is stale: loom asked whether it is still needed and its asker didn't say so in time, or can't.
 pub fn is_stale(r: &dyn Reader, d: &Decision, now: Ts) -> Result<bool> {
+    // A held ask waits on purpose: it stays where its hold shows.
+    if !may_go_stale(d) || super::held(r, &d.id)?.is_some() {
+        return Ok(false);
+    }
     let (Some(asked), kept) = last(r, d)? else { return Ok(false) };
     if kept.is_some_and(|k| k >= asked) {
         return Ok(false);
@@ -79,11 +92,15 @@ pub fn is_stale(r: &dyn Reader, d: &Decision, now: Ts) -> Result<bool> {
     Ok(gone || now.secs_since(asked) >= ANSWER_WITHIN.as_secs() as i64)
 }
 
-/// The asker says its ask `id` is still needed: it leaves the Stale fold and is checked again in two days.
+/// The asker says its ask `id` is still needed: it leaves the Stale fold and is checked again in two days. Only
+/// the session that asked can say so.
 pub fn still(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     let d = tx.decision(id)?.ok_or_else(|| Error::not_found("decision", id))?;
     if d.state != DecisionState::Open {
         return Err(Error::refused(format!("{id} is already {}", d.state)));
+    }
+    if d.asked_by_session.is_none() || d.asked_by_session != ctx.session_id {
+        return Err(Error::refused(format!("only the session that asked {id} says whether it is still needed")));
     }
     let ev = ctx.event(STILL_NEEDED).decision(id).work(d.work_id.as_deref());
     emit(tx, ctx, ev.data(json!({})))?;

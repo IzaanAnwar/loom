@@ -11,6 +11,10 @@ struct NeedsYouCard: View {
     /// The ask's card, for its fields to copy.
     var card: JSON?
 
+    @Environment(SendLater.self) private var later: SendLater?
+    /// The Apply button of an ordinary setting waits on this sheet, which names the key, its value now and the new one.
+    @State private var applying: JSON?
+
     private var state: String { row["state"].string ?? "ready" }
 
     /// What a row's button may run: merge a ready PR, take a row off hold, answer an ask, put a chore off, run its
@@ -23,6 +27,13 @@ struct NeedsYouCard: View {
                 Text(detail).font(TextStyle.body).foregroundStyle(Ink.label).textSelection(.enabled)
             }
             if let card { AskFacts(card: card) }
+            if !row["script"].isNull { ScriptBox(script: row["script"]) }
+            if !row["apply"].isNull {
+                Text("Sets \(row["apply"]["key"].text) = \(row["apply"]["value"].text) (now \(Self.current(row)))")
+                    .font(TextStyle.code)
+                    .foregroundStyle(Ink.label)
+                    .textSelection(.enabled)
+            }
             if let unblocks = row["unblocks"].string, !unblocks.isEmpty {
                 Text("Unblocks \(unblocks)").font(TextStyle.body).foregroundStyle(Ink.label)
             }
@@ -35,12 +46,9 @@ struct NeedsYouCard: View {
                     .foregroundStyle(Ink.ask)
             }
             ForEach(row["folded"].array.compactMap(\.string), id: \.self) { folded in
-                Text("Also answers \(folded)").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                Text("Also answers \(folded)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
             }
-            // Asks about the same tag, PR or item, folded in here; each still has its own answer in the list.
-            ForEach(row["same"].array.map { "\($0["id"].text): \($0["what"].text)" }, id: \.self) { same in
-                Text("Same subject: \(same)").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
-            }
+            SameSubject(row: row)
             HStack(spacing: 10) {
                 if let progress = row["progress"].string {
                     Text(progress).font(TextStyle.callout).foregroundStyle(progress == "merged" ? Ink.ok : Ink.secondary)
@@ -55,6 +63,15 @@ struct NeedsYouCard: View {
                 }
             }
             .font(TextStyle.body)
+        }
+        .confirmationDialog(applyTitle, isPresented: Binding(get: { applying != nil }, set: { if !$0 { applying = nil } })) {
+            Button("Apply") {
+                if let action = applying { send(.needsYouApply, action["args"], label: action["label"].text, touchID: false) }
+                applying = nil
+            }
+            Button("Cancel", role: .cancel) { applying = nil }
+        } message: {
+            Text(applyMessage)
         }
     }
 
@@ -72,16 +89,94 @@ struct NeedsYouCard: View {
         let label = action["label"].text
         let tap = {
             guard let op = Self.buttonOps.first(where: { $0.rawValue == action["op"].string }) else { return }
-            Task { await model.act(op, action["args"], done: "\(row["id"].text): \(label)") }
+            if op == .needsYouApply && !action["touch_id"].bool {
+                applying = action
+                return
+            }
+            send(op, action["args"], label: label, touchID: action["touch_id"].bool)
         }
         let content = HStack(spacing: 4) {
             if action["touch_id"].bool { Image(systemName: "touchid") }
             Text(label).lineLimit(1)
         }
-        if primary {
-            Button(action: tap) { content }.buttonStyle(.primary)
+        Group {
+            if primary {
+                Button(action: tap) { content }.buttonStyle(.primary)
+            } else {
+                Button(action: tap) { content }.buttonStyle(.secondary)
+            }
+        }
+        .accessibilityLabel(action["touch_id"].bool ? "\(label), with Touch ID" : label)
+    }
+
+    private var applyTitle: String { "Apply \(row["apply"]["key"].text)?" }
+
+    private var applyMessage: String {
+        let apply = row["apply"]
+        return "\(apply["key"].text) changes from \(Self.current(row)) to \(apply["value"].text)."
+    }
+
+    /// The setting's value now, or "unset".
+    static func current(_ row: JSON) -> String {
+        guard let now = row["apply"]["current"].string, !now.isEmpty else { return "unset" }
+        return now
+    }
+
+    /// Sends a button's act: one that takes no Touch ID waits 10 seconds for Undo first; a Touch ID dialog is its own
+    /// confirmation, so that one goes at once.
+    private func send(_ op: LoomOp, _ args: JSON, label: String, touchID: Bool) {
+        let (model, id) = (model, row["id"].text)
+        if let later, !touchID {
+            later.send(id: id, words: label) { await model.act(op, args, done: "\(id): \(label)") }
         } else {
-            Button(action: tap) { content }.buttonStyle(.secondary)
+            Task { await model.act(op, args, done: "\(id): \(label)") }
+        }
+    }
+}
+
+/// The script a Run ask runs, exactly as loom read it at the hash its button is pinned to: its path, where it runs,
+/// and its whole text, monospaced and scrollable.
+struct ScriptBox: View {
+    let script: JSON
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(script["path"].text) · runs in \(script["cwd"].text) · \(String(script["sha256"].text.prefix(12)))")
+                .font(TextStyle.caption)
+                .foregroundStyle(Ink.secondary)
+                .textSelection(.enabled)
+            if script["changed"].bool {
+                Label("The script changed since it was asked: ask again to run it", systemImage: "exclamationmark.triangle")
+                    .font(TextStyle.callout)
+                    .foregroundStyle(Ink.ask)
+            } else if script["started"].string != nil {
+                Label("Run from Needs you", systemImage: "play.circle").font(TextStyle.callout).foregroundStyle(Ink.secondary)
+            }
+            if let text = script["text"].string {
+                ScrollView([.vertical, .horizontal]) {
+                    Text(text)
+                        .font(TextStyle.code)
+                        .foregroundStyle(Ink.label)
+                        .textSelection(.enabled)
+                        .fixedSize()
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220)
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(Ink.fill))
+                .accessibilityLabel("The script's text")
+            }
+        }
+    }
+}
+
+/// Asks about the same tag, PR or item, folded under this row; each keeps its own answer in the list.
+struct SameSubject: View {
+    let row: JSON
+
+    var body: some View {
+        ForEach(row["same"].array.map { "\($0["id"].text): \($0["what"].text)" }, id: \.self) { same in
+            Text("Same subject: \(same)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
         }
     }
 }

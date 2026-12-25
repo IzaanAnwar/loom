@@ -63,6 +63,27 @@ import Testing
         #expect(NeedChoice.of(question, in: board).isEmpty, "an ask with no options has nothing to pick")
     }
 
+    @Test func prodAndSecurityComeFirstWhateverTheirSection() throws {
+        var board = try board()
+        board.needsYou = [
+            "rows": [
+                ["id": "D-2", "kind": "decision", "section": "decide", "stakes": "normal", "what": "Pick the export name"],
+                ["id": "app#41", "kind": "merge", "section": "approve", "stakes": "prod", "what": "Merge app#41"],
+            ],
+            "count": 2,
+            "hidden": ["D-1"],
+        ]
+        #expect(Need.all(board).map(\.id) == ["app#41", "D-2"], "a prod merge before an ordinary question")
+    }
+
+    @Test func aRowShownWithoutButtonsTakesNoKeys() throws {
+        var board = try board()
+        board.cards = [["id": "D-2", "what": "Pick the export name", "options": ["Short", "Long"]]]
+        board.needsYou = ["rows": [["id": "D-2", "section": "decide", "state": "not_ready", "actions": []]], "hidden": []]
+        let held = try #require(Need.all(board).first { $0.id == "D-2" })
+        #expect(NeedChoice.of(held, in: board).isEmpty, "no key answers a row Needs you holds back")
+    }
+
     @Test func anAnswerWaitsForUndo() async {
         let later = SendLater()
         var sent: [String] = []

@@ -44,7 +44,7 @@ struct TodayView: View {
                     // Wide, what agents are on and what finished stand beside the asks, all in view at once; narrower,
                     // or with nothing to answer, they follow the headline in one column. One tree either way, so a
                     // width change keeps a half-typed reply and a picked answer.
-                    let sideBySide = width >= Self.wideFrom && (board.needsYouCount > 0 || asksLeaving)
+                    let sideBySide = width >= Self.wideFrom && (board.needsYouCount + board.fromSessions > 0 || asksLeaving)
                     let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: Metrics.sideGap))
                                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                     layout {
@@ -56,6 +56,7 @@ struct TodayView: View {
                 }
                 .pageScroll()
                 .modifier(NeedKeys(model: model, needs: board.owner ? Need.all(board) : [], later: later, holding: $holding))
+                .environment(later)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .alert("Hold \(holding?.id ?? "it")", isPresented: Binding(get: { holding != nil }, set: { if !$0 { holding = nil } })) {
                     TextField("Why it must wait", text: $holdReason)
@@ -64,7 +65,7 @@ struct TodayView: View {
                 } message: {
                     Text("Needs you shows it on hold with your reason, and no button, until you take it off.")
                 }
-                .onChange(of: board.needsYouCount > 0) { had, has in asksLeaving = had && !has }
+                .onChange(of: board.needsYouCount + board.fromSessions > 0) { had, has in asksLeaving = had && !has }
                 // With no list of asks in this window, none is left to say it has gone.
                 .onChange(of: board.owner) { _, owner in if !owner { asksLeaving = false } }
                 .onChange(of: model.wantedAsk, initial: true) { _, wanted in
@@ -93,7 +94,9 @@ struct TodayView: View {
             if board.owner {
                 SendLaterBar(later: later)
                 BulkBar(model: model, bulk: board.bulk)
+                RanScripts(runs: board.ranScripts)
                 NeedList(model: model, needs: needs) { withMotion(Motion.close) { asksLeaving = false } }
+                if !needs.isEmpty { NeedKeysHint() }
                 StaleFold(rows: board.staleRows)
                 AnswerHistory(model: model)
             } else if let hidden = board.hidden {
@@ -122,6 +125,7 @@ struct TodayView: View {
     private func headline(_ board: TodaySnapshot) -> String {
         guard board.owner else { return "Today" }
         switch board.needsYouCount {
+        case 0 where board.fromSessions > 0: return "Nothing waits on your answer"
         case 0: return "Nothing needs you"
         case 1: return "1 thing needs you"
         case let n: return "\(n) things need you"
@@ -133,10 +137,12 @@ struct TodayView: View {
     private func lead(_ board: TodaySnapshot, _ needs: [Need]) -> String? {
         if !board.owner { return "Your asks show only in the window you open yourself." }
         guard !needs.isEmpty else { return "Agents ask here when they are stuck." }
-        let counts = Dictionary(grouping: needs) { $0.section(in: board) }
-        var parts = Need.Section.allCases.compactMap { section in
-            counts[section].map { section.heading($0.count) }
-        }
+        // loom's own section counts, so the lead adds up to the headline; sessions' questions and reviews after.
+        let core = board.sections
+        var parts = [(Need.Section.decide, core.decide), (.chores, core.chores), (.approve, core.approve)]
+            .filter { $0.1 > 0 }
+            .map { $0.0.heading($0.1) }
+        if board.fromSessions > 0 { parts.append(Need.Section.room.heading(board.fromSessions)) }
         if let oldest = needs.compactMap(\.at).min() { parts.append("oldest \(age(oldest))") }
         if board.later > 0 { parts.append("\(board.later) put off") }
         return parts.joined(separator: " · ")
@@ -187,7 +193,7 @@ private struct StaleFold: View {
             DisclosureGroup("Stale · \(rows.count)") {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(rows.map { "\($0["id"].text): \($0["what"].text)" }, id: \.self) { line in
-                        Text(line).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+                        Text(line).font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(1)
                     }
                 }
                 .padding(.top, 4)
@@ -197,6 +203,37 @@ private struct StaleFold: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
             .help("Their askers didn't say they are still needed; they count nowhere")
+        }
+    }
+}
+
+/// Scripts the owner ran from Needs you that ended lately: the answer each gave its ask and its last lines.
+private struct RanScripts: View {
+    let runs: [JSON]
+
+    var body: some View {
+        if !runs.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
+                    let failed = run["answer"].text != "Ran"
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("\(run["id"].text): \(run["answer"].text) · \(run["what"].text)",
+                              systemImage: failed ? "xmark.octagon" : "checkmark.circle")
+                            .font(TextStyle.callout)
+                            .foregroundStyle(failed ? Ink.bad : Ink.secondary)
+                        if let tail = run["tail"].string, !tail.isEmpty {
+                            Text(tail)
+                                .font(TextStyle.code)
+                                .foregroundStyle(Ink.secondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
         }
     }
 }

@@ -45,11 +45,22 @@ fn lines(list: &NeedsYou) -> Vec<String> {
     let mut out = Vec::new();
     for (i, top) in list.rows.iter().enumerate() {
         out.push(format!("{}. {}", i + 1, line(top)));
-        for child in &top.under {
-            out.push(format!("   after {}: {}", child.after.as_deref().unwrap_or(&top.id), line(child)));
-        }
+        nested(top, &mut out);
     }
     out
+}
+
+/// The rows waiting on `top` and the asks folded into it by subject, each on its own line: every ask the count
+/// includes is relayed.
+fn nested(top: &Row, out: &mut Vec<String>) {
+    for child in &top.under {
+        out.push(format!("   after {}: {}", child.after.as_deref().unwrap_or(&top.id), line(child)));
+        nested(child, out);
+    }
+    for same in &top.same {
+        out.push(format!("   same subject as {}: {}", top.id, line(same)));
+        nested(same, out);
+    }
 }
 
 /// The text for `list`, at most `cap` bytes: the head, then whole lines while they fit, then how many are left. Empty

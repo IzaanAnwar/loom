@@ -422,6 +422,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 pr: needs.pr.clone(),
                 run: needs.run.clone(),
                 apply: needs.apply.clone(),
+                run_cwd: std::env::current_dir().ok().map(|d| d.display().to_string()),
                 alternatives,
                 why_not_agent,
             };

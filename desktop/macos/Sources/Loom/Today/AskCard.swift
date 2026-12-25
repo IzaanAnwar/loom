@@ -15,6 +15,8 @@ struct AskCard: View {
     @State private var replying = false
     @State private var reply = ""
     @State private var rejecting = false
+    /// Needs you's send-later, when the card is on it: answers wait for Undo.
+    @Environment(SendLater.self) private var later: SendLater?
 
     init(ask: Ask, model: TodayModel, isFirst: Bool = false, inList: Bool = false) {
         self.ask = ask
@@ -220,10 +222,19 @@ struct AskCard: View {
         }
     }
 
-    /// Sends the answer; a refused one keeps what was typed.
+    /// Sends the answer; a refused one keeps what was typed. On Needs you an answer that takes no Touch ID waits 10
+    /// seconds for Undo first; a gate's Touch ID dialog is its own confirmation, so it goes at once.
     private func answer(_ text: String) async {
         let text = text.trimmed
-        guard !text.isEmpty, await model.answer(ask.id, text) else { return }
+        guard !text.isEmpty else { return }
+        if let later, ask.gate == nil {
+            let (model, id) = (model, ask.id)
+            later.send(id: id, words: text) { _ = await model.answer(id, text) }
+            reply = ""
+            replying = false
+            return
+        }
+        guard await model.answer(ask.id, text) else { return }
         reply = ""
         replying = false
     }

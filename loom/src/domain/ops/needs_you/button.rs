@@ -13,9 +13,21 @@ use crate::store::Reader;
 /// The words the owner's system check shows for merging `url` from Needs you: only a ready Merge row, at exactly the
 /// `head` it showed. Anything else is refused, so the owner looks again.
 pub fn merge_words(r: &dyn Reader, cfg: &Config, now: Ts, url: &str, head: &str) -> Result<String> {
+    let list = super::list(r, cfg, now)?;
+    let (label, title, base, now_head) = merge_checked(r, cfg, &list, url, head)?;
+    Ok(format!("Merge {label} ({}) at {} into {base}", super::rows::one_line(&title, 100), gate::short(&now_head)))
+}
+
+/// A PR Needs you shows ready to merge at exactly `head`: its label, title, base and head; refused otherwise.
+pub(super) fn merge_checked(
+    r: &dyn Reader,
+    cfg: &Config,
+    list: &super::NeedsYou,
+    url: &str,
+    head: &str,
+) -> Result<(String, String, String, String)> {
     let pr = r.pr(url)?.ok_or_else(|| Error::not_found("PR", url))?;
     let label = proof::label(cfg, &pr);
-    let list = super::list(r, cfg, now)?;
     let row = list.flat().find(|row| row.kind == RowKind::Merge && row.pr_url.as_deref() == Some(url));
     let Some(row) = row else {
         return Err(Error::refused(format!("{label} isn't ready to merge: Needs you has no Merge row for it")));
@@ -31,9 +43,9 @@ pub fn merge_words(r: &dyn Reader, cfg: &Config, now: Ts, url: &str, head: &str)
     if head.trim().is_empty() || !gate::same_sha(head, now_head) {
         return Err(Error::refused(format!("{label} moved since Needs you showed it: look at it again")));
     }
-    let title = pr.title.as_deref().unwrap_or_default().lines().next().unwrap_or_default();
-    let base = pr.base.as_deref().unwrap_or("its base");
-    Ok(format!("Merge {label} ({}) at {} into {base}", super::rows::one_line(title, 100), gate::short(now_head)))
+    let title = pr.title.as_deref().unwrap_or_default().lines().next().unwrap_or_default().to_string();
+    let base = pr.base.as_deref().unwrap_or("its base").to_string();
+    Ok((label, title, base, now_head.to_string()))
 }
 
 /// A merge started from Needs you, by PR url.

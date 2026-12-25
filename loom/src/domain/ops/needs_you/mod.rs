@@ -32,11 +32,14 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::store::Reader;
 
-pub use bulk::{BATCH_OP, Batch, Bulk, BulkItem, BulkKind, CheckedGate, batch_words};
+pub use bulk::{BATCH_EVENT, BATCH_MAX, BATCH_OP, Batch, Bulk, BulkItem, BulkKind, CheckedGate, batch_words, batched};
 pub use button::{MergeRun, merge_words};
 pub use effect::{has_effect, no_effect_refusal};
 pub use hold::{held, set_hold};
-pub use run::{APPLY_OP, RUN_OP, apply_of, run_words, script};
+pub use run::{
+    APPLY_OP, ApplyPlan, RUN_ENDED, RUN_OP, RUN_PATH, RUN_STARTED, RUN_TIMEOUT, RunEnded, RunPlan, apply_act,
+    apply_plan, check_kind, ended, execute, pinned_bytes, run_answer, run_plan, script, sha256, started, started_at,
+};
 pub use section::{REMIND_EVENT, REMIND_HOURS, REMIND_OP, Section, Sections, remind, reminded_until};
 pub use stale::{stale_why, sweep};
 pub use still::{STILL_ASKED, STILL_NEEDED, still};
@@ -68,6 +71,9 @@ pub struct NeedsYou {
     /// that PR's row), asks folded into a merge row, and chores put off until later.
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// Scripts run from Needs you that ended within the last day: the answer each gave and its last lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<RunEnded>,
 }
 
 /// One thing the owner can act on.
@@ -133,6 +139,12 @@ pub struct Row {
     /// Who asked, by name ("Kai"), when an agent did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<String>,
+    /// The script a Run ask runs, as loom read it: `{path, sha256, cwd, text}`, or `changed` with no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<Value>,
+    /// The setting an Apply ask sets: `{key, value, current}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply: Option<Value>,
     /// The kind of change a standing law could answer for good (`town.law.make`), when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub law_kind: Option<String>,
@@ -248,7 +260,13 @@ pub fn list(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<NeedsYou> {
     list.stale = stale;
     list.later = later;
     list.bulk = bulk::groups(r, &list.rows)?;
+    list.ran = run::recent(r, now)?;
     Ok(list)
+}
+
+/// Agent-written text as an owner's dialog shows it: invisible and direction-changing characters spelled out.
+fn proven_words(text: &str) -> String {
+    crate::domain::ops::proven::shown(text)
 }
 
 /// How many things wait on the owner: the count Needs you, `loom now`, the decide list, Today, the sidebar and the

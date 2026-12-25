@@ -45,9 +45,11 @@ struct NeedList: View {
     /// The heading of the section `need` starts, with how many it holds: none inside a section.
     private func heading(before need: Need) -> String? {
         guard let board = model.snapshot, let index = shown.firstIndex(where: { $0.id == need.id }) else { return nil }
-        let section = need.section(in: board)
-        if index > 0, shown[index - 1].section(in: board) == section { return nil }
-        return section.heading(needs.filter { $0.section(in: board) == section }.count)
+        // Prod and security come first under their own heading, whatever their section.
+        let group = { (n: Need) in n.isUrgent(in: board) ? "urgent" : n.section(in: board).rawValue }
+        if index > 0, group(shown[index - 1]) == group(need) { return nil }
+        let count = needs.filter { group($0) == group(need) }.count
+        return need.isUrgent(in: board) ? "\(count) with prod or security at stake" : need.section(in: board).heading(count)
     }
 
     private func update(_ ids: [String]) {
@@ -152,6 +154,16 @@ private struct NeedRow: View {
             .accessibilityLabel("\(need.short), from \(need.from ?? "loom")")
             .accessibilityValue(isOpen ? "open" : "closed")
             .accessibilityHint(isOpen ? "Closes it" : "Opens it to answer")
+            // VoiceOver reaches the row's own buttons from its line, as the keys do.
+            .accessibilityActions {
+                if let board = model.snapshot {
+                    ForEach(Array(NeedChoice.of(need, in: board).enumerated()), id: \.offset) { _, choice in
+                        Button(choice.label) {
+                            Task { await model.act(choice.op, choice.args, done: "\(need.id): \(choice.label)") }
+                        }
+                    }
+                }
+            }
             // Closing, the content stays inside the card, so it moves with it, and fades with the card's own spring as
             // the card closes round it; it leaves the hierarchy once the card has closed.
             if isBuilt && (isOpen || isClosing) {
@@ -199,7 +211,10 @@ private struct NeedRow: View {
                ["on_hold", "not_ready"].contains(row["state"].string) || row["section"].string == "do" {
                 NeedsYouCard(row: row, model: model, detail: ask.lead, card: ask.card)
             } else {
-                AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
+                    if let row = model.snapshot?.needsYouRow(ask.id) { SameSubject(row: row) }
+                }
             }
         case .row(let row): NeedsYouCard(row: row, model: model)
         case .question(let message): QuestionCard(message: message, model: model, inList: true)

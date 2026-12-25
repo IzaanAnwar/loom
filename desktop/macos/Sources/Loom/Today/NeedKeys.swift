@@ -55,10 +55,10 @@ struct NeedChoice {
     let op: LoomOp
     let args: JSON
 
-    /// The row's buttons in order, the recommended one first: loom's buttons for a Needs-you row, else the ask's
-    /// options.
+    /// The row's buttons in order, the recommended one first: exactly the buttons loom's Needs-you row shows (none
+    /// for a row held back), else, with no Needs-you read, the ask's options.
     @MainActor static func of(_ need: Need, in board: TodaySnapshot) -> [NeedChoice] {
-        if let row = need.row(in: board), !row["actions"].array.isEmpty {
+        if let row = need.row(in: board) {
             return row["actions"].array.compactMap { action in
                 guard let op = NeedsYouCard.buttonOps.first(where: { $0.rawValue == action["op"].string }) else { return nil }
                 return NeedChoice(label: action["label"].text, op: op, args: action["args"])
@@ -83,19 +83,24 @@ struct NeedKeys: ViewModifier {
     func body(content: Content) -> some View {
         content
             .focusable()
-            .focusEffectDisabled()
             .focused($focused)
-            .onAppear { focused = true }
             .onKeyPress(phases: .down) { press in
                 guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+                // Typing in a reply field is the field's, never a key here.
+                guard !(NSApp.keyWindow?.firstResponder is NSText) else { return .ignored }
                 return handle(press) ? .handled : .ignored
             }
     }
 
-    private var current: Need? { needs.first { $0.id == model.openNeed } ?? needs.first }
+    /// The row the keys act on: only the one the owner opened, never a default.
+    private var current: Need? { needs.first { $0.id == model.openNeed } }
 
     private func handle(_ press: KeyPress) -> Bool {
-        if press.key == .return { return pick(0) }
+        if press.key == .return {
+            // Return never approves or merges: those take a deliberate press of their button.
+            guard let need = current, let board = model.snapshot, need.section(in: board) != .approve else { return false }
+            return pick(0)
+        }
         switch press.characters.lowercased() {
         case "j": return move(1)
         case "k": return move(-1)
@@ -175,37 +180,84 @@ struct SendLaterBar: View {
     }
 }
 
-/// The bulk buttons: each covers exactly the rows it lists, at the heads shown, with one Touch ID.
+/// The bulk buttons: each lists exactly the rows it covers, one line each (id, PR or tag, version, full title), and
+/// takes one Touch ID whose words name every row.
 struct BulkBar: View {
     let model: TodayModel
     let bulk: [JSON]
+    @State private var folded: Set<String> = []
 
     var body: some View {
         if !bulk.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(bulk.enumerated()), id: \.offset) { _, group in
+                    let label = group["label"].text
                     let items = group["items"].array
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Button {
-                            let args: JSON = ["kind": group["kind"], "items": .array(items)]
-                            Task { await model.act(.needsYouBatch, args, done: group["label"].text) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "touchid")
-                                Text(group["label"].text).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 10) {
+                            Button {
+                                let args: JSON = ["kind": group["kind"], "items": .array(items)]
+                                Task { await model.act(.needsYouBatch, args, done: label) }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "touchid")
+                                    Text(label).lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.primary)
+                            .help("One Touch ID covers exactly the rows listed, at the versions shown")
+                            .accessibilityLabel("\(label), with Touch ID")
+                            .accessibilityHint("Covers \(items.map { $0["id"].text }.joined(separator: ", "))")
+                            Button(folded.contains(label) ? "Show the \(items.count)" : "Hide the list") {
+                                withMotion(Motion.fold) {
+                                    if folded.contains(label) { folded.remove(label) } else { folded.insert(label) }
+                                }
+                            }
+                            .buttonStyle(.secondary)
+                        }
+                        if !folded.contains(label) {
+                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                                BulkLine(item: item)
                             }
                         }
-                        .buttonStyle(.primary)
-                        .help("One Touch ID covers exactly these, at the versions shown")
-                        Text(items.map { $0["what"].text }.joined(separator: " · "))
-                            .font(TextStyle.callout)
-                            .foregroundStyle(Ink.secondary)
-                            .lineLimit(2)
                     }
                 }
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
         }
+    }
+}
+
+/// One row a bulk button covers: its id, the PR or tag it is about, the version it is pinned to, its whole title.
+private struct BulkLine: View {
+    let item: JSON
+
+    var body: some View {
+        let head = item["head"].string.map { String($0.prefix(7)) }
+        let facts = [item["id"].text, item["subject"].string, head].compactMap { $0 }.filter { !$0.isEmpty }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(facts.joined(separator: " · "))
+                .font(TextStyle.code)
+                .foregroundStyle(Ink.secondary)
+                .fixedSize()
+            Text(item["what"].text)
+                .font(TextStyle.callout)
+                .foregroundStyle(Ink.label)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The page's keys, said once so they can be found.
+struct NeedKeysHint: View {
+    var body: some View {
+        Text("Keys: J K move · 1–3 pick · Return the first answer · H hold · E plainer words · O open the PR · L make a law · ⌘Z undo")
+            .font(TextStyle.caption)
+            .foregroundStyle(Ink.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
     }
 }

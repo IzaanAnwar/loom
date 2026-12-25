@@ -222,12 +222,18 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
         let name: String
     }
 
-    /// The one count every surface shows: loom's own (`needs_you::count`, the number `loom now` says), plus the room
-    /// questions and reviews that are no decision. Without a Needs-you read, the asks Today lists.
+    /// The one count every surface shows: loom's own (`needs_you::count`, the number `loom now` and `decide list`
+    /// say). Sessions' questions and reviews are shown apart and never added in. Without a Needs-you read, the asks
+    /// Today lists.
     var needsYouCount: Int {
-        let core = needsYou?["count"].int ?? (shownCards.count + mergeRows.count)
-        return core + asks.count + reviews.count
+        needsYou?["count"].int ?? (shownCards.count + mergeRows.count)
     }
+
+    /// Sessions' questions and PRs to review: shown on their own line, out of the count.
+    var fromSessions: Int { asks.count + reviews.count }
+
+    /// Scripts run from Needs you that ended lately: what each answered and its last lines.
+    var ranScripts: [JSON] { needsYou?["ran"].array ?? [] }
 
     /// How many rows each section holds, as loom counts them.
     var sections: (decide: Int, chores: Int, approve: Int) {

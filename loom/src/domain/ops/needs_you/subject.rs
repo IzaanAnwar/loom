@@ -42,8 +42,9 @@ fn is_tag(w: &str) -> bool {
     }
 }
 
-/// Moves each top-level row that shares a subject with an earlier one inside it (`same`), keeping the earlier,
-/// more blocking row first. Returns the rows left at the top.
+/// Moves each top-level row that shares a subject with an earlier one's own subjects inside it (`same`), keeping
+/// the earlier, more blocking row first. A folded row's other subjects never pull more rows in, so A and C, sharing
+/// nothing, stay apart even when both share something with B. Returns the rows left at the top.
 pub(super) fn fold(rows: Vec<Row>) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
     for row in rows {
@@ -51,11 +52,6 @@ pub(super) fn fold(rows: Vec<Row>) -> Vec<Row> {
         match into {
             Some(i) => {
                 let top = &mut out[i];
-                for s in &row.subjects {
-                    if !top.subjects.contains(s) {
-                        top.subjects.push(s.clone());
-                    }
-                }
                 top.waiting.absorb(&row.waiting);
                 top.stakes = top.stakes.min(row.stakes);
                 top.same.push(row);

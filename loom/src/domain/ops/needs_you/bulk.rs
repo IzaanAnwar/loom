@@ -7,15 +7,15 @@ use super::{ANSWER_OP, MERGE_OP, Row, RowKind, RowState};
 use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::model::DecisionState;
-use crate::domain::ops::{decide, proven};
+use crate::domain::ops::{Ctx, decide, emit, proven};
 use crate::error::{Error, Result};
 use crate::owner::Act;
-use crate::store::Reader;
+use crate::store::{Reader, Tx};
 
 /// The operation a bulk button calls (`{kind, items: [{id, head}]}`).
 pub const BATCH_OP: &str = "needs_you.batch";
 /// The most rows one Touch ID covers.
-const BATCH_MAX: usize = 20;
+pub const BATCH_MAX: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,17 +34,21 @@ pub struct Bulk {
     pub items: Vec<BulkItem>,
 }
 
-/// A row a bulk act covers: a PR url or a gate's id, at the head the owner was shown.
+/// A row a bulk act covers: a PR url or a gate's id, at the head the owner was shown, with the PR or tag it is about
+/// and its full title so the expanded bar shows exactly what one Touch ID covers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BulkItem {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub what: String,
 }
 
-/// The bulk buttons for `rows`: every ready PR to merge, and each asker's gates to approve, two or more at a time.
+/// The bulk buttons for `rows`: every ready PR to merge, and each asker's gates to approve, two or more at a time and
+/// at most `BATCH_MAX` a button.
 pub(super) fn groups(r: &dyn Reader, rows: &[Row]) -> Result<Vec<Bulk>> {
     let mut all: Vec<&Row> = Vec::new();
     fn walk<'a>(rows: &'a [Row], all: &mut Vec<&'a Row>) {
@@ -57,18 +61,20 @@ pub(super) fn groups(r: &dyn Reader, rows: &[Row]) -> Result<Vec<Bulk>> {
     walk(rows, &mut all);
     let ready = |row: &&&Row| row.state == RowState::Ready && !row.stale;
     let mut out = Vec::new();
-    let merges: Vec<BulkItem> = all
-        .iter()
-        .filter(ready)
-        .filter_map(|row| {
-            let merge = row.actions.iter().find(|a| a.op == MERGE_OP)?;
-            let id = merge.args["pr"].as_str()?.to_string();
-            Some(BulkItem { id, head: merge.args["head"].as_str().map(str::to_string), what: row.what.clone() })
-        })
-        .collect();
-    if merges.len() >= 2 {
-        out.push(Bulk { label: format!("Merge {} ready PRs", merges.len()), kind: BulkKind::Merge, items: merges });
+    let mut merges = Vec::new();
+    for row in all.iter().filter(ready) {
+        let Some(merge) = row.actions.iter().find(|a| a.op == MERGE_OP) else { continue };
+        let Some(id) = merge.args["pr"].as_str() else { continue };
+        let title = r.pr(id)?.and_then(|p| p.title).unwrap_or_else(|| row.what.clone());
+        let subject = Some(short_pr(id));
+        merges.push(BulkItem {
+            id: id.into(),
+            head: merge.args["head"].as_str().map(str::to_string),
+            subject,
+            what: title,
+        });
     }
+    push_split(&mut out, BulkKind::Merge, |n| format!("Merge {n} ready PRs"), merges);
     let mut by_asker: Vec<(Option<String>, Vec<BulkItem>)> = Vec::new();
     for row in all.iter().filter(ready).filter(|row| row.kind == RowKind::Gate) {
         let Some(d) = r.decision(&row.id)? else { continue };
@@ -76,21 +82,46 @@ pub(super) fn groups(r: &dyn Reader, rows: &[Row]) -> Result<Vec<Bulk>> {
             continue;
         }
         let (_, head) = proven::gate_prompt(r, &d)?;
-        let item = BulkItem { id: d.id.clone(), head, what: row.what.clone() };
+        let subject = row.pr_url.as_deref().map(short_pr).or_else(|| row.subjects.first().cloned());
+        let what = d.what.lines().next().unwrap_or_default().trim().to_string();
+        let item = BulkItem { id: d.id.clone(), head, subject, what };
         let asker = row.asker.clone();
         match by_asker.iter_mut().find(|(a, _)| *a == asker) {
             Some((_, items)) => items.push(item),
             None => by_asker.push((asker, vec![item])),
         }
     }
-    for (asker, items) in by_asker.into_iter().filter(|(_, items)| items.len() >= 2) {
-        let label = match asker {
-            Some(name) => format!("Approve {name}'s {} gates", items.len()),
-            None => format!("Approve {} gates", items.len()),
+    for (asker, items) in by_asker {
+        let label = |n: usize| match &asker {
+            Some(name) => format!("Approve {name}'s {n} gates"),
+            None => format!("Approve {n} gates"),
         };
-        out.push(Bulk { label, kind: BulkKind::Approve, items });
+        push_split(&mut out, BulkKind::Approve, label, items);
     }
     Ok(out)
+}
+
+/// Adds `items` as buttons of at most `BATCH_MAX` rows each ("… (1 of 2)" when split); fewer than two make none.
+fn push_split(out: &mut Vec<Bulk>, kind: BulkKind, label: impl Fn(usize) -> String, items: Vec<BulkItem>) {
+    if items.len() < 2 {
+        return;
+    }
+    let parts = items.len().div_ceil(BATCH_MAX);
+    for (i, chunk) in items.chunks(BATCH_MAX).enumerate() {
+        let label = match parts {
+            1 => label(chunk.len()),
+            _ => format!("{} ({} of {parts})", label(chunk.len()), i + 1),
+        };
+        out.push(Bulk { label, kind, items: chunk.to_vec() });
+    }
+}
+
+/// "repo#12" for a PR url, else the url.
+fn short_pr(url: &str) -> String {
+    match crate::gh::parse_pr_url(url) {
+        Ok((_, name, number)) => format!("{name}#{number}"),
+        Err(_) => url.to_string(),
+    }
 }
 
 /// The option that approves gate `d`.
@@ -132,16 +163,17 @@ pub fn batch_words(r: &dyn Reader, cfg: &Config, now: Ts, kind: BulkKind, items:
     let mut lines = Vec::new();
     match kind {
         BulkKind::Merge => {
+            let list = super::list(r, cfg, now)?;
             for item in items {
                 let head = item.head.as_deref().unwrap_or_default();
-                lines.push(super::merge_words(r, cfg, now, &item.id, head)?);
+                let (label, title, base, at) = super::button::merge_checked(r, cfg, &list, &item.id, head)?;
+                lines.push(line(&format!("{label} into {base}"), &at, &title));
             }
-            let words = format!("Merge {} PRs: {}", items.len(), lines.join("; "));
-            Ok(Batch { words, act: Act::Merge, gates: Vec::new() })
+            Ok(Batch { words: listed("Merge", "PRs", &lines), act: Act::Merge, gates: Vec::new() })
         }
         BulkKind::Approve => {
             let mut gates = Vec::new();
-            let mut act = Act::Ordinary;
+            let mut act = Act::Batch;
             for item in items {
                 let d = r.decision(&item.id)?.ok_or_else(|| Error::not_found("decision", &item.id))?;
                 if d.state != DecisionState::Open || d.gate_for.is_none() {
@@ -158,11 +190,43 @@ pub fn batch_words(r: &dyn Reader, cfg: &Config, now: Ts, kind: BulkKind, items:
                 if Act::of_gate(d.gate_for).critical() {
                     act = Act::of_gate(d.gate_for);
                 }
-                lines.push(prompt.clone());
+                let gate = d.gate_for.map(|g| g.to_string()).unwrap_or_default();
+                let on = gate_on(r, &d)?.map(|s| format!(" {s}")).unwrap_or_default();
+                let title = d.what.lines().next().unwrap_or_default();
+                lines.push(line(&format!("{} {gate} gate{on}", d.id), head.as_deref().unwrap_or_default(), title));
                 gates.push(CheckedGate { id: d.id.clone(), answer, prompt, head });
             }
-            let words = format!("Approve {} gates: {}", items.len(), lines.join("; "));
-            Ok(Batch { words, act, gates })
+            Ok(Batch { words: listed("Approve", "gates", &lines), act, gates })
         }
     }
+}
+
+/// The PR a gate is for, as "repo#12".
+fn gate_on(r: &dyn Reader, d: &crate::domain::model::Decision) -> Result<Option<String>> {
+    let pr = crate::domain::ops::gate::pr_of(&d.unblocks).map(|u| r.pr(u)).transpose()?.flatten();
+    Ok(pr.map(|p| short_pr(&p.url)))
+}
+
+/// One row of a batch's words, short enough that twenty fit one system check: what it is, its head, its title.
+fn line(what: &str, head: &str, title: &str) -> String {
+    let at = match head.is_empty() {
+        true => String::new(),
+        false => format!(" at {}", crate::domain::ops::gate::short(head)),
+    };
+    super::proven_words(&format!("{what}{at}: {}", super::rows::one_line(title, 48)))
+}
+
+/// "Approve 3 gates:" and one line per row, so the system check names every row it covers.
+fn listed(verb: &str, what: &str, lines: &[String]) -> String {
+    let rows: Vec<String> = lines.iter().map(|l| format!("- {l}")).collect();
+    format!("{verb} {} {what}:\n{}", lines.len(), rows.join("\n"))
+}
+
+/// The owner confirmed a batch (`{kind, words, ids}`): the exact words his one system check showed.
+pub const BATCH_EVENT: &str = "needs_you.batched";
+
+/// Records the words the owner confirmed for a batch and the rows it covers.
+pub fn batched(tx: &mut dyn Tx, ctx: &Ctx, kind: BulkKind, words: &str, ids: &[String]) -> Result<()> {
+    emit(tx, ctx, ctx.event(BATCH_EVENT).data(serde_json::json!({"kind": kind, "words": words, "ids": ids})))
+        .map(|_| ())
 }

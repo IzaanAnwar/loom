@@ -158,6 +158,8 @@ pub struct AskContext {
     pub run: Option<String>,
     /// A loom setting the owner applies with one button (`--apply key=value`).
     pub apply: Option<String>,
+    /// The folder the asker asked from: a `--run` script runs there.
+    pub run_cwd: Option<String>,
     /// What else the asker weighed, and why not (`principles.first_principles`).
     pub alternatives: Option<String>,
     /// What stops an agent doing it itself (`principles.no_self_limits`).
@@ -221,6 +223,7 @@ fn said_in<'a>(input: &'a DecisionAsk, extra: &'a AskContext) -> Vec<(&'static s
         ("--alternatives", &extra.alternatives),
         ("--why-not-agent", &extra.why_not_agent),
         ("--critical", &extra.critical),
+        ("--apply", &extra.apply),
     ];
     said.extend(flags.into_iter().filter_map(|(f, t)| t.as_deref().map(|t| (f, t))));
     said
@@ -593,15 +596,19 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     if let Some(pr) = extra.pr.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         data["pr"] = ctx.cfg.gh.pr_url(pr)?.into();
     }
-    if let Some(path) = extra.run.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-        data["run"] = super::needs_you::script(path)?;
+    let run = extra.run.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    super::needs_you::check_kind(input.kind, run.is_some(), extra.apply.is_some())?;
+    if let Some(path) = run {
+        data["run"] = super::needs_you::script(path, extra.run_cwd.as_deref())?;
     }
     if let Some(apply) = extra.apply.as_deref() {
         let (key, value) = apply.split_once('=').filter(|(k, _)| !k.trim().is_empty()).ok_or_else(|| {
             Error::usage(format!("--apply takes <key>=<value>, as `loom settings set` does: \"{apply}\""))
         })?;
-        super::settings::spec(key.trim())?;
-        data["apply"] = json!({"key": key.trim(), "value": value.trim()});
+        let (key, value) = (key.trim(), value.trim());
+        // A value its setting would refuse fails now, not on the owner's click.
+        super::settings::check_value(&*tx, ctx.cfg, key, value)?;
+        data["apply"] = json!({"key": key, "value": value});
     }
     // An agent's routine question is decided now instead of waiting for the owner.
     let decides = sorts && critical_why(input, extra).is_none();
