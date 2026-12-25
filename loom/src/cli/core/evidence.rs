@@ -128,11 +128,7 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
             if let Some(rev) = input.revision.as_deref() {
                 sync_unknown_head(app, &input.work_id, input.reference.as_deref(), rev)?;
             }
-            let supersedes = a.supersedes.clone();
-            let e = app.write(Source::Cli, |tx, ctx| match &supersedes {
-                Some(old) => evidence::supersede(tx, ctx, old, &input),
-                None => evidence::add(tx, ctx, &input),
-            })?;
+            let e = app.record_evidence(Source::Cli, &input, a.supersedes.as_deref(), |_| Ok(()))?;
             let verdict = if e.ok { "passing" } else { "failing" };
             Out::new(&e, format!("Recorded {verdict} {} evidence {} on {}", e.kind, e.id, e.work_id))
         }

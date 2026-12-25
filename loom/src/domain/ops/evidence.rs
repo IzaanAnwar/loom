@@ -17,7 +17,7 @@ const E2E_FIELDS: [&str; 6] = ["Revision", "PR", "Image", "Specs", "Result", "Ru
 /// The merged PRs on `work_id` that must reach QA (`needs_qa_deploy`) and whose merge commit has no passing
 /// qa_deploy evidence: QA can't be verified on a revision that never reached QA. A PR a release took to prod, whose
 /// prod checks passed, is past QA.
-fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>> {
+fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<Undeployed>> {
     let evidence = r.evidence(work_id)?;
     let mut out = Vec::new();
     let q = crate::store::PrQuery {
@@ -27,15 +27,56 @@ fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> 
     };
     for pr in r.prs(&q)? {
         let Some(sha) = pr.merge_sha.as_deref() else { continue };
-        if needs_qa_deploy(ctx.cfg, &pr) && !has_qa_deploy(&evidence, sha) && !super::proof::carrier(r, ctx.cfg, &pr)? {
-            out.push(pr);
+        if !needs_qa_deploy(ctx.cfg, &pr) || has_qa_deploy(&evidence, sha) {
+            continue;
+        }
+        match super::proof::carrier_known(r, ctx.cfg, &pr)? {
+            Some(true) => {}
+            known => out.push((pr, known.is_none())),
         }
     }
     if !out.is_empty() {
         let past = crate::domain::project::past_qa(r, ctx.cfg, &need_work(r, work_id)?)?;
-        out.retain(|pr| !past.contains(&pr.url));
+        out.retain(|(pr, _)| !past.contains(&pr.url));
     }
-    Ok(out.iter().map(|pr| format!("{}#{}", pr.repo.rsplit('/').next().unwrap_or(&pr.repo), pr.number)).collect())
+    let why = |pr: &Pr| crate::gh::heads::PrCommits::of(r, ctx.cfg, pr).and_then(|c| c.why_own_tip_unknown());
+    Ok(out
+        .into_iter()
+        .map(|(pr, unknown)| Undeployed {
+            label: format!("{}#{}", pr.repo.rsplit('/').next().unwrap_or(&pr.repo), pr.number),
+            unread: if unknown { why(&pr) } else { None },
+        })
+        .collect())
+}
+
+/// A merged PR with no passing QA deploy; `unread` says why GitHub's commits couldn't be read when they would have
+/// told whether it only carries changes merged (and deployed) elsewhere.
+struct Undeployed {
+    label: String,
+    unread: Option<String>,
+}
+
+/// Why qa_verified evidence was refused for `undeployed`: GitHub's commits unread, else no QA deploy.
+fn undeployed_refusal(undeployed: &[Undeployed]) -> Error {
+    let labels: Vec<&str> = undeployed.iter().map(|u| u.label.as_str()).collect();
+    let unread: Vec<String> =
+        undeployed.iter().filter_map(|u| u.unread.as_ref().map(|why| format!("{}: {why}", u.label))).collect();
+    let msg = if unread.is_empty() {
+        format!(
+            "qa_verified evidence was not stored: no passing QA deploy yet for {} (loom records it from the deploy \
+             workflow on the merge commit; run `loom sync gh` once it has passed)",
+            labels.join(", ")
+        )
+    } else {
+        format!(
+            "qa_verified evidence was not stored: loom couldn't read GitHub's commits to tell whether {} only carries \
+             changes deployed through another PR ({}), and it has no passing QA deploy of its own; try again once \
+             GitHub can be read",
+            labels.join(", "),
+            unread.join("; ")
+        )
+    };
+    Error::refused(msg).with_details(json!({"undeployed": labels, "unread": unread}))
 }
 
 /// Whether a merged `pr` must reach QA before QA verified: its repo deploys to QA (`[deploy.repos]`) and it
@@ -85,6 +126,21 @@ pub fn share_qa_deploys(tx: &mut dyn Tx, ctx: &Ctx, pr: &Pr, to: &str) -> Result
         }
     }
     Ok(out.into_iter().map(|(_, r)| r).collect())
+}
+
+/// Reads, before the write, what adding `input` asks of GitHub's commits (a review's short ids, a QA verification's
+/// carrier PRs): the write holds the lock and fetches nothing, so it then finds these answers. Only a speed-up: a
+/// failure here leaves the write to refuse as it would.
+pub fn warm(r: &dyn Reader, ctx: &Ctx, input: &EvidenceAdd) {
+    match input.kind {
+        EvidenceKind::Review => {
+            let _ = short_review_ids(r, ctx.cfg, &input.work_id, input.reference.as_deref());
+        }
+        EvidenceKind::QaVerified if input.ok => {
+            let _ = undeployed_merges(r, ctx, &input.work_id);
+        }
+        _ => {}
+    }
 }
 
 /// What a passing review lacks that the merge gate requires of its body: while the first-principles rule is on for
@@ -168,6 +224,9 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
             return Err(Error::usage(format!("the review is not recorded. It needs {}", lacks.join("; and "))));
         }
     }
+    if input.kind == EvidenceKind::Review {
+        short_review_ids(&*tx, ctx.cfg, &input.work_id, input.reference.as_deref())?;
+    }
     if input.kind == EvidenceKind::QaVerified {
         let problems = verification_problems(&input.body_md);
         if !problems.is_empty() {
@@ -184,12 +243,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         if input.ok {
             let undeployed = undeployed_merges(tx, ctx, &input.work_id)?;
             if !undeployed.is_empty() {
-                let msg = format!(
-                    "qa_verified evidence was not stored: no passing QA deploy yet for {} (loom records it from the deploy workflow on the \
-                     merge commit; run `loom sync gh` once it has passed)",
-                    undeployed.join(", ")
-                );
-                return Err(Error::refused(msg).with_details(json!({"undeployed": undeployed})));
+                return Err(undeployed_refusal(&undeployed));
             }
         }
     }
@@ -509,6 +563,30 @@ fn known_commits(r: &dyn Reader, work_id: &str) -> Result<Vec<String>> {
         out.extend(sha.filter(|s| s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit())));
     }
     Ok(out)
+}
+
+/// Each short `<pr>@<sha>` in a review's ref must name a commit loom knows: one of the item's, or the head or merge
+/// of the PR it names. A short id loom can't widen is refused: it says which head was read no better than a guess,
+/// and a git that resolved it could read it as a ref. The full 40-character id always goes. (A short revision is
+/// held to `revision_known`, and the gate widens one only from heads it saw.)
+fn short_review_ids(r: &dyn Reader, cfg: &crate::config::Config, work_id: &str, reference: Option<&str>) -> Result<()> {
+    let known = known_commits(r, work_id)?;
+    for (target, sha) in annotated_heads(reference) {
+        if crate::gh::heads::is_full(&sha) || known.iter().any(|k| same_commit(k, &sha)) {
+            continue;
+        }
+        let pr = super::proof::pr_url(cfg, &target).map(|u| r.pr(&u)).transpose()?.flatten();
+        let theirs = pr.iter().flat_map(|p| [p.head_sha.as_deref(), p.merge_sha.as_deref()]).flatten();
+        if theirs.into_iter().any(|k| same_commit(k, &sha)) {
+            continue;
+        }
+        return Err(Error::refused(format!(
+            "{sha} is a short commit id loom doesn't know for this review: give the full 40-character head you read \
+             (`gh pr view <n> --json headRefOid`)"
+        ))
+        .with_details(json!({"unknown_revision": sha})));
+    }
+    Ok(())
 }
 
 fn same_commit(a: &str, b: &str) -> bool {

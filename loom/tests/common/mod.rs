@@ -94,6 +94,16 @@ impl Env {
         })
     }
 
+    /// A read as `who`, as the CLI's reads run: outside the write lock, so it may ask GitHub's commits.
+    pub fn read_as<T>(&mut self, who: &Caller, f: impl FnOnce(&dyn loom::store::Reader, &Ctx) -> Result<T>) -> Result<T> {
+        let now = self.clock.now();
+        let cfg = &self.cfg;
+        self.db.read(|r| {
+            let ctx = who.resolve(r, cfg, now, Source::Cli)?;
+            f(r, &ctx)
+        })
+    }
+
     pub fn as_<T>(&mut self, who: &Caller, f: impl FnOnce(&mut dyn Tx, &Ctx) -> Result<T>) -> T {
         self.try_as(who, Source::Cli, f).unwrap()
     }

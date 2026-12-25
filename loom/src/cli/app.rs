@@ -145,26 +145,6 @@ impl App {
         Ok(())
     }
 
-    /// The clones loom found earlier (`gh::clones`), into the config: a read error only leaves them out.
-    fn load_found_clones(&mut self) {
-        if let Ok(found) = self.db.read(crate::gh::clones::remembered) {
-            self.cfg.gh.found_clones = found;
-        }
-    }
-
-    /// Looks for the configured repos' missing clones in the folders loom's runs and sessions worked in, and
-    /// remembers what it finds. Run before a GitHub sync, outside its write.
-    pub fn find_clones(&mut self) -> Result<()> {
-        let now = self.clock.now();
-        let gh = self.cfg.gh.clone();
-        let Some(look) = self.db.read(|r| crate::gh::clones::look(r, &gh, now))? else { return Ok(()) };
-        if crate::gh::clones::worth_keeping(&look) {
-            self.db.write(|tx| crate::gh::clones::keep(tx, &look))?;
-        }
-        self.cfg.gh.found_clones.extend(look.found);
-        Ok(())
-    }
-
     /// Whether the database the config names exists; a config that doesn't load counts as no.
     pub fn db_exists() -> bool {
         Config::load().and_then(|c| c.store.db_path()).is_ok_and(|p| p.is_file())
@@ -180,7 +160,6 @@ impl App {
         let mut db = db;
         attribute_agent(&mut db, &mut caller)?;
         let mut app = App { db, cfg, clock: clock::from_env()?, caller, json };
-        app.load_found_clones();
         app.ensure_self()?;
         app.replay_if_pending()?;
         app.reconcile_release_keys()?;
@@ -199,7 +178,6 @@ impl App {
 
     pub fn open_embedded(cfg: Config, database: &Path, caller: Caller, clock: Box<dyn Clock>) -> Result<App> {
         let mut app = App { db: Db::open(database)?, cfg, clock, caller, json: true };
-        app.load_found_clones();
         app.ensure_self()?;
         app.replay_if_pending()?;
         app.reconcile_release_keys()?;
@@ -284,6 +262,32 @@ impl App {
     pub fn item_keys(&mut self) -> Result<crate::domain::item_key::ItemKeys> {
         let cfg = &self.cfg;
         self.db.read(|r| crate::domain::item_key::ItemKeys::load(cfg, r))
+    }
+
+    /// Records `input` as evidence (over `supersedes` when given) the one way every caller does: a read first of what
+    /// the write will ask of GitHub's commits (`evidence::warm`), its answers saved, then the write, which fetches
+    /// nothing under the lock and finds them. `allowed` runs in the write first (the app's owner check).
+    pub fn record_evidence(
+        &mut self,
+        source: Source,
+        input: &crate::domain::input::EvidenceAdd,
+        supersedes: Option<&str>,
+        allowed: impl FnOnce(&Ctx) -> Result<()>,
+    ) -> Result<crate::domain::model::Evidence> {
+        self.read(|r, ctx| {
+            ops::evidence::warm(r, ctx, input);
+            Ok(())
+        })?;
+        if crate::gh::heads::unsaved() {
+            self.write(source, |tx, _| crate::gh::heads::save(tx))?;
+        }
+        self.write(source, |tx, ctx| {
+            allowed(ctx)?;
+            match supersedes {
+                Some(old) => ops::evidence::supersede(tx, ctx, old, input),
+                None => ops::evidence::add(tx, ctx, input),
+            }
+        })
     }
 
     pub fn read<T>(&mut self, f: impl FnOnce(&dyn Reader, &Ctx) -> Result<T>) -> Result<T> {

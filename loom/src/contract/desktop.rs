@@ -279,9 +279,6 @@ pub struct Space {
     /// The local clone loom reads the repo's commits in, when it has one.
     #[serde(default)]
     pub clone: Option<String>,
-    /// Whether loom found that clone by itself, rather than from `[gh] clones` or `clone_dirs`.
-    #[serde(default)]
-    pub clone_found: bool,
 }
 
 /// `github.clone.set`: the checkout `dir` becomes repo `key`'s clone, as `[gh.clone_dirs]` in loom.toml.

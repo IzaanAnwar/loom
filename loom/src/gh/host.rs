@@ -526,6 +526,26 @@ pub fn signed_in(host: &str) -> std::result::Result<Option<Api>, String> {
     token.filter(|t| !t.trim().is_empty()).map(|t| Api::new(ep, t.trim().to_string())).transpose()
 }
 
+/// The token git sends to `gh`'s GitHub: the one every other GitHub call uses, loom's own sign-in (`loom github
+/// connect`) when one is stored (`true`), else the `gh` CLI's (`false`). None on an isolated instance, or with no
+/// sign-in (a public repo still reads).
+pub fn git_token(gh: &GhConfig) -> Option<(String, bool)> {
+    if setup().isolated {
+        return None;
+    }
+    let ep = Endpoints::for_host(&gh.host).ok()?;
+    if keychain_allowed()
+        && let Ok(Some(t)) = crate::server::token::secret::get(&account(&ep))
+        && !t.trim().is_empty()
+    {
+        return Some((t.trim().to_string(), true));
+    }
+    let args = ["auth", "token", "--hostname", ep.host.as_str()];
+    let out = super::cmd::run_on_env(&ep.host, &[], &args, None, Duration::from_secs(30)).ok()?;
+    let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.success && !token.is_empty()).then_some((token, false))
+}
+
 /// Starts Connect GitHub: the code to enter and where.
 pub fn connect_start(gh: &GhConfig) -> Result<(Endpoints, DeviceCode)> {
     let client_id = gh.client_id.trim();

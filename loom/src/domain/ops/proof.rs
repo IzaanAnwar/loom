@@ -7,10 +7,10 @@ use super::council::{self, CheckKind, Mark as CouncilMark, Verdict, When};
 use super::evidence::{has_qa_deploy, needs_qa_deploy};
 use super::gate::same_sha;
 use crate::config::Config;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::gh::heads::PrClone;
-use crate::domain::item_key::ItemKeys;
+use crate::gh::heads::PrCommits;
 use crate::gh::release::ServiceStatus;
 use crate::kpi::insights::is_promotion;
 use crate::store::{PrQuery, Reader};
@@ -278,22 +278,28 @@ fn cell(key: CellKey, label: &str, mark: Mark, text: impl Into<String>, links: V
 /// A PR that only carries another shared branch's commits (release into patch-release or main): the PRs that merged
 /// those commits are the item's change, not it. Without a clone only a PR from a shared branch is known to be one.
 pub fn carrier(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<bool> {
+    Ok(carrier_known(r, cfg, pr)?.unwrap_or(false))
+}
+
+/// `carrier`, or None when it hangs on GitHub's commits and they haven't been read.
+pub fn carrier_known(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Option<bool>> {
     if is_promotion(pr) {
-        return Ok(true);
+        return Ok(Some(true));
     }
     if let Some(b) = pr.branch.as_deref()
         && ItemKeys::load(cfg, r)?.from_branch(b).is_some()
     {
-        return Ok(false);
+        return Ok(Some(false));
     }
-    let Some(tip) = PrClone::open(&cfg.gh, pr).map(|c| c.own_tip()) else { return Ok(false) };
+    let Some(commits) = PrCommits::of(r, cfg, pr) else { return Ok(Some(false)) };
+    let Some(tip) = commits.own_tip() else { return Ok(None) };
     let merged = r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?;
-    Ok(merged.iter().any(|o| {
+    Ok(Some(merged.iter().any(|o| {
         o.repo == pr.repo
             && o.url != pr.url
             && o.base != pr.base
             && o.merge_sha.as_deref().is_some_and(|m| same_sha(m, &tip))
-    }))
+    })))
 }
 
 /// Fills the item page's matrix and next step.

@@ -253,7 +253,7 @@ fn a_sync_ends_waits_whose_waiter_is_gone() {
 
 /// Applies a GitHub read made at `at`, as `loom sync gh` does.
 fn sync_read(env: &mut Env, resp: &loom::gh::node::Response, at: Ts, only: Option<&str>) {
-    let renames = loom::gh::sync::prefetch(&env.cfg.gh, &env.cfg.me.logins(), resp, at);
+    let renames = loom::gh::sync::prefetch(&env.cfg.me.logins(), resp, at);
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, resp, &renames, at, only));
 }
 

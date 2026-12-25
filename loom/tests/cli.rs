@@ -498,11 +498,22 @@ impl Proving {
 
     /// REVIEW-R2: extra index entries (mode, path, content for a blob or a sha for a gitlink) in the commit.
     fn new_with(name: &str, entries: &[(&str, &str, &str)]) -> Proving {
+        Proving::new_full(name, entries, 0)
+    }
+
+    /// `new_with`, and `many` more small files, each its own blob, under app/many/.
+    fn new_full(name: &str, entries: &[(&str, &str, &str)], many: usize) -> Proving {
         use std::os::unix::fs::PermissionsExt;
         let cli = Cli::new(name);
         let repo = cli.dir.join("repo");
         std::fs::create_dir_all(repo.join("app")).unwrap();
         std::fs::write(repo.join("app/main.rs"), "fn main() {}\n").unwrap();
+        if many > 0 {
+            std::fs::create_dir_all(repo.join("app/many")).unwrap();
+            for i in 0..many {
+                std::fs::write(repo.join(format!("app/many/f{i}.txt")), format!("{i}\n")).unwrap();
+            }
+        }
         let git = |args: &[&str]| {
             let out = Command::new("git")
                 .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
@@ -675,6 +686,193 @@ fn review_r2_global_autocrlf_checkout_is_the_commit() {
     let ran = p.runs();
     assert_eq!(ran.len(), 1, "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(ran[0].data["exit"], 0, "main.rs is not the commit's 13 bytes in the checkout: {}", ran[0].data);
+}
+
+/// Plants a loose object in `repo` under `id` whose content is `kind` `body`, replacing the real one: git never checks
+/// a loose object's content against its name when it reads it.
+#[cfg(unix)]
+fn forge_object(scratch_root: &Path, repo: &Path, id: &str, kind: &str, body: &[u8]) {
+    use std::io::Write;
+    let scratch = scratch_root.join("forge.git");
+    if !scratch.exists() {
+        assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(&scratch).status().unwrap().success());
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(&scratch)
+        .args(["hash-object", "-t", kind, "-w", "--literally", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(body).unwrap();
+    let real = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim().to_string();
+    let from = scratch.join("objects").join(&real[..2]).join(&real[2..]);
+    let to = repo.join(".git/objects").join(&id[..2]);
+    std::fs::create_dir_all(&to).unwrap();
+    let _ = std::fs::remove_file(to.join(&id[2..]));
+    std::fs::copy(from, to.join(&id[2..])).unwrap();
+}
+
+/// git in `repo`, its output.
+#[cfg(unix)]
+fn git_in(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// A forged blob in the source repo, under the id of the commit's `app/main.rs`: it is missing from the checkout's own
+/// objects under that id, so loom refuses before any check runs.
+#[cfg(unix)]
+#[test]
+fn pr_prove_refuses_a_forged_blob_in_the_source_repo() {
+    let p = Proving::new("cli-prove-forged-blob");
+    let blob = git_in(&p.repo, &["rev-parse", "HEAD:app/main.rs"]);
+    forge_object(&p.cli.dir, &p.repo, &blob, "blob", b"fn main() { forged }\n");
+    p.grant(&[sh_check("true")]);
+    let out = p.prove().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
+    assert!(stderr.contains("missing or doesn't match its id"), "says why: {stderr}");
+    assert!(p.runs().is_empty(), "no check ran on forged files");
+}
+
+/// A forged tree in the source repo, under the id of the commit's `app` folder, naming another blob for main.rs.
+#[cfg(unix)]
+#[test]
+fn pr_prove_refuses_a_forged_tree_in_the_source_repo() {
+    let p = Proving::new("cli-prove-forged-tree");
+    let other = p.cli.dir.join("other.rs");
+    std::fs::write(&other, "fn main() { forged }\n").unwrap();
+    let blob = git_in(&p.repo, &["hash-object", "-w", other.to_str().unwrap()]);
+    let app = git_in(&p.repo, &["rev-parse", "HEAD:app"]);
+    let mut body = b"100644 main.rs\0".to_vec();
+    body.extend((0..20).map(|i| u8::from_str_radix(&blob[i * 2..i * 2 + 2], 16).unwrap()));
+    forge_object(&p.cli.dir, &p.repo, &app, "tree", &body);
+    p.grant(&[sh_check("true")]);
+    let out = p.prove().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
+    assert!(stderr.contains("missing or doesn't match its id"), "says why: {stderr}");
+    assert!(p.runs().is_empty(), "no check ran on forged files");
+}
+
+/// `pr prove` with one check that passes refuses, saying an object doesn't match its id, and runs nothing.
+#[cfg(unix)]
+fn refused_as_forged(p: &Proving) {
+    p.grant(&[sh_check("true")]);
+    let out = p.prove().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
+    assert!(stderr.contains("missing or doesn't match its id"), "says why: {stderr}");
+    assert!(p.runs().is_empty(), "no check ran on forged files");
+}
+
+/// `pr prove` with one check that passes runs it and passes.
+#[cfg(unix)]
+fn proves(p: &Proving) {
+    p.grant(&[sh_check("true")]);
+    let out = p.prove().output().unwrap();
+    let ran = p.runs();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(ran.len(), 1);
+    assert_eq!((ran[0].data["exit"].as_i64(), ran[0].data["changed"].as_bool()), (Some(0), Some(false)));
+}
+
+/// Under `text=auto`, a file forged with only its line endings changed to CRLF: a checkout that converted them back
+/// would hash the same, but the bytes aren't the commit's.
+#[cfg(unix)]
+#[test]
+fn pr_prove_refuses_a_forged_crlf_ending() {
+    let p = Proving::new_with(
+        "cli-prove-forged-crlf",
+        &[("100644", "app/.gitattributes", "* text=auto\n"), ("100644", "app/lines.txt", "a\nb\n")],
+    );
+    let blob = git_in(&p.repo, &["rev-parse", "HEAD:app/lines.txt"]);
+    forge_object(&p.cli.dir, &p.repo, &blob, "blob", b"a\r\nb\r\n");
+    refused_as_forged(&p);
+}
+
+/// A file under the `ident` attribute forged with only its `$Id$` expanded: git would collapse it back when hashing.
+#[cfg(unix)]
+#[test]
+fn pr_prove_refuses_an_ident_forgery() {
+    let p = Proving::new_with(
+        "cli-prove-forged-ident",
+        &[("100644", "app/.gitattributes", "*.rs ident\n"), ("100644", "app/id.rs", "// $Id$\nfn id() {}\n")],
+    );
+    let blob = git_in(&p.repo, &["rev-parse", "HEAD:app/id.rs"]);
+    let expanded = format!("// $Id: {} $\nfn id() {{}}\n", "0123456789abcdef".repeat(3).get(..40).unwrap());
+    forge_object(&p.cli.dir, &p.repo, &blob, "blob", expanded.as_bytes());
+    refused_as_forged(&p);
+}
+
+/// A commit of over 10,000 files is proved: the export's object check reads git's answers while it writes the ids, so
+/// neither pipe fills and stalls git. It finishes within two minutes or fails.
+#[cfg(unix)]
+#[test]
+fn pr_prove_proves_a_commit_of_many_files() {
+    let p = Proving::new_full("cli-prove-many", &[], 10_001);
+    p.grant(&[sh_check("true")]);
+    let mut child = p.prove().stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(120) {
+            let _ = child.kill();
+            panic!("pr prove hung on a commit of 10,001 files");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
+    assert_eq!(status.code(), Some(0), "{err}");
+    assert_eq!(p.runs().len(), 1);
+}
+
+/// With no git only the system's owner can change (here the only place loom looks holds this user's own `git`, which
+/// is also first on PATH), `pr prove` refuses, names what to install, and runs no git at all.
+#[cfg(unix)]
+#[test]
+fn pr_prove_refuses_without_a_trusted_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Proving::new("cli-prove-no-trusted-git");
+    p.grant(&[sh_check("true")]);
+    let bin = p.cli.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ran = p.cli.dir.join("fake-git-ran");
+    let fake = bin.join("git");
+    std::fs::write(&fake, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", ran.display())).unwrap();
+    std::fs::set_permissions(&fake, PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let out = p.prove().env("LOOM_TEST_GIT_PLACES", &fake).env("PATH", path).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
+    assert!(stderr.contains("no git that only the system's owner can change") && stderr.contains("install"), "{stderr}");
+    assert!(!ran.exists(), "the untrusted git ran: {:?}", std::fs::read_to_string(&ran));
+    assert!(p.runs().is_empty());
+}
+
+/// A blob committed with CRLF endings under `text=auto` is proved as it is: its bytes are the commit's.
+#[cfg(unix)]
+#[test]
+fn pr_prove_proves_an_honest_crlf_blob() {
+    let p = Proving::new_with(
+        "cli-prove-honest-crlf",
+        &[("100644", "app/.gitattributes", "* text=auto\n"), ("100644", "app/crlf.txt", "a\r\nb\r\n")],
+    );
+    proves(&p);
+}
+
+/// An executable file of the commit is proved as it is.
+#[cfg(unix)]
+#[test]
+fn pr_prove_proves_an_executable_file() {
+    let p = Proving::new_with("cli-prove-exec", &[("100755", "app/run.sh", "#!/bin/sh\necho ok\n")]);
+    proves(&p);
 }
 
 /// REVIEW-R2: a check that leaves a read-only folder behind (a test of permission errors, a Go module cache).

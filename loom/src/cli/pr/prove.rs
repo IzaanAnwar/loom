@@ -24,6 +24,9 @@ const LEASE: Duration = Duration::from_secs(30 * 60);
 
 /// Runs `pr`'s checks on its head commit, waiting at most `wait` for each heavy slot.
 pub fn prove(app: &mut App, url: &str, wait: Option<Duration>) -> Result<Out> {
+    if crate::gh::heads::trusted_git_here().is_none() {
+        return Err(Error::refused(format!("loom pr prove can't check the commit out: {}", crate::gh::heads::no_trusted_git())));
+    }
     if app.read(|r, _| r.pr(url))?.is_none() {
         crate::cli::sync::sync_pr(app, url)?;
     }
@@ -152,7 +155,8 @@ fn recorded_env(check: &LocalCheck, mut env: BTreeMap<String, String>) -> BTreeM
 
 /// A git checkout of exactly the head commit in a folder made new for this run (never one left by another), removed
 /// when dropped. Its repo (`tree/.git`) is its own: made empty (no template, so no hooks), its HEAD detached at the
-/// commit, no refs or remotes, and the source repo's object folder as its only alternate, read and never written. Its
+/// commit, no refs, remotes or alternates, holding only the commit's own objects copied in by content (`own_objects`),
+/// so a forged object in the source repo is missing here and refused; the source repo is read, never written. Its
 /// `core.hooksPath` is `NO_HOOKS`, so neither a user's hooks nor the source repo's run for git in the check. loom
 /// writes it with no system or global git config (`checkout_git`), so its files are the commit's bytes, and refuses a
 /// commit whose files it doesn't hold path for path (`holds_the_commit`). The commit's files are read-only; its `.git`
@@ -171,16 +175,8 @@ impl Export {
         let base = std::env::temp_dir().join(format!("loom-prove-{}-{}", short(&plan.tree), random_hex(8)?));
         std::fs::create_dir(&base).map_err(|e| Error::internal(format!("{}: {e}", base.display())))?;
         let mut export = Export { dir: base.join("tree"), written: BTreeMap::new() };
-        // `absolute`, not `canonicalize`: Windows' `\\?\` form of a path is not one git reads in an alternates file.
-        let objects = repo.join(git(repo, &["rev-parse", "--git-path", "objects"])?);
-        let objects =
-            std::path::absolute(&objects).map_err(|e| Error::internal(format!("{}: {e}", objects.display())))?;
         checkout_git(&base, &["init", "--quiet", "--template=", "tree"])?;
-        let git_dir = export.dir.join(".git");
-        let alternates = git_dir.join("objects/info/alternates");
-        std::fs::create_dir_all(git_dir.join("objects/info"))
-            .and_then(|()| std::fs::write(&alternates, format!("{}\n", objects.display())))
-            .map_err(|e| Error::internal(format!("{}: {e}", alternates.display())))?;
+        own_objects(repo, &export.dir, &plan.commit)?;
         checkout_git(&export.dir, &["config", "core.hooksPath", NO_HOOKS])?;
         checkout_git(&export.dir, &["update-ref", "--no-deref", "HEAD", &plan.commit])?;
         checkout_git(&export.dir, &["read-tree", "--reset", "-u", "HEAD"])?;
@@ -423,15 +419,22 @@ const NO_HOOKS: &str = "/dev/null";
 #[cfg(windows)]
 const NO_HOOKS: &str = "NUL";
 
-/// git in `dir` as loom runs it here: no hook (the user's global `core.hooksPath` included), no fsmonitor daemon, and
-/// none of the variables that would point it at another repo.
+/// The git `pr prove` runs: the one the merge gate trusts (`gh::heads`). `prove` refuses first when there is none;
+/// past that, a path that runs nothing, never the one PATH finds.
+fn git_program() -> PathBuf {
+    crate::gh::heads::trusted_git_here().unwrap_or_else(|| PathBuf::from("/nonexistent/loom-has-no-trusted-git"))
+}
+
+/// git in `dir` as loom runs it here: no hook (the user's global `core.hooksPath` included), no fsmonitor daemon, no
+/// replace refs, and none of the variables that would point it at another repo.
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let mut c = Command::new("git");
+    let mut c = Command::new(git_program());
     c.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).args(["-c", "core.fsmonitor=false"]);
     c.arg("-C").arg(dir).args(args).stdin(Stdio::null());
     for name in GIT_REPO_ENV {
         c.env_remove(name);
     }
+    c.env("GIT_NO_REPLACE_OBJECTS", "1");
     run_git(c, args)
 }
 
@@ -439,15 +442,77 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 /// (`core.autocrlf`, filters, sparse checkout, the object format) can't make the checkout's files differ from the
 /// commit's; only the commit's own `.gitattributes` applies, as in any checkout.
 fn checkout_git(dir: &Path, args: &[&str]) -> Result<String> {
-    let mut c = Command::new("git");
+    run_git(checkout_cmd(dir, args), args)
+}
+
+/// The command `checkout_git` runs. No system attributes file, no user one (`core.attributesFile`), and no
+/// `GIT_ATTR_SOURCE`: only the commit's own `.gitattributes` applies.
+fn checkout_cmd(dir: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(git_program());
     c.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).args(["-c", "core.fsmonitor=false"]);
-    c.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"]);
+    c.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.attributesFile="]);
     c.arg("-C").arg(dir).args(args).stdin(Stdio::null());
-    for name in GIT_REPO_ENV {
+    for name in GIT_REPO_ENV.iter().chain(&["GIT_ATTR_SOURCE"]) {
         c.env_remove(name);
     }
-    c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
-    run_git(c, args)
+    c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_ATTR_NOSYSTEM", "1");
+    c.env("GIT_NO_REPLACE_OBJECTS", "1");
+    c
+}
+
+/// Copies the head commit's own objects (the commit, its trees and files; no history) from `repo` into the export's
+/// repo at `dir`, through a pack: `index-pack` names each object from its content, so one stored in `repo` under an id
+/// that isn't its content's is missing here under that id. Refused unless every object `repo` lists for the commit is
+/// here under its id. The export then reads only these objects: no alternate, nothing else of `repo`.
+fn own_objects(repo: &Path, dir: &Path, commit: &str) -> Result<()> {
+    let listed = git(repo, &["rev-list", "--objects", "--no-walk", commit])?;
+    let ids: Vec<&str> = listed.lines().filter_map(|l| l.split_whitespace().next()).collect();
+    let wanted = format!("{}\n", ids.join("\n"));
+    let mut pack = Command::new(git_program());
+    pack.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).arg("-C").arg(repo);
+    pack.args(["pack-objects", "--stdout", "-q"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    for name in GIT_REPO_ENV {
+        pack.env_remove(name);
+    }
+    pack.env("GIT_NO_REPLACE_OBJECTS", "1");
+    let spawn = |e: std::io::Error| Error::internal(format!("cannot run git: {e}"));
+    let mut packing = pack.spawn().map_err(spawn)?;
+    let packed = packing.stdout.take().ok_or_else(|| Error::internal("git pack-objects gave no output"))?;
+    let mut index = checkout_cmd(dir, &["index-pack", "--stdin"]);
+    index.stdin(Stdio::from(packed)).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut indexing = index.spawn().map_err(spawn)?;
+    let mut input = packing.stdin.take().ok_or_else(|| Error::internal("git pack-objects took no input"))?;
+    let writer = std::thread::spawn(move || {
+        use std::io::Write;
+        input.write_all(wanted.as_bytes())
+    });
+    let indexed = indexing.wait().map_err(spawn)?.success();
+    let packed = packing.wait().map_err(spawn)?.success();
+    let written = writer.join().is_ok_and(|w| w.is_ok());
+    let mut check = checkout_cmd(dir, &["cat-file", "--batch-check=%(objectname)"]);
+    check.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut checking = check.spawn().map_err(spawn)?;
+    // Written from its own thread while the answers are read here, so neither pipe fills and blocks git.
+    let asked = checking.stdin.take().map(|mut stdin| {
+        let ids = format!("{}\n", ids.join("\n"));
+        std::thread::spawn(move || {
+            use std::io::Write;
+            stdin.write_all(ids.as_bytes())
+        })
+    });
+    let out = checking.wait_with_output().map_err(spawn)?;
+    let asked = asked.is_some_and(|w| w.join().is_ok_and(|w| w.is_ok()));
+    let missing = String::from_utf8_lossy(&out.stdout).lines().find(|l| l.ends_with(" missing")).map(str::to_string);
+    match (indexed && packed && written && asked, missing) {
+        (true, None) if out.status.success() => Ok(()),
+        (_, m) => Err(Error::refused(format!(
+            "an object of {} in {} is missing or doesn't match its id{}: fetching the commit again may fix it, or \
+             prove from a fresh clone",
+            short(commit),
+            repo.display(),
+            m.map(|l| format!(" ({})", l.trim_end_matches(" missing"))).unwrap_or_default()
+        ))),
+    }
 }
 
 fn run_git(mut c: Command, args: &[&str]) -> Result<String> {
