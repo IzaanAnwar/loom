@@ -768,7 +768,47 @@ fn a_bulk_button_covers_exactly_its_rows() {
     assert!(check(&mut env, needs_you::BulkKind::Merge, &twice).is_err(), "each row once");
     let held = ids["tag-gate-2"].clone();
     env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &held, true, Some("waits on the vendor")));
-    assert!(check(&mut env, needs_you::BulkKind::Approve, &approve.items).is_err(), "a held gate stops it all");
+    let left = check(&mut env, needs_you::BulkKind::Approve, &approve.items).unwrap();
+    assert_eq!(left.gates.len(), 3, "a held gate is left out, the rest go: {}", left.words);
+    assert!(left.gates.iter().all(|g| g.id != held), "{}", left.words);
+    assert!(left.words.ends_with(&format!("Left out, no longer ready: {held} (on hold)")), "named: {}", left.words);
+    for id in approve.items.iter().map(|i| i.id.clone()).filter(|id| *id != held) {
+        env.as_(&human(), |tx, ctx| needs_you::set_hold(tx, ctx, &id, true, Some("not yet")));
+    }
+    assert!(check(&mut env, needs_you::BulkKind::Approve, &approve.items).is_err(), "nothing left, nothing done");
+}
+
+/// Gates from more than one asker get one more button covering them all, with one Touch ID whose words list every
+/// gate.
+#[test]
+fn one_button_approves_every_ready_gate_across_askers() {
+    let mut env = Env::new("needs-bulk-all");
+    env.start_session("s1");
+    live_asks(&mut env);
+    env.start_session("s2");
+    env.as_(&session("s2"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Shiro"));
+    let input = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "From Shiro (api#77): rate limits on the public API".into(),
+        ask: "May I release api.v2.3.0 to prod?".into(),
+        unblocks: "Without it, the public API keeps taking unlimited calls".into(),
+        options: vec!["Approve".into(), "Not yet".into()],
+        gate_for: Some(serde_json::from_value(json!("prod")).unwrap()),
+        work_id: None,
+    };
+    env.advance(1);
+    let shiro = env.as_(&session("s2"), |tx, ctx| ops::decide::ask_with(tx, ctx, &input, json!({}))).id;
+    let now = list(&mut env);
+    let labels: Vec<&str> = now.bulk.iter().map(|b| b.label.as_str()).collect();
+    assert!(labels.contains(&"Approve Kai's 4 gates") && labels.contains(&"Approve all 5 gates"), "{labels:?}");
+    let all = now.bulk.iter().find(|b| b.label == "Approve all 5 gates").unwrap();
+    assert!(all.items.iter().any(|i| i.id == shiro), "a lone asker's gate is in it: {all:?}");
+    let (cfg, at) = (env.cfg.clone(), env.now());
+    let batch = env.db_read(|r| needs_you::batch_words(r, &cfg, at, needs_you::BulkKind::Approve, &all.items));
+    assert_eq!(batch.gates.len(), 5);
+    for item in &all.items {
+        assert!(batch.words.contains(&format!("- {} ", item.id)), "{} is named: {}", item.id, batch.words);
+    }
 }
 
 /// The owner never types: a command ask, a pasted `!` script or a backticked command is refused, a script becomes a
@@ -839,10 +879,13 @@ fn asks_the_owner_would_type_are_refused_and_scripts_become_run_buttons() {
     assert_eq!(shown["text"], "#!/bin/sh\necho switched\n", "the whole text the owner confirms");
     let sha = button.args["sha256"].as_str().unwrap().to_string();
     let plan = env.db_read(|r| needs_you::run_plan(r, &id, &sha));
-    assert!(plan.words.contains("docs-switch.sh") && plan.cwd == env.dir.display().to_string(), "{plan:?}");
+    assert!(
+        plan.words.contains("docs-switch.sh") && plan.cwd == env.dir.canonicalize().unwrap().display().to_string(),
+        "{plan:?}"
+    );
     // The bytes are read once, after the owner's check, and refused unless they are the ones he was shown.
     std::fs::write(&script, "#!/bin/sh\nrm -rf ~\n").unwrap();
-    let swapped = needs_you::pinned_bytes(&plan);
+    let swapped = needs_you::pinned_text(&plan);
     assert!(swapped.is_err_and(|e| e.message.contains("changed")), "a swapped script never runs");
     let r = row(&list(&mut env), &id);
     assert!(r.actions.iter().all(|a| a.op != needs_you::RUN_OP), "no Run for a script that changed: {r:?}");
@@ -889,11 +932,11 @@ fn a_run_answers_its_ask_and_never_runs_twice() {
     assert!(again.is_err(), "a script runs once");
     assert!(row(&list(&mut env), &id).actions.iter().all(|a| a.op != needs_you::RUN_OP), "Run never comes back");
 
-    let bytes = needs_you::pinned_bytes(&plan).unwrap();
-    let (answer, tail) = needs_you::execute(&plan, bytes, needs_you::RUN_TIMEOUT);
+    let text = needs_you::pinned_text(&plan).unwrap();
+    let (answer, tail) = needs_you::execute(&plan, text, needs_you::RUN_TIMEOUT);
     assert_eq!(answer, "Failed (exit 3)");
     assert!(tail.lines().any(|l| l.starts_with("in /") && l.ends_with("/repo")), "it runs in the asked folder: {tail}");
-    assert!(tail.contains(&format!("path: {}", needs_you::RUN_PATH)), "{tail}");
+    assert!(tail.contains(&format!("path: {}", needs_you::run_path())), "{tail}");
     assert!(
         tail.contains(&format!("as: {}", plan.actor)) && !plan.actor.is_empty(),
         "loom inside acts as the asker: {tail}"
@@ -907,9 +950,146 @@ fn a_run_answers_its_ask_and_never_runs_twice() {
 
     std::fs::write(&script, "sleep 30\n").unwrap();
     let slow = needs_you::RunPlan { sha256: needs_you::sha256(b"sleep 30\n"), ..plan.clone() };
-    let bytes = needs_you::pinned_bytes(&slow).unwrap();
-    let (answer, _) = needs_you::execute(&slow, bytes, std::time::Duration::from_secs(1));
+    let text = needs_you::pinned_text(&slow).unwrap();
+    let (answer, _) = needs_you::execute(&slow, text, std::time::Duration::from_secs(1));
     assert_eq!(answer, "Failed (stopped after 1s)", "a script past its time is stopped");
+}
+
+/// Asks `script` to run from `folder` for session s1, returning the ask's id.
+#[cfg(unix)]
+fn ask_run(env: &mut Env, script: &std::path::Path, folder: &std::path::Path) -> Result<String, loom::error::Error> {
+    let input = DecisionAsk {
+        kind: DecisionKind::Task,
+        what: format!("From s1: rotate the build cache with {}", script.file_name().unwrap().to_string_lossy()),
+        ask: "Rotate the build cache with the script below".into(),
+        unblocks: "builds stop reading the old cache".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: None,
+    };
+    let extra = ops::decide::AskContext {
+        situation: Some("the new cache is warm".into()),
+        critical: Some("it clears a shared cache".into()),
+        why_not_agent: Some("the cache host takes the owner's account, which agents never hold".into()),
+        run: Some(script.display().to_string()),
+        run_cwd: Some(folder.display().to_string()),
+        ..Default::default()
+    };
+    env.advance(1);
+    match env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra))? {
+        ops::decide::Asked::New(d) => Ok(d.id),
+        _ => panic!("not asked anew"),
+    }
+}
+
+/// Runs ask `id`'s script as the owner's press would, returning the answer and the last lines.
+#[cfg(unix)]
+fn run_now(env: &mut Env, id: &str) -> (String, String) {
+    let sha = row(&list(env), id).actions[0].args["sha256"].as_str().unwrap().to_string();
+    let plan = env.db_read(|r| needs_you::run_plan(r, id, &sha));
+    let text = needs_you::pinned_text(&plan).unwrap();
+    needs_you::execute(&plan, text, std::time::Duration::from_secs(20))
+}
+
+/// A command in the script that reads stdin gets end of input, never the rest of the script: every approved line
+/// runs.
+#[cfg(unix)]
+#[test]
+fn a_script_runs_whole_even_when_a_command_reads_stdin() {
+    let mut env = Env::new("needs-run-stdin");
+    env.start_session("s1");
+    let script = env.dir.join("rotate.sh");
+    std::fs::write(&script, "echo first\nread x\necho second\necho third\n").unwrap();
+    let id = ask_run(&mut env, &script, &env.dir.clone()).unwrap();
+    let (answer, tail) = run_now(&mut env, &id);
+    assert!(tail.contains("second") && tail.contains("third"), "read never eats the script: {tail}");
+    assert_eq!(answer, "Ran", "{tail}");
+
+    let script = env.dir.join("drain.sh");
+    std::fs::write(&script, "cat\necho \"cat ended: $?\"\nif read x; then echo got; else echo eof; fi\n").unwrap();
+    let id = ask_run(&mut env, &script, &env.dir.clone()).unwrap();
+    let (answer, tail) = run_now(&mut env, &id);
+    assert!(tail.contains("cat ended: 0") && tail.contains("eof"), "stdin reads end of input: {tail}");
+    assert_eq!(answer, "Ran");
+}
+
+/// A script loom can't show as it runs is refused when asked: a NUL byte, an invisible character, text that isn't
+/// UTF-8, or a shebang for another program. A bash or sh shebang is honoured, options included.
+#[cfg(unix)]
+#[test]
+fn a_script_is_shown_exactly_as_it_runs() {
+    let mut env = Env::new("needs-run-text");
+    env.start_session("s1");
+    let dir = env.dir.clone();
+    let refused = |env: &mut Env, name: &str, bytes: &[u8]| {
+        let script = dir.join(name);
+        std::fs::write(&script, bytes).unwrap();
+        ask_run(env, &script, &dir).expect_err(name).message
+    };
+    assert!(refused(&mut env, "nul.sh", b"echo a\0echo b\n").contains("NUL"));
+    assert!(refused(&mut env, "bidi.sh", "echo ok # \u{202e}hsab\n".as_bytes()).contains("U+202E"));
+    assert!(refused(&mut env, "zw.sh", "rm -rf ./bu\u{200b}ild\n".as_bytes()).contains("invisible"));
+    assert!(refused(&mut env, "latin1.sh", b"echo caf\xe9\n").contains("UTF-8"));
+    assert!(refused(&mut env, "py.sh", b"#!/usr/bin/env python3\nprint(1)\n").contains("not bash or sh"));
+    assert!(refused(&mut env, "opts.sh", b"#!/bin/bash -c\necho hi\n").contains("shebang passes"));
+
+    let script = dir.join("strict.sh");
+    std::fs::write(&script, "#!/bin/bash -e\nfalse\necho not-reached\n").unwrap();
+    let id = ask_run(&mut env, &script, &dir).unwrap();
+    let (answer, tail) = run_now(&mut env, &id);
+    assert_eq!(answer, "Failed (exit 1)", "the shebang's -e is kept: {tail}");
+    assert!(!tail.contains("not-reached"), "{tail}");
+    let script = dir.join("plain.sh");
+    std::fs::write(&script, "#!/usr/bin/env sh\necho \"tab\there\"\n").unwrap();
+    let id = ask_run(&mut env, &script, &dir).unwrap();
+    assert_eq!(row(&list(&mut env), &id).script.unwrap()["text"], "#!/usr/bin/env sh\necho \"tab\there\"\n");
+    assert_eq!(run_now(&mut env, &id).0, "Ran");
+}
+
+/// The folder is pinned when asked: a folder swapped for a link to another one, or replaced, refuses the run.
+#[cfg(unix)]
+#[test]
+fn a_run_refuses_a_folder_that_changed() {
+    let mut env = Env::new("needs-run-folder");
+    env.start_session("s1");
+    let (folder, other) = (env.dir.join("repo"), env.dir.join("elsewhere"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let script = env.dir.join("pwd.sh");
+    std::fs::write(&script, "pwd\n").unwrap();
+    let id = ask_run(&mut env, &script, &folder).unwrap();
+    let sha = row(&list(&mut env), &id).actions[0].args["sha256"].as_str().unwrap().to_string();
+    std::fs::remove_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&other, &folder).unwrap();
+    let swapped = env.db_read(|r| Ok(needs_you::run_plan(r, &id, &sha)));
+    assert!(swapped.is_err_and(|e| e.message.contains("another folder")), "a link never sends it elsewhere");
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let replaced = env.db_read(|r| Ok(needs_you::run_plan(r, &id, &sha)));
+    assert!(replaced.is_err_and(|e| e.message.contains("another folder")), "a new folder at the path is another");
+}
+
+/// A run that started but never ended (the app quit) is answered "Interrupted" at the next look, unless it is still
+/// running here.
+#[cfg(unix)]
+#[test]
+fn a_run_cut_off_by_a_quit_is_answered_interrupted() {
+    let mut env = Env::new("needs-run-quit");
+    env.start_session("s1");
+    let script = env.dir.join("long.sh");
+    std::fs::write(&script, "echo long\n").unwrap();
+    let id = ask_run(&mut env, &script, &env.dir.clone()).unwrap();
+    let sha = row(&list(&mut env), &id).actions[0].args["sha256"].as_str().unwrap().to_string();
+    let plan = env.db_read(|r| needs_you::run_plan(r, &id, &sha));
+    env.as_(&human(), |tx, ctx| needs_you::started(tx, ctx, &plan));
+    let running = vec![id.clone()];
+    let none = env.as_(&human(), |tx, ctx| needs_you::interrupted(tx, ctx, &running));
+    assert!(none.is_empty(), "a run this app still watches is left alone");
+    let cut = env.as_(&human(), |tx, ctx| needs_you::interrupted(tx, ctx, &[]));
+    assert_eq!(cut, vec![id.clone()]);
+    let d = env.db_read(|r| r.decision(&id)).unwrap();
+    assert_eq!((d.state, d.answer.as_deref()), (DecisionState::Answered, Some(needs_you::INTERRUPTED)));
+    assert!(env.as_(&human(), |tx, ctx| needs_you::interrupted(tx, ctx, &[])).is_empty(), "answered once");
 }
 
 /// An Apply ask shows `key = value (now …)` and checks the value when asked; an owner-only key takes the system

@@ -442,7 +442,8 @@ fn scripts_running() -> Vec<String> {
 }
 
 /// Each script that ended since the last look answers its ask ("Ran" or "Failed (exit N)") with its last lines.
-/// One that can't be recorded stays in the registry for the next look.
+/// One that can't be recorded stays in the registry for the next look. A run started by an app that quit before it
+/// ended is answered "Interrupted".
 fn record_ended(app: &mut App) -> Result<()> {
     let ended: Vec<(String, String, String)> = {
         let scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -455,6 +456,8 @@ fn record_ended(app: &mut App) -> Result<()> {
         })?;
         SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     }
+    let watched: Vec<String> = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+    owner_write(app, |tx, ctx| value(ops::needs_you::interrupted(tx, ctx, &watched)?))?;
     Ok(())
 }
 
@@ -581,11 +584,11 @@ fn run_merge(command: &mut std::process::Command) -> (bool, String) {
     }
 }
 
-/// A Run ask's button: once the owner confirms loom's words with his system check, the exact bytes he was shown
-/// (read once, hash checked) are piped to bash in the folder the agent asked from, on their own thread. A script
+/// A Run ask's button: once the owner confirms loom's words with his system check, the exact text he was shown
+/// (read once, hash checked) runs as bash's command in the folder the agent asked from, on their own thread. A script
 /// runs at most once; its end answers the ask.
 fn needs_you_run(app: &mut App, args: &NeedsYouRunArgs) -> Result<Value> {
-    use ops::needs_you::{RUN_TIMEOUT, execute, pinned_bytes, run_plan, started};
+    use ops::needs_you::{RUN_TIMEOUT, execute, pinned_text, run_plan, started};
     record_ended(app)?;
     let plan = app.read(|r, ctx| {
         require_owner(ctx)?;
@@ -600,10 +603,10 @@ fn needs_you_run(app: &mut App, args: &NeedsYouRunArgs) -> Result<Value> {
     }
     let release = || SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&args.id);
     let begun = confirm(app, loom::owner::Act::Script, &plan.words)
-        .and_then(|()| pinned_bytes(&plan))
-        .and_then(|bytes| owner_write(app, |tx, ctx| started(tx, ctx, &plan).map(|()| Value::Null)).map(|_| bytes));
-    let bytes = match begun {
-        Ok(bytes) => bytes,
+        .and_then(|()| pinned_text(&plan))
+        .and_then(|text| owner_write(app, |tx, ctx| started(tx, ctx, &plan).map(|()| Value::Null)).map(|_| text));
+    let text = match begun {
+        Ok(text) => text,
         Err(e) => {
             release();
             return Err(e);
@@ -611,7 +614,7 @@ fn needs_you_run(app: &mut App, args: &NeedsYouRunArgs) -> Result<Value> {
     };
     let id = args.id.clone();
     std::thread::spawn(move || {
-        let ended = execute(&plan, bytes, RUN_TIMEOUT);
+        let ended = execute(&plan, text, RUN_TIMEOUT);
         SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Some(ended));
     });
     Ok(json!({"running": args.id}))
@@ -2095,35 +2098,29 @@ mod tests {
     /// head stops the whole batch.
     #[test]
     fn a_batch_approves_all_or_none() {
-        let mut app = scratch_with("needs-batch", "[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"acme-app\"\n");
+        let mut app = scratch("needs-batch");
         let gates: Vec<String> = app
             .write(Source::Ui, |tx, ctx| {
                 let mut ids = Vec::new();
-                for number in [7, 8] {
-                    let input = loom::domain::input::WorkCreate {
-                        title: format!("Invoices {number}"),
-                        kind: Some(loom::domain::model::WorkType::Feature),
-                        ..Default::default()
-                    };
-                    let work = ops::work::create(tx, ctx, &input)?.work.id;
-                    let url = format!("https://github.com/acme/acme-app/pull/{number}");
-                    tx.upsert_pr(&open_pr(&url, number, Some(&work), ctx.now))?;
+                for (service, version) in [("invoices", "v1.4.0"), ("billing", "v2.0.1")] {
                     let ask = loom::domain::input::DecisionAsk {
                         kind: DecisionKind::Approval,
-                        what: format!("Release the invoices change {number}"),
-                        ask: "Release it?".into(),
-                        unblocks: format!("releasing the PR ({url})"),
+                        what: format!("Release {service} {version} to prod"),
+                        ask: format!("May I release {service} {version}?"),
+                        unblocks: format!("customers get the {service} fixes"),
                         options: vec!["Approve".into(), "Reject".into()],
-                        gate_for: Some(loom::domain::model::GateFor::Release),
-                        work_id: Some(work),
+                        gate_for: Some(loom::domain::model::GateFor::Prod),
+                        work_id: None,
                     };
                     ids.push(decide::ask(tx, ctx, &ask)?.id);
                 }
                 Ok(ids)
             })
             .unwrap();
-        let item = |id: &str, head: &str| json!({"id": id, "head": head});
-        let moved = json!({"kind": "approve", "items": [item(&gates[0], "abcdef1234567"), item(&gates[1], "0ther")]});
+        let item = |id: &str| json!({"id": id});
+        let mut moved_item = item(&gates[1]);
+        moved_item["head"] = "0ther".into();
+        let moved = json!({"kind": "approve", "items": [item(&gates[0]), moved_item]});
         assert!(dispatch(&mut app, Operation::NeedsYouBatch, moved).unwrap().is_err(), "a moved head stops it");
         let open = |app: &mut App| {
             gates
@@ -2133,8 +2130,7 @@ mod tests {
         };
         assert_eq!(open(&mut app), 2, "none was approved");
 
-        let both =
-            json!({"kind": "approve", "items": [item(&gates[0], "abcdef1234567"), item(&gates[1], "abcdef1234567")]});
+        let both = json!({"kind": "approve", "items": [item(&gates[0]), item(&gates[1])]});
         call(&mut app, Operation::NeedsYouBatch, both);
         assert_eq!(open(&mut app), 0, "both approved");
         let q = EventQuery { kinds: vec![ops::needs_you::BATCH_EVENT.into()], ..Default::default() };

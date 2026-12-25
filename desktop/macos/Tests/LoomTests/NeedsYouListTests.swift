@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Loom
 
@@ -82,6 +83,19 @@ import Testing
         board.needsYou = ["rows": [["id": "D-2", "section": "decide", "state": "not_ready", "actions": []]], "hidden": []]
         let held = try #require(Need.all(board).first { $0.id == "D-2" })
         #expect(NeedChoice.of(held, in: board).isEmpty, "no key answers a row Needs you holds back")
+    }
+
+    @Test func returnOpensARowAndCommandReturnSendsItsAnswer() {
+        let none: EventModifiers = []
+        #expect(NeedKey.of(key: .return, characters: "\r", modifiers: none) == .toggle, "Return opens or closes")
+        #expect(NeedKey.of(key: .return, characters: "\r", modifiers: .command) == .recommended)
+        #expect(NeedKey.of(key: .return, characters: "\r", modifiers: .option) == nil)
+        #expect(NeedKey.of(key: .downArrow, characters: "", modifiers: none) == .move(1))
+        #expect(NeedKey.of(key: .upArrow, characters: "", modifiers: none) == .move(-1))
+        #expect(NeedKey.of(key: "j", characters: "j", modifiers: none) == .move(1), "J and K stay beside the arrows")
+        #expect(NeedKey.of(key: "k", characters: "k", modifiers: none) == .move(-1))
+        #expect(NeedKey.of(key: "2", characters: "2", modifiers: none) == .pick(1))
+        #expect(NeedKey.of(key: "j", characters: "j", modifiers: .command) == nil, "⌘J is the menu's, not a move")
     }
 
     @Test func anAnswerWaitsForUndo() async {

@@ -1,7 +1,8 @@
 //! Run and Apply asks: instead of asking the owner to paste a script or edit loom's settings, an agent's task names
 //! the script (`--run`) or the setting (`--apply key=value`), and the row's button does it. A script runs only as the
-//! exact bytes the owner was shown: loom reads them once, checks their hash, and pipes those bytes to bash, in the
-//! folder the agent asked from, with a short fixed environment. A setting is shown as `key = value (now …)`.
+//! exact bytes the owner was shown: loom reads them once, checks their hash, and hands those bytes to bash as its
+//! command (stdin closed, so nothing in the script can read the rest of it), in the folder the agent asked from,
+//! with a short fixed environment. A setting is shown as `key = value (now …)`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,8 +28,24 @@ pub const RUN_STARTED: &str = "needs_you.run_started";
 pub const SCRIPT_MAX: usize = 64 * 1024;
 /// How long a script may run before loom stops it.
 pub const RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
-/// The PATH a script runs with: system folders only, none an agent writes to.
+/// The system part of the PATH a script runs with. Homebrew's folder is kept so `gh`, `jq` and the like resolve, but
+/// it is writable by the owner's user, so anything running as him can change what those names run.
 pub const RUN_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin";
+
+/// The PATH a script runs with: the folder loom itself is installed in first, so `loom` works, then `RUN_PATH`.
+pub fn run_path() -> String {
+    match loom_dir() {
+        Some(dir) => format!("{}:{RUN_PATH}", dir.display()),
+        None => RUN_PATH.to_string(),
+    }
+}
+
+/// The folder of the `loom` the app or the shell finds: on PATH, else the usual `~/.local/bin`.
+fn loom_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/bin"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).chain(home).find(|dir| dir.join("loom").is_file())
+}
 
 /// A script named by `decide ask --run`, asked from `cwd`: its full path, the hash of what it holds now, and the
 /// folder it runs in.
@@ -43,11 +60,84 @@ pub fn script(path: &str, cwd: Option<&str>) -> Result<Value> {
     }
     let full = full.canonicalize().map_err(|e| Error::usage(format!("--run {path}: {e}")))?;
     let bytes = read_capped(&full)?;
+    checked_text(&bytes).map_err(|why| Error::usage(format!("--run {path}: {why}")))?;
     let dir = match cwd {
         Some(c) => std::path::PathBuf::from(c),
         None => full.parent().map(std::path::Path::to_path_buf).unwrap_or_default(),
     };
-    Ok(json!({"path": full.display().to_string(), "sha256": sha256(&bytes), "cwd": dir.display().to_string()}))
+    // The folder as the system resolves it now, pinned: a link swapped in later can't send the script elsewhere.
+    let dir = dir.canonicalize().map_err(|e| Error::usage(format!("--run from {}: {e}", dir.display())))?;
+    let mut run =
+        json!({"path": full.display().to_string(), "sha256": sha256(&bytes), "cwd": dir.display().to_string()});
+    if let Some(id) = folder_id(&dir) {
+        run["cwd_id"] = id.into();
+    }
+    Ok(run)
+}
+
+/// The folder's device and inode, so a folder replaced at the same path is caught.
+fn folder_id(dir: &std::path::Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(dir).ok().map(|m| format!("{}:{}", m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// A script's bytes as text loom may show and run: UTF-8 with no NUL and nothing invisible but tabs and line ends,
+/// so what the owner reads is what bash runs, and a shebang, if any, naming bash or sh.
+pub fn checked_text(bytes: &[u8]) -> std::result::Result<&str, String> {
+    if bytes.contains(&0) {
+        return Err("it holds a NUL byte".into());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "it isn't UTF-8 text".to_string())?;
+    for (n, line) in text.lines().enumerate() {
+        if let Some(c) = line.chars().find(|c| *c != '\t' && crate::domain::ops::proven::invisible(*c)) {
+            return Err(format!("line {} holds an invisible character (U+{:04X})", n + 1, c as u32));
+        }
+    }
+    Shell::of(text)?;
+    Ok(text)
+}
+
+/// The shell a script runs under, from its shebang: bash when it names none, with the shebang's options kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shell {
+    pub program: &'static str,
+    pub flags: Option<String>,
+}
+
+impl Shell {
+    /// Options a shebang may pass: errexit, nounset, xtrace, verbose.
+    const FLAGS: &'static str = "euxv";
+
+    pub fn of(text: &str) -> std::result::Result<Shell, String> {
+        let Some(line) = text.lines().next().and_then(|l| l.strip_prefix("#!")) else {
+            return Ok(Shell { program: "/bin/bash", flags: None });
+        };
+        let mut words = line.split_whitespace();
+        let mut name = words.next().unwrap_or_default();
+        if name.ends_with("/env") {
+            name = words.next().unwrap_or_default();
+        }
+        let program = match name.rsplit('/').next().unwrap_or_default() {
+            "bash" => "/bin/bash",
+            "sh" => "/bin/sh",
+            _ => return Err(format!("its shebang runs {}, not bash or sh", line.trim())),
+        };
+        let flags: Vec<&str> = words.collect();
+        let ok = |f: &&str| f.len() > 1 && f.starts_with('-') && f[1..].chars().all(|c| Self::FLAGS.contains(c));
+        match flags.as_slice() {
+            [] => Ok(Shell { program, flags: None }),
+            [f] if ok(f) => Ok(Shell { program, flags: Some(f.to_string()) }),
+            _ => Err(format!("its shebang passes {}: put `set` lines in the script instead", flags.join(" "))),
+        }
+    }
 }
 
 fn read_capped(path: &std::path::Path) -> Result<Vec<u8>> {
@@ -80,17 +170,28 @@ pub fn asked(r: &dyn Reader, id: &str) -> Result<(Option<Value>, Option<Value>)>
 }
 
 /// The script as its row shows it: path, hash, folder, and its text while the file still holds the asked bytes
-/// (`changed` when it doesn't, and then no Run button).
+/// (`changed` when it doesn't, and then no Run button). Any invisible character is written out, never drawn.
 pub fn shown_script(run: &Value) -> Value {
     let path = run["path"].as_str().unwrap_or_default();
     let mut out = run.clone();
     match std::fs::read(path) {
         Ok(bytes) if sha256(&bytes) == run["sha256"].as_str().unwrap_or_default() => {
-            out["text"] = String::from_utf8_lossy(&bytes).into_owned().into();
+            out["text"] = shown_text(&String::from_utf8_lossy(&bytes)).into();
         }
         _ => out["changed"] = true.into(),
     }
     out
+}
+
+/// Script text as the card shows it: line ends and tabs kept, every other invisible character written as `\u{..}`.
+fn shown_text(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|line| {
+            let (body, end) = line.strip_suffix('\n').map_or((line, ""), |b| (b, "\n"));
+            let shown: Vec<String> = body.split('\t').map(crate::domain::ops::proven::shown).collect();
+            format!("{}{end}", shown.join("\t"))
+        })
+        .collect()
 }
 
 /// What the owner's one Run press runs: the exact bytes, where, as whom, and loom's words for his system check.
@@ -101,6 +202,8 @@ pub struct RunPlan {
     pub path: String,
     pub sha256: String,
     pub cwd: String,
+    /// The folder's device and inode when it was asked, where the system has them.
+    pub cwd_id: Option<String>,
     /// The asking agent: `loom` inside the script acts as it, never as the owner.
     pub actor: String,
     pub session: Option<String>,
@@ -129,9 +232,8 @@ pub fn run_plan(r: &dyn Reader, id: &str, sha: &str) -> Result<RunPlan> {
     if asked_sha != sha {
         return Err(Error::refused(format!("{id} isn't the script Needs you showed: look at it again")));
     }
-    if !std::path::Path::new(&cwd).is_dir() {
-        return Err(Error::refused(format!("{cwd}, the folder {id} was asked from, is gone")));
-    }
+    let cwd_id = run["cwd_id"].as_str().map(str::to_string);
+    folder_unchanged(id, &cwd, cwd_id.as_deref())?;
     let words = format!(
         "Run {} ({}) in {} for {id}: {}",
         proven_words(&path),
@@ -139,12 +241,36 @@ pub fn run_plan(r: &dyn Reader, id: &str, sha: &str) -> Result<RunPlan> {
         proven_words(&cwd),
         proven_words(&super::rows::one_line(&d.what, 100)),
     );
-    Ok(RunPlan { id: d.id, words, path, sha256: asked_sha, cwd, actor: d.asked_by, session: d.asked_by_session })
+    Ok(RunPlan {
+        id: d.id,
+        words,
+        path,
+        sha256: asked_sha,
+        cwd,
+        cwd_id,
+        actor: d.asked_by,
+        session: d.asked_by_session,
+    })
 }
 
-/// The script's bytes, read once: refused unless they hash to what the owner confirmed. These bytes, never the
-/// path, are what runs.
-pub fn pinned_bytes(plan: &RunPlan) -> Result<Vec<u8>> {
+/// Refused unless the asked folder is still there, at the same real path, and (where known) the same folder.
+fn folder_unchanged(id: &str, cwd: &str, cwd_id: Option<&str>) -> Result<()> {
+    let gone = || Error::refused(format!("{cwd}, the folder {id} was asked from, is gone"));
+    let real = std::path::Path::new(cwd).canonicalize().map_err(|_| gone())?;
+    if !real.is_dir() {
+        return Err(gone());
+    }
+    if real != std::path::Path::new(cwd) || cwd_id.is_some_and(|want| folder_id(&real).as_deref() != Some(want)) {
+        return Err(Error::refused(format!(
+            "{cwd}, the folder {id} was asked from, is now another folder: nothing ran; ask again"
+        )));
+    }
+    Ok(())
+}
+
+/// The script's text, read once: refused unless it hashes to what the owner confirmed and is text loom runs. This
+/// text, never the path, is what runs.
+pub fn pinned_text(plan: &RunPlan) -> Result<String> {
     let bytes = read_capped(std::path::Path::new(&plan.path))?;
     if sha256(&bytes) != plan.sha256 {
         return Err(Error::refused(format!(
@@ -152,24 +278,36 @@ pub fn pinned_bytes(plan: &RunPlan) -> Result<Vec<u8>> {
             plan.path, plan.id
         )));
     }
-    Ok(bytes)
+    folder_unchanged(&plan.id, &plan.cwd, plan.cwd_id.as_deref())?;
+    match checked_text(&bytes) {
+        Ok(text) => Ok(text.to_string()),
+        Err(why) => Err(Error::refused(format!("{} can't run from Needs you: {why}", plan.path))),
+    }
 }
 
-/// Runs the script's pinned bytes: piped to `bash -s` in the asked folder with a short fixed environment, stopped
-/// (with everything it started) after `timeout`. `loom` inside acts as the asking agent, never as the owner.
+/// Runs the script's pinned text as the shell's command (`bash -c`), with stdin closed so no command in it can read
+/// the rest of the script, in the asked folder with a short fixed environment, stopped (with everything it started)
+/// after `timeout`. `loom` inside acts as the asking agent, never as the owner.
 /// The answer its end gives the ask, and the last lines of what it printed.
-pub fn execute(plan: &RunPlan, bytes: Vec<u8>, timeout: std::time::Duration) -> (String, String) {
-    use std::io::{Read, Write};
+pub fn execute(plan: &RunPlan, text: String, timeout: std::time::Duration) -> (String, String) {
+    use std::io::Read;
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new("/bin/bash");
-    cmd.arg("-s")
+    let shell = match Shell::of(&text) {
+        Ok(shell) => shell,
+        Err(why) => return ("Failed (not run)".into(), why),
+    };
+    let mut cmd = Command::new(shell.program);
+    cmd.args(shell.flags.as_deref())
+        .arg("-c")
+        .arg(text)
+        .arg("loom-run")
         .current_dir(&plan.cwd)
         .env_clear()
-        .env("PATH", RUN_PATH)
+        .env("PATH", run_path())
         .env("HOME", std::env::var("HOME").unwrap_or_default())
         .env("LANG", std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into()))
         .env("LOOM_ACTOR", &plan.actor)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(session) = &plan.session {
@@ -180,12 +318,6 @@ pub fn execute(plan: &RunPlan, bytes: Vec<u8>, timeout: std::time::Duration) -> 
         Ok(c) => c,
         Err(e) => return ("Failed (could not start bash)".into(), e.to_string()),
     };
-    let stdin = child.stdin.take();
-    std::thread::spawn(move || {
-        if let Some(mut stdin) = stdin {
-            let _ = stdin.write_all(&bytes);
-        }
-    });
     fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut out = Vec::new();
@@ -323,6 +455,35 @@ pub fn ended(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, tail: &str) -> 
         decide::answer_with(tx, ctx, id, answer, &how)??;
     }
     Ok(())
+}
+
+/// What a run's ask is answered when loom stopped before the script ended (the app quit while it ran).
+pub const INTERRUPTED: &str = "Interrupted";
+
+/// Answers every run that started but never ended, other than the `running` ones this process still watches:
+/// the app that started them quit. Their asks read "Interrupted", so the owner knows to check what it did.
+pub fn interrupted(tx: &mut dyn Tx, ctx: &Ctx, running: &[String]) -> Result<Vec<String>> {
+    let q = EventQuery { kinds: vec![RUN_STARTED.into()], newest_first: true, limit: Some(50), ..Default::default() };
+    let mut out = Vec::new();
+    for e in tx.events(&q)? {
+        let Some(id) = e.decision_id.clone() else { continue };
+        if running.contains(&id) || out.contains(&id) {
+            continue;
+        }
+        let q = EventQuery {
+            decision_id: Some(id.clone()),
+            kinds: vec![RUN_ENDED.into()],
+            limit: Some(1),
+            ..Default::default()
+        };
+        if !tx.events(&q)?.is_empty() {
+            continue;
+        }
+        let tail = "Loom quit before the script ended, so it may have done only part of its work";
+        ended(tx, ctx, &id, INTERRUPTED, tail)?;
+        out.push(id);
+    }
+    Ok(out)
 }
 
 /// A script run from Needs you that ended lately: its ask, the answer it gave and its last lines.

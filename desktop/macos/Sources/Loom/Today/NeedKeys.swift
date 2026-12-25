@@ -71,8 +71,45 @@ struct NeedChoice {
     }
 }
 
-/// Today's keys: J and K move between rows, 1 to 3 pick an option, Return sends the recommended one, H holds with a
-/// reason, E asks for plainer words, O opens the PR, L makes a law. An answer waits 10 seconds for ⌘Z.
+/// What a key does on the Needs you list.
+enum NeedKey: Equatable {
+    case move(Int)
+    case toggle
+    case pick(Int)
+    /// ⌘Return: the recommended (first) answer.
+    case recommended
+    case hold, explain, openPR, law
+
+    /// The key's meaning: ↑ ↓ (and J K) move, Return opens or closes the row, ⌘Return sends its recommended answer,
+    /// 1 to 3 pick an option, H E O L as named. Nil for anything else, or a modifier these keys don't take.
+    static func of(key: KeyEquivalent, characters: String, modifiers: EventModifiers) -> NeedKey? {
+        let mods = modifiers.intersection([.command, .control, .option])
+        if key == .return {
+            switch mods {
+            case []: return .toggle
+            case .command: return .recommended
+            default: return nil
+            }
+        }
+        guard mods.isEmpty else { return nil }
+        if key == .downArrow { return .move(1) }
+        if key == .upArrow { return .move(-1) }
+        switch characters.lowercased() {
+        case "j": return .move(1)
+        case "k": return .move(-1)
+        case "1", "2", "3": return .pick((Int(characters) ?? 1) - 1)
+        case "h": return .hold
+        case "e": return .explain
+        case "o": return .openPR
+        case "l": return .law
+        default: return nil
+        }
+    }
+}
+
+/// Today's keys: ↑ ↓ or J K move between rows, Return opens or closes one, 1 to 3 pick an option, ⌘Return sends the
+/// recommended one, H holds with a reason, E asks for plainer words, O opens the PR, L makes a law. An answer waits
+/// 10 seconds for ⌘Z.
 struct NeedKeys: ViewModifier {
     let model: TodayModel
     let needs: [Need]
@@ -85,45 +122,48 @@ struct NeedKeys: ViewModifier {
             .focusable()
             .focused($focused)
             .onKeyPress(phases: .down) { press in
-                guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
                 // Typing in a reply field is the field's, never a key here.
                 guard !(NSApp.keyWindow?.firstResponder is NSText) else { return .ignored }
-                return handle(press) ? .handled : .ignored
+                guard let key = NeedKey.of(key: press.key, characters: press.characters, modifiers: press.modifiers)
+                else { return .ignored }
+                return handle(key) ? .handled : .ignored
             }
     }
 
     /// The row the keys act on: only the one the owner opened, never a default.
     private var current: Need? { needs.first { $0.id == model.openNeed } }
 
-    private func handle(_ press: KeyPress) -> Bool {
-        if press.key == .return {
-            // Return never approves or merges: those take a deliberate press of their button.
+    private func handle(_ key: NeedKey) -> Bool {
+        switch key {
+        case .move(let step): return move(step)
+        case .toggle:
+            guard let need = current ?? needs.first else { return false }
+            let open = model.openNeed == need.id
+            withMotion(open ? Motion.shut : Motion.fold) { model.openNeed = open ? nil : need.id }
+            return true
+        case .pick(let index): return pick(index)
+        case .recommended:
+            // ⌘Return never approves or merges: those take a deliberate press of their button.
             guard let need = current, let board = model.snapshot, need.section(in: board) != .approve else { return false }
             return pick(0)
-        }
-        switch press.characters.lowercased() {
-        case "j": return move(1)
-        case "k": return move(-1)
-        case "1", "2", "3": return pick((Int(press.characters) ?? 1) - 1)
-        case "h":
+        case .hold:
             guard let need = current, model.snapshot.flatMap({ need.row(in: $0) }) != nil else { return false }
             holding = need
             return true
-        case "e":
+        case .explain:
             guard let need = current, case .ask = need.kind else { return false }
             Task { await model.act(.decisionExplain, ["id": .string(need.id)], done: "Asked for a plainer explanation") }
             return true
-        case "o":
+        case .openPR:
             guard let url = current.flatMap(prURL) else { return false }
             NSWorkspace.shared.open(url)
             return true
-        case "l":
+        case .law:
             guard let need = current, let board = model.snapshot,
                   let kind = need.row(in: board)?["law_kind"].string else { return false }
             let args: JSON = ["kind": .string(kind), "from": .array([.string(need.id)])]
             Task { await model.act(.townLawMake, args, done: "A law now answers these") }
             return true
-        default: return false
         }
     }
 
@@ -253,7 +293,7 @@ private struct BulkLine: View {
 /// The page's keys, said once so they can be found.
 struct NeedKeysHint: View {
     var body: some View {
-        Text("Keys: J K move · 1–3 pick · Return the first answer · H hold · E plainer words · O open the PR · L make a law · ⌘Z undo")
+        Text("Keys: ↑ ↓ or J K move · Return open or close · 1–3 pick · ⌘Return the recommended answer · H hold · E plainer words · O open the PR · L make a law · ⌘Z undo")
             .font(TextStyle.caption)
             .foregroundStyle(Ink.secondary)
             .fixedSize(horizontal: false, vertical: true)

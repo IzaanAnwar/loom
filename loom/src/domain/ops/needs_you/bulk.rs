@@ -1,5 +1,6 @@
-//! Approve in bulk: "Merge 8 ready PRs", "Approve Kai's 4 gates". One Touch ID covers exactly the listed rows at
-//! the heads shown; if any of them changed since, nothing is done and the owner looks again.
+//! Approve in bulk: "Merge 8 ready PRs", "Approve Kai's 4 gates", "Approve all 9 gates". One Touch ID covers exactly
+//! the listed rows at the heads shown; if any of them moved since, nothing is done and the owner looks again. A gate
+//! that is no longer ready is left out, and the words say so.
 
 use serde::{Deserialize, Serialize};
 
@@ -47,8 +48,8 @@ pub struct BulkItem {
     pub what: String,
 }
 
-/// The bulk buttons for `rows`: every ready PR to merge, and each asker's gates to approve, two or more at a time and
-/// at most `BATCH_MAX` a button.
+/// The bulk buttons for `rows`: every ready PR to merge, each asker's gates to approve, and every ready gate when
+/// they come from more than one asker; two or more at a time and at most `BATCH_MAX` a button.
 pub(super) fn groups(r: &dyn Reader, rows: &[Row]) -> Result<Vec<Bulk>> {
     let mut all: Vec<&Row> = Vec::new();
     fn walk<'a>(rows: &'a [Row], all: &mut Vec<&'a Row>) {
@@ -91,12 +92,22 @@ pub(super) fn groups(r: &dyn Reader, rows: &[Row]) -> Result<Vec<Bulk>> {
             None => by_asker.push((asker, vec![item])),
         }
     }
+    let every: Vec<BulkItem> = by_asker.iter().flat_map(|(_, items)| items.clone()).collect();
+    let askers = by_asker.len();
     for (asker, items) in by_asker {
         let label = |n: usize| match &asker {
             Some(name) => format!("Approve {name}'s {n} gates"),
             None => format!("Approve {n} gates"),
         };
         push_split(&mut out, BulkKind::Approve, label, items);
+    }
+    if askers > 1 {
+        let total = every.len();
+        let label = |n: usize| match n == total {
+            true => format!("Approve all {total} gates"),
+            false => format!("Approve {n} of all {total} gates"),
+        };
+        push_split(&mut out, BulkKind::Approve, label, every);
     }
     Ok(out)
 }
@@ -151,7 +162,9 @@ pub struct Batch {
     pub gates: Vec<CheckedGate>,
 }
 
-/// Checks a batch the owner pressed: every item is still ready and at the head he was shown, else nothing is done.
+/// Checks a batch the owner pressed: every PR is still ready and at the head he was shown, else nothing is done. A
+/// gate that is no longer ready (answered, held, stale or waiting) is left out and named in the words; a gate that
+/// moved stops the batch.
 pub fn batch_words(r: &dyn Reader, cfg: &Config, now: Ts, kind: BulkKind, items: &[BulkItem]) -> Result<Batch> {
     if items.is_empty() || items.len() > BATCH_MAX {
         return Err(Error::usage(format!("a batch covers 1 to {BATCH_MAX} rows")));
@@ -172,17 +185,18 @@ pub fn batch_words(r: &dyn Reader, cfg: &Config, now: Ts, kind: BulkKind, items:
             Ok(Batch { words: listed("Merge", "PRs", &lines), act: Act::Merge, gates: Vec::new() })
         }
         BulkKind::Approve => {
+            let list = super::list(r, cfg, now)?;
             let mut gates = Vec::new();
+            let mut left_out = Vec::new();
             let mut act = Act::Batch;
             for item in items {
-                let d = r.decision(&item.id)?.ok_or_else(|| Error::not_found("decision", &item.id))?;
-                if d.state != DecisionState::Open || d.gate_for.is_none() {
-                    return Err(Error::refused(format!("{} is no open gate: look at Needs you again", d.id)));
-                }
-                if super::held(r, &d.id)?.is_some() {
-                    return Err(Error::refused(format!("{} is on hold", d.id)));
-                }
-                let answer = approve_option(&d).ok_or_else(|| Error::refused(format!("{} has no Approve", d.id)))?;
+                let (d, answer) = match still_ready(r, &list, &item.id)? {
+                    Ok(ready) => ready,
+                    Err(why) => {
+                        left_out.push(format!("{} ({why})", super::proven_words(&item.id)));
+                        continue;
+                    }
+                };
                 let (prompt, head) = proven::gate_prompt(r, &d)?;
                 if head != item.head {
                     return Err(Error::refused(format!("{} moved since Needs you showed it: look at it again", d.id)));
@@ -196,8 +210,46 @@ pub fn batch_words(r: &dyn Reader, cfg: &Config, now: Ts, kind: BulkKind, items:
                 lines.push(line(&format!("{} {gate} gate{on}", d.id), head.as_deref().unwrap_or_default(), title));
                 gates.push(CheckedGate { id: d.id.clone(), answer, prompt, head });
             }
-            Ok(Batch { words: listed("Approve", "gates", &lines), act, gates })
+            if gates.is_empty() {
+                return Err(Error::refused(format!(
+                    "none of these gates is still ready: {}; look at Needs you again",
+                    left_out.join(", ")
+                )));
+            }
+            let mut words = listed("Approve", "gates", &lines);
+            if !left_out.is_empty() {
+                words.push_str(&format!("\nLeft out, no longer ready: {}", left_out.join(", ")));
+            }
+            Ok(Batch { words, act, gates })
         }
+    }
+}
+
+/// Gate `id` as a batch may approve it, with the answer that approves it; else why it is left out.
+fn still_ready(
+    r: &dyn Reader,
+    list: &super::NeedsYou,
+    id: &str,
+) -> Result<std::result::Result<(crate::domain::model::Decision, String), String>> {
+    let Some(d) = r.decision(id)? else { return Ok(Err("gone".into())) };
+    if d.state != DecisionState::Open {
+        return Ok(Err(d.state.to_string()));
+    }
+    if d.gate_for.is_none() {
+        return Ok(Err("not a gate".into()));
+    }
+    if super::held(r, id)?.is_some() {
+        return Ok(Err("on hold".into()));
+    }
+    if list.stale.iter().any(|row| row.id == id) || list.flat().any(|row| row.id == id && row.stale) {
+        return Ok(Err("stale".into()));
+    }
+    if !list.flat().any(|row| row.id == id && row.state == RowState::Ready) {
+        return Ok(Err("not ready".into()));
+    }
+    match approve_option(&d) {
+        Some(answer) => Ok(Ok((d, answer))),
+        None => Ok(Err("no Approve".into())),
     }
 }
 

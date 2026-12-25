@@ -37,8 +37,9 @@ pub use button::{MergeRun, merge_words};
 pub use effect::{has_effect, no_effect_refusal};
 pub use hold::{held, set_hold};
 pub use run::{
-    APPLY_OP, ApplyPlan, RUN_ENDED, RUN_OP, RUN_PATH, RUN_STARTED, RUN_TIMEOUT, RunEnded, RunPlan, apply_act,
-    apply_plan, check_kind, ended, execute, pinned_bytes, run_answer, run_plan, script, sha256, started, started_at,
+    APPLY_OP, ApplyPlan, INTERRUPTED, RUN_ENDED, RUN_OP, RUN_PATH, RUN_STARTED, RUN_TIMEOUT, RunEnded, RunPlan, Shell,
+    apply_act, apply_plan, check_kind, checked_text, ended, execute, interrupted, pinned_text, run_answer, run_path,
+    run_plan, script, sha256, started, started_at,
 };
 pub use section::{REMIND_EVENT, REMIND_HOURS, REMIND_OP, Section, Sections, remind, reminded_until};
 pub use stale::{stale_why, sweep};
@@ -348,7 +349,7 @@ impl NeedsYou {
             }
             out
         }
-        let NeedsYou { rows, hidden, bulk, stale, later, .. } = self;
+        let NeedsYou { rows, hidden, bulk, stale, later, ran, .. } = self;
         let mut list = NeedsYou::from_rows(kept(rows, &keep));
         let ids: Vec<String> = list.flat().map(|row| row.id.clone()).collect();
         let urls: Vec<String> = list.flat().filter_map(|row| row.pr_url.clone()).collect();
@@ -357,6 +358,7 @@ impl NeedsYou {
         list.stale = stale.into_iter().filter(|row| keep(row)).collect();
         list.hidden = hidden;
         list.later = later;
+        list.ran = ran;
         list
     }
 }

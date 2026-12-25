@@ -139,7 +139,7 @@ pub fn shown(text: &str) -> String {
         .collect()
 }
 
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
