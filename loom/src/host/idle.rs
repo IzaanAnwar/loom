@@ -163,7 +163,7 @@ fn under(rows: &[Row], pid: u32) -> Vec<Child> {
 }
 
 /// The process table; `None` when it can't be read. A test build reads the file `LOOM_TEST_IDLE_TABLE` names.
-fn table() -> Option<Vec<Row>> {
+pub(crate) fn table() -> Option<Vec<Row>> {
     #[cfg(any(test, feature = "test-fault"))]
     {
         let file = std::env::var_os("LOOM_TEST_IDLE_TABLE").filter(|f| !f.is_empty())?;
@@ -359,7 +359,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_leftover_is_stopped_and_a_reused_pid_is_not_killed() {
-        let (pid, rows, ended) = leftover("sleep 30");
+        let (pid, rows, ended) = leftover("exec sleep 30");
         let same = rows.clone();
         let done = stop_in(Some(rows), &[pid], &move || Some(same.clone()), Duration::from_secs(2));
         assert_eq!(done.stopped, [pid]);

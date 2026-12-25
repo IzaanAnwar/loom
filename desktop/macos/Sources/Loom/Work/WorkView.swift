@@ -14,7 +14,13 @@ struct WorkView: View {
             WorkTools(model: model)
         } content: {
             content(groups)
+                .overlay(alignment: .bottom) {
+                    if !shell.picks.isEmpty { BulkBar(model: model).transition(.move(edge: .bottom).combined(with: .opacity)) }
+                }
+                .motion(Motion.swap, value: shell.picks.isEmpty)
         }
+        // Picks the page no longer shows go, so a bulk act never reaches an item out of sight.
+        .onChange(of: groups.flatMap(\.items).map(\.id)) { _, shown in shell.picks.keep(only: Set(shown)) }
         .onChange(of: shell.grouping, initial: true) { _, grouping in
             model.showAgents(grouping == .finished ? .done : .active)
         }
@@ -30,7 +36,8 @@ struct WorkView: View {
             } else if shell.layout == .board && shell.grouping != .changes {
                 VStack(spacing: 0) {
                     if shell.grouping == .plan { PlanChanges(model: model, onBoard: true) }
-                    WorkBoard(model: model, groups: groups.filter { $0.isOnBoard(shell.grouping) })
+                    // The Stale list is all items that stopped moving, so its board keeps them.
+                    WorkBoard(model: model, groups: groups.filter { $0.isOnBoard(shell.grouping) || shell.staleOnly })
                 }
                 .transition(.pageEnter)
             } else {
@@ -66,6 +73,9 @@ struct WorkView: View {
         // Filtered to nothing: how many it looked through, so an empty page never reads as no work.
         if count == 0, shell.grouping != .finished, shell.hasFilters || shell.space != nil {
             return "0 of \(model.boardItems.filter { !$0.isDone }.count) match"
+        }
+        if shell.staleOnly, shell.grouping != .shared, shell.grouping != .finished {
+            return "\(plural(count, "stale item")): started, no agent on it, nothing moved for a week"
         }
         switch shell.grouping {
         case .finished: return plural(count, "finished item")
@@ -113,7 +123,11 @@ private struct WorkTools: View {
             if shell.grouping == .shared && model.canShare {
                 Button("New Item", systemImage: "plus") { model.create = true }
                     .buttonStyle(.secondary)
-                    .help("New shared item (⌘N)")
+                    .help("New shared item (⇧⌘N)")
+            } else if shell.grouping != .shared {
+                Button("New Item", systemImage: "plus") { model.createLocal = true }
+                    .buttonStyle(.secondary)
+                    .help("New item for your agents (⌘N)")
             }
         }
     }

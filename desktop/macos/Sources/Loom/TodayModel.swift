@@ -62,6 +62,12 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
     let sharedID: String?
     /// When it finished, by loom's one rule: when it turned done, else when it shipped.
     let finished: String?
+    /// Started, with no session on it and nothing moved for a week: Work's Stale list.
+    var stale: Bool?
+    /// Snoozed until this day (`YYYY-MM-DD`).
+    var snoozedUntil: String?
+    /// Blocked by hand, with a reason on its record.
+    var blocked: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, title, short, stage, place, pr, on, state, horizon, repo, areas, ask, health
@@ -75,6 +81,8 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
         case stageCause = "stage_cause"
         case sharedID = "shared_id"
         case finished = "finished_at"
+        case stale, blocked
+        case snoozedUntil = "snoozed_until"
     }
 
     /// Done, or shipped as loom counts it (verified on QA or in prod): it has a finish time.
@@ -162,11 +170,16 @@ nonisolated struct AgentBoard: Decodable, Sendable {
         let work: Work?
         /// When it stopped, for one still listed because an ask of its waits.
         let endedAt: String?
+        /// The owner put it to rest: only his messages and new work wake it.
+        var resting: Bool?
+
+        var isResting: Bool { resting == true }
 
         enum CodingKeys: String, CodingKey {
             case id, name, state, minutes, line, work
             case askID = "ask_id"
             case endedAt = "ended_at"
+            case resting
         }
     }
 
@@ -373,6 +386,8 @@ final class TodayModel {
     /// An item to open in its own window; the window shell picks it up.
     var windowRequest: Selection?
     var create = false
+    /// The New Item sheet for agents' items.
+    var createLocal = false
     /// The health sheet open over the window (Free Up Space or Stop Idle), from the strip or the File menu.
     var healthSheet: HealthSheet?
     /// The shell's spaces, filters and editing state.
@@ -388,15 +403,15 @@ final class TodayModel {
         self.client = client
     }
 
-    /// Operations that walk the disk or wait on processes for seconds to minutes. They run on a connection of their
-    /// own, so the window's other reads (the change poll, Today, the strip) never queue behind them.
+    /// Operations that walk the disk or wait on processes for seconds to minutes. They run on a second database
+    /// connection (a worker instance: no hub link, poller or keeper), so the window's other reads never queue behind.
     static let slowOperations: Set<LoomOp> = [.cleanPreview, .cleanApply, .idleStop]
     @ObservationIgnored private var slowLane: (any LoomCalls)?
 
     /// The client to call `operation` on: the window's own, or for a slow one, the second connection.
     func caller(for operation: LoomOp) -> (any LoomCalls)? {
         guard let client, Self.slowOperations.contains(operation), client is DesktopClient else { return client }
-        if slowLane == nil { slowLane = try? DesktopClient() }
+        if slowLane == nil { slowLane = try? DesktopClient(worker: true) }
         return slowLane ?? client
     }
     @ObservationIgnored private var reading: Task<Void, Never>?
@@ -412,6 +427,12 @@ final class TodayModel {
     enum Selection: Hashable {
         case shared(String)
         case agent(String)
+
+        var itemID: String {
+            switch self {
+            case .shared(let id), .agent(let id): id
+            }
+        }
     }
 
     private func nameRepos() {
@@ -671,7 +692,8 @@ final class TodayModel {
         case "decision": showAsk(id)
         case "session": showSession(id)
         case "settings": openSettings()
-        case "board", "agents": page = .work
+        case "board": page = .work
+        case "sessions": page = .agents
         default:
             if let place = Destination(rawValue: host) { page = place }
         }

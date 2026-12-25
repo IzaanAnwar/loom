@@ -21,6 +21,8 @@ enum PressKind {
         /// A way round the view's answer, as Reply beside Send Answer: regular weight in secondary ink, so it never
         /// outranks the answer even while that is off.
         case aside
+        /// An act that loses work, as Stop: the quiet fill in the warning red, so it never passes for its neighbours.
+        case danger
     }
 
     var isSelected: Bool {
@@ -47,6 +49,7 @@ extension ButtonStyle where Self == PressStyle {
     static var primary: PressStyle { PressStyle(kind: .push(.primary)) }
     static var secondary: PressStyle { PressStyle(kind: .push(.secondary)) }
     static var aside: PressStyle { PressStyle(kind: .push(.aside)) }
+    static var danger: PressStyle { PressStyle(kind: .push(.danger)) }
     static var icon: PressStyle { PressStyle(kind: .icon) }
     static var quietLink: PressStyle { PressStyle(kind: .link) }
     static func plain(scale: CGFloat = 0.96) -> PressStyle { PressStyle(kind: .plain(scale: scale)) }
@@ -76,6 +79,7 @@ private struct PressBody<Label: View>: View {
         case _ where !isEnabled: AnyShapeStyle(Ink.tertiary)
         case .secondary: AnyShapeStyle(Ink.label)
         case .aside: AnyShapeStyle(isHovered ? Ink.label : Ink.secondary)
+        case .danger: AnyShapeStyle(Ink.bad)
         }
     }
 

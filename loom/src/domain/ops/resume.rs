@@ -27,7 +27,10 @@ pub const LIST_FOR: Duration = Duration::from_secs(7 * 86_400);
 /// How far back `session resume` looks up a name or id.
 const FIND_FOR: Duration = Duration::from_secs(60 * 86_400);
 /// End reasons a person chose (`/exit`, `/clear`, logout, `/resume`); any other end means it was cut off.
-const LEFT_ON_PURPOSE: &[&str] = &["prompt_input_exit", "clear", "logout", "resume", "bypass_permissions_disabled"];
+const LEFT_ON_PURPOSE: &[&str] =
+    &["prompt_input_exit", "clear", "logout", "resume", "bypass_permissions_disabled", STOPPED_BY_OWNER];
+/// The end reason the owner's stop records; a later end from the stopped process keeps it.
+pub const STOPPED_BY_OWNER: &str = "stopped";
 /// A tab loom opened this recently may still be starting: it is not opened again.
 const OPENING_FOR: Duration = Duration::from_secs(120);
 /// Process records read per session: a resumed session has one per process it ran in.
@@ -113,6 +116,40 @@ pub fn live_registry(home: &Path, runs: &dyn Fn(i64, &str) -> bool) -> BTreeMap<
     live
 }
 
+/// Session id to when Claude Code registered it (`startedAt`), from each account's `sessions/<pid>.json`: soon after
+/// its process started.
+pub fn registry_starts(home: &Path) -> BTreeMap<String, Ts> {
+    let mut starts = BTreeMap::new();
+    for acct in account_dirs(home, ".claude") {
+        let Ok(entries) = std::fs::read_dir(acct.join("sessions")) else { continue };
+        for e in entries.filter_map(|e| e.ok()) {
+            let path = e.path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let Some(v) =
+                std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            else {
+                continue;
+            };
+            if let (Some(at), Some(id)) = (v["startedAt"].as_i64(), v["sessionId"].as_str()) {
+                starts.insert(id.to_string(), Ts::from_unix_ms(at));
+            }
+        }
+    }
+    starts
+}
+
+/// When process `pid` of session `id` started, as its newest process record says; `None` for a record written
+/// before loom kept starts.
+pub fn recorded_start(r: &dyn Reader, id: &str, pid: i64) -> Result<Option<Ts>> {
+    Ok(processes(r, id)?
+        .iter()
+        .find(|e| e.data["pid"].as_i64() == Some(pid))
+        .and_then(|e| e.data["started_at"].as_i64())
+        .map(Ts::from_unix_ms))
+}
+
 /// What any launcher (a terminal tab, a session host) needs to continue a conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResumeSpec {
@@ -168,6 +205,17 @@ fn live_process(events: &[Event], probe: &Probe) -> Option<i64> {
         let since_boot = probe.booted_at.is_none_or(|b| e.ts >= b);
         (since_boot && (probe.runs)(pid, comm)).then_some(pid)
     })
+}
+
+/// Every process session `id` is known to run in: its process records and Claude Code's registry. A session loom
+/// has no record of is an error, never an empty list.
+pub fn session_pids(r: &dyn Reader, id: &str, probe: &Probe) -> Result<Vec<i64>> {
+    r.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
+    let mut pids: Vec<i64> = processes(r, id)?.iter().filter_map(|e| e.data["pid"].as_i64()).collect();
+    pids.extend(probe.live.get(id));
+    pids.sort_unstable();
+    pids.dedup();
+    Ok(pids)
 }
 
 /// The session's latest process records, newest first.
@@ -345,7 +393,8 @@ pub fn of(r: &dyn Reader, s: &Session, probe: &Probe) -> Result<Resume> {
         last_seen_at: s.last_seen_at,
         ended_at: s.ended_at,
         end_reason: s.end_reason.clone(),
-        running: live_process(&procs, probe).or_else(|| probe.live.get(&s.id).copied()),
+        // Claude Code's registry names the process it runs in now; an older record's pid may have been reused.
+        running: probe.live.get(&s.id).copied().or_else(|| live_process(&procs, probe)),
         opened_by,
         reopened_at: last_reopen(r, &s.id)?,
         resting: s.rest_since.is_some(),

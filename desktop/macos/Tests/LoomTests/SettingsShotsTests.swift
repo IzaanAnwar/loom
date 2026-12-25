@@ -36,7 +36,7 @@ struct SettingsShotsTests {
 
     private static let info: JSON = [
         "config": "/Users/sam/code/app/loom.toml", "user_config": "/Users/sam/.config/loom/loom.toml", "version": "0.9.0",
-        "guard": ["min_disk_gb": 8, "max_load": 6, "max_swap_gb": 4, "min_free_memory_gb": 2],
+        "guard": ["min_disk_gb": 8, "min_free_memory_pct": 15, "max_swap_gb": 4, "max_load_1m": 6, "wait": "20m"],
         "capacity": ["builders": .null, "builders_default": .null, "heavy": 2, "heavy_default": 2],
         "grant": .null, "yard": ["slots": 3, "used": 1, "spent": 40, "budget": 240],
     ]
