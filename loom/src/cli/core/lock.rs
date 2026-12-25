@@ -304,17 +304,32 @@ fn attempt() -> Duration {
     ATTEMPT
 }
 
-/// A heavy run whose whole wait ran out with no `--wait` given: exit 6, saying what it waited for.
-fn waited_out(waited_for: &str, waited: Duration, ci: bool, details: serde_json::Value) -> Error {
+/// A heavy run whose whole wait ran out at `[guard] wait` (`bound`, no `--wait` given): exit 6, saying how long it
+/// waited and for what.
+fn waited_out(waited_for: &str, waited: Duration, bound: Duration, ci: bool, details: serde_json::Value) -> Error {
     let next = if ci { "Push and let CI test it, or run it again later" } else { "Run it again later" };
     Error::new(
         ErrorCode::UseCi,
         format!(
-            "this heavy run did not start: it waited {}s (`[guard] wait`) for {waited_for}. {next}",
-            waited.as_secs()
+            "this heavy run did not start: it waited {}s for {waited_for}, until `[guard] wait` ({}s) ran out. {next}",
+            waited.as_secs(),
+            bound.as_secs()
         ),
     )
     .with_details(details)
+}
+
+/// A heavy run that never started because loom's database stayed busy until `until` (what bounded it) ran out: exit
+/// 75, to retry.
+fn busy_out(waited: Duration, until: &str) -> Error {
+    Error::new(
+        ErrorCode::Busy,
+        format!(
+            "this heavy run did not start: loom's database stayed busy for the {}s it waited, until {until} ran out; \
+             retry",
+            waited.as_secs()
+        ),
+    )
 }
 
 /// Whether the repo at `here` has CI to test a pushed branch: a GitHub workflow run on push or pull request
@@ -463,13 +478,25 @@ fn hold_held_back(
     let bound = wait.or_else(|| build.is_some().then(|| crate::server::machine::guard_wait(&app.cfg.guard)));
     let end = bound.map(|b| started + b);
     let out_of_time = || end.is_some_and(|e| Instant::now() >= e);
-    // Past the guard's bound (no `--wait`), a heavy run exits 6 with what it waited for; past `--wait`, exit 3.
-    let gave_up = |e: Error| match bound {
-        Some(b) if wait.is_none() && e.code == ErrorCode::Timeout => {
-            let why = e.details["verdict"]["why"].as_str().unwrap_or(&e.message).to_string();
-            waited_out(&why, b, ci, e.details)
+    // A heavy run that ends without starting names the bound that ended it and the time it really waited: a busy
+    // database, exit 75; the guard's bound (no `--wait`), exit 6 with what it waited for; `--wait`, exit 3 as it was.
+    let gave_up = |e: Error| {
+        if build.is_none() {
+            return e;
         }
-        _ => e,
+        let until = match (to_ci, bound) {
+            (true, _) => format!("the {}s a run that goes to CI is answered in", attempt().as_secs()),
+            (false, Some(b)) if wait.is_none() => format!("`[guard] wait` ({}s)", b.as_secs()),
+            (false, _) => "`--wait`".to_string(),
+        };
+        match bound {
+            _ if crate::store::stayed_busy(&e) => busy_out(started.elapsed(), &until),
+            Some(b) if !to_ci && wait.is_none() && e.code == ErrorCode::Timeout => {
+                let why = e.details["verdict"]["why"].as_str().unwrap_or(&e.message).to_string();
+                waited_out(&why, started.elapsed(), b, ci, e.details)
+            }
+            _ => e,
+        }
     };
     if to_ci {
         if wait.is_some() {
@@ -510,14 +537,20 @@ fn hold_held_back(
                 return Err(stopped(sig));
             }
             let polled = app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority));
-            let Some(turn) = busy_poll(polled, &mut said_busy)? else {
+            let Some(turn) = busy_poll(polled, &mut said_busy).map_err(gave_up)? else {
                 if to_ci && Instant::now() >= deadline {
                     let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
-                    return Err(crate::store::busy::statement_busy());
+                    return Err(gave_up(crate::store::busy::statement_busy()));
                 }
                 if out_of_time() {
                     let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
-                    return Err(gave_up(Error::new(ErrorCode::Timeout, format!("{domain}'s queue stayed busy"))));
+                    // A heavy run says the database held it; another lease keeps its old answer.
+                    let busy = if build.is_some() {
+                        crate::store::busy::statement_busy()
+                    } else {
+                        Error::new(ErrorCode::Timeout, format!("{domain}'s queue stayed busy"))
+                    };
+                    return Err(gave_up(busy));
                 }
                 nap(POLL);
                 continue;
@@ -624,7 +657,9 @@ fn hold_held_back(
             break 'admitted;
         }
         // A busy database leaves the machine as it was measured before the queue.
-        let Some(v) = busy_poll(super::heavy::admit_and_reserve(app, &price, pid, &host), &mut false)? else {
+        let Some(v) =
+            busy_poll(super::heavy::admit_and_reserve(app, &price, pid, &host), &mut false).map_err(gave_up)?
+        else {
             break 'admitted;
         };
         if v.ok {

@@ -13,7 +13,7 @@ mod rollup;
 pub mod search;
 mod sqlite;
 
-pub use sqlite::{SqliteStore, Viewer};
+pub use sqlite::{SqliteStore, Viewer, stayed_busy};
 
 use crate::clock::Ts;
 use crate::domain::event::NewEvent;
