@@ -190,7 +190,8 @@ pub fn derive(
         // an ask of a kind a law may cover offers that law: this ask and the next ones of its kind need no answer
         if let Some(kind) = law::kind_of(r, &id)? {
             let args = json!({"kind": kind.as_string(), "from": [id]});
-            d.b.clears.push(clear("Make it a law", "town.law.make", args, Act::Grant, Clearer::Owner, Some(kind.label())));
+            let law = clear("Make it a law", "town.law.make", args, Act::Grant, Clearer::Owner, Some(kind.label()));
+            d.b.clears.push(law);
         }
         out.insert(key, d.b);
     }
