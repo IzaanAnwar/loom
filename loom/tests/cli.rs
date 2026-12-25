@@ -2363,8 +2363,8 @@ fn with_gh(cli: &Cli, gh: &FakeGh, args: &[&str]) -> (Option<i32>, String, Strin
     (out.status.code(), text(&out.stdout), text(&out.stderr))
 }
 
-/// `sync gh --pr` first looks for the clones loom lacks: a checkout a session works in, in the home folder, becomes
-/// its repo's clone.
+/// `sync gh --pr` first looks for the clones loom lacks: a checkout a run works in, in the home folder, becomes its
+/// repo's clone.
 #[cfg(unix)] // a fake gh as a shell script on PATH
 #[test]
 fn a_sync_finds_a_repos_clone_where_a_session_works() {
@@ -2378,11 +2378,8 @@ fn a_sync_finds_a_repos_clone_where_a_session_works() {
     };
     git(&["init", "-q"]);
     git(&["config", "remote.origin.url", "git@github.com:acme/acme-app.git"]);
-    let mut start =
-        cli.cmd(T0, &["hook", "session-start"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-    let input = json!({"session_id": "s-app", "cwd": checkout, "source": "startup", "hook_event_name": "SessionStart"});
-    std::io::Write::write_all(&mut start.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
-    assert!(start.wait().unwrap().success());
+    let w = cli.work("Work in the app", "medium");
+    cli.ok(T0, &["run", "start", "--work", &w, "--cwd", &checkout.display().to_string()]);
 
     with_gh(&cli, &gh, &["sync", "gh", "--pr", "https://github.com/someone/elsewhere/pull/37"]);
     let found = Db::open(&cli.db()).unwrap().read(|r| r.meta("gh.clone.acme-app")).unwrap();

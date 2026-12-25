@@ -22,13 +22,19 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// `dir` with every link resolved, written as git takes it (Windows' `\\?\` form is not).
+fn real(dir: &Path) -> PathBuf {
+    let dir = dir.canonicalize().unwrap();
+    PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+}
+
 /// A checkout at `dir` whose origin is `origin`, with one commit.
 fn checkout(dir: &Path, origin: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
     git(dir, &["config", "remote.origin.url", origin]);
     git(dir, &["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"]);
-    dir.canonicalize().unwrap()
+    real(dir)
 }
 
 /// A linked worktree of `clone` at `dir`.
@@ -46,7 +52,7 @@ fn works_in(env: &mut Env, sid: &str, dir: &Path) {
 fn home(env: &Env) -> PathBuf {
     let home = env.dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    home.canonicalize().unwrap()
+    real(&home)
 }
 
 /// One look as a sync makes it, with `home` as the owner's home: what it found, by repo name.
@@ -56,7 +62,7 @@ fn look(env: &mut Env, home: &Path) -> Vec<(String, PathBuf)> {
     let look = clones::look(&gh, plan);
     env.db.write(|tx| clones::keep(tx, &look)).unwrap();
     env.cfg.gh.found_clones = env.db.read(clones::remembered).unwrap();
-    look.found.into_iter().map(|(n, d)| (n, d.canonicalize().unwrap())).collect()
+    look.found.into_iter().map(|(n, d)| (n, real(&d))).collect()
 }
 
 fn found(name: &str, dir: &Path) -> Vec<(String, PathBuf)> {
@@ -123,7 +129,7 @@ fn a_vanished_clone_is_looked_for_again_and_clone_dirs_stops_the_look() {
     let second = checkout(&home.join("two").join("acme-app"), APP);
     works_in(&mut env, "s2", &second);
     assert_eq!(look(&mut env, &home), found("acme-app", &second), "looked for again, all folders read anew");
-    assert_eq!(env.cfg.gh.clone_dir("acme-app").unwrap().canonicalize().unwrap(), second);
+    assert_eq!(real(&env.cfg.gh.clone_dir("acme-app").unwrap()), second);
 
     env.cfg.gh.clone_dirs.insert("acme-app".into(), "/nowhere/acme-app".into());
     assert!(!clones::missing(&env.cfg.gh).iter().any(|(n, _)| n == "acme-app"), "the configured clone wins");
@@ -138,7 +144,7 @@ fn a_picked_clone_must_be_the_repos_and_a_worktree_gives_its_main_clone() {
     let main = checkout(&env.dir.join("acme-app"), APP);
     let tree = env.dir.join("acme-app-wt");
     worktree(&main, &tree);
-    assert_eq!(clones::clone_of(gh, &tree, "acme/acme-app").unwrap().canonicalize().unwrap(), main);
+    assert_eq!(real(&clones::clone_of(gh, &tree, "acme/acme-app").unwrap()), main);
     let other = clones::clone_of(gh, &main, "acme/acme-domains").unwrap_err();
     assert!(other.message.contains("is a clone of acme/acme-app"), "{}", other.message);
     let local = checkout(&env.dir.join("local"), "/srv/git/acme-app.git");

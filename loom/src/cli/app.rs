@@ -155,7 +155,9 @@ impl App {
     /// Looks for the configured repos' missing clones in the folders loom's runs and sessions worked in, and
     /// remembers what it finds. Run before a GitHub sync, outside its write; git runs outside any transaction.
     pub fn find_clones(&mut self) -> Result<()> {
-        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return Ok(()) };
+        // Windows names the home folder USERPROFILE.
+        let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else { return Ok(()) };
+        let home = std::path::PathBuf::from(home);
         let now = self.clock.now();
         let gh = self.cfg.gh.clone();
         let Some(plan) = self.db.read(|r| crate::gh::clones::plan(r, &gh, now, &home))? else { return Ok(()) };
