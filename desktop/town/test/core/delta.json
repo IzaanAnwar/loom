@@ -1,0 +1,373 @@
+{
+  "cursor": {
+    "epoch": "01MAKT3MDXMT7J6J0D689YS5M6.1798108730574",
+    "seq": 1332,
+    "tick": 2,
+    "v": 1
+  },
+  "ops": [
+    {
+      "d": {
+        "hue": "#7bca72",
+        "id": "acme-api",
+        "landed": 0,
+        "lots": 8,
+        "name": "acme-api",
+        "pinned": false,
+        "review": 0,
+        "shipped": 0,
+        "x": 0,
+        "z": -84
+      },
+      "op": "dist"
+    },
+    {
+      "d": {
+        "hue": "#7282ca",
+        "id": "acme-app",
+        "landed": 0,
+        "lots": 8,
+        "name": "acme-app",
+        "pinned": false,
+        "review": 1,
+        "shipped": 0,
+        "x": 72.7,
+        "z": -42
+      },
+      "op": "dist"
+    },
+    {
+      "d": {
+        "hue": "#7298ca",
+        "id": "acme-data",
+        "landed": 0,
+        "lots": 8,
+        "name": "acme-data",
+        "pinned": false,
+        "review": 0,
+        "shipped": 0,
+        "x": 72.7,
+        "z": 42
+      },
+      "op": "dist"
+    },
+    {
+      "d": {
+        "hue": "#7294ca",
+        "id": "acme-docs",
+        "landed": 0,
+        "lots": 8,
+        "name": "acme-docs",
+        "pinned": false,
+        "review": 0,
+        "shipped": 0,
+        "x": 0,
+        "z": 84
+      },
+      "op": "dist"
+    },
+    {
+      "d": {
+        "hue": "#72ca90",
+        "id": "acme-infra",
+        "landed": 0,
+        "lots": 8,
+        "name": "acme-infra",
+        "pinned": false,
+        "review": 0,
+        "shipped": 0,
+        "x": -72.7,
+        "z": 42
+      },
+      "op": "dist"
+    },
+    {
+      "d": {
+        "hue": "#ca7272",
+        "id": "acme-web",
+        "landed": 0,
+        "lots": 8,
+        "name": "acme-web",
+        "pinned": false,
+        "review": 0,
+        "shipped": 0,
+        "x": -72.7,
+        "z": -42
+      },
+      "op": "dist"
+    },
+    {
+      "id": "elsewhere",
+      "op": "dist-"
+    },
+    {
+      "f": {
+        "action": null,
+        "handle": "ann/builder-1",
+        "seat": 8,
+        "since": "2026-12-24T10:38:50.606Z",
+        "status": "parked",
+        "work": null
+      },
+      "id": "a_ag-00-0",
+      "op": "res~"
+    },
+    {
+      "f": {
+        "seat": 0
+      },
+      "id": "a_ag-00-1",
+      "op": "res~"
+    },
+    {
+      "f": {
+        "seat": 1
+      },
+      "id": "a_ag-00-2",
+      "op": "res~"
+    },
+    {
+      "f": {
+        "seat": 2
+      },
+      "id": "a_ag-00-3",
+      "op": "res~"
+    },
+    {
+      "f": {
+        "seat": 3
+      },
+      "id": "a_ag-00-4",
+      "op": "res~"
+    },
+    {
+      "f": {
+        "seat": 4
+      },
+      "id": "a_ag-00-5",
+      "op": "res~"
+    },
+    {
+      "f": {
+        "seat": 5
+      },
+      "id": "a_ag-00-6",
+      "op": "res~"
+    },
+    {
+      "f": {
+        "seat": 6
+      },
+      "id": "a_ag-00-7",
+      "op": "res~"
+    },
+    {
+      "f": {
+        "seat": 7
+      },
+      "id": "a_ag-00-8",
+      "op": "res~"
+    },
+    {
+      "f": {
+        "action": "starting · 8 subagents",
+        "since": "2026-12-24T10:38:50.606Z",
+        "status": "idle"
+      },
+      "id": "s_s00",
+      "op": "res~"
+    },
+    {
+      "district": "acme-app",
+      "id": "s_s00",
+      "op": "lot",
+      "pinned": false,
+      "x": 80.7,
+      "z": -42
+    },
+    {
+      "district": "acme-api",
+      "id": "s_s01",
+      "op": "lot",
+      "pinned": false,
+      "x": 8,
+      "z": -84
+    },
+    {
+      "district": "acme-web",
+      "id": "s_s02",
+      "op": "lot",
+      "pinned": false,
+      "x": -64.7,
+      "z": -42
+    },
+    {
+      "district": "acme-docs",
+      "id": "s_s03",
+      "op": "lot",
+      "pinned": false,
+      "x": 8,
+      "z": 84
+    },
+    {
+      "district": "acme-infra",
+      "id": "s_s04",
+      "op": "lot",
+      "pinned": false,
+      "x": -64.7,
+      "z": 42
+    },
+    {
+      "district": "acme-data",
+      "id": "s_s05",
+      "op": "lot",
+      "pinned": false,
+      "x": 80.7,
+      "z": 42
+    },
+    {
+      "district": "acme-app",
+      "id": "s_s06",
+      "op": "lot",
+      "pinned": false,
+      "x": 88.7,
+      "z": -42
+    },
+    {
+      "district": "acme-api",
+      "id": "s_s07",
+      "op": "lot",
+      "pinned": false,
+      "x": 16,
+      "z": -84
+    },
+    {
+      "district": "acme-web",
+      "id": "s_s08",
+      "op": "lot",
+      "pinned": false,
+      "x": -56.7,
+      "z": -42
+    },
+    {
+      "district": "acme-docs",
+      "id": "s_s09",
+      "op": "lot",
+      "pinned": false,
+      "x": 16,
+      "z": 84
+    },
+    {
+      "district": "acme-infra",
+      "id": "s_s10",
+      "op": "lot",
+      "pinned": false,
+      "x": -56.7,
+      "z": 42
+    },
+    {
+      "district": "acme-data",
+      "id": "s_s11",
+      "op": "lot",
+      "pinned": false,
+      "x": 88.7,
+      "z": 42
+    },
+    {
+      "district": "acme-app",
+      "id": "s_s12",
+      "op": "lot",
+      "pinned": false,
+      "x": 96.7,
+      "z": -42
+    },
+    {
+      "district": "acme-api",
+      "id": "s_s13",
+      "op": "lot",
+      "pinned": false,
+      "x": 24,
+      "z": -84
+    },
+    {
+      "district": "acme-web",
+      "id": "s_s14",
+      "op": "lot",
+      "pinned": false,
+      "x": -48.7,
+      "z": -42
+    },
+    {
+      "district": "acme-docs",
+      "id": "s_s15",
+      "op": "lot",
+      "pinned": false,
+      "x": 24,
+      "z": 84
+    },
+    {
+      "district": "acme-infra",
+      "id": "s_s16",
+      "op": "lot",
+      "pinned": false,
+      "x": -48.7,
+      "z": 42
+    },
+    {
+      "district": "acme-data",
+      "id": "s_s17",
+      "op": "lot",
+      "pinned": false,
+      "x": 96.7,
+      "z": 42
+    },
+    {
+      "district": "acme-app",
+      "id": "s_s18",
+      "op": "lot",
+      "pinned": false,
+      "x": 104.7,
+      "z": -42
+    },
+    {
+      "district": "acme-api",
+      "id": "s_s19",
+      "op": "lot",
+      "pinned": false,
+      "x": 32,
+      "z": -84
+    },
+    {
+      "id": "s_s-away",
+      "op": "res-",
+      "why": "gone"
+    },
+    {
+      "h": {
+        "builders": {
+          "limit": 4,
+          "live": 58,
+          "queued": 0
+        },
+        "laws": [],
+        "throttle": {
+          "on": false
+        },
+        "yard": {
+          "budget": 72,
+          "push": false,
+          "slots": 1,
+          "spent": 0,
+          "used": 0
+        }
+      },
+      "op": "hall"
+    },
+    {
+      "op": "sum",
+      "s": {
+        "homes": 20
+      }
+    }
+  ]
+}

@@ -227,6 +227,7 @@ fn town_operation_args_round_trip() {
             TownReceipts => args::<TownLetterArgs>(name, value),
             TownLawMake => args::<TownLawMakeArgs>(name, value),
             TownLawRevoke => args::<TownLawArgs>(name, value),
+            TownAnswer => args::<TownAnswerArgs>(name, value),
             other => panic!("{} has no args type here", other.name()),
         }
     }
@@ -234,9 +235,6 @@ fn town_operation_args_round_trip() {
 
 /// Reads only the web board used; the Mac app never called them.
 const NEVER_CALLED: &str = "never called by the Mac app";
-
-/// Ops the town view calls; it lands with the town app.
-const TOWN_APP: &str = "the town view calls it; it lands with the town app";
 
 /// Search ops the palette calls; it lands with the palette.
 const PALETTE: &str = "the palette calls it; it lands with the palette";
@@ -269,22 +267,6 @@ const REPLACED: &[(&str, &str)] = &[
     ("search.chat", PALETTE),
     ("search.recent", PALETTE),
     ("search.log", PALETTE),
-    ("room.snapshot", TOWN_APP),
-    ("room.events", TOWN_APP),
-    ("room.desk.pin", TOWN_APP),
-    ("room.desk.unpin", TOWN_APP),
-    ("room.desk.hold", TOWN_APP),
-    ("town.snapshot", TOWN_APP),
-    ("town.next", TOWN_APP),
-    ("town.pin", TOWN_APP),
-    ("town.unpin", TOWN_APP),
-    ("town.hold", TOWN_APP),
-    ("town.route", TOWN_APP),
-    ("town.say", TOWN_APP),
-    ("town.receipts", TOWN_APP),
-    ("town.plaque", TOWN_APP),
-    ("town.law.make", TOWN_APP),
-    ("town.yard", TOWN_APP),
 ];
 
 /// The Mac app's typed operation names, generated from `Operation::ALL`.
