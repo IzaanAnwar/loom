@@ -18,10 +18,10 @@ actor DesktopClient: LoomCalls {
     private let core: DesktopCore
     private let decoder = JSONDecoder()
 
-    /// The window's client; with `worker`, a second one for slow calls that opens only the database, with no hub
-    /// link, change poller or search keeper of its own.
-    init(worker: Bool = false) throws {
-        let launch = try LaunchPaths(CommandLine.arguments)
+    /// Opens loom as the app's launch arguments say: `--config` and `--db` pin a scratch store. With `worker`, a
+    /// second client for slow calls that opens only the database, with no hub link, poller or search keeper.
+    init(arguments: [String] = CommandLine.arguments, worker: Bool = false) throws {
+        let launch = try LaunchPaths(arguments)
         let paths = desktopPaths(config: launch.config, database: launch.database)
         let defaults = try JSONSerialization.jsonObject(with: Data(paths.utf8))
         guard let envelope = defaults as? [String: Any], var options = envelope["ok"] as? [String: Any] else {
