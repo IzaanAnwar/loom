@@ -156,6 +156,11 @@ pub fn from_env() -> Result<Box<dyn Clock>> {
 }
 
 /// A length of time as a label says it: "40m", "3h", "2d"; under a minute is "1m", and up to two days reads in hours.
+/// The wall clock as a `SystemTime`, for comparing with file times.
+pub fn file_now() -> std::time::SystemTime {
+    std::time::SystemTime::now()
+}
+
 pub fn span(ms: i64) -> String {
     let minutes = (ms / MINUTE_MS).max(1);
     match minutes {

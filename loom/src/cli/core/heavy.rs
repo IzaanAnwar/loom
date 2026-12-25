@@ -527,7 +527,7 @@ impl TargetHold {
             .open(self.folder.join(TARGET_GATE))?;
         gate.lock()?;
         let name = self.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let secs = crate::clock::file_now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let tomb = self.folder.with_file_name(format!("{TOMB}{name}-{}-{secs}", std::process::id()));
         let moved = std::fs::rename(&self.folder, &tomb);
         let _ = gate.unlock();
@@ -1310,7 +1310,7 @@ mod tests {
         assert!(busy.contains("left running") && busy.contains("at most 6 hours"), "{busy}");
         let who = std::fs::File::options().write(true).open(canon.join(TARGET_WHO)).unwrap();
         let past = crate::domain::ops::lock::COMMAND_CEILING + std::time::Duration::from_secs(60);
-        who.set_modified(std::time::SystemTime::now() - past).unwrap();
+        who.set_modified(crate::clock::file_now() - past).unwrap();
         std::fs::create_dir_all(canon.join(".loom-calls")).unwrap();
         std::fs::write(canon.join(".loom-calls/debug"), "").unwrap();
         let next = hold_target(&canon, "/w/b (pid 2)", true).unwrap().unwrap();
@@ -1338,7 +1338,7 @@ mod tests {
     fn folders_an_interrupted_removal_left_are_collected_after_an_hour() {
         let root = std::env::temp_dir().join(format!("loom-heavy-tombs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let now = std::time::SystemTime::now();
+        let now = crate::clock::file_now();
         let secs = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let old = root.join(format!("{TOMB}acme-0a1b2c3d-rust-7-{}", secs - 3601));
         let new = root.join(format!("{TOMB}acme-1a1b2c3d-rust-8-{}", secs - 60));

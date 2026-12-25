@@ -175,7 +175,7 @@ pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<
     let root = app.read(|r, ctx| super::target_root(r, ctx.cfg))?;
     let ours = targets.iter().any(|t| super::super::shared_target::ours(t, &root));
     let installed = if ours { super::super::shared_target::installed() } else { BTreeSet::new() };
-    let now = std::time::SystemTime::now();
+    let now = crate::clock::file_now();
     Ok(targets
         .into_iter()
         .map(|target| {
@@ -213,7 +213,7 @@ pub(in crate::cli::core) fn reclaim(app: &mut App, enough: u64) -> crate::error:
     let walked = under_lease(app, || {
         let mut freed = Freed { bytes: 0, units: Vec::new() };
         if !root.as_os_str().is_empty() {
-            let bytes = super::super::heavy::collect_tombs(&root, std::time::SystemTime::now());
+            let bytes = super::super::heavy::collect_tombs(&root, crate::clock::file_now());
             if bytes > 0 {
                 freed.take(&root, (vec!["(folders an interrupted removal left)".into()], bytes));
             }
@@ -328,7 +328,7 @@ mod tests {
             std::fs::write(d.join(".loom-heavy.lock"), "").unwrap();
         }
         let installed = BTreeSet::from(["1.97.1-b1b2c3d4".to_string()]);
-        let now = std::time::SystemTime::now();
+        let now = crate::clock::file_now();
         assert!(stale(&gone, &base, now, &installed).is_some_and(|w| w.contains("not installed")));
         assert_eq!(stale(&gone, &base, now, &BTreeSet::new()), None, "no toolchain read: none taken for gone");
         assert_eq!(stale(&here, &base, now, &installed), None);

@@ -435,7 +435,7 @@ pub(crate) fn hold(
     }
     forward_signals();
     crate::sys::own_group(&mut cmd);
-    let since = std::time::SystemTime::now();
+    let since = crate::clock::file_now();
     let child = cmd.spawn();
     let mut measured = None;
     if let Ok(c) = &child {
