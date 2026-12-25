@@ -1,624 +1,441 @@
-// Adapted from loom's web board room (routes/room, routes/team); layout after OpenBoard's sidebar and chat
-// panes (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
-/// The room as chat (LOOM-772): who is online (people and their sessions, this laptop's sessions and subagents),
-/// a conversation with a person, a session or an item's thread, delivered and read receipts, agent chatter muted
-/// by default, encrypted text to one teammate, and a catch-up summary.
+/// The room as a chat app: the conversations on the left (a catch-up, questions waiting on a reply, channels, this
+/// Mac's sessions, teammates and item threads), the one picked on the right, its message box at the foot.
 struct RoomPage: View {
     let model: TodayModel
-    @State private var who = PageData("room.who")
-    @State private var channels = PageData("room.channels")
-    @State private var people = PageData("team.list")
-    @State private var waiting = PageData("secret.waiting")
-    @State private var target: RoomTarget? = .catchUp
+    @State private var who = PageData(.roomWho)
+    @State private var channels = PageData(.roomChannels)
+    @State private var waiting = PageData(.secretWaiting)
+    @State private var target: RoomTarget = .channel("all")
+    /// The conversation the list shows as picked. It moves on the click itself; the conversation follows once its
+    /// first page is read.
+    @State private var picked: RoomTarget = .channel("all")
+    @State private var follow = 0
     @State private var sendingSecret = false
+    @State private var list = RoomDirectory()
 
     var body: some View {
+        PageFrame(title: "Room", subtitle: name(of: picked)) {
+            Button("Send a Secret", systemImage: "lock") { sendingSecret = true }
+                .buttonStyle(.secondary)
+                .help("Send a teammate a password or key, sealed so only they can read it")
+                .off(model.teammates.isEmpty ? "Link this Mac to a hub to send a teammate a secret" : nil)
+        } content: {
+            page
+        }
+    }
+
+    private var page: some View {
         ItemHost(model: model) {
-            HSplitView {
-                RoomSidebar(who: who, channels: channels, people: people, waiting: waiting, target: $target)
-                    .frame(minWidth: 220, idealWidth: 260, maxWidth: 340)
-                Group {
-                    switch target {
-                    case .catchUp?: RoomCatchUp(model: model)
-                    case .channel(let id, let label)?: RoomConversation(model: model, target: .channel(id, label))
-                    case .person(let id)?: RoomConversation(model: model, target: .person(id))
-                    case .session(let id, let label)?: RoomSessionChat(model: model, id: id, label: label)
-                    case .teammateSession(let address)?: RoomConversation(model: model, target: .teammateSession(address))
-                    case .secrets?: RoomSecrets(model: model, waiting: waiting)
-                    case nil: ContentUnavailableView("Pick a conversation", systemImage: "bubble.left.and.bubble.right")
-                    }
-                }
-                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 0) {
+                RoomList(model: model, list: list, target: picked, follow: follow, pick: pick)
+                    .listPane()
+                conversation
+                    .id(target)
+                    .transition(.pageEnter)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .toolbar {
-                ToolbarItem {
-                    Button { sendingSecret = true } label: { Label("Send secret text", systemImage: "lock.shield") }
-                        .help("Send text encrypted to one teammate")
-                }
-            }
-            .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model, people: people.value?.array ?? []) }
-            .navigationTitle("Room")
+        }
+        .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model) }
+        .focusedSceneValue(\.roomSteps, steps)
+        .task(id: "\(model.wantedSession ?? "")|\(who.value != nil)") {
+            guard let wanted = model.wantedSession, let members = who.value?["members"].array else { return }
+            model.wantedSession = nil
+            let session = members.first { $0["session_id"].string == wanted || $0["handle"].string == wanted }
+            if let id = session?["session_id"].string { show(.session(id)) } else { model.notice = "That session has ended" }
         }
         .keepsFresh(who, model, every: 5)
         .keepsFresh(channels, model, every: 5)
-        .keepsFresh(people, model, every: 60)
         .keepsFresh(waiting, model, every: 15)
+        .onChange(of: [who.revision, channels.revision, waiting.revision, model.refreshCount], initial: true) { list = directory() }
+    }
+
+    /// Made again only when one of its answers changes.
+    private func directory() -> RoomDirectory { RoomDirectory(model: model, who: who.value, channels: channels.value, waiting: waiting.value) }
+
+    /// A click marks the row at once; the conversation stays until the next one's first page is read (at most half a
+    /// second, then the next one opens with its loading mark), so the pane is never blank. The keyboard moves at once.
+    private func pick(_ next: RoomTarget) {
+        guard next != picked else { return }
+        picked = next
+        Task { @MainActor in
+            if let args = RoomConversation.streamArgs(next) {
+                await PageData.readAhead(model, .roomStream, args: args)
+            } else {
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            guard picked == next else { return }
+            withMotion(Motion.page) { target = next }
+        }
+    }
+
+    /// The keyboard and links move at once, list and conversation together.
+    private func show(_ next: RoomTarget) {
+        picked = next
+        target = next
+        follow += 1
+    }
+
+    /// ⌥↑ and ⌥↓ step through the conversations, as in Mail and Messages: the Navigate menu's items while Room is open.
+    private var steps: RoomSteps {
+        let order = list.order
+        let at = order.firstIndex(of: target)
+        return RoomSteps {
+            if let at, at > 0 { show(order[at - 1]) }
+        } next: {
+            if let at, at + 1 < order.count { show(order[at + 1]) } else if at == nil, let first = order.first { show(first) }
+        }
+    }
+
+    @ViewBuilder
+    private var conversation: some View {
+        switch target {
+        case .catchUp: RoomCatchUp(model: model, open: pick)
+        case .question(let id): RoomQuestion(model: model, id: id)
+        case .channel(let id): RoomConversation(model: model, target: target, title: name(of: target), work: list.work(of: id))
+        case .person, .teammateSession: RoomConversation(model: model, target: target, title: name(of: target), work: nil)
+        case .session(let id): RoomSessionChat(model: model, id: id, name: name(of: target))
+        case .secrets: RoomSecrets(model: model, waiting: waiting)
+        case .sessions: RoomSessions(sessions: list.sessions, live: model.liveSessions, name: list.name, work: list.work,
+                                     asks: { model.askCount(from: $0.handle) }) { pick(.session($0)) }
+        }
+    }
+
+    private func name(of target: RoomTarget) -> String {
+        switch target {
+        case .catchUp: "Catch up"
+        case .question(let id): model.snapshot?.asks.first { $0.id == id }.map { "Question from \($0.fromName ?? "a session")" } ?? "Question"
+        case .channel(let id):
+            if let work = list.work(of: id) { model.agents.first { $0.id == work }?.short ?? work }
+            else { list.channel(id)?.name ?? (id == "all" ? "Everyone" : id) }
+        case .person(let id): model.person(id)
+        case .session(let id): list.session(id).map(list.name) ?? "Session"
+        case .teammateSession(let address): address
+        case .secrets: "Secrets for you"
+        case .sessions: "Sessions"
+        }
     }
 }
 
+/// What the conversation shows, by id alone, so a new name or count never loses the pick.
 enum RoomTarget: Hashable {
     case catchUp
-    case channel(String, String)
+    case question(String)
+    case channel(String)
     case person(String)
-    case session(String, String)
+    case session(String)
     case teammateSession(String)
     case secrets
+    /// Every session of this Mac, quiet ones too.
+    case sessions
 }
 
-private struct RoomSidebar: View {
-    let who: PageData
-    let channels: PageData
-    let people: PageData
-    let waiting: PageData
-    @Binding var target: RoomTarget?
+extension TodayModel {
+    /// A teammate's name, or the id where the hub gave none.
+    func person(_ id: String) -> String { teammates.first { $0.id == id }?.label ?? id }
+}
 
-    var body: some View {
-        List(selection: $target) {
-            Label("Catch up", systemImage: "text.badge.checkmark").tag(RoomTarget.catchUp)
-            if let count = waiting.value?.count, count > 0 {
-                Label("Sent to you", systemImage: "lock.shield").badge(count).tag(RoomTarget.secrets)
-            }
-            Section("People") {
-                let teammates = who.value?["teammates"].array ?? []
-                let listed = (people.value?.array ?? []).compactMap { $0["id"].string }
-                let online = Set(teammates.compactMap { $0["address"].string?.components(separatedBy: "/").first })
-                let everyone = Array(Set(listed).union(online)).sorted()
-                if everyone.isEmpty { Text("No teammates linked").foregroundStyle(.secondary) }
-                ForEach(everyone, id: \.self) { person in
-                    DisclosureGroup {
-                        ForEach(teammates.filter { $0["address"].string?.hasPrefix(person + "/") == true }, id: \.self) { session in
-                            HStack {
-                                Text(session["address"].text.components(separatedBy: "/").dropFirst().joined(separator: "/"))
-                                Spacer()
-                                Text(session["status"].text).font(.caption).foregroundStyle(.secondary)
-                            }
-                            .tag(RoomTarget.teammateSession(session["address"].text))
-                        }
-                    } label: {
-                        HStack {
-                            Circle().fill(online.contains(person) ? Color.green : Color.secondary.opacity(0.4)).frame(width: 7, height: 7)
-                            Text(name(person))
-                        }
-                        .tag(RoomTarget.person(person))
-                    }
-                }
-            }
-            Section("This Mac’s sessions") {
-                let members = who.value?["members"].array ?? []
-                let roots = members.filter { $0["parent"].isNull }
-                if roots.isEmpty { Text("No live sessions").foregroundStyle(.secondary) }
-                ForEach(roots, id: \.self) { member in
-                    sessionRow(member, members: members, depth: 0)
-                }
-            }
-            Section("Channels") {
-                ForEach(channels.value?.array ?? [], id: \.self) { channel in
-                    HStack {
-                        Image(systemName: icon(channel["kind"].string))
-                        Text(channel["label"].text).lineLimit(1)
-                        Spacer()
-                        if let mentions = channel["mentions"].int, mentions > 0 { Text("@\(mentions)").foregroundStyle(.orange) }
-                        if let unread = channel["unread"].int, unread > 0 { Text("\(unread)").monospacedDigit().foregroundStyle(.secondary) }
-                    }
-                    .tag(RoomTarget.channel(channel["id"].text, channel["label"].text))
-                }
-            }
-        }
-        .listStyle(.sidebar)
-    }
-
-    private func sessionRow(_ member: JSON, members: [JSON], depth: Int) -> AnyView {
-        let children = members.filter { $0["parent"].string == member["handle"].string }
-        return AnyView(Group {
-            HStack {
-                Circle().fill(member["status"].string == "live" || member["status"].string == "working" ? Color.green : Color.secondary.opacity(0.4))
-                    .frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(member["handle"].text).lineLimit(1)
-                    if let described = member["described"].string {
-                        Text(described).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                Spacer()
-                if let unread = member["unread"].int, unread > 0 { Text("\(unread)").foregroundStyle(.secondary) }
-            }
-            .padding(.leading, CGFloat(depth) * 14)
-            .help(member["described"].string ?? member["doing"].string ?? member["status"].text)
-            .tag(RoomTarget.session(member["session_id"].text, member["handle"].text))
-            ForEach(children, id: \.self) { child in sessionRow(child, members: members, depth: depth + 1) }
-        })
-    }
-
-    private func name(_ id: String) -> String {
-        people.value?.array.first { $0["id"].string == id }?["name"].string ?? id
-    }
-
-    private func icon(_ kind: String?) -> String {
-        switch kind {
-        case "all": "number"
-        case "owner": "person.crop.circle"
-        case "repo": "folder"
-        default: "square.stack"
-        }
+extension String {
+    /// The first line as plain words, for a one-line preview: Markdown's marks left out.
+    var plainLine: String {
+        let line = trimmed.components(separatedBy: "\n").first ?? ""
+        let text = (try? AttributedString(markdown: line)).map { String($0.characters) } ?? line
+        return text.trimmingCharacters(in: CharacterSet(charactersIn: "#>- "))
     }
 }
 
-/// The catch-up summary: the last day's traffic, threads, unanswered asks and pins.
-private struct RoomCatchUp: View {
+/// The room's conversations, read from its answers once per answer, in the order the list shows them.
+struct RoomDirectory {
+    var asks: [RoomAsk] = []
+    var secrets = 0
+    /// Everyone, to you and the repos' channels.
+    var shared: [RoomChannel] = []
+    /// Item threads, the latest talk first.
+    var threads: [RoomChannel] = []
+    /// This Mac's own sessions, without their helpers.
+    var sessions: [RoomMember] = []
+    var teammateSessions: [RoomMember] = []
+    var people: [String] = []
+    var order: [RoomTarget] = [.catchUp]
+    private var channels: [String: RoomChannel] = [:]
+    /// The title of the item each session is on, or last worked on, by session; none when loom has no title for it.
+    private var workTitles: [String: String] = [:]
+    /// What a session never named goes by: its first item's short name, else "Session in <repo>"; by session.
+    private var unnamed: [String: String] = [:]
+
+    init() {}
+
+    @MainActor
+    init(model: TodayModel, who: JSON?, channels all: JSON?, waiting: JSON?) {
+        asks = model.snapshot?.asks ?? []
+        secrets = waiting?.count ?? 0
+        let channelList = (all?.array ?? []).map(RoomChannel.init)
+        channels = Dictionary(channelList.map { ($0.id, $0) }) { first, _ in first }
+        shared = channelList.filter(\.isShared)
+        threads = channelList.filter { !$0.isShared }.sorted { $0.lastAt > $1.lastAt }
+        sessions = (who?["members"].array ?? [])
+            .filter { $0["parent"].isNull && $0["kind"].string != "builder" && !$0["handle"].text.contains("/") }
+            .map(RoomMember.init)
+        teammateSessions = (who?["teammates"].array ?? []).map(RoomMember.init)
+        let online = Set(teammateSessions.compactMap { $0.address.components(separatedBy: "/").first })
+        people = Set(model.teammates.map(\.id)).union(online).subtracting([model.me.id]).sorted()
+        let titles = Dictionary(model.agents.map { ($0.id, $0.title) }) { first, _ in first }
+        let live = Dictionary(model.liveSessions.compactMap { session in session.work.map { (session.name, $0.title) } }) { first, _ in first }
+        workTitles = Dictionary(sessions.compactMap { member in
+            if let title = live[member.handle] { return (member.sessionId, title) }
+            return member.work.last.flatMap { id in titles[id] ?? channels[id]?.label }.map { (member.sessionId, $0) }
+        }) { first, _ in first }
+        let cards = Dictionary(model.agents.map { ($0.id, $0) }) { first, _ in first }
+        unnamed = Dictionary(sessions.compactMap { member -> (String, String)? in
+            guard member.name != member.handle, let first = member.work.first else { return nil }
+            if let short = cards[first]?.short { return (member.sessionId, short) }
+            return cards[first]?.repo.map { (member.sessionId, "Session in \($0)") }
+        }) { first, _ in first }
+        order = [.catchUp] + (secrets > 0 ? [.secrets] : []) + asks.map { .question($0.id) } + shared.map { .channel($0.id) }
+            + (sessions.isEmpty ? [] : [.sessions]) + people.map { .person($0) }
+            + teammateSessions.map { .teammateSession($0.address) } + threads.map { .channel($0.id) }
+    }
+
+    func channel(_ id: String) -> RoomChannel? { channels[id] }
+    func session(_ id: String) -> RoomMember? { sessions.first { $0.sessionId == id } }
+
+    /// The item an item thread is about.
+    func work(of channel: String) -> String? {
+        ["all", "owner"].contains(channel) || channel.hasPrefix("repo:") ? nil : channel
+    }
+
+    /// A session's name: its own, else its first item's short name, else "Session in <repo>".
+    func name(_ member: RoomMember) -> String { unnamed[member.sessionId] ?? member.name }
+
+    /// The item a session works on, by its title.
+    func work(_ member: RoomMember) -> String? { workTitles[member.sessionId] }
+}
+
+/// The conversation list: quiet rows like the sidebar's, the picked one filled.
+private struct RoomList: View {
     let model: TodayModel
-    @State private var hours = 24
-    @State private var data = PageData("room.digest", args: ["hours": 24])
-
-    var body: some View {
-        PageBody(data: data, title: "Room") { digest in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        PageHeading(title: "Catch up")
-                        Picker("Since", selection: $hours) {
-                            Text("Last 8 hours").tag(8)
-                            Text("Last day").tag(24)
-                            Text("Last 3 days").tag(72)
-                            Text("Last week").tag(168)
-                        }
-                        .fixedSize()
-                    }
-                    HStack(spacing: 10) {
-                        PageStat(label: "messages", value: digest["messages"].text)
-                        PageStat(label: "decisions asked", value: digest["decisions_asked"].text)
-                        PageStat(label: "answered", value: digest["decisions_answered"].text)
-                        PageStat(label: "unanswered asks", value: "\(digest["unanswered"].count)")
-                    }
-                    if let supervisor = digest["supervisor"]["handle"].string {
-                        Label("\(supervisor) takes your questions while you are away", systemImage: "person.badge.shield.checkmark")
-                    }
-                    let members = digest["by_member"].array
-                    if !members.isEmpty {
-                        PageHeading(title: "Who spoke", count: members.count)
-                        Text(members.map { "\($0[0].text) \($0[1].text)" }.joined(separator: " · ")).foregroundStyle(.secondary)
-                    }
-                    PageHeading(title: "Threads", count: digest["threads"].count)
-                    if digest["threads"].array.isEmpty { EmptyLine("No item threads moved in this window.") }
-                    ForEach(digest["threads"].array, id: \.self) { thread in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                ItemLink(id: thread["work"].text, title: thread["title"].string)
-                                Spacer()
-                                if let open = thread["open_requests"].int, open > 0 { StateChip("\(open) open", tint: .orange) }
-                                Ago(value: thread["last_at"])
-                            }
-                            Text("\(thread["last_from"].text): \(thread["last_text"].text)").lineLimit(2).foregroundStyle(.secondary)
-                        }
-                    }
-                    let pins = digest["pins"].array
-                    if !pins.isEmpty {
-                        PageHeading(title: "Pinned", count: pins.count)
-                        ForEach(pins, id: \.self) { pin in FactRow(title: pin["text"].text, subtitle: pin["kind"].string) { Ago(value: pin["at"]) } }
-                    }
-                }
-                .padding(20)
-            }
-        }
-        .onChange(of: hours) { _, value in
-            data.args = ["hours": .number(Double(value))]
-            Task { await data.load(model) }
-        }
-        .keepsFresh(data, model, every: 20, key: "\(hours)")
-    }
-}
-
-/// A conversation: a channel (all, a repo, an item's thread), a person, or a teammate's session.
-private struct RoomConversation: View {
-    let model: TodayModel
+    let list: RoomDirectory
     let target: RoomTarget
-    @State private var data: PageData
-    @State private var chatter = false
-    @State private var open: String?
-    @State private var draft = ""
-    @State private var asRequest = false
-
-    init(model: TodayModel, target: RoomTarget) {
-        self.model = model
-        self.target = target
-        _data = State(initialValue: PageData("room.stream", args: ["channel": .string(Self.channel(of: target)), "notices": false]))
-    }
-
-    private static func channel(of target: RoomTarget) -> String {
-        if case .channel(let id, _) = target { return id }
-        return "all"
-    }
-
-    private var title: String {
-        switch target {
-        case .channel(_, let label): label
-        case .person(let id): id
-        case .teammateSession(let address): address
-        default: "Room"
-        }
-    }
-
-    /// Who a message goes to: a person, a teammate's session, a repo's channel, or everyone.
-    private var to: String {
-        switch target {
-        case .person(let id): id
-        case .teammateSession(let address): address
-        case .channel(let id, _) where id.hasPrefix("repo:"): id
-        default: "all"
-        }
-    }
-
-    /// A person or session the hub lists is a teammate on another laptop, never a local session of that name.
-    private var toTeammate: Bool {
-        switch target {
-        case .person, .teammateSession: true
-        default: false
-        }
-    }
-
-    private var placeholder: String {
-        to == "all" ? "Message the room" : "Message " + to
-    }
-
-    /// The item an item channel's messages are about.
-    private var work: String? {
-        if case .channel(let id, _) = target, !["all", "owner"].contains(id), !id.hasPrefix("repo:") { return id }
-        return nil
-    }
+    /// Counts the picks made away from the list (the keyboard, a link): each brings the picked row to the middle.
+    let follow: Int
+    let pick: (RoomTarget) -> Void
+    /// Written here when a pick lands on a hidden thread; only `ThreadRows` reads it.
+    @State private var allThreads = false
+    /// Whether the quiet repo channels are unfolded; remembered, closed at first.
+    @AppStorage(Preference.roomChannelsOpen.rawValue) private var channelsOpen = false
 
     var body: some View {
-        HSplitView {
-            VStack(spacing: 0) {
-                HStack {
-                    Text(title).font(.headline)
-                    Spacer()
-                    Toggle("Show agent chatter", isOn: $chatter).toggleStyle(.switch).controlSize(.small)
-                        .help("Messages between sessions and loom’s notices are muted unless you show them")
+        ScrollViewReader { reader in
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 1) {
+                RoomRow(title: "Catch up", detail: "What happened while you were away", isOn: target == .catchUp) {
+                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(Ink.secondary)
+                } action: { pick(.catchUp) }
+                .id(RoomTarget.catchUp)
+                if list.secrets > 0 {
+                    RoomRow(title: "Secrets for you", count: list.secrets, isOn: target == .secrets) {
+                        Image(systemName: "lock").foregroundStyle(Ink.secondary)
+                    } action: { pick(.secrets) }
                 }
-                .padding(10)
-                Divider()
-                PageBody(data: data, title: title) { page in
-                    let posts = filtered(page["posts"].array)
-                    ScrollViewReader { reader in
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 8) {
-                                if let hidden = page["notices_hidden"].int, hidden > 0, !chatter {
-                                    Text("\(plural(hidden, "notice")) from loom muted").font(.caption).foregroundStyle(.secondary)
-                                }
-                                if posts.isEmpty { EmptyLine("No messages here yet.") }
-                                ForEach(posts.reversed(), id: \.self) { post in
-                                    RoomBubble(post: post, selected: open == post["id"].string)
-                                        .onTapGesture { open = post["id"].string }
-                                        .id(post["id"].text)
-                                }
-                            }
-                            .padding(12)
-                        }
-                        .onAppear { if let last = posts.first?["id"].string { reader.scrollTo(last, anchor: .bottom) } }
+                if !list.asks.isEmpty {
+                    label("Needs a reply")
+                    ForEach(list.asks) { ask in
+                        RoomRow(title: ask.fromName ?? "A session", detail: ask.short ?? ask.text.plainLine, isOn: target == .question(ask.id), isLoud: true) {
+                            Circle().fill(Ink.ask).frame(width: 7, height: 7)
+                        } action: { pick(.question(ask.id)) }
+                        .id(RoomTarget.question(ask.id))
                     }
                 }
-                Divider()
-                HStack(alignment: .bottom) {
-                    TextField(placeholder, text: $draft, axis: .vertical)
-                        .lineLimit(1...6)
-                        .onSubmit(send)
-                    Toggle("Ask", isOn: $asRequest).toggleStyle(.checkbox).help("Send as a request that waits for an answer")
-                    Button("Send", action: send)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || data.acting)
+                label("Channels")
+                // Everyone, to you and what has unread stay in view; the quiet repo channels fold away.
+                let split = channelsInView
+                let folded = split.folded
+                ForEach(split.inView) { channelRow($0) }
+                if !folded.isEmpty {
+                    Button {
+                        withMotion(channelsOpen ? Motion.shut : Motion.fold) { channelsOpen.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(channelsOpen ? "Fewer Channels" : "\(plural(folded.count, "more channel"))")
+                            Image(systemName: "chevron.right").font(Glyph.fold).rotationEffect(.degrees(channelsOpen ? 90 : 0))
+                        }
+                    }
+                    .buttonStyle(.quietLink)
+                    .font(TextStyle.label)
+                    .padding(.leading, 36)
+                    .padding(.vertical, 6)
+                    .accessibilityValue(channelsOpen ? "open" : "folded")
+                    if channelsOpen { ForEach(folded) { channelRow($0) } }
                 }
-                .padding(10)
+                if !list.threads.isEmpty {
+                    label("Item threads")
+                    ThreadRows(threads: list.threads, target: target, showsAll: $allThreads, pick: pick)
+                }
+                if !list.sessions.isEmpty {
+                    label("This Mac")
+                    RoomRow(title: "Sessions", detail: sessionCounts, isOn: target == .sessions || isSession(target)) {
+                        Image(systemName: "terminal").foregroundStyle(Ink.secondary)
+                    } action: { pick(.sessions) }
+                    .id(RoomTarget.sessions)
+                }
+                if !list.people.isEmpty {
+                    label("People")
+                    ForEach(list.people, id: \.self) { person in
+                        let sessions = list.teammateSessions.filter { $0.address.hasPrefix(person + "/") }
+                        RoomRow(title: model.person(person), detail: sessions.isEmpty ? "Away" : "\(plural(sessions.count, "session")) working",
+                                isOn: target == .person(person)) {
+                            Avatar(name: model.person(person), size: 18)
+                        } action: { pick(.person(person)) }
+                        .id(RoomTarget.person(person))
+                    }
+                }
+                if !list.teammateSessions.isEmpty {
+                    label("Teammates’ sessions")
+                    ForEach(list.teammateSessions, id: \.address) { session in
+                        let address = session.address
+                        let parts = address.components(separatedBy: "/")
+                        RoomRow(title: parts.dropFirst().joined(separator: "/"), detail: model.person(parts[0]),
+                                isOn: target == .teammateSession(address)) {
+                            HealthDot(SessionState(session.status))
+                        } action: { pick(.teammateSession(address)) }
+                        .id(RoomTarget.teammateSession(address))
+                    }
+                }
             }
-            .frame(minWidth: 360)
-            if let open {
-                RoomMessagePane(model: model, id: open, close: { self.open = nil })
-                    .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
-            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 20)
         }
-        .onChange(of: chatter) { _, show in
-            data.args = ["channel": .string(Self.channel(of: target)), "notices": .bool(show)]
-            Task { await data.load(model) }
+        .scrollIndicators(.never)
+        .onChange(of: follow, initial: true) {
+            if case .channel(let id) = target, let at = list.threads.firstIndex(where: { $0.id == id }), at >= 5 { allThreads = true }
+            reader.scrollTo(target, anchor: .center)
         }
-        .task(id: Self.channel(of: target)) {
-            _ = await data.fetch(model, "room.read", ["channel": .string(Self.channel(of: target))])
         }
-        .keepsFresh(data, model, every: 4, key: "\(target)|\(chatter)")
     }
 
-    private func filtered(_ posts: [JSON]) -> [JSON] {
-        var rows = posts
-        if case .person(let person) = target {
-            rows = rows.filter { post in
-                [post["to"].string, post["from_actor"].string, post["from_name"].string, post["who"].string]
-                    .compactMap { $0 }.contains { $0 == person || $0.hasPrefix(person + "/") || $0.hasSuffix(":" + person) }
-            }
-        } else if case .teammateSession(let address) = target {
-            rows = rows.filter { $0["to"].string == address || $0["who"].string == address || $0["from_name"].string == address }
-        }
-        if !chatter {
-            rows = rows.filter { post in
-                post["from_session"].isNull || post["for_owner"].bool || post["direction"].string == "in" && post["to"].string == nil
-                    || post["via"].string == "board"
-            }
-        }
-        return rows
+    /// The channels shown at once, and those under the fold: a repo channel with nothing unread folds unless picked.
+    private var channelsInView: (inView: [RoomChannel], folded: [RoomChannel]) {
+        let quiet = { (c: RoomChannel) in c.kind == "repo" && c.unread == 0 && target != .channel(c.id) }
+        return (list.shared.filter { !quiet($0) }, list.shared.filter(quiet))
     }
 
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let args = JSON.args([
-            "text": .string(text),
-            "to": .string(to),
-            "teammate": toTeammate ? .bool(true) : nil,
-            "work": work.map(JSON.string),
-            "kind": asRequest ? "request" : nil,
-            "by": asRequest ? "1h" : nil,
-        ])
-        Task {
-            if await data.act(model, "room.post", args) { draft = ""; asRequest = false }
+    private func channelRow(_ channel: RoomChannel) -> some View {
+        RoomRow(title: channel.name, count: channel.unread, isOn: target == .channel(channel.id)) {
+            Image(systemName: symbol(channel.kind)).foregroundStyle(Ink.secondary)
+        } action: { pick(.channel(channel.id)) }
+        .id(RoomTarget.channel(channel.id))
+    }
+
+    /// The sessions by group, as the list it opens files them.
+    private var sessionCounts: String { RoomSessions.counts(RoomSessions.standings(list.sessions, live: model.liveSessions)) }
+
+    private func isSession(_ target: RoomTarget) -> Bool {
+        if case .session = target { return true }
+        return false
+    }
+
+    private func label(_ text: String) -> some View {
+        SectionLabel(text, top: 18)
+    }
+
+    private func symbol(_ kind: String?) -> String {
+        switch kind {
+        case "all": "person.2"
+        case "owner": "tray"
+        default: "folder"
         }
     }
 }
 
-private struct RoomBubble: View {
-    let post: JSON
-    let selected: Bool
-
-    private var mine: Bool { post["via"].string == "board" || post["direction"].string == "out" && post["from_session"].isNull }
+/// The item threads: the first five, or all of them once asked for. Each is a row of the list itself, and only this
+/// view reads `showsAll`. The rest come a batch a frame: building all of them in one frame takes 22 to 26 ms.
+private struct ThreadRows: View {
+    let threads: [RoomChannel]
+    let target: RoomTarget
+    @Binding var showsAll: Bool
+    let pick: (RoomTarget) -> Void
+    /// How many rows are built: it follows `showsAll` a batch a frame.
+    @State private var drawn = Self.first
+    private static let first = 5
+    private static let batch = 5
 
     var body: some View {
-        HStack {
-            if mine { Spacer(minLength: 60) }
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(post["who"].string ?? post["from_name"].string ?? post["from_actor"].text).font(.caption.weight(.semibold))
-                    if let to = post["to"].string, !to.isEmpty, to != "all" { Text("→ \(to)").font(.caption).foregroundStyle(.secondary) }
-                    if let kind = post["kind"].string, kind != "fyi" { StateChip(kind) }
-                    Spacer(minLength: 4)
-                    Ago(value: post["at"])
-                }
-                Text(post["text"].text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    if let work = post["work"].string { ItemLink(id: work) }
-                    if let replies = post["replies"].int, replies > 0 { Text(plural(replies, "reply")).font(.caption).foregroundStyle(.secondary) }
-                    if post["open"].bool { StateChip("waiting for an answer", tint: .orange) }
-                    if mine { Image(systemName: post["acked_at"].isNull ? "checkmark" : "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
-                        .help(post["acked_at"].isNull ? "Sent" : "Read") }
-                }
-            }
-            .padding(8)
-            .background(selected ? Color.accentColor.opacity(0.15) : mine ? Color.accentColor.opacity(0.07) : Color.secondary.opacity(0.07),
-                        in: RoundedRectangle(cornerRadius: 8))
-            if !mine { Spacer(minLength: 60) }
+        ForEach(threads.prefix(built)) { channel in
+            let id = channel.id
+            RoomRow(title: channel.label, detail: id, count: channel.unread, isOn: target == .channel(id)) {
+                Image(systemName: "number").foregroundStyle(Ink.tertiary)
+            } action: { pick(.channel(id)) }
+            .id(RoomTarget.channel(id))
         }
-        .contentShape(Rectangle())
+        if threads.count > Self.first {
+            Button(showsAll ? "Show Fewer" : "Show All \(threads.count)") {
+                withMotion(Motion.fold) { showsAll.toggle() }
+            }
+            .buttonStyle(.quietLink)
+            .font(TextStyle.label)
+            .padding(.leading, 36)
+            .padding(.vertical, 6)
+            .task(id: showsAll) { await follow() }
+        }
+    }
+
+    /// The rows built now: a picked thread past them is built at once, with those before it, so the list can scroll
+    /// to it.
+    private var built: Int {
+        max(drawn, (threads.firstIndex { target == .channel($0.id) } ?? -1) + 1)
+    }
+
+    private func follow() async {
+        let goal = showsAll ? threads.count : Self.first
+        while drawn != goal, !Task.isCancelled {
+            withMotion(Motion.fold) { drawn = drawn > goal ? goal : min(goal, drawn + Self.batch) }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
     }
 }
 
-/// One message with its replies and delivered/read receipts.
-private struct RoomMessagePane: View {
-    let model: TodayModel
-    let id: String
-    let close: () -> Void
-    @State private var data: PageData
-    @State private var reply = ""
-
-    init(model: TodayModel, id: String, close: @escaping () -> Void) {
-        self.model = model
-        self.id = id
-        self.close = close
-        _data = State(initialValue: PageData("room.message", args: ["id": .string(id)]))
-    }
+/// One conversation in the list: a mark, its name, an optional second line and what is unread.
+private struct RoomRow<Mark: View>: View {
+    let title: String
+    var detail: String?
+    var count = 0
+    let isOn: Bool
+    var isLoud = false
+    @ViewBuilder var mark: () -> Mark
+    let action: () -> Void
 
     var body: some View {
-        PageBody(data: data, title: "Message") { view in
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Thread").font(.headline)
-                    Spacer()
-                    Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.borderless)
-                }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(view["message"]["text"].text).textSelection(.enabled)
-                        PageHeading(title: "Receipts", count: view["receipts"].count)
-                        if view["receipts"].array.isEmpty { EmptyLine("Not delivered yet.") }
-                        ForEach(view["receipts"].array, id: \.self) { receipt in
-                            HStack {
-                                Text(receipt["to"].text)
-                                Spacer()
-                                if let seen = receipt["seen_at"].date {
-                                    Label("Read \(seen.formatted(.relative(presentation: .named)))", systemImage: "eye").font(.caption)
-                                } else if let delivered = receipt["delivered_at"].date {
-                                    Label("Delivered \(delivered.formatted(.relative(presentation: .named)))", systemImage: "checkmark").font(.caption)
-                                }
-                            }
-                            .foregroundStyle(.secondary)
-                        }
-                        PageHeading(title: "Replies", count: view["replies"].count)
-                        ForEach(view["replies"].array, id: \.self) { message in
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack { Text(message["from_name"].string ?? message["from_actor"].text).font(.caption.bold()); Spacer(); Ago(value: message["at"]) }
-                                Text(message["text"].text).textSelection(.enabled)
-                            }
-                        }
+        Button(action: action) {
+            HStack(spacing: 10) {
+                mark()
+                    .font(TextStyle.body)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(count > 0 || isLoud ? TextStyle.headline : TextStyle.body)
+                        .foregroundStyle(Ink.label)
+                        .lineLimit(1)
+                    if let detail, !detail.isEmpty {
+                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                 }
-                HStack {
-                    TextField("Reply", text: $reply).onSubmit(send)
-                    Button("Reply", action: send).disabled(reply.isEmpty || data.acting)
+                if count > 0 {
+                    Text("\(count)")
+                        .font(TextStyle.eyebrow)
+                        .monospacedDigit()
+                        .foregroundStyle(Ink.label)
+                        .contentTransition(.numericText())
                 }
             }
-            .padding(12)
+            .padding(.horizontal, 8)
+            .frame(minHeight: detail?.isEmpty == false ? 42 : 30)
+            .contentShape(Rectangle())
         }
-        .keepsFresh(data, model, every: 5, key: id)
-    }
-
-    private func send() {
-        let text = reply
-        Task { if await data.act(model, "room.post", ["text": .string(text), "reply_to": .string(id)]) { reply = "" } }
-    }
-}
-
-/// A chat with one of this laptop's sessions: its messages, and a box to message it (it reads it on its next turn).
-private struct RoomSessionChat: View {
-    let model: TodayModel
-    let id: String
-    let label: String
-    @State private var data: PageData
-    @State private var draft = ""
-
-    init(model: TodayModel, id: String, label: String) {
-        self.model = model
-        self.id = id
-        self.label = label
-        _data = State(initialValue: PageData("session.get", args: ["id": .string(id)]))
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            PageBody(data: data, title: label) { view in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(label).font(.headline)
-                            if let status = view["lane"]["status"].string { StateChip.stage(status) }
-                            Spacer()
-                            if let work = view["lane"]["now"]["work"]["id"].string { ItemLink(id: work, title: view["lane"]["now"]["work"]["title"].string) }
-                        }
-                        if let summary = view["lane"]["now"]["summary"].string { Text(summary).foregroundStyle(.secondary) }
-                        if view["messages"].array.isEmpty { EmptyLine("No messages with this session yet.") }
-                        ForEach(view["messages"].array, id: \.self) { message in
-                            RoomBubble(post: message, selected: false)
-                        }
-                    }
-                    .padding(12)
-                }
-            }
-            Divider()
-            HStack {
-                TextField("Message \(label): it reads it on its next turn", text: $draft, axis: .vertical).lineLimit(1...6)
-                Button("Send") {
-                    let text = draft
-                    Task { if await data.act(model, "session.message", ["id": .string(id), "text": .string(text)]) { draft = "" } }
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || data.acting)
-            }
-            .padding(10)
-        }
-        .keepsFresh(data, model, every: 4, key: id)
-    }
-}
-
-/// What teammates sent this person: each opened once, a secret shown once, a file saved to Downloads.
-private struct RoomSecrets: View {
-    let model: TodayModel
-    let waiting: PageData
-    @State private var opened: JSON?
-
-    var body: some View {
-        PageBody(data: waiting, title: "Sent to you") { list in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    PageHeading(title: "Sent to you", count: list.count)
-                    Text("Each opens once: the hub deletes it as it hands it to this Mac.").foregroundStyle(.secondary)
-                    if list.array.isEmpty { EmptyLine("Nothing waits to be opened.") }
-                    ForEach(list.array, id: \.self) { send in
-                        FactRow(title: send["label"].text, subtitle: "\(send["kind"].text) from \(send["from"].text)") {
-                            Text("expires").font(.caption).foregroundStyle(.secondary)
-                            Ago(value: send["expires_at"])
-                            Button("Open") {
-                                Task {
-                                    opened = await waiting.fetch(model, "secret.open", ["id": send["id"]])
-                                    await waiting.load(model)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(20)
-            }
-        }
-        .sheet(item: Binding(get: { opened.map(OpenedSend.init) }, set: { if $0 == nil { opened = nil } })) { send in
-            VStack(alignment: .leading, spacing: 12) {
-                Text(send.value["label"].text).font(.headline)
-                Text("From \(send.value["from"].text). Shown once: copy it now.").foregroundStyle(.secondary)
-                if let saved = send.value["saved"].string {
-                    Label("Saved to \(saved)", systemImage: "arrow.down.doc")
-                } else {
-                    Text(send.value["value"].text).font(.body.monospaced()).textSelection(.enabled).pagePanel()
-                    Button("Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(send.value["value"].text, forType: .string)
-                    }
-                }
-                HStack { Spacer(); Button("Done") { opened = nil }.keyboardShortcut(.defaultAction) }
-            }
-            .padding(20)
-            .frame(width: 420)
-        }
-    }
-
-    private struct OpenedSend: Identifiable {
-        let value: JSON
-        var id: String { value["id"].text }
-    }
-}
-
-/// Text sealed to each linked laptop of one teammate (`loom room secret send`). The value never shows again here.
-private struct SecretSendSheet: View {
-    let model: TodayModel
-    let people: [JSON]
-    @Environment(\.dismiss) private var dismiss
-    @State private var data = PageData("secret.waiting")
-    @State private var to = ""
-    @State private var label = ""
-    @State private var value = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Send secret text").font(.headline)
-            Text("Encrypted on this Mac to each of the teammate’s linked laptops; only they can open it, once.")
-                .foregroundStyle(.secondary)
-            Picker("To", selection: $to) {
-                Text("Choose a teammate").tag("")
-                ForEach(people, id: \.self) { person in Text(person["name"].string ?? person["id"].text).tag(person["id"].text) }
-            }
-            TextField("What it is (shown to them)", text: $label)
-            SecureField("The secret", text: $value)
-            if let error = data.error { Text(error).foregroundStyle(.orange) }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Send") {
-                    let args: JSON = ["to": .string(to), "label": .string(label), "value": .string(value)]
-                    Task {
-                        if await data.fetch(model, "secret.send", args) != nil {
-                            value = ""
-                            dismiss()
-                        }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(to.isEmpty || label.isEmpty || value.isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 440)
-        .onDisappear { value = "" }
+        .buttonStyle(.row(selected: isOn))
+        .help([title, detail].compactMap { $0 }.joined(separator: "\n"))
+        .accessibilityLabel([title, detail, count > 0 ? "\(count) unread" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }

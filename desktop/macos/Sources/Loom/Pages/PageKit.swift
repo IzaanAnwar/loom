@@ -1,10 +1,10 @@
-// Shared pieces of loom's native pages (LOOM-789): a JSON value for the page operations' answers, a loader that keeps
+// Shared pieces of loom's native pages: a JSON value for the page operations' answers, a loader that keeps
 // a page fresh, and the small views every page uses. Layout follows OpenBoard's calm, dense lists (MIT); see
 // THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// Any JSON a page operation returns. Pages read the fields they show; a field the core adds later is ignored.
-enum JSON: Codable, Hashable {
+nonisolated enum JSON: Codable, Hashable, Sendable {
     case null
     case bool(Bool)
     case number(Double)
@@ -94,84 +94,175 @@ extension Optional where Wrapped == String {
     }
 }
 
-/// One page's answer from loom's core: loaded on appear, refreshed every few seconds while the page is open, and
-/// after each action. An action's failure shows as the page's error; nothing is retried silently.
+/// What a page reads first: its operation and arguments. A view and the read-ahead that opens it both take it from
+/// the view's own `reading`, so what is read ahead is the key the view asks for.
+nonisolated struct PageRead: Equatable, Sendable {
+    let operation: LoomOp
+    let args: JSON
+
+    init(_ operation: LoomOp, _ args: JSON = [:]) {
+        self.operation = operation
+        self.args = args
+    }
+}
+
+/// One page's answer from loom's core: loaded on appear, again every few seconds while the page is open and something
+/// happened in loom, and after each action. An action's failure stays until it is dismissed or an action works; a refresh that fails says so
+/// and clears itself once one works.
 @MainActor
 @Observable
 final class PageData {
-    let operation: String
+    let operation: LoomOp
     var args: JSON
-    private(set) var value: JSON?
+    private(set) var value: JSON? {
+        didSet { revision += 1 }
+    }
+    /// Counts the answers that changed `value`, for views that derive their state from it once per answer.
+    private(set) var revision = 0
+    /// The arguments `value` answers.
+    private var shown: JSON?
+    /// Why the last action failed.
     var error: String?
-    private(set) var acting = false
-    var notice: String?
+    /// Why the last load failed.
+    private(set) var loadError: String?
+    /// The actions under way, so a second Return or click sends nothing twice. Different actions never wait for each
+    /// other.
+    private var running: Set<JSON> = []
 
-    init(_ operation: String, args: JSON = [:]) {
+    init(_ operation: LoomOp, args: JSON = [:]) {
         self.operation = operation
         self.args = args
     }
 
-    func load(_ model: TodayModel) async {
-        guard let client = model.client else { return }
-        do {
-            value = try await client.call(operation, arguments: args)
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
+    /// A page's data with its last answer in place, so a view that comes back, or was read ahead, draws at once.
+    convenience init(_ operation: LoomOp, args: JSON = [:], answered model: TodayModel) {
+        self.init(operation, args: args)
+        if let last = model.answers[Self.key(operation, args)] {
+            value = last
+            shown = args
         }
     }
 
-    /// Calls a page operation and reloads; true when it went through.
+    convenience init(_ read: PageRead, answered model: TodayModel) {
+        self.init(read.operation, args: read.args, answered: model)
+    }
+
+    /// Reads an answer ahead into the window's answers, waiting no longer than `limit`, and hands it back: what a click
+    /// opens can then draw whole in its first frame, and what is slower than that opens with its loading mark instead
+    /// of a blank.
     @discardableResult
-    func act(_ model: TodayModel, _ operation: String, _ args: JSON, done: String? = nil) async -> Bool {
-        guard let client = model.client, !acting else { return false }
-        acting = true
-        defer { acting = false }
+    static func readAhead(_ model: TodayModel, _ operation: LoomOp, args: JSON, limit: Duration = .milliseconds(500)) async -> JSON? {
+        let key = key(operation, args)
+        guard model.answers[key] == nil, let client = model.client else { return model.answers[key] }
+        // A pointer passing the same row again joins the read already under way rather than sending a second.
+        let reading = Self.readsAhead[key] ?? Task { @MainActor in
+            if let answer: JSON = try? await client.call(operation, arguments: args) { model.answers[key] = answer }
+            Self.readsAhead[key] = nil
+        }
+        Self.readsAhead[key] = reading
+        let waiting = Task { try? await Task.sleep(for: limit) }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await reading.value }
+            group.addTask { await waiting.value }
+            await group.next()
+            waiting.cancel()
+        }
+        return model.answers[key]
+    }
+
+    /// Takes the window's last answer for the arguments asked when what shows answers other ones, or nothing shows:
+    /// a view drawn for an answer read ahead draws it in its first frame.
+    func seed(_ model: TodayModel) {
+        guard value == nil || shown != args, let last = model.answers[Self.key(operation, args)] else { return }
+        value = last
+        shown = args
+    }
+
+    private static func key(_ operation: LoomOp, _ args: JSON) -> JSON { ["operation": .string(operation.rawValue), "args": args] }
+
+    /// The reads ahead under way, by what they read.
+    private static var readsAhead: [JSON: Task<Void, Never>] = [:]
+
+    func load(_ model: TodayModel) async {
+        guard let client = model.client else { return }
+        let asked = args
+        let key = Self.key(operation, asked)
+        if shown != asked, let last = model.answers[key] {
+            value = last
+            shown = asked
+        }
+        do {
+            let answer: JSON = try await client.call(operation, arguments: asked)
+            model.answers[key] = answer
+            guard asked == args else { return }
+            if value != answer { value = answer }
+            shown = asked
+            loadError = nil
+        } catch {
+            if asked == args { loadError = error.localizedDescription }
+        }
+    }
+
+    /// Calls a page operation; true once loom took it and the page read its answer again, so it shows what it did.
+    @discardableResult
+    func act(_ model: TodayModel, _ operation: LoomOp, _ args: JSON, done: String? = nil) async -> Bool {
+        let call: JSON = ["operation": .string(operation.rawValue), "args": args]
+        guard let client = model.client else { return false }
+        guard running.insert(call).inserted else {
+            model.notice = "Still saving your last change"
+            return false
+        }
+        defer { running.remove(call) }
         do {
             let _: JSON = try await client.call(operation, arguments: args)
-            notice = done
             error = nil
+            if let done { model.notice = done }
+            model.readAgain()
             await load(model)
             return true
         } catch {
             self.error = error.localizedDescription
+            model.failure = TodayModel.Failure(on: nil, text: error.localizedDescription)
             return false
         }
     }
 
-    /// Calls an operation and hands back its answer without reloading.
-    func fetch(_ model: TodayModel, _ operation: String, _ args: JSON) async -> JSON? {
+    /// Calls an operation and hands back its answer without reloading. A failure is kept in `error` for a sheet to
+    /// show in place, and goes to the window's foot.
+    func fetch(_ model: TodayModel, _ operation: LoomOp, _ args: JSON) async -> JSON? {
         guard let client = model.client else { return nil }
         do {
             return try await client.call(operation, arguments: args)
         } catch {
             self.error = error.localizedDescription
+            model.failure = TodayModel.Failure(on: nil, text: error.localizedDescription)
             return nil
         }
     }
 }
 
 extension View {
-    /// Loads `data` now and again every `every` seconds while the view is shown, and whenever `key` changes.
+    /// Shows the last answer the window has for `data` at once, then loads it now and whenever `key` changes; while
+    /// the view is shown, again at most every `every` seconds, and only when something happened in loom since.
     func keepsFresh(_ data: PageData, _ model: TodayModel, every seconds: Double = 8, key: String = "") -> some View {
-        task(id: "\(key)|\(model.client != nil)") {
+        onAppear { data.seed(model) }
+        .onChange(of: data.args) { data.seed(model) }
+        .task(id: "\(key)|\(model.client != nil)") {
+            var read: Int?
             while !Task.isCancelled {
-                await data.load(model)
+                if read != model.refreshCount {
+                    read = model.refreshCount
+                    await data.load(model)
+                }
                 try? await Task.sleep(for: .seconds(seconds))
             }
         }
     }
-
-    /// A quiet panel, in light and dark.
-    func pagePanel() -> some View {
-        padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
-    }
 }
 
-/// A page's frame: its body once loaded, its error, or a spinner; with a bottom bar for a notice or an error after
-/// an action.
+/// A page's content once loaded, why it can't load, or a spinner. What an action did, or why it failed, shows at the
+/// window's foot (`PageData.act` hands it to the window); a reload that fails says so here, over the content, which
+/// stays.
 struct PageBody<Content: View>: View {
     let data: PageData
     let title: String
@@ -181,274 +272,85 @@ struct PageBody<Content: View>: View {
         Group {
             if let value = data.value {
                 content(value)
-            } else if let error = data.error {
-                ContentUnavailableView("Can’t load \(title)", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else if let error = data.loadError {
+                ErrorState(title: "Can’t load \(title)", reason: error)
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                LoadingMark()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .safeAreaInset(edge: .bottom) {
-            if data.value != nil, let message = data.error ?? data.notice {
-                HStack {
-                    Label(message, systemImage: data.error == nil ? "checkmark.circle" : "exclamationmark.circle")
-                        .foregroundStyle(data.error == nil ? Color.secondary : Color.orange)
-                    Spacer()
-                    Button("Dismiss") { data.error = nil; data.notice = nil }
-                }
-                .padding(10)
-                .background(.bar)
-            }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: data.value == nil ? .center : .topLeading)
+        .overlay(alignment: .bottom) { note }
+    }
+
+    @ViewBuilder
+    private var note: some View {
+        if data.value != nil, let error = data.loadError {
+            Label("Not up to date: \(error)", systemImage: "arrow.clockwise.circle")
+                .font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Capsule().fill(Ink.card).elevation(.raised))
+                .overlay(Capsule().strokeBorder(Ink.line))
+                .padding(12)
+                .allowsHitTesting(false)
         }
-        .navigationTitle(title)
     }
 }
 
-/// A heading with an optional count, as Today's.
-struct PageHeading: View {
-    let title: String
-    var count: Int? = nil
-    var detail: String? = nil
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title).font(.title3.weight(.semibold))
-            if let count, count > 0 { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
-            Spacer()
-            if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-        }
-        .padding(.top, 4)
-    }
-}
-
-/// Says a list is empty in plain words, instead of guessing.
-struct EmptyLine: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var body: some View { Text(text).foregroundStyle(.secondary).padding(.vertical, 2) }
-}
-
-/// A small coloured label: a stage, a state, a gate.
-struct StateChip: View {
-    let text: String
-    var tint: Color = .secondary
-
-    init(_ text: String, tint: Color = .secondary) {
-        self.text = text
-        self.tint = tint
-    }
-
-    var body: some View {
-        Text(text.words)
-            .font(.caption.weight(.medium))
-            .lineLimit(1)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .foregroundStyle(tint == .secondary ? Color.secondary : tint)
-            .background(tint.opacity(0.14), in: Capsule())
-    }
-
-    /// A stage's colour: shipped green, in review blue, waiting orange, stopped red.
-    static func stage(_ stage: String?) -> StateChip {
-        let stage = stage ?? "unknown"
-        let tint: Color = switch stage {
-        case "in_prod", "qa_verified", "done", "merged", "success", "passed", "green", "answered": .green
-        case "in_pr", "on_qa", "in_review", "building", "in_progress", "running", "pending": .blue
-        case "blocked", "failed", "failure", "red", "lost", "error", "cancelled", "dropped": .red
-        case "open", "waiting", "queued", "todo", "planned": .orange
-        default: .secondary
-        }
-        return StateChip(stage, tint: tint)
-    }
-}
-
-/// "3 min ago" from a loom timestamp, or nothing.
+/// "3m" from a loom timestamp, or nothing.
 struct Ago: View {
     let value: JSON
     var body: some View {
         if let date = value.date {
-            Text(date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
+            Text(age(date)).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
+                .help(Clock.dayAndTime(date))
         }
     }
 }
 
-/// A number with what it counts, for a row of tiles.
-struct PageStat: View {
-    let label: String
-    let value: String
-    var note: String? = nil
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.title2.weight(.semibold)).monospacedDigit()
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            if let note { Text(note).font(.caption2).foregroundStyle(.tertiary) }
-        }
-        .frame(minWidth: 110, alignment: .leading)
-        .pagePanel()
-    }
-}
-
-/// Markdown as the reader sees it: headings, lists, links and code, selectable.
-struct MarkdownText: View {
-    let source: String
-    init(_ source: String) { self.source = source }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { entry in
-                block(entry.element)
-            }
-        }
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private enum Block { case heading(Int, String), code(String), text(String) }
-
-    private var blocks: [Block] {
-        var out: [Block] = []
-        var paragraph: [String] = []
-        var code: [String]? = nil
-        func flush() {
-            if !paragraph.isEmpty { out.append(.text(paragraph.joined(separator: "\n"))); paragraph = [] }
-        }
-        for line in source.components(separatedBy: "\n") {
-            if line.hasPrefix("```") {
-                if let lines = code { out.append(.code(lines.joined(separator: "\n"))); code = nil }
-                else { flush(); code = [] }
-                continue
-            }
-            if code != nil { code?.append(line); continue }
-            let hashes = line.prefix(while: { $0 == "#" }).count
-            if hashes > 0, hashes <= 6, line.dropFirst(hashes).hasPrefix(" ") {
-                flush()
-                out.append(.heading(hashes, String(line.dropFirst(hashes + 1))))
-            } else if line.trimmingCharacters(in: .whitespaces).isEmpty {
-                flush()
-            } else {
-                paragraph.append(line)
-            }
-        }
-        if let lines = code { out.append(.code(lines.joined(separator: "\n"))) }
-        flush()
-        return out
-    }
-
-    @ViewBuilder
-    private func block(_ block: Block) -> some View {
-        switch block {
-        case .heading(let level, let text):
-            Text(inline(text)).font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
-                .padding(.top, 4)
-        case .code(let text):
-            ScrollView(.horizontal) {
-                Text(text).font(.system(.callout, design: .monospaced)).padding(8)
-            }
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-        case .text(let text):
-            Text(inline(text)).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func inline(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-    }
-}
-
-/// A row with a title and the facts beside it, as the board's lists.
-struct FactRow<Trailing: View>: View {
-    let title: String
-    var subtitle: String? = nil
-    @ViewBuilder var trailing: () -> Trailing
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).lineLimit(2)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
-            }
-            Spacer(minLength: 8)
-            trailing()
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-    }
-}
-
-/// Opens an item's full page from any page: the id, as a link.
-struct ItemLink: View {
-    let id: String
-    var title: String? = nil
-    @Environment(\.openItem) private var openItem
-
-    var body: some View {
-        Button {
-            openItem(id)
-        } label: {
-            if let title { Text("\(title) · \(id)") } else { Text(id).monospaced() }
-        }
-        .buttonStyle(.link)
-        .help("Open \(id)")
-    }
-}
-
-private struct OpenItemKey: EnvironmentKey {
+private nonisolated struct OpenItemKey: EnvironmentKey {
     static let defaultValue: @MainActor (String) -> Void = { _ in }
 }
 
 extension EnvironmentValues {
-    /// Opens an item's full page (`WorkPage`) in a sheet over the current page.
+    /// Opens an item in the item panel beside the page, as Today and Work do.
     var openItem: @MainActor (String) -> Void {
         get { self[OpenItemKey.self] }
         set { self[OpenItemKey.self] = newValue }
     }
 }
 
-/// Lets a page open items: wraps it so `ItemLink` and `openItem` show `WorkPage` in a sheet.
+/// Lets a page open items: an item named anywhere in it opens in the window's item panel, the one item view the app
+/// has.
 struct ItemHost<Content: View>: View {
     let model: TodayModel
     @ViewBuilder var content: () -> Content
-    @State private var open: OpenID?
-
-    private struct OpenID: Identifiable { let id: String }
 
     var body: some View {
-        content()
-            .environment(\.openItem, { open = OpenID(id: $0) })
-            .sheet(item: $open) { item in
-                WorkPage(model: model, id: item.id)
-                    .frame(minWidth: 760, idealWidth: 900, minHeight: 560, idealHeight: 720)
-            }
-    }
-}
-
-/// Segmented tabs at a page's top.
-struct PageTabs<Tab: Hashable & CaseIterable & RawRepresentable>: View where Tab.RawValue == String, Tab.AllCases: RandomAccessCollection {
-    @Binding var tab: Tab
-
-    var body: some View {
-        Picker("View", selection: $tab) {
-            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .fixedSize()
+        content().environment(\.openItem) { id in model.select(.agent(id)) }
     }
 }
 
 /// A short count of something, "1 item" or "3 items".
-func plural(_ count: Int, _ noun: String) -> String {
-    "\(count) \(noun)\(count == 1 ? "" : "s")"
+nonisolated func plural(_ count: Int, _ noun: String, _ many: String? = nil) -> String {
+    "\(count.formatted()) \(count == 1 ? noun : many ?? noun + "s")"
 }
 
-/// Hours as "45 min", "3.5 h" or "2.1 d".
-func hours(_ value: Double?) -> String {
+/// A large number in a few characters, "410K" or "2.1M", the same in every region, or a dash for none.
+nonisolated func short(_ value: Double?) -> String {
     guard let value else { return "—" }
-    if value < 1 { return "\(Int((value * 60).rounded())) min" }
-    if value < 48 { return String(format: "%.1f h", value) }
-    return String(format: "%.1f d", value / 24)
+    return value.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US")))
+}
+
+extension TodayModel {
+    /// An item by its title and id, or the id alone when it is not among the agent items here.
+    func named(_ id: String) -> String { agents.first { $0.id == id }.map { "\($0.title) · \(id)" } ?? id }
+}
+
+/// Hours as a measure, in the units ages use: "45m", "3.5h", "2.1d".
+nonisolated func hours(_ value: Double?) -> String {
+    guard let value else { return "—" }
+    if value < 1 { return "\(Int((value * 60).rounded()))m" }
+    if value < 48 { return String(format: "%.1fh", value) }
+    return String(format: "%.1fd", value / 24)
 }

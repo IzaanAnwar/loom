@@ -1,6 +1,8 @@
 //! LOOM-851 proofs: archiving a skill moves each install into `skills-archive/<key>/skills/` beside a `record.json` that
 //! restore follows, never outside the account folder, never through a link, never replacing anything; restore brings
 //! back exactly what its key's operation moved. The owner's hand-made archives restore only as `legacy`.
+//! Unix only: loom moves skill folders through directory handles, which it has on macOS and Linux only.
+#![cfg(unix)]
 
 mod common;
 

@@ -10,6 +10,10 @@ use crate::error::{Error, Result};
 use crate::model_call::{self, Model};
 use crate::terminal::{self, Terminal};
 
+/// The licence to spend a model call: its field is private to this module, so only an owner's description
+/// refresh here can make one, and nothing else in loom (the town above all) can call a model.
+pub struct ModelPermit(());
+
 /// A session's name, else the start of its id.
 pub fn label(x: &Resume) -> String {
     x.name.clone().unwrap_or_else(|| x.session_id.chars().take(8).collect())
@@ -143,7 +147,7 @@ pub fn describe_session(
             if req.runtime == crate::domain::runtime::CODEX {
                 return Err(Error::refused(CODEX_REFUSED));
             }
-            let answer = model_call::ask(&Model::Claude { config_dir: req.account }, &req.prompt)?;
+            let answer = model_call::ask(&ModelPermit(()), &Model::Claude { config_dir: req.account }, &req.prompt)?;
             Some((answer, "model"))
         }
         (None, false) => None,

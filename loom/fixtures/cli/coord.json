@@ -27,6 +27,7 @@
   ],
   "builders": 3,
   "builders_limit": 3,
+  "builders_full": true,
   "typical_builder_secs": 3600,
   "qa": null
 }

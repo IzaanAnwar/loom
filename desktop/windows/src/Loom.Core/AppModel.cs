@@ -1,4 +1,3 @@
-// State and actions, adapted from OpenBoard's AppModel (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Text.Json;
 
 namespace Loom.Core;
@@ -32,6 +31,13 @@ public sealed class AppModel
     public List<SharedCard> Shared { get; private set; } = [];
     public string? SharedError { get; private set; }
     public List<AgentCard> Agents { get; private set; } = [];
+    public List<LiveSession> LiveSessions { get; private set; } = [];
+    public Builders? Builders { get; private set; }
+    /// <summary>Today's in-flight limit per person and the ship window, from the app's settings.</summary>
+    public int FlightLimit { get; set; } = 4;
+    public int ShipDays { get; set; } = 2;
+    /// <summary>What the last action did, shown briefly.</summary>
+    public string? Notice { get; set; }
     public AgentFilter AgentsShown { get; private set; } = AgentFilter.Active;
     public List<Teammate> Teammates { get; private set; } = [];
     public Selection? Selected { get; private set; }
@@ -45,7 +51,10 @@ public sealed class AppModel
     public IEnumerable<BoardItem> SharedItems => Shared.Select(BoardItem.From);
     public IEnumerable<BoardItem> AgentItems => Agents.Select(BoardItem.From);
     public Space? CurrentSpace => Spaces.FirstOrDefault(s => s.Key == Filter.SpaceKey);
-    public bool IsActing { get; private set; }
+    private readonly HashSet<string> acting = [];
+
+    /// <summary>Whether an action on this ask, item or message is still running. Only that one waits for it.</summary>
+    public bool IsActingOn(string id) => acting.Contains(id);
 
     /// <summary>The loom sequence the app has applied; pages that cache answers reload when it moves.</summary>
     public long Cursor { get; private set; } = -1;
@@ -58,35 +67,44 @@ public sealed class AppModel
 
     private void Notify() => Changed?.Invoke();
 
-    /// <summary>Loads everything, then follows loom's changes until <paramref name="stop"/> is cancelled.</summary>
+    /// <summary>How long after a failed read the app tries again.</summary>
+    private static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(3);
+
+    /// <summary>Loads everything, then follows loom's changes until <paramref name="stop"/> is cancelled. A failed read
+    /// is said and tried again.</summary>
     public async Task WatchAsync(CancellationToken stop)
     {
-        try
+        while (!stop.IsCancellationRequested)
         {
-            Cursor = (await core.PollAsync(-1)).NextSeq;
-            await RefreshAsync();
-            while (!stop.IsCancellationRequested)
+            try
             {
-                await Task.Delay(pollEvery, stop);
-                var previous = Cursor;
-                var refresh = false;
-                ChangePage page;
-                do
+                Cursor = (await core.PollAsync(-1)).NextSeq;
+                await RefreshAsync();
+                while (!stop.IsCancellationRequested)
                 {
-                    page = await core.PollAsync(Cursor);
-                    Cursor = page.NextSeq;
-                    refresh |= page.Changed;
-                } while (page.HasMore);
-                if (refresh || Cursor != previous) await RefreshAsync();
+                    await Task.Delay(pollEvery, stop);
+                    var previous = Cursor;
+                    var refresh = false;
+                    ChangePage page;
+                    do
+                    {
+                        page = await core.PollAsync(Cursor);
+                        Cursor = page.NextSeq;
+                        refresh |= page.Changed;
+                    } while (page.HasMore);
+                    if (refresh || Cursor != previous) await RefreshAsync();
+                }
             }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (LoomException error)
-        {
-            Error = error.Message;
-            Notify();
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (LoomException error)
+            {
+                Error = error.Message;
+                Notify();
+                await Task.Delay(RetryEvery, stop).ContinueWith(_ => { }, TaskScheduler.Default);
+            }
         }
     }
 
@@ -94,8 +112,11 @@ public sealed class AppModel
     {
         try
         {
-            Today = await core.CallAsync<TodaySnapshot>("today.get");
-            Agents = await core.CallAsync<List<AgentCard>>("agent.list", new { done = AgentsShown == AgentFilter.Done });
+            Today = await core.CallAsync<TodaySnapshot>("today.get", new { flight_limit = FlightLimit, ship_days = ShipDays });
+            var board = await core.CallAsync<AgentBoard>("agent.list", new { done = AgentsShown == AgentFilter.Done });
+            Agents = board.Items;
+            LiveSessions = board.Sessions;
+            Builders = board.Builders;
             Error = null;
             if (Spaces.Count == 0) await LoadSpacesAsync();
         }
@@ -204,20 +225,20 @@ public sealed class AppModel
         return await ActAsync(async () =>
         {
             await core.CallAsync<SharedCard>("shared.edit", args);
-            await ReloadSharedAsync(notify: false);
+            _ = ReloadSharedAsync();
         });
     }
 
     public Task<bool> ArchiveAsync(string id, bool archived) => ActAsync(async () =>
     {
         await core.CallAsync<SharedCard>("shared.archive", new { id, archived });
-        await ReloadSharedAsync(notify: false);
+        _ = ReloadSharedAsync();
     });
 
     public Task<bool> RenameAgentAsync(string id, string title) => ActAsync(async () =>
     {
         await core.CallAsync("agent.edit", new { id, title = title.Trim() });
-        await RefreshAsync();
+        _ = RefreshAsync();
     });
 
     /// <summary>Moves an agent item before another or to the end of a plan lane; never a stage.</summary>
@@ -225,7 +246,7 @@ public sealed class AppModel
     {
         if (id == before) return;
         await core.CallAsync("agent.order", new { id, before, horizon });
-        await RefreshAsync();
+        _ = RefreshAsync();
     });
 
     /// <summary>Moves the selected item one plan lane left or right.</summary>
@@ -276,12 +297,53 @@ public sealed class AppModel
         Notify();
     }
 
+    /// <summary>Runs a page operation (explain, done, drop, a room reply); true once loom took it. The rest is read
+    /// again behind it.</summary>
+    public async Task<bool> ActAsync(string operation, object args, string? done = null)
+    {
+        var on = ActsOn(operation, args);
+        if (!acting.Add(on))
+        {
+            Notice = "Still saving your last change to it";
+            Notify();
+            return false;
+        }
+        Notify();
+        try
+        {
+            await core.CallAsync(operation, args);
+            Notice = done;
+            return true;
+        }
+        catch (LoomException error)
+        {
+            Error = error.Message;
+            return false;
+        }
+        finally
+        {
+            acting.Remove(on);
+            Notify();
+            _ = RefreshAsync();
+        }
+    }
+
+    /// <summary>What an action is on: a plan's decision, an item or ask, the message it replies to, or itself.</summary>
+    private static string ActsOn(string operation, object args)
+    {
+        var sent = JsonSerializer.SerializeToElement(args);
+        foreach (var field in new[] { "decision", "id", "reply_to" })
+        {
+            if (sent.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String) return value.GetString()!;
+        }
+        return operation;
+    }
+
     /// <summary>Answers a decision. A gate or an owner setting shows Windows Hello with loom's own words first; loom
     /// records the answer only when the owner passes it.</summary>
     public async Task<bool> AnswerAsync(string id, string answer)
     {
-        if (IsActing) return false;
-        IsActing = true;
+        if (!acting.Add(id)) return false;
         Notify();
         try
         {
@@ -295,15 +357,14 @@ public sealed class AppModel
         }
         finally
         {
-            IsActing = false;
+            acting.Remove(id);
             await RefreshAsync();
         }
     }
 
     public async Task<bool> NewItemAsync(string title, string body, string? assignee, string? parent, string horizon)
     {
-        if (IsActing) return false;
-        IsActing = true;
+        if (!acting.Add("shared.create")) return false;
         Notify();
         try
         {
@@ -320,7 +381,7 @@ public sealed class AppModel
         }
         finally
         {
-            IsActing = false;
+            acting.Remove("shared.create");
             Notify();
         }
     }
@@ -332,7 +393,7 @@ public sealed class AppModel
         try
         {
             await core.CallAsync<SharedCard>("shared.order", new SharedOrder(id, before, horizon));
-            await ReloadSharedAsync(notify: false);
+            _ = ReloadSharedAsync();
         }
         catch (LoomException error)
         {
@@ -343,8 +404,7 @@ public sealed class AppModel
 
     public async Task<string> SetSettingAsync(string key, string value)
     {
-        if (IsActing) return "Loom is busy.";
-        IsActing = true;
+        if (!acting.Add(key)) return "This setting is still being saved.";
         try
         {
             await core.CallAsync("settings.set", new { key, value });
@@ -356,7 +416,7 @@ public sealed class AppModel
         }
         finally
         {
-            IsActing = false;
+            acting.Remove(key);
             Notify();
         }
     }

@@ -1,6 +1,4 @@
-// Board state and actions adapted from OpenBoard's AppModel and AppModel+Tasks (MIT). See THIRD_PARTY_NOTICES.md.
-import Foundation
-import Observation
+import SwiftUI
 
 /// A plan lane. Moving a card between lanes changes its plan; its stage comes only from facts.
 enum Lane: String, CaseIterable, Identifiable, Hashable {
@@ -24,9 +22,6 @@ enum Lane: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-/// The stages a card can show, in the order work goes through them.
-let stageOrder = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod", "cancelled"]
-
 /// One card on a board: a shared item or a local agent item, in one shape for lanes, filters and progress.
 struct BoardItem: Identifiable, Hashable {
     enum Kind: Hashable { case shared, agent }
@@ -34,7 +29,11 @@ struct BoardItem: Identifiable, Hashable {
     let kind: Kind
     let id: String
     let title: String
+    /// The item as people call it.
+    let short: String
     let stage: String
+    /// Where a local item sits; nothing for a planned, finished or shared one.
+    let place: Place?
     let lane: Lane
     let rank: Double
     let assignee: String?
@@ -46,21 +45,37 @@ struct BoardItem: Identifiable, Hashable {
     let isArchived: Bool
     let isDone: Bool
     let pr: AgentCard.PullRequest?
+    /// The open ask waiting on it, owner only: merge_gate, gate, review, approval or decision; and what it asks.
+    let ask: String?
+    let askName: String?
+    /// The live session on it and how it is doing.
+    let health: SessionHealth?
+    /// When it reached its stage (agent items).
+    let stageSince: Date?
+    /// When it finished, for a finished agent item.
+    let finishedAt: Date?
+    /// The shared item an agent item carries out.
+    let sharedID: String?
+    /// Its line's or card's one tooltip, made once with the item rather than on every draw.
+    private(set) var tooltip = ""
 
     var selection: TodayModel.Selection {
         kind == .shared ? .shared(id) : .agent(id)
     }
 
-    /// A short id to show: the local key, or the shared id's last characters.
-    var shortID: String {
-        kind == .agent ? id : "S-" + String(id.suffix(5))
-    }
+    /// The link that opens it from chat or a session: `loom://work/<id>` for both kinds.
+    var link: String { "loom://work/\(id)" }
+
+    /// The id people use: a local item's key. A shared item goes by its title.
+    var shortID: String? { kind == .agent ? id : nil }
 
     init(_ card: SharedCard) {
         kind = .shared
         id = card.id
         title = card.title
+        short = card.short
         stage = card.stage
+        place = nil
         lane = Lane(rawValue: card.horizon) ?? .now
         rank = Double(card.rank)
         assignee = card.assignee
@@ -71,92 +86,153 @@ struct BoardItem: Identifiable, Hashable {
         isArchived = card.archivedAt != nil
         isDone = card.ended == "closed" || card.stage == "in_prod"
         pr = nil
+        ask = card.ask
+        askName = nil
+        health = card.health
+        stageSince = nil
+        finishedAt = nil
+        sharedID = nil
+        tooltip = tooltipWords
     }
 
     init(_ card: AgentCard) {
         kind = .agent
         id = card.id
         title = card.title
+        short = card.short
         stage = card.stage
+        place = card.place
         lane = card.horizon.flatMap(Lane.init(rawValue:)) ?? .now
         rank = card.planRank ?? .infinity
-        assignee = card.on ?? card.accountable
+        // The session on it shows as its health, not as an owner chip: on this laptop every item is the owner's.
+        assignee = nil
         labels = card.areas ?? []
         module = card.parentID
         repo = card.repo
         ended = card.state == "cancelled" ? "cancelled" : nil
         isArchived = false
-        isDone = card.state == "done" || card.stage == "in_prod"
+        isDone = card.isDone
         pr = card.pr
+        ask = card.ask
+        askName = card.askName
+        health = card.health
+        stageSince = card.stageSince?.loomDate
+        finishedAt = card.finishedAt
+        sharedID = card.sharedID
+        tooltip = tooltipWords
     }
 }
 
-/// A space's look: its colors, light or dark sidebar, how solid the tint is, grain and icon. Kept on this Mac.
-struct SpaceStyle: Codable, Equatable {
-    var colors: [String]
-    var mode: ThemeMode
-    /// 0 to 100.
-    var intensity: Int
-    /// 0 to 100.
-    var grain: Int
-    var icon: String
-
-    static func standard(for key: String) -> SpaceStyle {
-        let hsb = HSB(Palette.color(named: key))
-        return SpaceStyle(colors: [hsb.hex], mode: .auto, intensity: 40, grain: 20, icon: "")
-    }
-}
-
-enum ThemeMode: String, Codable, CaseIterable, Hashable {
-    case auto, light, dark
-}
-
-/// The shell's own state: spaces, filters, the sidebar and what is being edited. Kept apart from the data model so
+/// The shell's own state: repos, filters, the sidebar and what is being edited. Kept apart from the data model so
 /// a page added later touches neither.
 @MainActor
 @Observable
 final class Shell {
+    /// Where its choices are kept: the app's defaults, or a test's own.
+    private let defaults: UserDefaults
     var spaces: [Space] = []
     /// The space the boards and pages show; nil is every space.
     var spaceKey: String? {
-        didSet { UserDefaults.standard.set(spaceKey, forKey: SettingKey.lastSpace) }
+        didSet { defaults.set(spaceKey, for: .lastSpace) }
     }
-    var styles: [String: SpaceStyle] = [:]
-    var isSidebarVisible = true
-    var editingThemeKey: String?
+    /// Whether the sidebar shows; ⌃⌘S and the bar's button hide and show it.
+    var sidebarShown = true {
+        didSet { defaults.set(sidebarShown, for: .sidebarShown) }
+    }
+    /// The window fills the screen: the traffic lights are gone, so nothing makes room for them.
+    var fullScreen = false
+    /// The sidebar row just clicked, lit at once while its page is built on the next pass.
+    var heading: String?
+    /// How Work groups its items, and whether as a list or as columns. It opens on what changed since he looked:
+    /// agents move the work, so what he needs is what needs him, what moved and what is stuck.
+    var grouping: Grouping = .changes {
+        didSet { defaults.set(grouping.rawValue, for: .workGrouping) }
+    }
+    var layout: WorkLayout = .list {
+        didSet { defaults.set(layout.rawValue, for: .workLayout) }
+    }
+    /// The status groups folded shut on Work, by id: what moves stays open.
+    var folded: Set<String> = Set([Place.notMoving.rawValue, WorkGroup.notStarted, WorkGroup.unchanged, WorkGroup.sharedDone] + WorkSince.Reason.allCases.map { WorkGroup.stuck($0) })
+    /// When the owner last left Work: Since You Looked shows what moved after it. It stays put while Work is open, so
+    /// nothing changes group under his eyes, and moves on when he leaves. On the first launch his first look is now.
+    private(set) var lookedAt: Date
+
+    /// Marks everything up to now as seen.
+    func leftWork() {
+        lookedAt = .now
+        defaults.set(lookedAt, for: .workLookedAt)
+    }
+
     /// The item whose title is being edited in place.
     var renaming: TodayModel.Selection?
-    var links: [LinkedWork] = []
 
     var assigneeFilter: Set<String> = []
     var labelFilter: Set<String> = []
     var moduleFilter: String?
     var stageFilter: Set<String> = []
+    /// The board shows archived items only, instead of the open ones.
+    var showsArchived = false
+    /// Work shows only the items with an ask waiting on the owner (⇧⌘A).
+    var asksOnly = false
 
-    init() {
-        spaceKey = UserDefaults.standard.string(forKey: SettingKey.lastSpace)
-        if let data = UserDefaults.standard.data(forKey: SettingKey.spaceStyles),
-           let saved = try? JSONDecoder().decode([String: SpaceStyle].self, from: data) {
-            styles = saved
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let looked = defaults.object(for: .workLookedAt) as? Date {
+            lookedAt = looked
+        } else {
+            lookedAt = .now
+            defaults.set(lookedAt, for: .workLookedAt)
+        }
+        spaceKey = defaults.object(for: .lastSpace) as? String
+        sidebarShown = defaults.object(for: .sidebarShown) as? Bool ?? true
+        grouping = defaults.option(.workGrouping, or: Grouping.changes)
+        layout = defaults.option(.workLayout, or: WorkLayout.list)
+    }
+
+    /// Work's groups: where each item sits, its plan, the team's shared items, or what finished.
+    enum Grouping: String, CaseIterable, Identifiable {
+        case changes, status, plan, shared, finished
+
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .changes: "Since You Looked"
+            case .status: "Status"
+            case .plan: "Now, Next, Later"
+            case .shared: "Shared with the Team"
+            case .finished: "Finished"
+            }
         }
     }
 
     var space: Space? { spaces.first { $0.key == spaceKey } }
 
-    func style(of key: String?) -> SpaceStyle? {
-        guard let key else { return nil }
-        return styles[key] ?? .standard(for: key)
-    }
-
-    func saveStyle(_ style: SpaceStyle, for key: String) {
-        styles[key] = style
-        if let data = try? JSONEncoder().encode(styles) {
-            UserDefaults.standard.set(data, forKey: SettingKey.spaceStyles)
-        }
-    }
-
     var hasFilters: Bool {
-        !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty
+        !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty || showsArchived || asksOnly
+    }
+
+    /// The filters that narrow the page, in words: "label vcs", "assigned to kai", "module ITEM-868", "in In review".
+    var filterWords: [String] {
+        var words: [String] = []
+        if !labelFilter.isEmpty { words.append((labelFilter.count == 1 ? "label " : "labels ") + labelFilter.sorted().map { "“\($0)”" }.joined(separator: ", ")) }
+        if !assigneeFilter.isEmpty { words.append("assigned to " + assigneeFilter.sorted().joined(separator: ", ")) }
+        if let moduleFilter { words.append("module \(moduleFilter)") }
+        if !stageFilter.isEmpty { words.append("in " + stageFilter.sorted().map(StageTrack.name).joined(separator: ", ")) }
+        return words
+    }
+
+    /// The Group menu's title: the repo, and how many filters narrow it, so an empty page never hides why.
+    var filterSummary: String {
+        let count = filterWords.count + (showsArchived ? 1 : 0) + (asksOnly ? 1 : 0)
+        return [space?.name ?? "All repos", count > 0 ? plural(count, "filter") : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Why nothing shows: "No open item in infra matches label vcs."
+    var nothingMatches: String {
+        let place = space.map { " in \($0.name)" } ?? ""
+        let filters = filterWords.joined(separator: ", ")
+        let asks = asksOnly ? (filters.isEmpty ? " asks you" : " asks you and") : ""
+        return "No \(showsArchived ? "archived" : "open") item\(place)\(asks)\(filters.isEmpty ? "" : " matches \(filters)")."
     }
 
     func clearFilters() {
@@ -164,6 +240,8 @@ final class Shell {
         labelFilter = []
         moduleFilter = nil
         stageFilter = []
+        showsArchived = false
+        asksOnly = false
     }
 
     func inSpace(_ item: BoardItem) -> Bool {
@@ -177,12 +255,13 @@ final class Shell {
         if !labelFilter.isEmpty, labelFilter.isDisjoint(with: item.labels) { return false }
         if let moduleFilter, item.module != moduleFilter { return false }
         if !stageFilter.isEmpty, !stageFilter.contains(item.stage) { return false }
+        if asksOnly, item.ask == nil { return false }
         return true
     }
 }
 
 /// A JSON value for operations that tell a left-out field from a null one.
-enum JSONArg: Encodable {
+nonisolated enum JSONArg: Encodable, Sendable {
     case string(String)
     case strings([String])
     case bool(Bool)
@@ -203,17 +282,12 @@ enum JSONArg: Encodable {
     }
 }
 
-private struct Ignored: Decodable {}
-
 extension TodayModel {
     // MARK: Board items
 
-    var sharedItems: [BoardItem] { shared.map(BoardItem.init) }
-    var agentItems: [BoardItem] { agents.map(BoardItem.init) }
-
-    /// The board the current page shows.
+    /// What Work shows: the team's shared items, or this Mac's.
     var boardItems: [BoardItem] {
-        page == .agent ? agentItems : sharedItems.filter { !$0.isArchived }
+        shell.grouping == .shared ? sharedItems.filter { $0.isArchived == shell.showsArchived } : agentItems
     }
 
     func items(in lane: Lane) -> [BoardItem] {
@@ -221,12 +295,44 @@ extension TodayModel {
             .sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
     }
 
-    var selectedItem: BoardItem? {
+    var selectedItem: BoardItem? { selection.flatMap(item) }
+
+    func item(_ selection: Selection) -> BoardItem? {
         switch selection {
         case .shared(let id): sharedItems.first { $0.id == id }
         case .agent(let id): agentItems.first { $0.id == id }
-        case nil: nil
         }
+    }
+
+    /// Repos by the names Work shows: without the start most of them share ("acme-web-app" is "app" beside
+    /// "acme-web-api").
+    static func shortNames(of repoList: [String]) -> [String: String] {
+        let repos = Set(repoList)
+        var names: [String: String] = [:]
+        for repo in repos {
+            let starts = repo.indices.filter { repo[$0] == "-" }.map { repo[...$0] }
+            let shared = starts.last { start in repos.filter { $0.hasPrefix(start) }.count > 1 && start.count < repo.count }
+            names[repo] = shared.map { String(repo.dropFirst($0.count)) } ?? repo
+        }
+        return names
+    }
+
+    /// Asks the app to open an item in its own window.
+    func openWindow(_ selection: Selection) {
+        windowRequest = selection
+    }
+
+    /// Copy for an agent: the item's id, title, stage, what it waits on and its links, as Markdown to paste into a
+    /// session.
+    func agentBrief(for item: BoardItem) -> String {
+        var lines = ["**\(item.id)**: \(item.title)", "", "- Stage: \(StageTrack.name(item.stage)) (from facts)", "- Plan: \(item.lane.title)"]
+        if item.ask != nil { lines.append("- Waits on: the owner (\(item.askName ?? "an answer"))") }
+        if let health = item.health { lines.append("- Session: \(health.words)") }
+        if let pr = item.pr { lines.append("- PR: \(pr.url.absoluteString) (\(pr.words))") }
+        if let shared = item.sharedID { lines.append("- Carries out: \(shared)") }
+        lines.append("- Link: \(item.link)")
+        lines.append("- Show it: `loom work show \(item.id)`")
+        return lines.joined(separator: "\n")
     }
 
     func title(ofShared id: String?) -> String? {
@@ -234,7 +340,7 @@ extension TodayModel {
         return shared.first { $0.id == id }?.title
     }
 
-    /// Every label on the shared board, for filters and the Labels page.
+    /// Every label on the shared board, for its filter.
     var allLabels: [String] {
         Array(Set(boardItems.flatMap(\.labels))).sorted()
     }
@@ -254,35 +360,24 @@ extension TodayModel {
     func loadSpaces() async {
         guard let client else { return }
         do {
-            shell.spaces = try await client.call("spaces.list")
+            shell.spaces = try await client.call(.spacesList)
             if let key = shell.spaceKey, !shell.spaces.contains(where: { $0.key == key }) { shell.spaceKey = nil }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    func loadLinks(_ id: String) async {
-        guard let client else { return }
-        do {
-            let links: [LinkedWork] = try await client.call("shared.links", args: ["id": id])
-            if case .shared(id) = selection { shell.links = links }
-        } catch {
-            shell.links = []
-        }
-    }
-
     // MARK: Plan and order (never a stage)
 
-    /// Moves an item into `lane`, before `target` or at the lane's end.
+    /// Moves an item into `lane`, before `target` or at the lane's end. It shows there once loom took the move.
     func move(_ item: BoardItem, to lane: Lane, before target: String?) async {
         guard item.id != target else { return }
         let args: [String: JSONArg] = ["id": .string(item.id), "before": .optional(target), "horizon": .string(lane.rawValue)]
         if item.kind == .shared {
-            await perform("shared.order", args)
-            await reloadShared()
-        } else {
-            await perform("agent.order", args)
-            await refresh()
+            if let card: SharedCard = await run(.sharedOrder, args, on: item.id) { keep(card) }
+        } else if let work: MovedWork = await run(.agentOrder, args, on: item.id), let index = agents.firstIndex(where: { $0.id == item.id }) {
+            agents[index].horizon = work.horizon
+            agents[index].planRank = work.planRank
         }
     }
 
@@ -307,18 +402,20 @@ extension TodayModel {
             guard shared.first(where: { $0.id == id })?.title != title else { return }
             await editShared(id, ["title": .string(title)])
         case .agent(let id):
-            guard agents.first(where: { $0.id == id })?.title != title else { return }
-            await perform("agent.edit", ["id": .string(id), "title": .string(title)])
-            await refresh()
-            if self.selection == selection { select(selection) }
+            guard agents.first(where: { $0.id == id })?.title != title,
+                  let _: MovedWork = await run(.agentEdit, ["id": JSONArg.string(id), "title": .string(title)], on: id),
+                  let index = agents.firstIndex(where: { $0.id == id }) else { return }
+            agents[index].title = title
         }
     }
 
-    func editShared(_ id: String, _ fields: [String: JSONArg]) async {
+    @discardableResult
+    func editShared(_ id: String, _ fields: [String: JSONArg]) async -> Bool {
         var args = fields
         args["id"] = .string(id)
-        await perform("shared.edit", args)
-        await reloadShared()
+        guard let card: SharedCard = await run(.sharedEdit, args, on: id) else { return false }
+        keep(card)
+        return true
     }
 
     func toggleLabel(_ label: String, on item: BoardItem) async {
@@ -330,27 +427,31 @@ extension TodayModel {
 
     func comment(on id: String, text: String) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return false }
-        let done = await perform("shared.comment", ["id": .string(id), "text": .string(text)])
-        await reloadShared()
-        return done
+        guard !text.isEmpty, let card: SharedCard = await run(.sharedComment, ["id": JSONArg.string(id), "text": .string(text)], on: id) else { return false }
+        keep(card)
+        return true
     }
 
     func setArchived(_ id: String, _ archived: Bool) async {
-        await perform("shared.archive", ["id": .string(id), "archived": .bool(archived)])
+        guard let card: SharedCard = await run(.sharedArchive, ["id": JSONArg.string(id), "archived": .bool(archived)], on: id) else { return }
+        keep(card)
+        notice = archived ? "Archived" : "Restored"
         if archived, case .shared(id) = selection { select(nil) }
-        await reloadShared()
     }
 
-    @discardableResult
-    private func perform(_ name: String, _ args: [String: JSONArg]) async -> Bool {
-        guard let client else { return false }
-        do {
-            let _: Ignored = try await client.call(name, arguments: args)
-            return true
-        } catch {
-            self.error = error.localizedDescription
-            return false
-        }
+    /// A shared item as the hub answered a change to it, in place of the copy on the page.
+    func keep(_ card: SharedCard) {
+        if let index = shared.firstIndex(where: { $0.id == card.id }) { shared[index] = card } else { shared.append(card) }
+    }
+}
+
+/// The plan an item has after a move or a rename: the part of the item the page shows at once.
+private nonisolated struct MovedWork: Decodable, Sendable {
+    let horizon: String?
+    let planRank: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case horizon
+        case planRank = "plan_rank"
     }
 }

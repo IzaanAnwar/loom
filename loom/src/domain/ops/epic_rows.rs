@@ -94,6 +94,31 @@ pub fn short_title(title: &str, max: usize) -> String {
     clip(&first, max)
 }
 
+/// A name longer than this is cut again, at its first ": " or ", ".
+const NAME_CHARS: usize = 56;
+/// What has to stand before that ": " and that ", " for the cut to leave a name that says something.
+const BEFORE_COLON: usize = 18;
+const BEFORE_COMMA: usize = 28;
+
+/// An item or an ask as people call it: its title up to the first "; ", " — " or " (", and when that is still long,
+/// up to its first ": " or ", " far enough in. A cut that leaves a single word is not a name, so it is not made.
+pub fn short_name(title: &str) -> String {
+    let flat = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut = |text: &str, marks: &[&str], before: usize| {
+        let mut at: Vec<usize> = marks.iter().flat_map(|mark| text.match_indices(mark)).map(|(i, _)| i).collect();
+        at.sort_unstable();
+        at.into_iter()
+            .map(|i| text[..i].trim_end())
+            .find(|name| name.contains(' ') && name.chars().count() >= before)
+            .map(str::to_owned)
+    };
+    let name = cut(&flat, &["; ", " — ", " ("], 0).unwrap_or(flat);
+    if name.chars().count() <= NAME_CHARS {
+        return name;
+    }
+    cut(&name, &[": "], BEFORE_COLON).or_else(|| cut(&name, &[", "], BEFORE_COMMA)).unwrap_or(name)
+}
+
 /// Every open epic (an item with children, not cancelled, not finished before this week), in the order a manager
 /// reads them: at risk first, then waiting, then by ready date, not started last. Finished means every part is
 /// live, never the rolled-up stage: an epic whose own work shipped with follow-ups planned is still open.
@@ -453,5 +478,21 @@ mod tests {
         assert_eq!(short_title(t, 80), "Customer app shows what needs you first, the same everywhere…");
         assert_eq!(short_title("Hosted email — v1 mailboxes", 80), "Hosted email…");
         assert_eq!(short_title("MFA for password users", 10), "MFA for p…");
+    }
+
+    #[test]
+    fn a_short_name_is_what_people_call_the_item() {
+        for (title, name) in [
+            ("Cart page is ready the moment it opens; the total no longer jumps", "Cart page is ready the moment it opens"),
+            ("Hosted email via OpenSRS (v1) — mailboxes; billing", "Hosted email via OpenSRS"),
+            ("Infra and ops: restore drill, secret expiry warnings", "Infra and ops: restore drill, secret expiry warnings"),
+            ("Evidence checks: the one-SHA rule ignores incidental hex, and says which line it read", "Evidence checks: the one-SHA rule ignores incidental hex"),
+            ("Release records match prod: the board reads the real prod tag and orders by version", "Release records match prod"),
+            ("App redesign: every page calm and focused so people read it at a glance", "App redesign: every page calm and focused so people read it at a glance"),
+            ("acme-labs/acme: publish the source with each image release (GPLv3)", "acme-labs/acme: publish the source with each image release"),
+            ("Reports (beta)", "Reports (beta)"),
+        ] {
+            assert_eq!(short_name(title), name, "{title}");
+        }
     }
 }

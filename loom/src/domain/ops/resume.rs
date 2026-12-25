@@ -270,7 +270,8 @@ fn conversation_file(s: &Session, rt: Option<Runtime>, home: &Path) -> Option<Pa
 
 /// The runtime that wrote a conversation file: Codex keeps rollouts under `sessions/`.
 fn file_runtime(path: &Path) -> Runtime {
-    match path.to_string_lossy().contains("/sessions/") {
+    // By folder name, not by "/sessions/" in the text: Windows paths use backslashes.
+    match path.parent().is_some_and(|p| p.components().any(|c| c.as_os_str() == "sessions")) {
         true => runtime::CODEX,
         false => runtime::CLAUDE_CODE,
     }

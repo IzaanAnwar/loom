@@ -504,8 +504,13 @@ pub async fn progress(
     Ok(Json(s.db.read(move |r, ctx| ops::progress::progress(r, ctx, q.weeks)).await?))
 }
 
-pub async fn team(State(s): State<Shared>) -> ApiResult<Json<ops::progress::Team>> {
-    Ok(Json(s.db.read(ops::progress::team).await?))
+#[derive(Deserialize)]
+pub struct TeamQuery {
+    days: Option<u32>,
+}
+
+pub async fn team(State(s): State<Shared>, Query(q): Query<TeamQuery>) -> ApiResult<Json<ops::progress::Team>> {
+    Ok(Json(s.db.read(move |r, ctx| ops::progress::team(r, ctx, q.days)).await?))
 }
 
 #[derive(Deserialize)]

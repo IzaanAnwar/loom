@@ -331,6 +331,16 @@ const HOLDS_SAMPLED: usize = 40;
 
 /// The median hold of the domain's recent runs, in seconds.
 pub fn typical_hold(r: &dyn Reader, domain: &str) -> Result<Option<u64>> {
+    Ok(recent_holds(r, domain)?.map(|held| held[held.len() / 2]))
+}
+
+/// The 85th-percentile hold of the domain's recent runs, in seconds.
+pub fn hold_p85(r: &dyn Reader, domain: &str) -> Result<Option<u64>> {
+    Ok(recent_holds(r, domain)?.map(|held| held[((held.len() as f64 * 0.85).ceil() as usize).saturating_sub(1)]))
+}
+
+/// The domain's recent holds in seconds, sorted; `None` with fewer than three.
+fn recent_holds(r: &dyn Reader, domain: &str) -> Result<Option<Vec<u64>>> {
     let q = crate::store::EventQuery {
         kinds: vec![ty::LOCK_RELEASED.into()],
         subject: Some(domain.into()),
@@ -348,7 +358,7 @@ pub fn typical_hold(r: &dyn Reader, domain: &str) -> Result<Option<u64>> {
         return Ok(None);
     }
     held.sort_unstable();
-    Ok(Some(held[held.len() / 2]))
+    Ok(Some(held))
 }
 
 /// Takes a lease in turn: release-blocking work first, then first come. A waiter keeps its place by asking again;
@@ -434,6 +444,17 @@ pub fn stay_queued(tx: &mut dyn Tx, ctx: &Ctx, claim: &Claim, priority: i64) -> 
 /// Leaves the queue (a waiter that gave up or was stopped).
 pub fn leave_queue(tx: &mut dyn Tx, domain: &str, pid: i64, host: &str) -> Result<()> {
     tx.delete_lock_wait(domain, pid, host)
+}
+
+/// Every fresh place in any lease's queue: the configured domains' and those of the leases held now.
+pub fn fresh_waits(r: &dyn Reader, cfg: &crate::config::Config, now: crate::clock::Ts) -> Result<Vec<LockWait>> {
+    let held = r.locks()?.into_iter().map(|l| l.domain.split('#').next().unwrap_or(&l.domain).to_string());
+    let domains: std::collections::BTreeSet<String> = cfg.domain.keys().cloned().chain(held).collect();
+    let mut out = Vec::new();
+    for domain in domains {
+        out.extend(r.lock_waits(&domain)?.into_iter().filter(|w| w.seen_at >= now.minus(WAIT_STALE)));
+    }
+    Ok(out)
 }
 
 /// Everyone queued for a held lease now, each with its place in that queue (from 1) and the queue's length.

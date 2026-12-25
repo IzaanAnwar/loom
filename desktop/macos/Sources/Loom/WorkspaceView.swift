@@ -1,340 +1,153 @@
-// Window layout adapted from OpenBoard's ContentView.swift (MIT). See THIRD_PARTY_NOTICES.md.
-import AppKit
 import SwiftUI
 
-/// The window: the sidebar and the page side by side on one themed background. The page sits on a rounded card
-/// with the space's theme around it, and the item panel opens on the right. The window has no title bar; the
-/// traffic lights sit over the sidebar and hide with it.
+/// The window: the sidebar, the page beside it, and the open item in a panel on the right, all drawn by the app in one
+/// row under a transparent title bar. The sidebar and the panel slide in and out and keep the widths they are
+/// dragged to; ⌘K lays the search palette over everything.
 struct WorkspaceView: View {
     @Bindable var model: TodayModel
-    @AppStorage(SettingKey.sidebarWidth) private var sidebarWidth = Sidebar.defaultWidth
-    @AppStorage(SettingKey.pageFrame) private var showsFrame = true
-    @AppStorage(SettingKey.pageFrameWidth) private var frameWidth = PageFrame.defaultWidth
-    @AppStorage(SettingKey.pageCornerRadius) private var cornerRadius = PageFrame.defaultCornerRadius
-    @AppStorage(SettingKey.sidebarAutoHides) private var autoHides = true
-    @State private var isPeeking = false
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage(Preference.sidebarWidth.rawValue) private var sidebarWidth = Metrics.sidebar
+    @AppStorage(Preference.panelWidth.rawValue) private var panelWidth = Metrics.panel
+    /// Set a moment after the window opens: from then on a new page rises into place.
+    @State private var settled = false
 
-    private var inset: CGFloat {
-        showsFrame ? frameWidth.clamped(to: PageFrame.widths) : 0
+    private var shell: Shell { model.shell }
+    private var panelShown: Bool { model.selection != nil || model.shownPlan != nil }
+    /// The sidebar shows unless the panel needs its room in a narrow window; hiding it so is not saved.
+    private func sidebarHere(in width: CGFloat) -> Bool { shell.sidebarShown && !(panelShown && width < Metrics.roomForSidebarAndPanel) }
+    /// In a window too narrow even without the sidebar, the panel floats over the page's right edge.
+    private func panelFloats(in width: CGFloat) -> Bool {
+        width - (sidebarHere(in: width) ? sidebarWidth : 0) - panelWidth < Metrics.narrowestPage
     }
 
     var body: some View {
-        let width = sidebarWidth.clamped(to: Sidebar.widths)
-        let sidebarShown = model.shell.isSidebarVisible
-        ZStack(alignment: .leading) {
-            HStack(spacing: 0) {
-                if sidebarShown {
-                    SidebarView(model: model)
-                        .frame(width: width)
-                        .overlay(alignment: .trailing) {
-                            SidebarResizeHandle(width: $sidebarWidth)
-                                .offset(x: inset + SidebarResizeHandle.hitWidth / 2)
-                        }
-                        .transition(.move(edge: .leading))
-                        .zIndex(1)
-                }
-                PageCard(model: model, inset: inset, cornerRadius: cornerRadius)
-                if model.selection != nil {
-                    ItemPanel(model: model)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-            }
-            .animation(.snappy(duration: 0.25), value: model.selection)
-            if !sidebarShown && autoHides {
-                if isPeeking {
-                    PeekingSidebar(model: model, width: width) { isPeeking = false }
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                        .zIndex(2)
-                } else {
-                    // A thin strip along the left edge: pointing at it slides the sidebar in.
-                    Color.clear
-                        .frame(width: 6)
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .onHover { if $0 { isPeeking = true } }
-                }
-            }
+        // The window's own width, whatever the columns would like: it decides whether the panel floats.
+        GeometryReader { window in
+            // Whether the sidebar is on screen now, which a narrow window with the panel open can differ from the
+            // setting: the controls read the same answer as the columns, in the same pass.
+            let sidebar = sidebarHere(in: window.size.width)
+            columns(sidebar: sidebar, floating: panelFloats(in: window.size.width))
+                .frame(width: window.size.width, height: window.size.height)
+                .overlay(alignment: .topLeading) { WindowControls(model: model, sidebarShown: sidebar, lead: controlsLead) }
         }
-        .animation(.snappy(duration: 0.22), value: isPeeking)
-        .onChange(of: model.shell.isSidebarVisible) { _, _ in isPeeking = false }
-        .background(WindowControls(isHidden: !sidebarShown && !isPeeking))
-        .background { WindowBackground(model: model) }
+        .background(Ink.window)
+        .overlay { SearchPalette(model: model) }
+        .overlay(alignment: .bottom) { ActionResult(model: model) }
+        .background(WindowChrome(shell: shell))
+        .environment(\.avatarHues, model.avatarHues)
         .ignoresSafeArea()
-        .overlay {
-            if model.search {
-                SearchPalette(model: model)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-            }
-        }
-        .animation(.snappy(duration: 0.18), value: model.search)
+        // The first click on the window, coming from another app, also works the control under it.
+        .allowsWindowActivationEvents(true)
         .sheet(isPresented: $model.create) { NewItemView(model: model) }
-        .safeAreaInset(edge: .bottom) {
-            if let error = model.error, model.snapshot != nil {
-                HStack {
-                    Label(error, systemImage: "exclamationmark.circle")
-                    Spacer()
-                    Button("Dismiss") { model.error = nil }
-                }
-                .padding(10)
-                .background(.bar)
-            }
-        }
-        .onOpenURL { url in
-            guard url.scheme == "loom", url.host == "item",
-                  let id = url.pathComponents.last, id.hasPrefix("shared:") else { return }
-            Task {
-                await model.reloadShared()
-                model.page = .shared
-                model.select(.shared(id))
-            }
-        }
+        .onOpenURL { url in Task { await model.open(url) } }
         // Done today ends at local midnight even while the window stays open.
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             Task { await model.refresh() }
         }
         .task { await model.watch() }
-    }
-}
-
-/// The hidden sidebar, slid in over the page while the pointer is on it.
-private struct PeekingSidebar: View {
-    let model: TodayModel
-    let width: CGFloat
-    let dismiss: () -> Void
-    @State private var leaveTask: Task<Void, Never>?
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        SidebarView(model: model)
-            .frame(width: width)
-            .background { WindowBackground(model: model).clipShape(shape) }
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(.separator.opacity(0.7), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.25), radius: 18, y: 6)
-            .padding(4)
-            .onHover { inside in
-                leaveTask?.cancel()
-                guard !inside else { return }
-                // A short grace period, so crossing to a popover or menu doesn't close it.
-                leaveTask = Task {
-                    try? await Task.sleep(for: .milliseconds(350))
-                    if !Task.isCancelled { dismiss() }
-                }
+        .task(id: model.client != nil) { await model.loadTeammates() }
+        .onChange(of: model.windowRequest) { _, request in
+            guard let request else { return }
+            model.windowRequest = nil
+            switch request {
+            case .agent(let id), .shared(let id): openWindow(id: "item", value: id)
             }
+        }
+        .onChange(of: model.settingsRequests) { openSettings() }
     }
-}
 
-/// The sidebar material with the space's theme over it, behind the whole window. Empty parts of it (the frame
-/// around the page) drag the window, as a title bar would.
-private struct WindowBackground: View {
-    let model: TodayModel
-    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .window
-    @Environment(\.colorScheme) private var systemScheme
+    private func columns(sidebar: Bool, floating: Bool) -> some View {
+        HStack(spacing: 0) {
+            if sidebar {
+                SidebarView(model: model)
+                    .frame(width: sidebarWidth)
+                    .overlay(alignment: .trailing) {
+                        Rectangle().fill(Ink.line).frame(width: 1)
+                            .overlay { ResizeHandle(width: $sidebarWidth, range: Metrics.sidebarRange, growsRight: true) }
+                    }
+                    // Under Reduce Motion it is gone in the click's frame: fading, it would sit over the page that
+                    // has already taken its room.
+                    .transition(Motion.reduced ? .asymmetric(insertion: .opacity.animation(Motion.fade), removal: .identity)
+                                               : .move(edge: .leading))
+            }
+            page
+                .frame(minWidth: Metrics.narrowestPage, maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.barLead, sidebar ? 0 : controlsLead + WindowControls.width - Metrics.barInset)
+            if panelShown && !floating { panel }
+        }
+        .overlay(alignment: .trailing) {
+            if panelShown && floating { panel.compositingGroup().elevation(.floating) }
+        }
+        .motion(sidebar ? Motion.sidebar : Motion.exit, value: sidebar)
+    }
 
-    var body: some View {
+    /// Where the window's controls start: after the traffic lights, or at the edge in full screen.
+    private var controlsLead: CGFloat { shell.fullScreen ? 14 : 80 }
+
+    private var panel: some View {
+        ItemPanelColumn(model: model)
+            .frame(width: panelWidth)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Ink.line).frame(width: 1)
+                    .overlay { ResizeHandle(width: $panelWidth, range: Metrics.panelRange, growsRight: false) }
+            }
+            // It leaves as one piece, sliding off quicker than it came; under Reduce Motion it is gone in the click's frame.
+            .transition(.asymmetric(insertion: .identity, removal: Motion.reduced ? .identity : .move(edge: .trailing).animation(Motion.exit)))
+    }
+
+    /// The page showing. The old one is gone at once; the new one's content rises under a bar that stays put
+    /// (`PageFrame`), except for the first page the window shows.
+    private var page: some View {
         ZStack {
-            SidebarMaterial()
-            if tint != .off {
-                ThemeBackground(theme: model.spaceTheme)
-            }
-        }
-        .environment(\.colorScheme, model.spaceScheme(tint: tint) ?? systemScheme)
-        .contentShape(Rectangle())
-        .gesture(WindowDragGesture())
-    }
-}
-
-/// The page on a rounded card inset by the frame width, under a slim header with its title and space.
-private struct PageCard: View {
-    let model: TodayModel
-    let inset: CGFloat
-    let cornerRadius: Double
-    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .window
-
-    var body: some View {
-        let card = RoundedRectangle(cornerRadius: inset > 0 ? cornerRadius.clamped(to: PageFrame.cornerRadii) : 0, style: .continuous)
-        VStack(spacing: 0) {
-            PageHeader(model: model)
-            Divider()
             model.page.view(model: model)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .id(model.page == .agent ? "agent:\(model.shownAgent ?? "")" : model.page.rawValue)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            ZStack {
-                Color(nsColor: .windowBackgroundColor)
-                if tint == .window { ThemeBackground(theme: model.spaceTheme, isWash: true) }
+        .environment(\.animatesPageEntrance, settled)
+        .task {
+            try? await Task.sleep(for: .seconds(1))
+            settled = true
+        }
+        .overlay(alignment: .topTrailing) {
+            if let hidden = model.snapshot?.hidden, hidden["reason"].string == "agent_session" {
+                OpenedByAgent(session: hidden["session"].string ?? "an agent").padding(.top, 14).padding(.trailing, 16)
             }
         }
-        .clipShape(card)
-        .overlay {
-            if inset > 0 { card.strokeBorder(.separator.opacity(0.7), lineWidth: 0.5) }
-        }
-        .shadow(color: .black.opacity(inset > 0 ? 0.12 : 0), radius: 2, y: 1)
-        .padding(inset)
+        .clipped()
     }
 }
 
-/// The page's breadcrumb: the sidebar button while the sidebar is hidden, the space, then the page.
-private struct PageHeader: View {
+/// In a window an agent session opened: says so on every page.
+private struct OpenedByAgent: View {
+    let session: String
+
+    var body: some View {
+        Label("Opened by \(session)", systemImage: "lock.fill")
+            .labelStyle(.titleAndIcon)
+            .foregroundStyle(Ink.ask)
+            .padding(.horizontal, 8)
+            .help("\(session) started this copy of loom from a terminal. Your decisions are hidden here.")
+    }
+}
+
+/// The sidebar button and search, pinned beside the traffic lights: they stay put while the sidebar slides in and out
+/// under them, as in Mail and Finder.
+private struct WindowControls: View {
     let model: TodayModel
+    let sidebarShown: Bool
+    let lead: CGFloat
+
+    static let width: CGFloat = 28 * 2 + 2 + 8
 
     var body: some View {
-        HStack(spacing: 10) {
-            if !model.shell.isSidebarVisible {
-                Color.clear.frame(width: Sidebar.trafficLightsWidth - 20)
-                SidebarToggle(model: model)
+        HStack(spacing: 2) {
+            IconButton("sidebar.left", help: sidebarShown ? "Hide the Sidebar (⌃⌘S)" : "Show the Sidebar (⌃⌘S)") {
+                // Hidden only for the panel's sake: showing it again closes the panel.
+                if model.shell.sidebarShown && !sidebarShown { model.select(nil) } else { model.toggleSidebar() }
             }
-            if let space = model.shell.space {
-                Label(space.name, systemImage: model.shell.style(of: space.key)?.icon.nilIfEmpty ?? "folder")
-                    .foregroundStyle(.secondary)
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            Label(model.page.title, systemImage: model.page.symbol)
-                .font(.system(size: 13, weight: .semibold))
-            Spacer()
+            IconButton("magnifyingglass", help: "Search (⌘K)") { model.search = true }
         }
-        .font(.system(size: 13))
-        .padding(.horizontal, 16)
-        .frame(height: 40)
-        .contentShape(Rectangle())
-        .gesture(WindowDragGesture())
-    }
-}
-
-extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
-}
-
-/// Drags the sidebar's inner edge to resize it.
-private struct SidebarResizeHandle: View {
-    static let hitWidth: CGFloat = 9
-    @Binding var width: Double
-    @State private var startWidth: Double?
-    @State private var isHovered = false
-
-    var body: some View {
-        let isActive = isHovered || startWidth != nil
-        Capsule()
-            .fill(startWidth != nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary.opacity(0.6)))
-            .frame(width: 2)
-            .padding(.vertical, 24)
-            .opacity(isActive ? 1 : 0)
-            .animation(.easeOut(duration: 0.15), value: isActive)
-            .frame(width: Self.hitWidth)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .pointerStyle(.columnResize)
-            .onHover { isHovered = $0 }
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        let start = startWidth ?? width
-                        startWidth = start
-                        width = (start + value.translation.width).clamped(to: Sidebar.widths)
-                    }
-                    .onEnded { _ in startWidth = nil }
-            )
-            .help("Drag to resize the sidebar")
-    }
-}
-
-/// Shows or hides the window's close, minimize and zoom buttons.
-private struct WindowControls: NSViewRepresentable {
-    let isHidden: Bool
-
-    func makeNSView(context: Context) -> NSView { NSView() }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        let hidden = isHidden
-        DispatchQueue.main.async {
-            for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                view.window?.standardWindowButton(kind)?.isHidden = hidden
-            }
-        }
-    }
-}
-
-/// The agent board: this laptop's agent items, in plan lanes like the shared board, or the finished ones.
-struct AgentBoardView: View {
-    let model: TodayModel
-
-    var body: some View {
-        BoardView(model: model, kind: .agent)
-    }
-}
-
-/// The shared board: the team's items on the hub, in plan lanes.
-struct SharedBoardView: View {
-    let model: TodayModel
-
-    var body: some View {
-        BoardView(model: model, kind: .shared)
-            .task {
-                while !Task.isCancelled {
-                    await model.reloadShared()
-                    try? await Task.sleep(for: .seconds(2))
-                }
-            }
-    }
-}
-
-private struct NewItemView: View {
-    let model: TodayModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var title = ""
-    @State private var notes = ""
-    @State private var assignee = ""
-    @State private var parent = ""
-    @State private var horizon = "now"
-    @State private var labels = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("New shared item").font(.headline)
-            TextField("Title", text: $title).focused($focused)
-            Picker("Assignee", selection: $assignee) {
-                Text("Nobody").tag("")
-                ForEach(model.teammates) { person in Text(person.label).tag(person.id) }
-            }
-            Picker("Module", selection: $parent) {
-                Text("None").tag("")
-                ForEach(model.shared.filter { $0.isOpen }) { item in Text(item.title).tag(item.id) }
-            }
-            Picker("Plan", selection: $horizon) {
-                ForEach(Lane.allCases) { lane in Text(lane.title).tag(lane.rawValue) }
-            }
-            .pickerStyle(.segmented)
-            TextField("Labels", text: $labels, prompt: Text("docs, release"))
-            TextField("Description", text: $notes, axis: .vertical).lineLimit(3...8)
-            if let space = model.shell.space {
-                Label("In \(space.name)", systemImage: "folder").font(.caption).foregroundStyle(.secondary)
-            }
-            if let error = model.error { Text(error).foregroundStyle(.secondary) }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Create") {
-                    Task {
-                        let created = await model.newItem(
-                            title: title, body: notes,
-                            assignee: assignee.isEmpty ? nil : assignee,
-                            parent: parent.isEmpty ? nil : parent,
-                            horizon: horizon,
-                            labels: labels.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                        )
-                        if created { dismiss() }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isActing)
-            }
-        }
-        .padding(20)
-        .frame(width: 440)
-        .onAppear { focused = true }
-        .task { await model.loadTeammates() }
+        .padding(.leading, lead)
+        .frame(height: Metrics.bar)
     }
 }

@@ -31,10 +31,11 @@ pub struct Coord {
     pub files: Vec<super::file_claim::held::FileHold>,
     pub processes: Vec<ProcessView>,
     pub queue: Vec<Waiting>,
-    /// Builders live against the limit.
     /// Builders live in the shared pool against its limit; `pools` are the other accounts'.
     pub builders: u32,
     pub builders_limit: u32,
+    /// The pool holds no more: a new builder waits in the queue. loom decides; the apps show it.
+    pub builders_full: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pools: Vec<PoolLoad>,
     pub typical_builder_secs: Option<u64>,
@@ -121,6 +122,7 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, processes: Vec<ProcessView>) -> Result<Co
         let n = live_in(r, ctx.cfg, &Pool::Named(name.clone()))?.len() as u32;
         pools.push(PoolLoad { name: name.clone(), builders: n, limit: p.builders });
     }
+    let builders_limit = super::capacity::builders_limit(r, ctx.cfg)?;
     Ok(Coord {
         pools,
         at: ctx.now,
@@ -131,9 +133,28 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, processes: Vec<ProcessView>) -> Result<Co
         processes,
         queue: super::queue::view(r, ctx)?,
         builders: live.len() as u32,
-        builders_limit: super::capacity::builders_limit(r, ctx.cfg)?,
+        builders_limit,
+        builders_full: super::capacity::at_limit(live.len() as u32, builders_limit),
         typical_builder_secs: super::queue::typical(r, ctx.now)?,
         qa: super::lock::qa_slot(r, ctx.cfg, ctx.now)?,
         external: external(r, ctx)?,
     })
+}
+
+/// A claim on a PR, an item or a branch, with the name of the session that holds it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HeldClaim {
+    #[serde(flatten)]
+    pub claim: Claim,
+    pub session_name: String,
+}
+
+/// Every session's claims, each with who holds it, so the owner can free one a stopped session left.
+pub fn held_claims(r: &dyn Reader) -> Result<Vec<HeldClaim>> {
+    let mut out = Vec::new();
+    for claim in r.claims(None)? {
+        let session_name = super::msg::handle(r, &super::msg::Member::main(&claim.session_id))?;
+        out.push(HeldClaim { claim, session_name });
+    }
+    Ok(out)
 }

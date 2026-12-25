@@ -24,7 +24,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 29;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -66,6 +66,8 @@ pub struct RunQuery {
     pub started_after: Option<Ts>,
     /// Only runs whose `last_seen_at` is before this.
     pub seen_before: Option<Ts>,
+    /// Only runs whose `last_seen_at` is at or after this.
+    pub seen_after: Option<Ts>,
     pub domain: Option<String>,
     pub limit: Option<usize>,
     /// Newest start first (with `limit`, the latest runs).
@@ -94,6 +96,8 @@ pub struct DecisionQuery {
     /// Only decisions whose `unblocks` ends naming this PR url (as `ops::gate::pr_of` reads it); a
     /// superset the caller still checks with `pr_of`.
     pub unblocks_pr: Option<String>,
+    /// Only decisions asked by this session.
+    pub asked_by_session: Option<String>,
 }
 
 /// What the sync's PR list compares a stored PR with (`Reader::pr_marks`): its columns, not its checks.
@@ -179,7 +183,14 @@ pub struct FeedQuery {
     /// Only rows some event changed after this seq: what is new since a live client's last read.
     pub changed_after: Option<i64>,
     pub kinds: Vec<String>,
+    /// Rows left out by kind and verb, as `("ci", "passed")`.
+    pub except: Vec<(String, String)>,
     pub work_id: Option<String>,
+    /// Only rows linked to one of these items.
+    pub work_ids: Vec<String>,
+    /// Only each linked item's newest row, of the `work_ids` items when some are named; a row newest for two items
+    /// comes once.
+    pub newest_per_work: bool,
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub person: Option<String>,
@@ -308,6 +319,11 @@ pub trait Reader {
     fn event(&self, seq: i64) -> Result<Option<Event>>;
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>>;
     fn last_seq(&self) -> Result<i64>;
+    /// Moves on every commit to the database, by this connection or another (a hook's delivery included).
+    fn data_mark(&self) -> Result<(i64, i64)>;
+    /// The seq and kind of each event after `after_seq`, oldest first, at most `limit`: what happened, never the
+    /// events' data.
+    fn event_kinds(&self, after_seq: i64, limit: usize) -> Result<Vec<(i64, String)>>;
     /// An event with this dedupe key exists.
     fn has_dedupe(&self, key: &str) -> Result<bool>;
     fn issue(&self, reference: &str) -> Result<Option<GhIssue>>;
@@ -323,6 +339,17 @@ pub trait Reader {
     fn issue_links(&self, work_id: Option<&str>) -> Result<Vec<IssueLink>>;
     /// Every area claim, or one session's.
     fn area_claims(&self, session_id: Option<&str>) -> Result<Vec<AreaClaim>>;
+    fn resident(&self, id: &str) -> Result<Option<Resident>>;
+    fn resident_by_agent(&self, agent_id: &str) -> Result<Option<Resident>>;
+    fn resident_by_full_name(&self, full_name: &str) -> Result<Option<Resident>>;
+    /// Every resident ever given `name` (case-insensitive), oldest first.
+    fn residents_named(&self, name: &str) -> Result<Vec<Resident>>;
+    /// A session's residents, oldest first.
+    fn residents_of_session(&self, session_id: &str) -> Result<Vec<Resident>>;
+    /// The newest residents, newest first.
+    fn residents_newest(&self, limit: usize) -> Result<Vec<Resident>>;
+    /// Every room-map desk, by handle.
+    fn room_desks(&self) -> Result<Vec<RoomDesk>>;
     fn hold(&self, id: &str) -> Result<Option<Hold>>;
     /// Oldest first.
     fn holds(&self, q: &HoldQuery) -> Result<Vec<Hold>>;
@@ -338,6 +365,9 @@ pub trait Reader {
     fn run_cache(&self, key: &str) -> Result<Option<CachedRun>>;
     /// Each work item's newest event time.
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>>;
+    /// When an item's newest event of these kinds happened, read from the (work, kind) index and that event's time
+    /// alone, never its data.
+    fn newest_at(&self, work_id: &str, kinds: &[&str]) -> Result<Option<Ts>>;
     /// Each item's newest fact's seq (`truth::FACT_KINDS` less echoes), from the `work_activity` rollup.
     fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>>;
     /// Each work item's newest act by an agent or a person (seq, time): no sync, import, usage, claim or
@@ -415,7 +445,12 @@ pub trait Tx: Reader {
 
     /// Appends one event. `None` when its `dedupe` key already exists (nothing is written).
     fn insert_event(&mut self, ev: &NewEvent, id: &str, ts: Ts) -> Result<Option<Event>>;
-    fn set_delivered(&mut self, seqs: &[i64], session_id: &str, at: Ts) -> Result<Vec<i64>>;
+    fn set_delivered(&mut self, seqs: &[i64], session_id: &str, at: Ts) -> Result<Vec<i64>> {
+        self.set_delivered_to(seqs, session_id, None, at)
+    }
+    /// Marks items delivered, and on a letter (`msg.received`) records whom it reached: `agent`, or its session
+    /// when `None` (`delivered_to`).
+    fn set_delivered_to(&mut self, seqs: &[i64], session_id: &str, agent: Option<&str>, at: Ts) -> Result<Vec<i64>>;
     fn set_inbox_target(&mut self, seq: i64, session_id: &str) -> Result<()>;
 
     fn upsert_actor(&mut self, a: &Actor) -> Result<()>;
@@ -506,6 +541,11 @@ pub trait Tx: Reader {
     /// Marks a live hold released; false when it was not live.
     fn release_hold(&mut self, id: &str, at: Ts, why: &str) -> Result<bool>;
     fn delete_area_claim(&mut self, repo: &str, glob: Option<&str>) -> Result<bool>;
+    /// Stores a newly named resident (projection of `resident.named`).
+    fn put_resident(&mut self, r: &Resident) -> Result<()>;
+    /// Stores a room-map desk, replacing the handle's.
+    fn put_room_desk(&mut self, d: &RoomDesk) -> Result<()>;
+    fn delete_room_desk(&mut self, handle: &str) -> Result<bool>;
     /// Replaces the row and adds its items (an item once linked stays).
     fn put_feed(&mut self, row: &FeedRow) -> Result<()>;
     fn delete_feed(&mut self, id: &str) -> Result<()>;

@@ -54,135 +54,6 @@ internal static class Act
     }
 }
 
-/// <summary>Decisions: what is open (the owner's answers, a typed answer, Explain more, Done), answered (change the
-/// answer, Done, Drop), done and dropped; the owner's away status; a plan an agent approved waits here for the
-/// owner's own Approve and create.</summary>
-public sealed class DecisionsPage : RemotePage
-{
-    private readonly Segmented state = new("decisions", ["Open", "Answered", "Done", "Dropped"]);
-    private JsonElement? now;
-
-    public DecisionsPage(MainWindow shell) : base(shell, "decisions-page") => state.Changed += Reload;
-
-    protected override (string, object?) Source => ("decision.list", new { state = state.Value.ToLowerInvariant() });
-
-    public override void Shown()
-    {
-        base.Shown();
-        _ = LoadNowAsync();
-    }
-
-    private async Task LoadNowAsync()
-    {
-        now = await Act.Run(Shell, "now.get", null);
-        Draw();
-    }
-
-    protected override FrameworkElement Build(JsonElement data)
-    {
-        var rows = data.List().Select(Row).ToList();
-        return Paged("Decisions", Ui.Columns("auto, *, auto", state.Element, new Grid(), Away()), Section($"{state.Value} decisions", rows));
-    }
-
-    private FrameworkElement Away()
-    {
-        if (now is { } view && view.Bool("away"))
-        {
-            var until = view.Field("presence")?.Str("away_until");
-            return Ui.Row(8, Ui.Caption($"Away until {until}"), Ui.Button("I’m back", () => _ = SetAway(null)).Id("presence-back"));
-        }
-        var away = new DropDownButton { Content = "Away" }.Id("presence-away");
-        var menu = new MenuFlyout();
-        foreach (var span in new[] { "2h", "12h", "1d", "3d" }) menu.Items.Add(Ui.Item($"For {span}", () => _ = SetAway(span), null, $"away-{span}"));
-        away.Flyout = menu;
-        return away;
-    }
-
-    private async Task SetAway(string? span)
-    {
-        now = await Act.Run(Shell, "presence.set", span is null ? new { } : new { away_for = span }) ?? now;
-        Draw();
-    }
-
-    private UIElement Row(JsonElement decision)
-    {
-        var id = decision.Str("id") ?? "";
-        var header = Ui.Row(8, Ui.Mono(id));
-        if (decision.Str("gate_for") is { } gate) header.Children.Add(Ui.Chip($"{gate.Capitalized()} gate", Ui.CautionSoft));
-        header.Children.Add(Ui.Text(decision.Str("what") ?? "", 15, FontWeights.SemiBold, wrap: true));
-        var column = Ui.Column(6, Ui.Columns("*, auto", header, Ui.Caption(Ui.Ago(decision.Str("opened_at")))),
-            Ui.Prose(decision.Str("ask") ?? ""), Ui.Prose(decision.Str("unblocks") ?? "", Ui.TextSecondary));
-        if (decision.Str("answer") is { } answer)
-        {
-            column.Children.Add(Ui.Caption($"Answered “{answer}” by {decision.Str("answered_by")} {Ui.Ago(decision.Str("answered_at"))}"));
-        }
-        var actions = Ui.Row(8);
-        switch (decision.Str("state"))
-        {
-            case "open":
-                var options = decision.List("options").Select(o => o.GetString() ?? "").ToList();
-                if (options.Count == 0) options = ["Approve", "Reject"];
-                for (var index = 0; index < options.Count; index++)
-                {
-                    var label = options[index];
-                    var button = Ui.Button(label, () => _ = Answer(id, label), accent: index == 0).Id($"decide-{id}-{index}", label);
-                    button.IsEnabled = !Model.IsActing;
-                    actions.Children.Add(button);
-                }
-                actions.Children.Add(Ui.Button("Type an answer…", () => _ = Typed(id)).Id($"typed-{id}"));
-                actions.Children.Add(Ui.Button("Explain more", () => _ = Then(Act.Run(Shell, "decision.explain", new { id }))).Id($"explain-{id}"));
-                actions.Children.Add(Ui.Button("Done", () => _ = Then(Act.Run(Shell, "decision.done", new { id }))).Id($"done-{id}"));
-                break;
-            case "answered":
-                actions.Children.Add(Ui.Button("Change the answer…", () => _ = Supersede(id)).Id($"supersede-{id}"));
-                actions.Children.Add(Ui.Button("Done", () => _ = Then(Act.Run(Shell, "decision.done", new { id }))).Id($"done-{id}"));
-                actions.Children.Add(Ui.Button("Drop", () => _ = Then(Act.Run(Shell, "decision.drop", new { id }))).Id($"drop-{id}"));
-                break;
-        }
-        actions.Children.Add(Ui.Button("Details", () => _ = Details(id)).Id($"details-{id}"));
-        column.Children.Add(actions);
-        return Ui.Card(column).Id($"decision-row-{id}");
-    }
-
-    private async Task Then(Task<JsonElement?> act)
-    {
-        await act;
-        Reload();
-    }
-
-    private async Task Answer(string id, string answer)
-    {
-        await Model.AnswerAsync(id, answer);
-        Reload();
-    }
-
-    private async Task Typed(string id)
-    {
-        if (await Act.Ask(Shell, $"Answer {id}", "Your answer") is { Length: > 0 } text) await Answer(id, text.Trim());
-    }
-
-    private async Task Supersede(string id)
-    {
-        if (await Act.Ask(Shell, $"Change the answer to {id}", "New answer") is not { Length: > 0 } answer) return;
-        var reason = await Act.Ask(Shell, $"Change the answer to {id}", "Why it changed") ?? "";
-        await Then(Act.Run(Shell, "decision.supersede", new { id, answer = answer.Trim(), reason = reason.Trim() }));
-    }
-
-    /// <summary>The decision with its events and answers; a plan an agent approved waits for the owner's own create.</summary>
-    private async Task Details(string id)
-    {
-        if (await Act.Run(Shell, "decision.get", new { id }) is not { } view) return;
-        var content = Ui.Column(10);
-        if (view.Bool("owner_confirms") && view.Field("decision")?.Str("work_id") is { } work)
-        {
-            content.Children.Add(Ui.Prose("An agent approved this plan for you. It waits for your own Approve and create."));
-            content.Children.Add(Ui.Button("Approve and create", () => _ = Then(Act.Run(Shell, "plan.approve", new { id = work, decision = id })), accent: true).Id($"plan-approve-{id}"));
-        }
-        content.Children.Add(JsonView.Build(view));
-        await Act.Show(Shell, id, content);
-    }
-}
-
 /// <summary>Agents and runs: live and recent agents (message a session, its claims, areas and name), coordination,
 /// capacity and the team's merged and open PRs.</summary>
 public sealed class RunsPage : RemotePage
@@ -290,37 +161,6 @@ public sealed class RunsPage : RemotePage
     }
 }
 
-/// <summary>What happened, newest first: pushes, PRs, CI, deploys, releases, stage changes, evidence, decisions and
-/// room messages, from facts (feed.get).</summary>
-public sealed class FeedPage : RemotePage
-{
-    private readonly Segmented kind = new("feed", ["All", "PR", "CI", "Release", "Decision", "Room"]);
-
-    public FeedPage(MainWindow shell) : base(shell, "feed-page") => kind.Changed += Reload;
-
-    protected override (string, object?) Source => kind.Value == "All"
-        ? ("feed.get", new { limit = 100 })
-        : ("feed.get", new { limit = 100, kind = kind.Value.ToLowerInvariant() });
-
-    protected override FrameworkElement Build(JsonElement data)
-    {
-        var lines = (data.ValueKind == JsonValueKind.Array ? data.List() : data.List("lines")).Select(line =>
-        {
-            var works = string.Join(", ", line.List("works").Select(w => w.Str("id")));
-            var row = Ui.Column(2, Ui.Columns("*, auto", Ui.Prose(line.Str("text") ?? ""), Ui.Caption(Ui.Ago(line.Str("at")))),
-                Ui.Caption($"{line.Str("who")} · {line.Str("kind")} · {line.Str("repo")} {works}"));
-            if (line.Field("pr") is { } pr && pr.Str("url") is { } url)
-            {
-                var link = new HyperlinkButton { Content = $"#{pr.Num("number")} {pr.Str("title")}", Padding = new Thickness(0) };
-                link.Click += (_, _) => Ui.Open(url);
-                row.Children.Add(link);
-            }
-            return (UIElement)row.Margin(8, 4, 8, 4);
-        }).ToList();
-        return Paged("Feed", kind.Element, Section("Newest first", lines, "Nothing happened yet."));
-    }
-}
-
 /// <summary>An item's own page: where it stands, the next step, its proofs, PRs, decisions, comments and handoff,
 /// with comment, handoff, plan and PR link actions (work.*). Opened from the item panel.</summary>
 public sealed class WorkPage : RemotePage
@@ -365,7 +205,7 @@ public sealed class WorkPage : RemotePage
             return (UIElement)Ui.Columns("*, auto", link, Ui.Button("Not this item's", () => _ = Then(Act.Run(Shell, "work.pr.dismiss", new { id, pr = url }))));
         }).ToList();
         parts.Add(Section("Pull requests", prs));
-        parts.Add(Section("Decisions", data.List("decisions").Select(d => (UIElement)Line(d.Str("what") ?? "", d.Str("id"), d.Str("state"), d.Str("answer"))).ToList()));
+        parts.Add(Section("Decisions", data.List("decisions").Select(d => (UIElement)Line(d.Str("what") ?? "", d.Str("id"), d.Str("state"), d.Str("answer") is null ? null : d.Str("answered_words"))).ToList()));
         parts.Add(Section("Evidence", data.List("evidence").Select(e => (UIElement)Line(e.First("summary", "kind") ?? "", e.Str("kind"), Ui.Ago(e.Str("at")))).ToList()));
         parts.Add(Section("Comments", data.List("comments").Select(c => (UIElement)Ui.Column(2, Ui.Columns("*, auto", Ui.BodyStrong(c.First("author", "actor_id") ?? ""), Ui.Caption(Ui.Ago(c.Str("at")))),
             Ui.Prose(c.Str("body_md") ?? c.Str("body") ?? "")).Margin(8, 4, 8, 4)).ToList()));

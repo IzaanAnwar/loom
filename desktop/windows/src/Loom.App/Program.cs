@@ -1,4 +1,3 @@
-// Start-up, adapted from OpenBoard's Program.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Diagnostics;
 using Loom.Core;
 using Microsoft.UI.Dispatching;

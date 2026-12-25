@@ -5,14 +5,16 @@ use loom::clock::SystemClock;
 use loom::config::Config;
 use loom::contract::{
     AgentEdit, AgentListArgs, AgentOrder, ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn,
-    HistoryEntry, ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit,
-    SharedId, SharedItem, Space,
+    ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit, SharedId, SharedItem,
+    Space,
 };
+use loom::domain::event::refreshes_pages;
 use loom::domain::input::WorkEdit;
 use loom::domain::item_key::Labels;
-use loom::domain::model::{Event, Source};
+use loom::domain::model::Source;
+use loom::domain::ops::today_board::AgentFilter;
 use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
-use loom::domain::ops::{today, today_board, work};
+use loom::domain::ops::{timeline, today_board, work};
 use loom::error::{Error, Result};
 use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
 use loom::gh::host as github;
@@ -139,6 +141,8 @@ pub(crate) struct Runtime {
     config_file: Option<PathBuf>,
     /// A Connect GitHub sign-in waiting for its code; the device code never leaves this process.
     sign_in: Option<(Endpoints, DeviceCode)>,
+    /// The town the page reads, kept between its reads.
+    place: crate::town::Place,
 }
 
 impl Runtime {
@@ -167,7 +171,7 @@ impl Runtime {
         } else {
             Some(desktop::spawn(paths.database, app.cfg.clone(), config_file.clone())?)
         };
-        Ok(Self { app, poller, live_link, config_file, sign_in: None })
+        Ok(Self { app, poller, live_link, config_file, sign_in: None, place: Default::default() })
     }
 
     /// One call from the apps. Whatever names an item in its arguments is read as one where it is looked up; the
@@ -195,34 +199,46 @@ impl Runtime {
     }
 
     fn run(&mut self, operation: Operation, args: Value) -> Result<Value> {
+        if crate::town::handles(operation) {
+            return self.place.dispatch(&mut self.app, operation, args);
+        }
         if crate::pages::handles(operation) {
             return crate::pages::dispatch(&mut self.app, operation, args)
                 .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));
         }
         match operation {
             Operation::Today => {
-                empty(args)?;
-                value(self.app.read(today::today)?)
+                let link_refused = self.live_link.as_ref().and_then(desktop::LiveLink::denied).is_some();
+                crate::views::today(&mut self.app, arguments(args)?, link_refused)
             }
+            Operation::WorkSince => crate::views::work_since(&mut self.app, arguments(args)?),
             Operation::AgentList => {
                 let args: AgentListArgs = arguments(args)?;
-                value(self.app.read(|r, _| today_board::agent_board(r, args.done))?)
+                let filter = if args.done { AgentFilter::Done } else { AgentFilter::Open };
+                crate::views::agent_board(&mut self.app, filter)
             }
+            Operation::AgentLink => crate::views::link(&mut self.app, arguments(args)?),
             Operation::TeamList => {
                 empty(args)?;
                 value(self.hub()?.teammates()?)
             }
             Operation::AgentGet => {
                 let args: ItemArgs = arguments(args)?;
-                self.app.read(|r, _| {
+                self.app.read(|r, ctx| {
                     let detail = work::show(r, &args.id)?;
                     let shared_id = today_board::linked_id(r, &detail.work.id)?;
                     // Every change the item ever had, not only the newest events `work show` keeps.
-                    let events =
-                        r.events(&EventQuery { work_id: Some(detail.work.id.clone()), ..Default::default() })?;
-                    let history = item_history(&events);
+                    let events = r.events(&EventQuery { work_id: Some(detail.work.id.clone()), ..Default::default() })?;
+                    let history = timeline::history(&events);
+                    let entries = timeline::of_work(r, ctx, &detail.work.id, &events, &history)?;
+                    let moved_by = detail.work.stage_cause.as_ref().and_then(|cause| timeline::moved_by(&cause.kind, detail.prs.first().map(|pr| pr.number)));
                     let handoff = loom::domain::ops::handoff::get(r, &detail.work.id)?;
-                    Ok(json!({"detail": detail, "shared_id": shared_id, "history": history, "handoff": handoff}))
+                    let short = loom::domain::ops::epic_rows::short_name(&detail.work.title);
+                    let mirror_to = loom::domain::ops::comment::mirror_target(r, &detail.work)?;
+                    Ok(json!({
+                        "detail": detail, "short": short, "shared_id": shared_id, "history": history, "timeline": entries,
+                        "moved_by": moved_by, "handoff": handoff, "mirror_to": mirror_to,
+                    }))
                 })
             }
             Operation::AgentOrder => {
@@ -254,7 +270,7 @@ impl Runtime {
                 if let Some(denied) = self.live_link.as_ref().and_then(desktop::LiveLink::denied) {
                     return Err(denied);
                 }
-                value(self.app.read(|r, _| desktop::cached(r))?)
+                self.app.read(crate::views::shared_list)
             }
             Operation::SharedCreate
             | Operation::SharedOrder
@@ -276,7 +292,9 @@ impl Runtime {
                     _ => hub.jira_shared(arguments(args)?)?,
                 };
                 self.keep(&hub, &item)?;
-                value(item)
+                // The changed item in the shape `shared.list` gives it, so the page puts it in place as it is.
+                let marked = self.app.read(|r, ctx| crate::views::mark_shared(r, ctx, json!([item])))?;
+                Ok(marked.as_array().and_then(|cards| cards.first()).cloned().unwrap_or(Value::Null))
             }
             Operation::ChangesPoll => {
                 let denied = self.live_link.as_ref().and_then(desktop::LiveLink::denied);
@@ -404,7 +422,7 @@ pub(crate) fn require_owner(ctx: &Ctx) -> Result<()> {
 }
 
 pub(crate) fn ask_native(r: &dyn Reader) -> Result<bool> {
-    Ok(r.meta(loom::owner::META_KEY)?.as_deref() != Some("off"))
+    loom::owner::proof_on(r)
 }
 
 fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model::Decision> {
@@ -483,54 +501,6 @@ fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
     })
 }
 
-fn item_history(events: &[Event]) -> Vec<HistoryEntry> {
-    use loom::domain::event::ty;
-    let mut before = serde_json::Map::new();
-    let mut history = Vec::new();
-    for event in events {
-        if event.kind == ty::WORK_CREATED {
-            if let Some(fields) = event.data.as_object() {
-                before.extend(fields.clone());
-            }
-        } else if event.kind == ty::WORK_EDITED {
-            let fields =
-                event.data.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-            for field in fields {
-                let change = &event.data["changes"][field];
-                if let Some(new) = change.get("new").or_else(|| event.data.get(field)) {
-                    let prior = before.insert(field.to_owned(), new.clone()).unwrap_or_default();
-                    let old = change.get("old").cloned().unwrap_or(prior);
-                    history.push(HistoryEntry {
-                        field: field.to_owned(),
-                        old,
-                        new: new.clone(),
-                        actor: event.actor_id.clone(),
-                        at: event.ts,
-                    });
-                }
-            }
-        } else if event.kind == ty::WORK_PLANNED && event.data["from"] != event.data["to"] {
-            history.push(HistoryEntry {
-                field: "plan".into(),
-                old: event.data["from"].clone(),
-                new: event.data["to"].clone(),
-                actor: event.actor_id.clone(),
-                at: event.ts,
-            });
-        } else if event.kind == ty::WORK_STAGE_CHANGED {
-            history.push(HistoryEntry {
-                field: "stage".into(),
-                old: event.data["from"].clone(),
-                new: event.data["to"].clone(),
-                actor: event.actor_id.clone(),
-                at: event.ts,
-            });
-        }
-    }
-    history.reverse();
-    history
-}
-
 struct ChangePoller {
     db: Db,
     version: Option<i64>,
@@ -557,23 +527,22 @@ impl ChangePoller {
             let next_seq = self.db.read(|r| r.last_seq())?;
             self.version = Some(version);
             self.drained = Some(next_seq);
-            return Ok(ChangesPage { events: vec![], next_seq, changed, has_more: false });
+            return Ok(ChangesPage { next_seq, changed, has_more: false, has_facts: false });
         }
         if !changed && self.drained == Some(args.after_seq) {
-            return Ok(ChangesPage { next_seq: args.after_seq, events: vec![], changed: false, has_more: false });
+            return Ok(ChangesPage { next_seq: args.after_seq, changed: false, has_more: false, has_facts: false });
         }
         let page = self.db.read(|r| {
-            let query =
-                EventQuery { after_seq: Some(args.after_seq), limit: Some(args.limit + 1), ..Default::default() };
-            let mut events = r.events(&query)?;
+            let mut events = r.event_kinds(args.after_seq, args.limit + 1)?;
             let has_more = events.len() > args.limit;
             events.truncate(args.limit);
             let next_seq = if has_more {
-                events.last().map_or(args.after_seq, |event| event.seq)
+                events.last().map_or(args.after_seq, |(seq, _)| *seq)
             } else {
                 r.last_seq()?.max(args.after_seq)
             };
-            Ok(ChangesPage { events, next_seq, changed, has_more })
+            let has_facts = events.iter().any(|(_, kind)| refreshes_pages(kind));
+            Ok(ChangesPage { next_seq, changed, has_more, has_facts })
         })?;
         self.version = Some(version);
         self.drained = (!page.has_more).then_some(page.next_seq);
@@ -603,6 +572,7 @@ pub(crate) fn value(result: impl Serialize) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loom::domain::event::ty;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("loom-ffi-{name}-{}", std::process::id()));
@@ -610,14 +580,22 @@ mod tests {
         dir
     }
 
+    #[cfg(not(target_os = "linux"))]
     static DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    /// The words the last system check showed.
+    #[cfg(not(target_os = "linux"))]
+    static SHOWN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
-    fn counted(_: &str) -> bool {
+    #[cfg(not(target_os = "linux"))]
+    fn counted(words: &str) -> bool {
         DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *SHOWN.lock().unwrap() = words.to_string();
         true
     }
 
     /// The app shows a system check only for critical acts.
+    // Not on plain Linux: polkit can't show an act's words, so loom refuses critical acts there instead of asking.
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn only_critical_desktop_acts_ask_for_touch_id() {
         use loom::domain::model::{DecisionKind, GateFor};
@@ -677,6 +655,8 @@ mod tests {
         let dropped = gate(&mut app, GateFor::Release);
         crate::pages::dispatch(&mut app, Operation::DecisionDrop, json!({"id": dropped})).unwrap().unwrap();
         assert_eq!(dialogs(), 2, "dropping a release gate lets it through");
+        let shown = SHOWN.lock().unwrap().clone();
+        assert!(shown.contains(&format!("Let gate {dropped} through without approval: The release gate")), "{shown}");
         set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
         assert_eq!(dialogs(), 3, "how the owner is proven");
         let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: String::new() });
@@ -745,6 +725,31 @@ mod tests {
         assert!(poller.poll(args(start), refused()).unwrap().changed, "the refusal appeared");
         assert!(!poller.poll(args(start), refused()).unwrap().changed, "shown once");
         assert!(poller.poll(args(start), None).unwrap().changed, "the refusal cleared");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A poll pages the new events by its limit and says whether any of them changes what a page shows: a document
+    /// opened alone changes none, an item's edit does.
+    #[test]
+    fn a_poll_says_whether_its_events_change_a_page() {
+        let dir = scratch("facts-poll");
+        let database = dir.join("loom.db");
+        let cfg = Config::layered("", "test").unwrap();
+        let mut app = App::open_embedded(cfg, &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        let mut poller = ChangePoller::new(&app, &database).unwrap();
+        let start = poller.poll(ChangesArgs { after_seq: -1, limit: 10 }, None).unwrap().next_seq;
+        let mut emit = |kind: &'static str| {
+            app.write(Source::Sync, |tx, ctx| loom::domain::ops::emit(tx, ctx, ctx.event(kind))).unwrap().unwrap().seq
+        };
+        let opened = emit(ty::DOC_OPENED);
+        let edit = emit(ty::WORK_EDITED);
+
+        let page =
+            |poller: &mut ChangePoller, after_seq, limit| poller.poll(ChangesArgs { after_seq, limit }, None).unwrap();
+        let first = page(&mut poller, start, 1);
+        assert_eq!((first.next_seq, first.has_more, first.has_facts), (opened, true, false), "a document opened alone");
+        let rest = page(&mut poller, first.next_seq, 1);
+        assert_eq!((rest.next_seq, rest.has_more, rest.has_facts), (edit, false, true), "an edit");
         let _ = std::fs::remove_dir_all(dir);
     }
 

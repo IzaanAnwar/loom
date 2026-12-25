@@ -275,6 +275,10 @@ pub struct PlanMeta {
     /// Finding ids the owner accepted, each `id: reason` (never a structural one).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted: Vec<String>,
+    /// Inherited vs right: each practice the plan keeps as it has always been done, why it is right here, and what
+    /// the design would be from scratch.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub inherited: String,
 }
 
 impl PlanMeta {

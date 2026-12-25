@@ -1,4 +1,3 @@
-// Board items, lanes and filters, adapted from OpenBoard's AppModel (MIT). See THIRD_PARTY_NOTICES.md.
 namespace Loom.Core;
 
 /// <summary>A configured repo, a space in the app (spaces.list).</summary>
@@ -36,6 +35,35 @@ public sealed record BoardItem
     public bool IsArchived { get; init; }
     public bool IsDone { get; init; }
     public RowPr? Pr { get; init; }
+    /// <summary>The open ask waiting on it, owner only.</summary>
+    public string? Ask { get; init; }
+    /// <summary>The live session on it and how it is doing.</summary>
+    public SessionHealth? Health { get; init; }
+    public string? SharedId { get; init; }
+
+    /// <summary>The link that opens it from chat or a session.</summary>
+    public string Link => $"loom://work/{Id}";
+
+    /// <summary>What an open ask on a card says.</summary>
+    public static string AskWords(string ask) => ask switch
+    {
+        "merge_gate" or "gate" or "approval" => "Waits on you",
+        "review" => "Review waits",
+        _ => "Decision open",
+    };
+
+    /// <summary>Copy for an agent: id, title, stage, what it waits on and its links, as Markdown.</summary>
+    public string AgentBrief()
+    {
+        var lines = new List<string> { $"**{Id}**: {Title}", "", $"- Stage: {Stages.Name(Stage)} (from facts)", $"- Plan: {Lane[..1].ToUpperInvariant()}{Lane[1..]}" };
+        if (Ask is { } ask) lines.Add($"- Waits on: the owner ({AskWords(ask).ToLowerInvariant()})");
+        if (Health is { } health) lines.Add($"- Session: {health.Words}");
+        if (Pr is { } pr) lines.Add($"- PR: {pr.Url}");
+        if (SharedId is { } shared) lines.Add($"- Carries out: {shared}");
+        lines.Add($"- Link: {Link}");
+        lines.Add($"- Show it: `loom work show {Id}`");
+        return string.Join("\n", lines);
+    }
 
     /// <summary>A short id to show: the local key, or the shared id's last characters.</summary>
     public string ShortId => Kind == Kinds.Agent ? Id : "S-" + Id[Math.Max(0, Id.Length - 5)..];
@@ -57,6 +85,8 @@ public sealed record BoardItem
         Ended = card.Ended,
         IsArchived = card.ArchivedAt is not null,
         IsDone = card.Ended == "closed" || card.Stage == "in_prod",
+        Ask = card.Ask,
+        Health = card.Health,
     };
 
     public static BoardItem From(AgentCard card) => new()
@@ -67,13 +97,17 @@ public sealed record BoardItem
         Stage = card.Stage,
         Lane = card.Horizon is { } horizon && Lanes.Contains(horizon) ? horizon : "now",
         Rank = card.PlanRank ?? 0,
-        Assignee = card.On ?? card.AccountableId,
+        // The session on it shows as its health, not as an owner chip: on this laptop every item is the owner's.
+        Assignee = null,
         Labels = card.Areas ?? [],
         Module = card.ParentId,
         Repo = card.Repo,
         Ended = card.State == "cancelled" ? "cancelled" : null,
         IsDone = card.State == "done" || card.Stage == "in_prod",
         Pr = card.Pr,
+        Ask = card.Ask,
+        Health = card.Health,
+        SharedId = card.SharedId,
     };
 
     /// <summary>The lane <paramref name="offset"/> steps away, or null past either end.</summary>
@@ -92,8 +126,10 @@ public sealed class BoardFilter
     public HashSet<string> Labels { get; } = [];
     public HashSet<string> Stages { get; } = [];
     public string? Module { get; set; }
+    /// <summary>The board shows archived items only, instead of the open ones.</summary>
+    public bool ShowsArchived { get; set; }
 
-    public bool HasFilters => Assignees.Count > 0 || Labels.Count > 0 || Stages.Count > 0 || Module is not null;
+    public bool HasFilters => Assignees.Count > 0 || Labels.Count > 0 || Stages.Count > 0 || Module is not null || ShowsArchived;
 
     public void Clear()
     {
@@ -101,6 +137,7 @@ public sealed class BoardFilter
         Labels.Clear();
         Stages.Clear();
         Module = null;
+        ShowsArchived = false;
     }
 
     public bool InSpace(BoardItem item, IReadOnlyList<Space> spaces) =>
@@ -134,6 +171,14 @@ public sealed record GroupProgress(string Key, string Title, int Done, int Total
         items.Where(i => i.Module is not null && !i.IsArchived).GroupBy(i => i.Module!)
             .Select(g => new GroupProgress(g.Key, titleOf(g.Key) ?? g.Key, g.Count(i => i.IsDone), g.Count(), g.ToList()))
             .OrderBy(g => g.Title, StringComparer.CurrentCulture).ToList();
+
+    /// <summary>The board's list: every item under its module ("No module" last), modules by title, each group sorted
+    /// closest to shipping first.</summary>
+    public static IReadOnlyList<GroupProgress> ByModule(IEnumerable<BoardItem> items, Func<string, string?> titleOf) =>
+        items.GroupBy(i => i.Module ?? "")
+            .Select(g => new GroupProgress(g.Key, g.Key.Length == 0 ? "No module" : titleOf(g.Key) ?? g.Key, g.Count(i => i.IsDone), g.Count(),
+                g.OrderByDescending(i => Array.IndexOf(Loom.Core.Stages.Order, i.Stage)).ThenBy(i => i.Id, StringComparer.Ordinal).ToList()))
+            .OrderBy(g => g.Key.Length == 0).ThenBy(g => g.Title, StringComparer.CurrentCulture).ToList();
 
     public static IReadOnlyList<GroupProgress> Labels(IEnumerable<BoardItem> items) =>
         items.Where(i => !i.IsArchived).SelectMany(i => i.Labels.Select(label => (label, i))).GroupBy(p => p.label)
