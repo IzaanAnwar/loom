@@ -10,6 +10,7 @@ use std::process::Command;
 use common::*;
 use loom::domain::ops;
 use loom::gh::clones;
+use loom::store::Store;
 
 const APP: &str = "https://github.com/acme/acme-app.git";
 const DOMAINS: &str = "https://github.com/acme/acme-domains.git";
@@ -41,6 +42,13 @@ fn works_in(env: &mut Env, sid: &str, dir: &Path) {
     env.as_(&session(sid), |tx, ctx| ops::session::start(tx, ctx, sid, Some(&cwd), "startup", None));
 }
 
+/// The owner's home folder, as the checkouts in it are named (no symlink such as macOS's `/var` in it).
+fn home(env: &Env) -> PathBuf {
+    let home = env.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    home.canonicalize().unwrap()
+}
+
 /// One look as a sync makes it, with `home` as the owner's home: what it found, by repo name.
 fn look(env: &mut Env, home: &Path) -> Vec<(String, PathBuf)> {
     let (gh, now) = (env.cfg.gh.clone(), env.now());
@@ -60,7 +68,7 @@ fn found(name: &str, dir: &Path) -> Vec<(String, PathBuf)> {
 #[test]
 fn only_a_checkout_of_the_repo_in_the_owners_own_folders_counts() {
     let mut env = Env::new("clones-which");
-    let home = env.dir.join("home");
+    let home = home(&env);
     let other = checkout(&home.join("src").join("domains"), DOMAINS);
     let hidden = checkout(&home.join(".cache").join("acme-app"), APP);
     let outside = checkout(&env.dir.join("elsewhere").join("acme-app"), APP);
@@ -76,7 +84,7 @@ fn only_a_checkout_of_the_repo_in_the_owners_own_folders_counts() {
 #[test]
 fn the_clone_most_checkouts_lead_to_wins() {
     let mut env = Env::new("clones-most");
-    let home = env.dir.join("home");
+    let home = home(&env);
     let stray = checkout(&home.join("a-copy").join("acme-app"), APP);
     let main = checkout(&home.join("work").join("acme-app"), APP);
     worktree(&main, &home.join("work").join("acme-app-1"));
@@ -91,7 +99,7 @@ fn the_clone_most_checkouts_lead_to_wins() {
 #[test]
 fn each_checkout_is_read_once() {
     let mut env = Env::new("clones-once");
-    let home = env.dir.join("home");
+    let home = home(&env);
     let first = checkout(&home.join("first"), UNFOLLOWED);
     works_in(&mut env, "s1", &first);
     assert!(look(&mut env, &home).is_empty());
@@ -107,7 +115,7 @@ fn each_checkout_is_read_once() {
 #[test]
 fn a_vanished_clone_is_looked_for_again_and_clone_dirs_stops_the_look() {
     let mut env = Env::new("clones-gone");
-    let home = env.dir.join("home");
+    let home = home(&env);
     let first = checkout(&home.join("one").join("acme-app"), APP);
     works_in(&mut env, "s1", &first);
     assert_eq!(look(&mut env, &home), found("acme-app", &first));
