@@ -76,7 +76,13 @@ pub const SPECS: &[Spec] = &[
         key: super::throttle::OWN_LOGINS,
         kind: Kind::Text,
         fallback: "",
-        about: "Your own GitHub logins, comma-separated: full throttle lets agents merge only in repos under these, never an organisation's",
+        about: "Your own GitHub logins, comma-separated: full throttle lets agents merge in repos under these and the organisations they belong to",
+    },
+    Spec {
+        key: super::throttle::SKIP_ORGS,
+        kind: Kind::List,
+        fallback: "",
+        about: "Organisations of your GitHub logins that full throttle never covers (`loom setting add` and `rm`)",
     },
     Spec {
         key: "cards.fresh_for",
@@ -412,6 +418,21 @@ pub fn flag(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<bo
     Ok(get(r, cfg, key)?.trim() != "off")
 }
 
+/// When the flag `key` last went from off to on by a stored change; None when no change turned it on.
+pub fn turned_on_at(r: &dyn Reader, key: &str) -> Result<Option<Ts>> {
+    let fallback = spec(key)?.fallback;
+    let q = EventQuery { kinds: vec![ty::SETTING_SET.into()], subject: Some(key.into()), ..Default::default() };
+    let (mut on, mut since) = (fallback.trim() != "off", None);
+    for e in r.events(&q)? {
+        let now_on = e.data.get("value").and_then(|v| v.as_str()).unwrap_or(fallback).trim() != "off";
+        if now_on && !on {
+            since = Some(e.ts);
+        }
+        on = now_on;
+    }
+    Ok(since)
+}
+
 /// Refuses with the way back on when the flag `key` is off; `what` names what it stops.
 pub fn need_flag(r: &dyn Reader, cfg: &crate::config::Config, key: &str, what: &str) -> Result<()> {
     if flag(r, cfg, key)? {
@@ -555,6 +576,7 @@ fn confirmed_change(
     let words = match key {
         super::local_proof::LOCAL_PROOF_REPOS => super::local_proof::change_words(cfg, &before, &stored),
         merge::AGENT_REPOS => merge::change_words(&before, &stored),
+        _ if after.is_none() => reset_words(cfg, key)?,
         _ => super::proven::setting_prompt(key, &stored)
             .ok_or_else(|| Error::usage("this value is too long to show whole in one confirmation"))?,
     };
@@ -567,6 +589,13 @@ fn confirmed_change(
         )));
     }
     Ok(Some((Confirmation { words, identity: stored }, after)))
+}
+
+/// A reset says the value it goes back to, never the empty stored form.
+fn reset_words(cfg: &Config, key: &str) -> Result<String> {
+    let default = default_of(cfg, spec(key)?);
+    let shown = if default.is_empty() { "empty" } else { default.as_str() };
+    Ok(format!("change the loom setting {key} back to its default ({shown})"))
 }
 
 /// What `edit` makes of `key` against the value in force: that value, and what `key` stores then (None: back to the

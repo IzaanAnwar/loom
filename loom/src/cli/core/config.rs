@@ -354,6 +354,23 @@ pub fn add_repos_with(cfg: &Config, file: &Path, entries: &[(String, String)], w
     write_checked_by(cfg, file, user, &|| Ok(command.clone()), writer)
 }
 
+/// Makes the checkout `dir` repo `key`'s clone: `[gh.clone_dirs] <name> = "<dir>"` in `file`. Refused unless `dir`
+/// is a checkout whose origin is that repo, or has none.
+pub fn set_clone_dir_with(cfg: &Config, file: &Path, key: &str, dir: &Path, writer: Writer) -> Result<String> {
+    let (key, name) = cfg.gh.resolve(key).ok_or_else(|| Error::usage(format!("{key} is not a repo in [gh.repos]")))?;
+    let full = cfg.gh.repo_full(cfg.gh.repos.get(&key).map_or(name.as_str(), String::as_str))?;
+    if !dir.is_absolute() || !dir.join(".git").exists() {
+        return Err(Error::usage(format!("{} is not a git checkout", dir.display())));
+    }
+    crate::gh::release::check_origin(&cfg.gh, dir, &full)?;
+    let dir = dir.to_string_lossy().into_owned();
+    let mut user = read_user(file)?;
+    set(&mut user, &["gh".into(), "clone_dirs".into(), name.clone()], toml::Value::String(dir.clone()))?;
+    let command = format!("loom config set gh.clone_dirs.{name} {}", shell_quote(&dir));
+    write_checked_by(cfg, file, user, &|| Ok(command.clone()), writer)?;
+    Ok(name)
+}
+
 fn write_checked(cfg: &Config, file: &Path, next: toml::Table, command: &str) -> Result<()> {
     write_checked_with(cfg, file, next, &|| Ok(command.to_string()))
 }

@@ -277,6 +277,9 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         }),
         DigestGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::digest::digest(r, ctx)?))),
         SettingsGet => empty(args).and_then(|()| {
+            if app.read(|_, ctx| Ok(require_owner(ctx).is_ok()))? {
+                loom::cli::core::throttle::refresh_orgs(app, Source::Ui)?;
+            }
             read(app, &|r, ctx| {
                 let user_config = loom::config::Config::user_dir().map(|d| d.join("loom.toml").display().to_string());
                 Ok(json!({
@@ -286,11 +289,23 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
                     "version": env!("CARGO_PKG_VERSION"),
                     "repo_prefixes": ctx.cfg.gh.name_prefixes,
                     "capacity": capacity_view(r, ctx)?,
+                    "grant": ops::grant::active(r, ctx.now)?,
+                    "yard": loom::domain::town::yard::budget(r, ctx)?,
                 }))
             })
         }),
         SettingsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::settings::list(r, ctx.cfg)?))),
         CapacitySet => arguments::<CapacityArgs>(args).and_then(|a| capacity_set(app, a)),
+
+        // This Mac's health.
+        HealthGet => empty(args).and_then(|()| health(app)),
+        CleanPreview => empty(args).and_then(|()| {
+            app.read(|_, ctx| require_owner(ctx))?;
+            value(loom::cli::core::clean::clean(app, false)?)
+        }),
+        CleanApply => arguments::<CleanApplyArgs>(args).and_then(|a| clean_apply(app, a)),
+        IdleList => empty(args).and_then(|()| value(loom::host::idle::list())),
+        IdleStop => arguments::<IdleStopArgs>(args).and_then(|a| idle_stop(app, a)),
 
         // Sessions.
         SessionsList => empty(args).and_then(|()| sessions_list(app)),
@@ -298,7 +313,33 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SessionsRestore => arguments::<SessionsRestoreArgs>(args).and_then(|a| sessions_restore(app, &a.ids)),
         SessionDescribe => arguments::<SessionDescribeArgs>(args).and_then(|a| session_describe(app, a)),
 
+        // Full throttle.
+        ThrottleOn => arguments::<ThrottleOnArgs>(args).and_then(|a| throttle_on(app, a)),
+        ThrottleOff => empty(args).and_then(|()| {
+            owner_write(app, |tx, ctx| Ok(json!({"on": false, "was": ops::throttle::off(tx, ctx)?})))
+        }),
+
         _ => return None,
+    })
+}
+
+/// Full throttle on for `for` (24h when left out): the owner confirms loom's words, its end and the logins it
+/// covers, with one system check, as `loom throttle full` asks. The logins are checked again as it is written.
+fn throttle_on(app: &mut App, a: ThrottleOnArgs) -> Result<Value> {
+    if a.span.is_some() && a.until.is_some() {
+        return Err(Error::usage("give `for` or `until`, not both"));
+    }
+    let span = a.span.as_deref().map(loom::clock::parse_duration).transpose()?;
+    app.read(|_, ctx| require_owner(ctx))?;
+    loom::cli::core::throttle::refresh_orgs(app, Source::Ui)?;
+    let terms = app.read(|r, ctx| ops::throttle::terms(r, ctx, a.until.or(span.map(|d| ctx.now.plus(d)))))?;
+    confirm(app, loom::owner::Act::FullThrottle, &ops::throttle::words(terms.until, &terms.owners, &terms.orgs))?;
+    owner_write(app, |tx, ctx| {
+        if ops::throttle::terms(&*tx, ctx, Some(terms.until))? != terms {
+            let why = "the logins full throttle covers changed, or their organisations did. Turn it on again";
+            return Err(Error::refused(why));
+        }
+        Ok(json!({"on": true, "throttle": ops::throttle::on(tx, ctx, Some(terms.until))?}))
     })
 }
 
@@ -458,7 +499,7 @@ fn home(app: &mut App) -> Result<Value> {
     })?;
     let (home, locks, grant, cfg, throttle) = home;
     let mut view = value(home)?;
-    view["throttle"] = value(throttle.as_ref().map(|t| json!({"throttle": t, "line": ops::throttle::line(t)})))?;
+    view["throttle"] = value(throttle.as_ref().map(|t| json!({"throttle": t, "line": ops::throttle::line(&cfg, t)})))?;
     view["machine"] = value(loom::server::machine::read(&cfg, locks, grant))?;
     view["demo"] = false.into();
     Ok(view)
@@ -953,6 +994,39 @@ fn capacity_set(app: &mut App, a: CapacityArgs) -> Result<Value> {
     })
 }
 
+/// The health strip: the host's facts read now, against loom's limits.
+fn health(app: &mut App) -> Result<Value> {
+    let work = loom::server::machine::work_dir(&app.cfg);
+    let facts = loom::host::facts(&work);
+    let total = loom::host::df(&work).map(|(_, total)| total);
+    let idle = loom::host::idle::list().len();
+    app.read(|r, ctx| value(ops::machine_health::view(r, ctx, &facts, total, idle)?))
+}
+
+/// Removes the items the owner saw in the preview, and says what each freed.
+fn clean_apply(app: &mut App, a: CleanApplyArgs) -> Result<Value> {
+    if a.only.is_empty() {
+        return Err(Error::usage("nothing to remove"));
+    }
+    let n = a.only.len();
+    let words = format!("Free up space: remove {n} item{}", if n == 1 { "" } else { "s" });
+    confirm(app, loom::owner::Act::Ordinary, &words)?;
+    let report = loom::cli::core::clean::clean_only(app, &a.only)?;
+    loom::cli::core::clean::tell_room(app, &report);
+    value(report)
+}
+
+/// Stops loom's own leftover processes among `pids`; any other pid is kept, with why.
+fn idle_stop(app: &mut App, a: IdleStopArgs) -> Result<Value> {
+    if a.pids.is_empty() {
+        return Err(Error::usage("no process named"));
+    }
+    let n = a.pids.len();
+    let words = format!("Stop {n} of loom's leftover process{}", if n == 1 { "" } else { "es" });
+    confirm(app, loom::owner::Act::Ordinary, &words)?;
+    value(loom::host::idle::stop(&a.pids))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,6 +1118,8 @@ mod tests {
             ("digest.get", ""),
             ("settings.get", "capacity"),
             ("settings.list", ""),
+            ("health.get", "disk"),
+            ("idle.list", ""),
             ("search.recent", ""),
             ("search.query", "groups"),
         ];
@@ -1120,6 +1196,98 @@ mod tests {
         assert!(why.is_object());
         let promoted = call(&mut app, Operation::RoadmapPromote, json!({"id": id}));
         assert_eq!(promoted["planned"], json!([id]), "promote puts the epic on now");
+    }
+
+    /// The owner turns full throttle on for a span and off again from the app; a session's window may do neither.
+    #[test]
+    fn the_owner_turns_full_throttle_on_and_off() {
+        let config = "[self]\nid = \"sam\"\ngh_login = \"sam-gh\"\n\
+                      [gh.repos]\napp = \"acme/app\"\ntools = \"sam-gh/tools\"\n";
+        let mut app = scratch_with("throttle", config);
+        let call = |app: &mut App, op: Operation, args: Value| dispatch(app, op, args).unwrap();
+        let reach = app.read(|r, ctx| ops::throttle::reach(r, ctx.cfg, None)).unwrap();
+        let (covers, misses) = (vec!["sam-gh/tools".to_string()], vec!["acme/app".to_string()]);
+        assert_eq!((reach.from, reach.covers, reach.misses), ("self", covers, misses));
+        let on = call(&mut app, Operation::ThrottleOn, json!({"for": "4h"})).unwrap();
+        assert_eq!((&on["on"], &on["throttle"]["owners"]), (&json!(true), &json!(["sam-gh"])), "{on}");
+        let until: loom::clock::Ts = serde_json::from_value(on["throttle"]["until"].clone()).unwrap();
+        let now = app.clock.now();
+        assert!(until > now.plus(Duration::from_secs(3 * 3600)) && until <= now.plus(Duration::from_secs(4 * 3600)));
+        let too_long = call(&mut app, Operation::ThrottleOn, json!({"for": "8d"})).unwrap_err();
+        assert!(too_long.message.contains("at most 7 days"), "{}", too_long.message);
+
+        let path = app.db.path().to_path_buf();
+        let session = Caller { session_id: Some("s1".into()), ..Default::default() };
+        let mut agent = App::open_embedded(app.cfg.clone(), &path, session, Box::new(SystemClock)).unwrap();
+        for (op, args) in [(Operation::ThrottleOn, json!({})), (Operation::ThrottleOff, json!({}))] {
+            let refused = call(&mut agent, op, args).unwrap_err();
+            assert!(refused.message.contains("desktop owner"), "{}: {}", op.name(), refused.message);
+        }
+
+        let off = call(&mut app, Operation::ThrottleOff, json!({})).unwrap();
+        assert_eq!((&off["on"], &off["was"]["until"]), (&json!(false), &on["throttle"]["until"]), "{off}");
+        assert!(app.read(|r, ctx| ops::throttle::active(r, ctx.now)).unwrap().is_none());
+        let again = call(&mut app, Operation::ThrottleOff, json!({})).unwrap();
+        assert_eq!(again["was"], Value::Null, "off twice changes nothing");
+    }
+
+    /// With logins that own none of the configured repos, full throttle would cover nothing, and loom says so.
+    #[test]
+    fn full_throttle_says_which_repos_it_would_cover() {
+        let config = "[self]\nid = \"sam\"\ngh_login = \"sam-work\"\n[gh.repos]\napp = \"acme/app\"\n";
+        let mut app = scratch_with("throttle-reach", config);
+        let reach = |app: &mut App| app.read(|r, ctx| ops::throttle::reach(r, ctx.cfg, None)).unwrap();
+        let none = reach(&mut app);
+        assert_eq!((none.logins, none.from, none.covers.len()), (vec!["sam-work".to_string()], "self", 0));
+        let logins = |tx: &mut dyn loom::store::Tx, ctx: &Ctx| {
+            ops::settings::set(tx, ctx, ops::throttle::OWN_LOGINS, Some("ACME"), None)
+        };
+        app.write(Source::Ui, logins).unwrap();
+        let some = reach(&mut app);
+        assert_eq!((some.from, some.covers, some.misses.len()), ("setting", vec!["acme/app".to_string()], 0));
+        let settings = dispatch(&mut app, Operation::SettingsGet, json!({})).unwrap().unwrap();
+        assert!(settings["grant"].is_null() && settings["yard"]["budget"].as_i64() > Some(0), "{settings}");
+    }
+
+    /// While full throttle is on, Today counts the repos it covers by the logins it was turned on for, which are what
+    /// merges by, and names newer logins apart until it is turned on again with them for the same end.
+    #[test]
+    fn full_throttle_on_covers_by_the_logins_it_was_turned_on_for() {
+        let config = "[self]\nid = \"sam\"\ngh_login = \"sam-work\"\n[gh.repos]\napp = \"acme/app\"\n";
+        let mut app = scratch_with("throttle-owners", config);
+        let set_logins = |app: &mut App, to: &'static str| {
+            let write = |tx: &mut dyn loom::store::Tx, ctx: &Ctx| {
+                ops::settings::set(tx, ctx, ops::throttle::OWN_LOGINS, Some(to), None)
+            };
+            app.write(Source::Ui, write).unwrap();
+        };
+        let today = |app: &mut App| {
+            crate::views::today(app, crate::views::TodayArgs::default(), false).unwrap()["throttle"].clone()
+        };
+        let on = dispatch(&mut app, Operation::ThrottleOn, json!({"for": "4h"})).unwrap().unwrap();
+        let until = on["throttle"]["until"].clone();
+
+        // Turned on for logins that cover nothing; new logins that would cover the repo change nothing yet.
+        set_logins(&mut app, "ACME");
+        let state = today(&mut app);
+        let counted = (&state["reach"]["covers"], &state["reach"]["logins"]);
+        assert_eq!(counted, (&json!([]), &json!(["sam-work"])), "{state}");
+        assert_eq!(state["reach"]["pending_logins"], json!(["ACME"]));
+
+        // Turned on again with them, for the same end.
+        let both = dispatch(&mut app, Operation::ThrottleOn, json!({"for": "1h", "until": until})).unwrap();
+        assert!(both.unwrap_err().message.contains("not both"));
+        let again = dispatch(&mut app, Operation::ThrottleOn, json!({"until": until})).unwrap().unwrap();
+        assert_eq!((&again["throttle"]["until"], &again["throttle"]["owners"]), (&until, &json!(["ACME"])));
+        let state = today(&mut app);
+        assert_eq!(state["reach"]["covers"], json!(["acme/app"]));
+        assert!(state["reach"].get("pending_logins").is_none(), "{state}");
+
+        // The other way: logins changed away while on still cover the repo until it is turned on again.
+        set_logins(&mut app, "sam-work");
+        let state = today(&mut app);
+        let counted = (&state["reach"]["covers"], &state["reach"]["pending_logins"]);
+        assert_eq!(counted, (&json!(["acme/app"]), &json!(["sam-work"])));
     }
 
     /// An item the owner just wrote is found by the app's search at once, with no `loom serve`: the search brings
@@ -1371,6 +1539,55 @@ mod tests {
         assert_eq!(view["builders"], 2);
         let error = dispatch(&mut app, Operation::CapacitySet, json!({})).unwrap().unwrap_err();
         assert!(error.message.contains("nothing to change"));
+    }
+
+    /// The strip gives disk free against the floor, each account's week and the heavy slots, and says why a heavy
+    /// run would wait.
+    #[test]
+    fn the_health_strip_holds_each_reading_to_its_limit() {
+        use loom::domain::health::Facts;
+        use loom::domain::model::UsageSample;
+        let mut app = scratch("health");
+        let now = app.clock.now();
+        let sample = |account: &str, pct| UsageSample {
+            ts: now,
+            window: "seven_day".into(),
+            pct,
+            resets_at: None,
+            account: account.into(),
+        };
+        app.write(Source::Ui, |tx, _| {
+            tx.insert_usage(&sample(".claude-work", 100.0))?;
+            tx.insert_usage(&sample(".claude", 40.0))
+        })
+        .unwrap();
+        let gib = 1u64 << 30;
+        let facts = Facts {
+            free_memory_pct: Some(40.0),
+            swap_used_bytes: Some(gib),
+            disk_free_bytes: Some(3 * gib),
+            disk_path: Some("/Users/x".into()),
+            load_1m: Some(4.0),
+            cpus: Some(10),
+            memory_total_bytes: Some(32 * gib),
+        };
+        let h = app.read(|r, ctx| ops::machine_health::view(r, ctx, &facts, Some(200 * gib), 2)).unwrap();
+        assert_eq!((h.disk.free_bytes, h.disk.floor_bytes), (Some(3 * gib), 10 * gib));
+        assert!(!h.ok && h.why.contains("disk"), "under the floor a heavy run waits: {}", h.why);
+        let alt = h.accounts.iter().find(|a| a.account == ".claude-work").unwrap();
+        assert!(alt.stopped && alt.pct == 100.0, "{alt:?}");
+        assert_eq!((h.heavy.held, h.idle), (0, 2));
+        assert!(h.heavy.slots >= 1);
+    }
+
+    /// Freeing disk and stopping processes from the app name what they act on; an empty list does nothing.
+    #[test]
+    fn clean_and_idle_stop_need_something_named() {
+        let mut app = scratch("health-acts");
+        let error = dispatch(&mut app, Operation::CleanApply, json!({"only": []})).unwrap().unwrap_err();
+        assert!(error.message.contains("nothing to remove"), "{}", error.message);
+        let error = dispatch(&mut app, Operation::IdleStop, json!({"pids": []})).unwrap().unwrap_err();
+        assert!(error.message.contains("no process"), "{}", error.message);
     }
 
     /// The desktop Settings page's "Follow the machine" sends `clear_builders`; the ceiling goes.

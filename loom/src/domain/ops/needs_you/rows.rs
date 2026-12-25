@@ -314,6 +314,7 @@ fn decision_row(
         pr_url,
         opened_at: Some(d.opened_at),
         asked_by_session: d.asked_by_session.clone(),
+        plan: crate::domain::ops::proposal::stored(r, &d.id)?.is_some(),
     })
 }
 
@@ -323,7 +324,7 @@ fn pr_missing(r: &dyn Reader, cfg: &Config, facts: &Facts, url: &str) -> Result<
         return Ok(Vec::new());
     };
     let merger = merge::line_merger(r, cfg, &pr, facts.now)?;
-    let throttled = throttle::covers(r, &pr, facts.now)?;
+    let throttled = throttle::covers(r, cfg, &pr, facts.now)?;
     let ready = merge::readiness(r, cfg, &pr, merger, false, throttled)?;
     let label = proof::label(cfg, &pr);
     let lacks = if ready.stuck.is_empty() { ready.missing } else { ready.stuck };
@@ -409,7 +410,7 @@ pub(super) fn merge_rows(r: &dyn Reader, cfg: &Config, facts: &Facts) -> Result<
         if merge::line_merger(r, cfg, &pr, facts.now)? != merge::Merger::Owner {
             continue;
         }
-        let throttled = throttle::covers(r, &pr, facts.now)?;
+        let throttled = throttle::covers(r, cfg, &pr, facts.now)?;
         if !merge::readiness(r, cfg, &pr, merge::Merger::Owner, false, throttled)?.ready {
             continue;
         }
@@ -474,5 +475,6 @@ fn merge_row(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr, missing: Vec<
         pr_url: Some(pr.url.clone()),
         opened_at: pr.opened_at,
         asked_by_session: None,
+        plan: false,
     })
 }

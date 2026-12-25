@@ -80,6 +80,17 @@ pub struct AwayArgs {
     pub away_for: Option<String>,
 }
 
+/// `throttle.on`: full throttle for a duration (`12h`) or until a time (to keep the end when turning it on again
+/// with new logins); 24h when both are left out, 7 days at most.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThrottleOnArgs {
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub span: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<crate::clock::Ts>,
+}
+
 /// `room.stream`: one channel's messages (`all` when left out), older than `before`; loom's notices only with
 /// `notices` (agent chatter stays muted by default).
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -460,4 +471,18 @@ pub struct CapacityArgs {
     pub heavy: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+}
+
+/// `clean.apply`: removes the items a preview listed, by their `what`, and nothing else.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanApplyArgs {
+    pub only: Vec<String>,
+}
+
+/// `idle.stop`: stops these of loom's leftover processes, each with what runs under it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdleStopArgs {
+    pub pids: Vec<u32>,
 }

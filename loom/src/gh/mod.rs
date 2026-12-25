@@ -4,6 +4,7 @@
 pub mod api;
 pub mod ci;
 pub mod client;
+pub mod clones;
 pub mod cmd;
 pub mod glob;
 pub mod heads;
@@ -13,6 +14,7 @@ pub mod lineage;
 pub mod link;
 pub mod mirror;
 pub mod node;
+pub mod orgs;
 pub mod pipeline;
 pub mod prod_tag;
 pub mod prs;
@@ -56,6 +58,9 @@ pub struct GhConfig {
     /// The client id of the OAuth app `loom github connect` signs in with (device flow; no secret).
     #[serde(default)]
     pub client_id: String,
+    /// Clones loom found by itself (`clones::find`), by repo name: used when neither `clone_dirs` nor `clones` has one.
+    #[serde(skip)]
+    pub found_clones: BTreeMap<String, PathBuf>,
 }
 
 impl GhConfig {
@@ -295,15 +300,31 @@ impl GhConfig {
         prefixes.into_iter().find(|(p, _)| wt == p || wt.starts_with(&format!("{p}-"))).map(|(_, n)| n.to_string())
     }
 
+    /// The clone of repo `repo` (its name): the one `clone_dirs` names, else `<clones>/<repo>` when that is a
+    /// checkout, else the one loom found, else `<clones>/<repo>`.
     pub fn clone_dir(&self, repo: &str) -> Result<PathBuf> {
+        let configured = self.clone_dirs.get(repo);
+        let base = self.clones_base();
+        if configured.is_none()
+            && let Some(found) = self.found_clones.get(repo)
+            && !base.as_ref().is_ok_and(|b| b.join(repo).join(".git").exists())
+        {
+            return Ok(found.clone());
+        }
+        if let Some(dir) = configured.filter(|d| Path::new(d).is_absolute()) {
+            return Ok(PathBuf::from(dir));
+        }
+        Ok(base?.join(configured.map(String::as_str).unwrap_or(repo)))
+    }
+
+    fn clones_base(&self) -> Result<PathBuf> {
         let base = self.clones.as_deref().ok_or_else(|| Error::usage("loom.toml has no [gh] clones directory"))?;
-        let base = match base.strip_prefix("~/") {
+        Ok(match base.strip_prefix("~/") {
             Some(rest) => {
                 PathBuf::from(std::env::var_os("HOME").ok_or_else(|| Error::internal("HOME is not set"))?).join(rest)
             }
             None => PathBuf::from(base),
-        };
-        Ok(base.join(self.clone_dirs.get(repo).map(String::as_str).unwrap_or(repo)))
+        })
     }
 }
 

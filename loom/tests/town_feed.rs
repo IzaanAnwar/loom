@@ -173,6 +173,22 @@ fn needs_you_is_loom_count_on_every_read() {
     assert_eq!(snapshot(&mut env, &mut t).summary.need_you, 0, "the count goes down to nothing");
 }
 
+/// The town's "need you" is Needs you's own count (`needs_you.get`), an ended helper's question included.
+#[test]
+fn the_towns_count_is_needs_yous_count() {
+    let (mut env, mut t) = town("town-feed-needs-you-count", 2);
+    helper(&mut env, "sa", "ag-count-1");
+    helper(&mut env, "sb", "ag-count-2");
+    ask_owner(&mut env, &agent("sa", "ag-count-1"), "Ship the sync change?");
+    ask_owner(&mut env, &session("sb"), "Move the cache?");
+    ask_owner(&mut env, &agent("sb", "ag-count-2"), "Drop the old index?");
+    end(&mut env, "sb", "ag-count-2");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let needs = env.db_read(|r| ops::needs_you::list(r, &cfg, now)).count;
+    assert_eq!(needs, 3, "every open question, the ended helper's too");
+    assert_eq!(snapshot(&mut env, &mut t).summary.need_you as usize, needs);
+}
+
 /// Each kind of recipient: a live helper is offered its letter once, an ended helper's goes through its parent, and
 /// the letter of a session that ended before reading it comes back.
 #[test]
@@ -410,6 +426,33 @@ fn a_law_covers_its_kind_until_revoked() {
     assert!(receipts.iter().all(|(_, what)| !what.contains(token)), "a receipt never carries a secret: {receipts:?}");
     env.as_(&human(), |tx, ctx| law::revoke(tx, ctx, &made.id));
     assert!(!covers(&mut env, vec![repo_line("weft", "weftco")]), "a revoked law covers nothing");
+}
+
+/// An ask of a kind a law may cover offers "Make it a law" on its roadblock, with the owner's proof; another ask
+/// offers only its answer.
+#[test]
+fn an_ask_of_a_law_kind_offers_the_law() {
+    let (mut env, mut t) = town("town-ask-law", 2);
+    let ask = DecisionAsk {
+        kind: DecisionKind::Command,
+        what: "Config change to gh.repos.weft (owner keys)".into(),
+        ask: "add the repo line".into(),
+        unblocks: "the agent's config change".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: None,
+    };
+    let kind = "config:gh.repos@weftco";
+    let lawful = env.as_(&session("sa"), |tx, ctx| {
+        ops::decide::ask_with(tx, ctx, &ask, serde_json::json!({"command": "loom config set …", "law_kind": kind}))
+    });
+    let plain = ask_owner(&mut env, &session("sb"), "Ship the cache?");
+    let page = snapshot(&mut env, &mut t).state();
+    let clears = |id: &str| page.blocks[&format!("ask:{id}")].clears.clone();
+    let law = clears(&lawful.id).into_iter().find(|c| c.op == "town.law.make").expect("the ask offers its law");
+    assert_eq!(law.args, serde_json::json!({"kind": kind, "from": [lawful.id]}));
+    assert!(law.proof && law.act == "grant", "making a law is the owner's critical act: {law:?}");
+    assert!(clears(&plain.id).iter().all(|c| c.op != "town.law.make"), "an ask with no law kind offers no law");
 }
 
 /// While agents merge every repo, a repo they add would be theirs to merge too: a repo law is neither made nor

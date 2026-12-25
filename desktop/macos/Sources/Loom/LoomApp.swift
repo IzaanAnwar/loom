@@ -2,7 +2,9 @@ import SwiftUI
 
 @main
 struct LoomApp: App {
-    @State private var model = TodayModel()
+    @NSApplicationDelegateAdaptor private var app: AppDelegate
+    @AppStorage(Preference.menuBarShown.rawValue) private var menuBarShown = true
+    private var model: TodayModel { app.model }
 
     var body: some Scene {
         Window("loom", id: "main") {
@@ -28,8 +30,16 @@ struct LoomApp: App {
         }
         .defaultSize(width: 760, height: 720)
 
+        MenuBarExtra(isInserted: $menuBarShown) {
+            MenuBarPanel(model: model).environment(\.openURL, LinkPolicy.action(model)).modifier(ChosenLook())
+        } label: {
+            MenuBarMark(model: model, attention: app.attention)
+        }
+        .menuBarExtraStyle(.window)
+
         Settings {
             SettingsView(model: model).environment(\.openURL, LinkPolicy.action(model)).modifier(ChosenLook())
         }
+        .windowResizability(.contentMinSize)
     }
 }

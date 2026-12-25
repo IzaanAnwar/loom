@@ -51,6 +51,7 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("agent-edit", AgentEdit);
     fixture!("spaces", Vec<Space>);
     fixture!("repo-pick", RepoPickArgs);
+    fixture!("clone-set", CloneSetArgs);
     fixture!("github-status", GithubStatus);
     fixture!("github-repo", GithubRepo);
     let row = fixture!("decision-row", DecisionRow);
@@ -133,7 +134,7 @@ fn page_operation_args_round_trip() {
             | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
             | NeedsYouGet
             | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList
-            | SearchRecent => {
+            | SearchRecent | HealthGet | CleanPreview | IdleList | ThrottleOff => {
                 empty(name, value)
             }
             SessionsRestore => args::<SessionsRestoreArgs>(name, value),
@@ -189,6 +190,9 @@ fn page_operation_args_round_trip() {
             SearchLog => args::<SearchLogArgs>(name, value),
             FeedGet => args::<FeedArgs>(name, value),
             CapacitySet => args::<CapacityArgs>(name, value),
+            CleanApply => args::<CleanApplyArgs>(name, value),
+            IdleStop => args::<IdleStopArgs>(name, value),
+            ThrottleOn => args::<ThrottleOnArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
         }
     }
@@ -224,6 +228,7 @@ fn town_operation_args_round_trip() {
             TownReceipts => args::<TownLetterArgs>(name, value),
             TownLawMake => args::<TownLawMakeArgs>(name, value),
             TownLawRevoke => args::<TownLawArgs>(name, value),
+            TownAnswer => args::<TownAnswerArgs>(name, value),
             other => panic!("{} has no args type here", other.name()),
         }
     }
@@ -231,9 +236,6 @@ fn town_operation_args_round_trip() {
 
 /// Reads only the web board used; the Mac app never called them.
 const NEVER_CALLED: &str = "never called by the Mac app";
-
-/// Ops the town view calls; it lands with the town app.
-const TOWN_APP: &str = "the town view calls it; it lands with the town app";
 
 /// Search ops the palette calls; it lands with the palette.
 const PALETTE: &str = "the palette calls it; it lands with the palette";
@@ -266,24 +268,6 @@ const REPLACED: &[(&str, &str)] = &[
     ("search.chat", PALETTE),
     ("search.recent", PALETTE),
     ("search.log", PALETTE),
-    ("room.snapshot", TOWN_APP),
-    ("room.events", TOWN_APP),
-    ("room.desk.pin", TOWN_APP),
-    ("room.desk.unpin", TOWN_APP),
-    ("room.desk.hold", TOWN_APP),
-    ("town.snapshot", TOWN_APP),
-    ("town.next", TOWN_APP),
-    ("town.pin", TOWN_APP),
-    ("town.unpin", TOWN_APP),
-    ("town.hold", TOWN_APP),
-    ("town.route", TOWN_APP),
-    ("town.say", TOWN_APP),
-    ("town.receipts", TOWN_APP),
-    ("town.plaque", TOWN_APP),
-    ("town.laws", TOWN_APP),
-    ("town.law.make", TOWN_APP),
-    ("town.law.revoke", TOWN_APP),
-    ("town.yard", TOWN_APP),
 ];
 
 /// The Mac app's typed operation names, generated from `Operation::ALL`.

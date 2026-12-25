@@ -4,9 +4,9 @@ use loom::cli::app::{App, Caller};
 use loom::clock::SystemClock;
 use loom::config::Config;
 use loom::contract::{
-    AgentEdit, AgentListArgs, AgentOrder, ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn,
-    ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit, SharedId, SharedItem,
-    Space,
+    AgentEdit, AgentListArgs, AgentOrder, ChangesArgs, ChangesPage, CloneSetArgs, DecisionAnswerArgs, GithubPoll,
+    GithubSignIn, ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit,
+    SharedId, SharedItem, Space,
 };
 use loom::domain::event::refreshes_pages;
 use loom::domain::input::WorkEdit;
@@ -269,6 +269,7 @@ impl Runtime {
             }
             Operation::SpacesList => {
                 empty(args)?;
+                self.reload_found_clones()?;
                 value(spaces(&self.app.cfg))
             }
             Operation::DecisionAnswer => value(answer(&mut self.app, arguments(args)?)?),
@@ -385,12 +386,38 @@ impl Runtime {
                 let added: Vec<Value> = entries.iter().map(|(k, r)| json!({"key": k, "repo": r})).collect();
                 value(json!({"added": added}))
             }
+            Operation::GithubCloneSet => {
+                let args: CloneSetArgs = arguments(args)?;
+                let ask = self.app.read(|r, ctx| {
+                    require_owner(ctx)?;
+                    ask_native(r)
+                })?;
+                let file = self.config_file.clone().ok_or_else(|| Error::usage("loom has no config file to write"))?;
+                let cfg = self.app.cfg.clone();
+                let confirm = |act: loom::owner::Act, words: &str| {
+                    if ask { loom::owner::confirm_action(act, words) } else { Ok(()) }
+                };
+                let writer = loom::cli::core::config::Writer::Desktop { app: &mut self.app, confirm: &confirm };
+                let dir = Path::new(&args.dir);
+                let name = loom::cli::core::config::set_clone_dir_with(&cfg, &file, &args.key, dir, writer)?;
+                self.app.cfg = Config::layered(&std::fs::read_to_string(&file)?, &file.display().to_string())?;
+                github::configure_thread(&self.app.cfg.gh, github::keychain_allowed());
+                self.reload_found_clones()?;
+                let space = spaces(&self.app.cfg).into_iter().find(|s| s.name == name);
+                value(space.ok_or_else(|| Error::internal("the repo's space went away"))?)
+            }
             _ => Err(Error::internal("a page operation was not dispatched")),
         }
     }
 }
 
 impl Runtime {
+    /// The clones loom found since this app opened (a sync in another process may have found one).
+    fn reload_found_clones(&mut self) -> Result<()> {
+        self.app.cfg.gh.found_clones = self.app.read(|r, _| loom::gh::clones::remembered(r))?;
+        Ok(())
+    }
+
     fn hub(&mut self) -> Result<loom::link::HttpTransport> {
         loom::link::linked_hub(&mut self.app)?
             .ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
@@ -414,10 +441,17 @@ fn spaces(cfg: &Config) -> Vec<Space> {
     cfg.gh
         .repos
         .iter()
-        .map(|(key, entry)| Space {
-            key: key.clone(),
-            repo: cfg.gh.repo_full(entry).unwrap_or_else(|_| entry.clone()),
-            name: loom::gh::GhConfig::repo_name(entry).to_owned(),
+        .map(|(key, entry)| {
+            let name = loom::gh::GhConfig::repo_name(entry);
+            let clone = cfg.gh.clone_dir(name).ok().filter(|d| d.join(".git").exists());
+            let clone_found = clone.is_some() && clone.as_ref() == cfg.gh.found_clones.get(name);
+            Space {
+                key: key.clone(),
+                repo: cfg.gh.repo_full(entry).unwrap_or_else(|_| entry.clone()),
+                name: name.to_owned(),
+                clone: clone.map(|d| d.to_string_lossy().into_owned()),
+                clone_found,
+            }
         })
         .collect()
 }
@@ -433,7 +467,7 @@ pub(crate) fn ask_native(r: &dyn Reader) -> Result<bool> {
     loom::owner::proof_on(r)
 }
 
-fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model::Decision> {
+pub(crate) fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model::Decision> {
     let (decision, gate, ask) = app.read(|r, ctx| {
         require_owner(ctx)?;
         let decision = need_decision(r, &args.id)?;
@@ -479,7 +513,7 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 }
 
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
-    let edit = settings::Edit::To(Some(&args.value));
+    let edit = settings::Edit::To(args.value.as_deref());
     let repo_ids =
         |app: &mut App| app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, edit))?.complete(loom::gh::repo_id);
     let native = app.read(|r, ctx| {
@@ -594,6 +628,20 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     static SHOWN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+    /// The database a dialog changes while it is up.
+    #[cfg(not(target_os = "linux"))]
+    static MEDDLE_DB: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+    /// A system check during which another window changes the logins full throttle covers, then says yes.
+    #[cfg(not(target_os = "linux"))]
+    fn meddle(_: &str) -> bool {
+        let path = MEDDLE_DB.lock().unwrap().clone().unwrap();
+        let cfg = Config::layered("", "test").unwrap();
+        let mut other = App::open_embedded(cfg, &path, Caller::default(), Box::new(SystemClock)).unwrap();
+        other.write(Source::Ui, |tx, ctx| settings::set(tx, ctx, "self.github_logins", Some("other"), None)).unwrap();
+        true
+    }
+
     #[cfg(not(target_os = "linux"))]
     fn counted(words: &str) -> bool {
         DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -637,7 +685,7 @@ mod tests {
         let release = gate(&mut app, GateFor::Release);
         answer(&mut app, DecisionAnswerArgs { id: release.clone(), answer: "Reject".into() }).unwrap();
         assert_eq!(dialogs(), 0, "turning a gate down");
-        set_setting(&mut app, SettingArgs { key: "room.page".into(), value: "40".into() }).unwrap();
+        set_setting(&mut app, SettingArgs { key: "room.page".into(), value: Some("40".into()) }).unwrap();
         assert_eq!(dialogs(), 0, "a setting");
         let rule = app
             .write(Source::Ui, |tx, ctx| {
@@ -665,12 +713,28 @@ mod tests {
         assert_eq!(dialogs(), 2, "dropping a release gate lets it through");
         let shown = SHOWN.lock().unwrap().clone();
         assert!(shown.contains(&format!("Let gate {dropped} through without approval: The release gate")), "{shown}");
-        set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
+        set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: Some("4h".into()) }).unwrap();
         assert_eq!(dialogs(), 3, "how the owner is proven");
-        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: String::new() });
+        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: Some(String::new()) });
         assert_eq!(dialogs(), 3, "a value that changes nothing asks nobody");
-        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: "*".into() });
+        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: Some("*".into()) });
         assert_eq!(dialogs(), 4, "who merges");
+        let reset = set_setting(&mut app, SettingArgs { key: "room.page".into(), value: None }).unwrap();
+        assert_eq!((reset.value.as_str(), reset.from.as_str()), ("50", "default"), "null goes back to the default");
+        assert_eq!(dialogs(), 4, "an ordinary reset asks nobody");
+        let unlock = set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: None }).unwrap();
+        assert_eq!((unlock.value.as_str(), dialogs()), ("8h", 5), "a critical reset asks");
+        let shown = SHOWN.lock().unwrap().clone();
+        assert!(shown.contains("owner.unlock_for back to its default (8h)"), "{shown}");
+
+        // The logins full throttle covers change while its dialog is up: nothing is turned on.
+        set_setting(&mut app, SettingArgs { key: "self.github_logins".into(), value: Some("acme".into()) }).unwrap();
+        *MEDDLE_DB.lock().unwrap() = Some(dir.join("loom.db"));
+        loom::owner::testing::fake(meddle);
+        let changed = crate::pages::dispatch(&mut app, Operation::ThrottleOn, json!({"for": "4h"})).unwrap();
+        let changed = changed.unwrap_err();
+        assert!(changed.message.contains("logins full throttle covers changed"), "{}", changed.message);
+        assert!(app.read(|r, ctx| loom::domain::ops::throttle::active(r, ctx.now)).unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

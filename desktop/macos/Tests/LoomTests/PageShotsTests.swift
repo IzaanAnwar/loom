@@ -4,11 +4,14 @@ import SwiftUI
 import Testing
 @testable import Loom
 
+/// Where the page pictures go, if anywhere.
+private let shotsFolder = ProcessInfo.processInfo.environment["LOOM_SHOTS"] ?? ProcessInfo.processInfo.environment["HEALTH_SHOTS"]
+
 /// Pictures of the restored pages, drawn off screen from stand-in answers, for the owner's review of the design.
-/// Runs only when `LOOM_SHOTS` names the folder to write them to.
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["LOOM_SHOTS"] != nil))
+/// Runs only when `LOOM_SHOTS` (or `HEALTH_SHOTS`) names the folder to write them to.
+@MainActor @Suite(.enabled(if: shotsFolder != nil))
 struct PageShotsTests {
-    private let folder = URL(filePath: ProcessInfo.processInfo.environment["LOOM_SHOTS"] ?? NSTemporaryDirectory())
+    private let folder = URL(filePath: shotsFolder ?? NSTemporaryDirectory())
     private static let now = Date()
 
     private static func iso(_ minutesAgo: Double) -> JSON {
@@ -89,6 +92,7 @@ struct PageShotsTests {
                 "needs_proof": ["approve": true, "drop": true],
             ]],
         ])
+        Self.answer(model, .health, HealthStripTests.answer(accounts: [(".claude", 40), (".claude-second", 22)]))
         Self.answer(model, .digest, [
             "reached_prod": [try Self.digestLine("reached_prod", "ITEM-120", minutesAgo: 200)],
             "verified_waiting": [try Self.digestLine("verified_waiting", "ITEM-131", minutesAgo: 300)],

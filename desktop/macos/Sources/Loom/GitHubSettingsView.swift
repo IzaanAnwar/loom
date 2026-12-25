@@ -168,15 +168,18 @@ final class GitHubModel {
     }
 }
 
-struct GitHubSettingsView: View {
+struct GitHubSettingsView<More: View>: View {
     let model: TodayModel
+    /// loom's GitHub settings, under the account and repos.
+    @ViewBuilder var more: () -> More
     @State private var github = GitHubModel()
 
     var body: some View {
-        SettingsPane(title: "GitHub", lead: "loom reads pull requests, checks and releases from GitHub for the repos you add.") {
+        SettingsPane(title: SettingsSection.github.title, lead: "loom reads pull requests, checks and releases from GitHub for the repos you add.") {
             SettingsGroup(title: "Account", note: github.message) { account }
             if let code = github.signIn { signIn(code) }
             if github.connected { repositories }
+            more()
         }
         .task { await github.load(model.client) }
         .onDisappear { github.cancelSignIn() }
