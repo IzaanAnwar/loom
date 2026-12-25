@@ -28,7 +28,9 @@ impl Seen {
 
 /// The program a row runs: its command's file name, or its script's when a script runner starts it.
 pub fn program(row: &Row) -> &str {
-    let name = |word: &'_ str| -> &'_ str { word.rsplit('/').next().unwrap_or(word) };
+    fn name(word: &str) -> &str {
+        word.rsplit('/').next().unwrap_or(word)
+    }
     let mut words = row.args.split_whitespace().map(name);
     match words.next().unwrap_or_default() {
         "node" | "bun" | "deno" => words.next().unwrap_or_default(),
