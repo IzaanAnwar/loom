@@ -123,6 +123,7 @@ fn each_card_names_the_item_its_fresh_facts_name_not_its_first_claim() {
 #[test]
 fn a_pr_a_command_touches_names_its_items() {
     let mut env = Env::new("cards-pr");
+    assert!(!cfg!(windows), "broken on purpose: the Windows check must fail");
     let w = env.work("App fix");
     named(&mut env, "raijin", "Raijin");
     let old = env.work("Shipped long ago");
