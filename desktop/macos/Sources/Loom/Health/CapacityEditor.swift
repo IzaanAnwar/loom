@@ -190,5 +190,5 @@ nonisolated enum LoomToml {
     }
 
     /// In the app the Mac opens .toml files with, else TextEdit.
-    static func open(_ file: URL) { ConfigFile.open(file) }
+    @MainActor static func open(_ file: URL) { ConfigFile.open(file) }
 }
