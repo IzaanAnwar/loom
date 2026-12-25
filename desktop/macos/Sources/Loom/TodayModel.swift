@@ -328,9 +328,14 @@ final class TodayModel {
     /// Whether this Mac is linked to a hub, as the hub's own answer says.
     var hub: Hub { sharedError.map(Hub.failing) ?? hubLink }
     private var hubLink = Hub.checking
-    /// The place showing. Moving to another one closes the item panel: an item has no context on another page.
+    /// The place showing. Moving to another one closes the item panel, and drops a search's landing that no view
+    /// took: an item has no context on another page, and a request lives for one navigation.
     var page: Destination = .today {
-        didSet { if oldValue != page { select(nil) } }
+        didSet {
+            guard oldValue != page else { return }
+            select(nil)
+            openAt = nil
+        }
     }
     /// The ask Today scrolls to, by its id or its item's, and the session Room opens, by its id or name: from a link,
     /// an item's Open Ask or a session's card. The page takes it and clears it.
@@ -363,6 +368,21 @@ final class TodayModel {
     /// The toolbar's search field: what it holds and whether it has the keyboard.
     var query = ""
     var search = false
+    /// A search hit read where it matched, in a sheet over the window.
+    var previewedHit: SearchHit?
+    /// Where a search hit asked to land: an item's part, a room message, a mistake. Only the view showing that id
+    /// takes it, and clears it; set it after `page`, which drops it.
+    var openAt: SearchOpening?
+
+    /// The message a search found, for the room's everyone conversation once its first page is in. Replies, notes and
+    /// older messages are not on that page, so it opens by id whether the page holds it or not.
+    func takeMessage(channel: String, loaded: Bool) -> String? {
+        guard channel == "all", loaded, case .message(let id)? = openAt else { return nil }
+        openAt = nil
+        return id
+    }
+    /// ⌘K's search, one per window, so its recents and its answer outlive each redraw.
+    @ObservationIgnored private(set) lazy var paletteSearch = PaletteSearch { [weak self] in self?.client as? any SearchClient }
     /// An item to open in its own window; the window shell picks it up.
     var windowRequest: Selection?
     var create = false
@@ -691,6 +711,33 @@ final class TodayModel {
     func documentFolders() async -> [String] {
         guard let client, let recent: JSON = try? await client.call(.docsRecent) else { return [] }
         return recent["roots"].array.compactMap(\.string)
+    }
+
+    /// Opens a search hit where it matched; `ledTo` opens the item a message of the owner's or an agent's led to.
+    func open(_ hit: SearchHit, ledTo: Bool = false) {
+        if ledTo, let item = hit.ledTo { return showItem(item, at: .overview) }
+        switch SearchOpening.of(hit) {
+        case .item(let id, let spot): showItem(id, at: spot)
+        case .ask(let id): showAsk(id)
+        case .session(let id): showSession(id)
+        case .message(let id):
+            page = .room
+            openAt = .message(id)
+        case .mistake(let id):
+            insightsTab = .mistakes
+            page = .insights
+            openAt = .mistake(id)
+        case .link(let url): Task { await LinkPolicy.open(url, in: self) }
+        case .moment, .preview, .run: previewedHit = hit
+        }
+    }
+
+    /// The board with an item open at one of its parts.
+    func showItem(_ id: String, at spot: SearchOpening.Spot) {
+        if shell.grouping == .shared { shell.grouping = .status }
+        page = .work
+        select(.agent(id))
+        openAt = .item(id, spot)
     }
 
     /// Today, scrolled to an ask, by its own id or the item's it waits on.

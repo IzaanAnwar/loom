@@ -45,6 +45,7 @@ struct WorkspaceView: View {
         .sheet(item: Binding(get: { model.shell.itemSheet }, set: { model.shell.itemSheet = $0 })) { sheet in
             ItemSheetView(model: model, sheet: sheet)
         }
+        .sheet(item: $model.previewedHit) { hit in SearchPreview(model: model, hit: hit) }
         .sheet(item: $model.healthSheet) { which in
             switch which {
             case .clean: CleanSheet(model: model) { model.healthSheet = nil }
