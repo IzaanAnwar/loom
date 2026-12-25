@@ -137,6 +137,8 @@ nonisolated enum LoomOp: String, Hashable, Sendable {
     case sessionResume = "session.resume"
     case sessionsRestore = "sessions.restore"
     case sessionDescribe = "session.describe"
+    case throttleOn = "throttle.on"
+    case throttleOff = "throttle.off"
     case sessionRest = "session.rest"
     case sessionWake = "session.wake"
     case sessionStop = "session.stop"
@@ -152,4 +154,5 @@ nonisolated enum LoomOp: String, Hashable, Sendable {
     case workDone = "work.done"
     case workDoneCheck = "work.done.check"
     case evidenceQa = "evidence.qa"
+    case sharedArchiveMany = "shared.archive.many"
 }

@@ -166,6 +166,9 @@ operations! {
     SessionResume => "session.resume",
     SessionsRestore => "sessions.restore",
     SessionDescribe => "session.describe",
+    // Full throttle: the owner turns it on with his system check; off needs none.
+    ThrottleOn => "throttle.on",
+    ThrottleOff => "throttle.off",
     // The owner's levers: stop, rest and wake agents; an item's lifecycle.
     SessionRest => "session.rest",
     SessionWake => "session.wake",
@@ -274,11 +277,12 @@ pub struct DecisionAnswerArgs {
     pub answer: String,
 }
 
+/// `settings.set`: a new value, or null to go back to the default.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingArgs {
     pub key: String,
-    pub value: String,
+    pub value: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

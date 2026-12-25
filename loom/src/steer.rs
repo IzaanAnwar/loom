@@ -134,7 +134,8 @@ pub fn stop_session(app: &mut App, source: Source, spec: &str, m: &Machine) -> R
         None => format!("Mark session {name} stopped: it shows no process, and loom stops listing it"),
     };
     prove_stop(app, source, &words)?;
-    let changed = |why: String| Error::refused(format!("{name} changed while you confirmed ({why}): nothing was stopped"));
+    let changed =
+        |why: String| Error::refused(format!("{name} changed while you confirmed ({why}): nothing was stopped"));
     let fresh = (m.facts)();
     let now = app.read(|r, ctx| resume::find(r, ctx.now, &x.session_id, &fresh.probe()))?;
     if now.ended_at.is_some() && x.ended_at.is_none() {

@@ -78,7 +78,7 @@ struct WorkBoard: View {
             if !model.shell.picks.isEmpty { model.shell.picks.clear() } else if model.selection != nil { model.select(nil) } else { return .ignored }
             return .handled
         }
-        .onAppear { focused = true }
+        // The board takes the keyboard when clicked or tabbed to, never on its own: the sidebar or search keeps it.
         .accessibilityHint("Arrow keys move between cards, Return opens one, Space picks it")
     }
 
@@ -196,11 +196,20 @@ private struct WorkCard: View {
                 .font(TextStyle.callout)
             }
         }
-        .buttonStyle(.card(selected: selected || picked))
+        // Open is the accent edge, a pick is a fill with a check, and the keyboard's place is the system focus ring
+        // outside the card: each reads apart from the others, and together.
+        .buttonStyle(.card(selected: selected))
+        .overlay {
+            if picked {
+                RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Ink.selected).allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .topTrailing) { if picked { PickMark().padding(6) } }
         .overlay {
             if focused {
-                RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2)
+                RoundedRectangle(cornerRadius: Radius.card + 3, style: .continuous)
+                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
+                    .padding(-4)
                     .allowsHitTesting(false)
             }
         }

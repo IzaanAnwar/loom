@@ -100,7 +100,8 @@ struct AgentPage: View {
                 }
                 Spacer(minLength: 8)
                 SessionControls(model: model, id: id, name: who.name, isRunning: who.stoppedAt == nil && !who.isRecord,
-                                isResting: session?.isResting == true, canResume: who.stoppedAt != nil || who.isRecord)
+                                isResting: session?.isResting == true,
+                                resume: who.stoppedAt != nil || who.isRecord ? .ready : .none)
                 Menu {
                     Button("Rename…") { renaming = true }
                     Button("Copy Session ID") { Pasteboard.copy(id) }

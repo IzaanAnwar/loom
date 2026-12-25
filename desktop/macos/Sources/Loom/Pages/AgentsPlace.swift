@@ -24,7 +24,7 @@ struct AgentsPlace: View {
         InsightsColumn {
             PageHeadline(title: roster.headline,
                          lead: "Rest holds broadcasts for an agent until you wake it. Stop ends it and asks for Touch ID. Resume reopens an ended conversation in a terminal tab.")
-            if let paste { PastePanel(paste: paste) { self.paste = nil }.padding(.horizontal, 10) }
+            if let paste { PastePanel(model: model, paste: paste) { self.paste = nil }.padding(.horizontal, 10) }
             if !roster.cutOff.isEmpty { restoreBanner(roster.cutOff) }
             SectionLabel("Running", count: roster.running.count)
             if roster.running.isEmpty { EmptyState.line("No agent is running.").padding(.horizontal, 10) }
@@ -117,7 +117,8 @@ private struct AgentLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 12) {
-                HealthDot(state).padding(.top, 5)
+                // The row's label says the state in words; the dot is not read again.
+                HealthDot(state).padding(.top, 5).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Button(name) { model.showAgent(id) }
@@ -131,10 +132,10 @@ private struct AgentLine: View {
                     SessionDescription(session: session, data: data, model: model)
                     Text(session["cwd"].string ?? "Folder unknown").font(TextStyle.mono).foregroundStyle(Ink.tertiary).lineLimit(1)
                         .truncationMode(.middle)
+                    if !isRunning { seen }
                 }
                 Spacer(minLength: 8)
-                SessionControls(model: model, id: id, name: name, isRunning: isRunning, isResting: isResting,
-                                canResume: session["command"].string != nil)
+                SessionControls(model: model, id: id, name: name, isRunning: isRunning, isResting: isResting, resume: resume)
             }
             ForEach(helpers, id: \.["id"]) { run in AgentHelperLine(model: model, run: run) }
         }
@@ -144,11 +145,27 @@ private struct AgentLine: View {
         .accessibilityLabel("\(name), \(words)")
     }
 
+    /// When it was last seen, and why it will or won't be restored.
+    private var seen: some View {
+        HStack(spacing: 4) {
+            Text("Last seen")
+            if let at = session["last_seen_at"].date { Text("\(age(at)) ago") }
+            if let why = session["why"].string { Text("· \(why)") }
+        }
+        .font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(2)
+    }
+
+    /// An ended session always shows Resume: on when loom has its command, else off with why.
+    private var resume: ResumeOffer {
+        if session["command"].string != nil { return .ready }
+        return .off(session["missing"].string ?? "loom has no command for it")
+    }
+
     private var words: String {
         if isResting { return "Resting" }
         if let live { return live.state.phrase(minutes: live.minutes).capitalizedFirst }
         if isRunning { return "Running" }
-        return session["last_seen_at"].date.map { "Last seen \(age($0)) ago" } ?? "Ended"
+        return "Ended"
     }
 }
 
@@ -170,13 +187,15 @@ struct AgentHelperLine: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "arrow.turn.down.right").font(Glyph.fold).foregroundStyle(Ink.tertiary).accessibilityHidden(true)
-            HealthDot(SessionState(run: run))
+            HealthDot(SessionState(run: run)).accessibilityHidden(true)
             Text(title).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
             if let word = StateWord(state: run["exec_state"].string) { word }
             Spacer(minLength: 8)
             if isLive {
                 Button("Stop…", role: .destructive) { model.askToStop(helper: id, name: title) }
+                    .buttonStyle(.danger)
                     .help("End this helper: asks you to confirm, then for Touch ID")
+                    .accessibilityLabel("Stop \(title)")
             } else {
                 ActionButton("Resume", help: "Ask its session to start it again from where it ended") {
                     await model.perform(.resume(helper: id, name: title))
@@ -218,6 +237,7 @@ private struct PasteLines {
 
 /// "Paste this in your terminal", with the commands and a Copy button.
 private struct PastePanel: View {
+    let model: TodayModel
     let paste: PasteLines
     let dismiss: () -> Void
 
@@ -227,7 +247,10 @@ private struct PastePanel: View {
             Text(paste.why).font(TextStyle.detail).foregroundStyle(Ink.secondary)
             Text(paste.lines.joined(separator: "\n")).font(TextStyle.mono).foregroundStyle(Ink.label).textSelection(.enabled)
             HStack {
-                Button("Copy") { Pasteboard.copy(paste.lines.joined(separator: "\n")) }
+                Button(paste.lines.count == 1 ? "Copy Resume Command" : "Copy Resume Commands") {
+                    Pasteboard.copy(paste.lines.joined(separator: "\n"))
+                    model.notice = "Copied. Paste it in a terminal."
+                }
                 Button("Dismiss", action: dismiss)
             }
         }

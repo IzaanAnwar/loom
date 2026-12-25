@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::json;
 
 use crate::clock::Ts;
@@ -58,14 +59,65 @@ pub fn words(until: Ts, owners: &[String]) -> String {
 
 /// The logins full throttle would cover: the `self.github_logins` setting, else `[self]` in loom.toml.
 fn own_logins(r: &dyn Reader, cfg: &Config) -> Result<Vec<String>> {
-    let set = super::settings::get(r, cfg, OWN_LOGINS)?;
-    let set: Vec<String> = set.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-    Ok(if set.is_empty() { cfg.me.logins() } else { set })
+    Ok(logins_in_force(r, cfg)?.0)
 }
 
-/// Turns it on (or moves its end) until `until`, 24h from now by default and 7 days at most: the owner's own
-/// critical act.
-pub fn on(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Throttle> {
+/// The logins in force and where they come from: `setting` (`self.github_logins`) or `self` (`[self]`).
+fn logins_in_force(r: &dyn Reader, cfg: &Config) -> Result<(Vec<String>, &'static str)> {
+    let set = super::settings::get(r, cfg, OWN_LOGINS)?;
+    let set: Vec<String> = set.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    Ok(if set.is_empty() { (cfg.me.logins(), "self") } else { (set, "setting") })
+}
+
+/// What full throttle covers: while on, the repos under the logins it was turned on for (what `covers` matches);
+/// while off, those under the logins in force, which turning it on would capture.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Reach {
+    /// The logins `covers` and `misses` are counted against.
+    pub logins: Vec<String>,
+    /// Where the logins in force come from: `setting` (`self.github_logins`) or `self` (`[self]` in loom.toml).
+    pub from: &'static str,
+    /// The configured repos (`owner/name`) under those logins.
+    pub covers: Vec<String>,
+    /// The configured repos under none of them.
+    pub misses: Vec<String>,
+    /// While on: the logins in force now, when they differ from the ones it was turned on for. They take effect only
+    /// when it is turned on again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_logins: Option<Vec<String>>,
+}
+
+pub fn reach(r: &dyn Reader, cfg: &Config, on: Option<&Throttle>) -> Result<Reach> {
+    let (current, from) = logins_in_force(r, cfg)?;
+    let Some(t) = on else { return Ok(reach_of(cfg, current, from, None)) };
+    let lower = |l: &[String]| {
+        let mut l: Vec<String> = l.iter().map(|x| x.to_ascii_lowercase()).collect();
+        l.sort();
+        l.dedup();
+        l
+    };
+    let pending = (lower(&current) != lower(&t.owners)).then_some(current);
+    Ok(reach_of(cfg, t.owners.clone(), from, pending))
+}
+
+fn reach_of(cfg: &Config, logins: Vec<String>, from: &'static str, pending_logins: Option<Vec<String>>) -> Reach {
+    let (mut covers, mut misses) = (Vec::new(), Vec::new());
+    for entry in cfg.gh.repos.values() {
+        let Ok(repo) = cfg.gh.repo_full(entry) else { continue };
+        let owner = repo.split_once('/').map_or("", |(o, _)| o);
+        let list = if logins.iter().any(|l| l.eq_ignore_ascii_case(owner)) { &mut covers } else { &mut misses };
+        if !list.contains(&repo) {
+            list.push(repo);
+        }
+    }
+    covers.sort();
+    misses.sort();
+    Reach { logins, from, covers, misses, pending_logins }
+}
+
+/// What turning it on would confirm: its end, 24h from now by default and 7 days at most, and the logins it covers.
+/// Only the owner turns it on.
+pub fn terms(r: &dyn Reader, ctx: &Ctx, until: Option<Ts>) -> Result<(Ts, Vec<String>)> {
     if !ctx.is_human() {
         return Err(Error::refused(
             "only the owner turns on full throttle, from his own terminal (`loom throttle full`) or the board; an \
@@ -79,12 +131,19 @@ pub fn on(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Throttle> {
     if until > ctx.now.plus(MAX_FOR) {
         return Err(Error::usage("full throttle lasts at most 7 days: give a shorter --for"));
     }
-    let owners = own_logins(&*tx, ctx.cfg)?;
+    let owners = own_logins(r, ctx.cfg)?;
     if owners.is_empty() {
         return Err(Error::usage(
             "loom doesn't know your GitHub login: `loom setting set self.github_logins <login>`, then this again",
         ));
     }
+    Ok((until, owners))
+}
+
+/// Turns it on (or moves its end) until `until`, 24h from now by default and 7 days at most: the owner's own
+/// critical act.
+pub fn on(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Throttle> {
+    let (until, owners) = terms(&*tx, ctx, until)?;
     ctx.prove_owner_for(crate::owner::Act::FullThrottle, &words(until, &owners))?;
     let data = json!({"until": until, "owners": owners});
     emit(tx, ctx, ctx.event(ty::THROTTLE_ON).subject("full").data(data).notify(None))?;

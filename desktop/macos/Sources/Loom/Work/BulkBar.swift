@@ -24,30 +24,17 @@ struct BulkBar: View {
         return picked.filter(shared.contains)
     }
 
+    /// loom takes at most this many items in one act.
+    static let most = 50
+
     var body: some View {
         HStack(spacing: 8) {
             Text("\(plural(picked.count, "item")) picked").font(TextStyle.headline).foregroundStyle(Ink.label).monospacedDigit()
             Spacer(minLength: 12)
-            if !agentIDs.isEmpty {
-                Button("Cancel…", role: .destructive) { model.shell.itemSheet = .cancel(agentIDs) }
-                    .help("Cancel each with one reason")
-                Menu("Snooze") {
-                    ForEach(SnoozeDay.choices(from: .now, calendar: .current), id: \.title) { choice in
-                        Button(choice.title) { Task { await bulk(.snooze(agentIDs, until: choice.day)) } }
-                    }
-                    Divider()
-                    Button("Pick a Day…") { model.shell.itemSheet = .snooze(agentIDs) }
-                }
-                .fixedSize()
-                .help("Out of Today and the Stale list until a day")
-                ActionButton("Later", help: "Plan each for Later") { await bulk(.plan(agentIDs, for: .later)) }
-            }
-            if !sharedIDs.isEmpty {
-                ActionButton("Archive", help: "Archive each shared item") {
-                    for id in sharedIDs { await model.setArchived(id, true) }
-                    model.notice = "Archived \(plural(sharedIDs.count, "item"))"
-                    model.shell.picks.clear()
-                }
+            if picked.count > Self.most {
+                Text("Pick \(Self.most) or fewer to act on them").font(TextStyle.detail).foregroundStyle(Ink.secondary)
+            } else {
+                levers
             }
             Button("Clear") { model.shell.picks.clear() }
                 .keyboardShortcut(.cancelAction)
@@ -66,6 +53,26 @@ struct BulkBar: View {
         .accessibilityLabel("Acts on \(plural(picked.count, "picked item"))")
     }
 
+    @ViewBuilder private var levers: some View {
+        if !agentIDs.isEmpty {
+            Button("Cancel…", role: .destructive) { model.shell.itemSheet = .cancel(agentIDs) }
+                .help("Cancel each with one reason")
+            Menu("Snooze") {
+                ForEach(SnoozeDay.choices(from: .now, calendar: .current), id: \.title) { choice in
+                    Button(choice.title) { Task { await bulk(.snooze(agentIDs, until: choice.day)) } }
+                }
+                Divider()
+                Button("Pick a Day…") { model.shell.itemSheet = .snooze(agentIDs) }
+            }
+            .fixedSize()
+            .help("Out of Today and the Stale list until a day")
+            ActionButton("Later", help: "Plan each for Later") { await bulk(.plan(agentIDs, for: .later)) }
+        }
+        if !sharedIDs.isEmpty {
+            ActionButton("Archive", help: "Archive each shared item") { await bulk(.archive(sharedIDs)) }
+        }
+    }
+
     private func bulk(_ act: OwnerAct) async {
         if await model.performBulk(act) { model.shell.picks.clear() }
     }
@@ -82,6 +89,8 @@ struct NewLocalItemView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            Text("New Item").font(TextStyle.heading).foregroundStyle(Ink.label).padding([.horizontal, .top], 20)
+                .accessibilityAddTraits(.isHeader)
             Form {
                 Section {
                     TextField("Title", text: $draft.title, prompt: Text("What should be different when it’s done")).focused($focused)
@@ -121,7 +130,6 @@ struct NewLocalItemView: View {
             .padding([.horizontal, .bottom], 20)
         }
         .frame(width: Metrics.sheet)
-        .navigationTitle("New Item")
         .onAppear {
             focused = true
             draft.repo = model.shell.space.flatMap { space in repos.first { $0 == space.key || $0 == space.name } }

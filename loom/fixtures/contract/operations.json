@@ -133,6 +133,8 @@
   "session.resume",
   "sessions.restore",
   "session.describe",
+  "throttle.on",
+  "throttle.off",
   "session.rest",
   "session.wake",
   "session.stop",

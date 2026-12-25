@@ -148,6 +148,11 @@ nonisolated enum AwaySpan: String, CaseIterable, Identifiable, Sendable {
                  done: "Planned for \(lane.title)")
     }
 
+    /// Archives the picked shared items on the hub, each in turn; the answer says which the hub refused.
+    static func archive(_ items: [String]) -> OwnerAct {
+        OwnerAct(operation: .sharedArchiveMany, args: ["ids": .array(items.map(JSON.string)), "archived": true], done: "Archived")
+    }
+
     static func markDone(_ item: String, short: String) -> OwnerAct {
         OwnerAct(operation: .workDone, args: ["id": .string(item)], done: "“\(short)” is done")
     }

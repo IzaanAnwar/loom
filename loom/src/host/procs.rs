@@ -129,8 +129,12 @@ mod tests {
 
     #[test]
     fn rows_read_their_start_from_the_elapsed_time() {
-        let rows = parse("  4242     1  01:02:03 /usr/local/bin/claude\n 77 4242 2-00:00:05 codex\nbad line\n", at(100_000));
-        assert_eq!(rows, [row(4242, 100_000 - 3723, "claude"), Proc { ppid: 4242, ..row(77, 100_000 - 172_805, "codex") }]);
+        let rows =
+            parse("  4242     1  01:02:03 /usr/local/bin/claude\n 77 4242 2-00:00:05 codex\nbad line\n", at(100_000));
+        assert_eq!(
+            rows,
+            [row(4242, 100_000 - 3723, "claude"), Proc { ppid: 4242, ..row(77, 100_000 - 172_805, "codex") }]
+        );
     }
 
     #[test]

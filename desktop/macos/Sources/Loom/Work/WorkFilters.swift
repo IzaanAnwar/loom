@@ -27,7 +27,7 @@ struct GroupMenu: View {
             Toggle("Asks You", isOn: $shell.asksOnly)
             if shell.grouping != .shared {
                 Toggle("Stale (\(model.agentItems.filter(\.isStale).count))", isOn: $shell.staleOnly)
-                    .help("Started, no agent on it, and nothing moved for a week: triage them (⇧⌘T)")
+                    .help("Started, no agent on it, and nothing moved for a week: triage them (⌃⌘T)")
             }
             if shell.grouping == .shared { SharedFilters(model: model) }
             if shell.hasFilters {

@@ -394,8 +394,6 @@ fn is_placeholder(v: &str) -> bool {
     v.starts_with('<') && v.ends_with('>')
 }
 
-/// The verification template's format rules: every field filled, no placeholder, Revision a commit SHA,
-/// Checks and Result more than links. The problems, empty when the body passes.
 /// The owner's own QA check as a filled-in `templates/verification.md`, accepted by `by`. Without a revision it is
 /// the item's newest merge; with none known it is refused, as the template needs the commit that was checked.
 pub fn owner_check(r: &dyn Reader, check: &crate::contract::QaArgs, by: &str) -> Result<String> {
@@ -427,6 +425,8 @@ fn newest_merge(r: &dyn Reader, work_id: &str) -> Result<Option<String>> {
     Ok(r.prs(&q)?.into_iter().filter(|p| p.merge_sha.is_some()).max_by_key(|p| p.merged_at).and_then(|p| p.merge_sha))
 }
 
+/// The verification template's format rules: every field filled, no placeholder, Revision a commit SHA,
+/// Checks and Result more than links. The problems, empty when the body passes.
 pub fn verification_problems(body_md: &str) -> Vec<String> {
     let mut problems = Vec::new();
     for name in FIELDS {

@@ -296,13 +296,17 @@ fn a_started_item_nobody_touched_for_a_week_is_stale_until_snoozed() {
     env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "other", None));
     let rows = |env: &mut Env| {
         let now = env.now();
-        env.db.read(|r| {
-            let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
-            let doing = Doing::read(r, &ctx, true)?;
-            today_board::agent_board(r, &ctx, &doing, AgentFilter::Open)
-        }).unwrap()
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
+                let doing = Doing::read(r, &ctx, true)?;
+                today_board::agent_board(r, &ctx, &doing, AgentFilter::Open)
+            })
+            .unwrap()
     };
-    let stale = |rows: &[today_board::Row]| rows.iter().filter(|row| row.stale).map(|row| row.work.id.clone()).collect::<Vec<_>>();
+    let stale = |rows: &[today_board::Row]| {
+        rows.iter().filter(|row| row.stale).map(|row| row.work.id.clone()).collect::<Vec<_>>()
+    };
     assert!(stale(&rows(&mut env)).is_empty(), "nothing is stale on its first day");
     env.advance(8 * 24 * 60);
     let until = env.now().plus(std::time::Duration::from_secs(3 * 86_400)).to_string();

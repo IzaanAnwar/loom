@@ -8,6 +8,8 @@ enum ItemSheet: Identifiable, Equatable {
     case snooze([String])
     case qa(BoardItem)
     case why(BoardItem)
+    /// A command to paste, when loom couldn't open a terminal tab for it.
+    case command(CommandOffer)
 
     var id: String {
         switch self {
@@ -17,6 +19,7 @@ enum ItemSheet: Identifiable, Equatable {
         case .snooze(let ids): "snooze.\(ids.joined(separator: ","))"
         case .qa(let item): "qa.\(item.id)"
         case .why(let item): "why.\(item.id)"
+        case .command(let offer): "command.\(offer.command)"
         }
     }
 
@@ -126,6 +129,7 @@ struct ItemSheetView: View {
         case .snooze(let ids): SnoozeSheet(model: model, ids: ids)
         case .qa(let item): QASheet(model: model, item: item)
         case .why(let item): WhySheet(model: model, item: item)
+        case .command(let offer): CommandSheet(model: model, offer: offer)
         }
     }
 }

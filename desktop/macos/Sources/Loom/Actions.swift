@@ -82,7 +82,7 @@ extension TodayModel {
                 shell.asksOnly.toggle()
             },
             AppAction(id: "space.stale", menu: .space, title: shell.staleOnly ? "Show Every Item" : "Show Only Stale Items",
-                      symbol: "hourglass", key: "t", modifiers: [.command, .shift], isEnabled: page == .work) { [self] in
+                      symbol: "hourglass", key: "t", modifiers: [.command, .control], isEnabled: page == .work) { [self] in
                 shell.staleOnly.toggle()
                 if shell.staleOnly, shell.grouping == .shared || shell.grouping == .finished { shell.grouping = .status }
             },
@@ -130,8 +130,9 @@ extension TodayModel {
                       isEnabled: selection != nil) { [self] in if let selection { openWindow(selection) } },
             AppAction(id: "item.close", menu: .item, title: "Close Item", symbol: "xmark", key: ".",
                       isEnabled: item != nil) { [self] in select(nil) },
+            // ⇧⌘G is Find Previous and ⇧⌘T Show Fonts on the Mac, so these take ⌃⌘.
             AppAction(id: "item.give", menu: .item, title: "Give to…", symbol: "arrow.right.circle", key: "g",
-                      modifiers: [.command, .shift], isEnabled: item?.kind == .agent && item?.isOpen == true) { [self] in
+                      modifiers: [.command, .control], isEnabled: item?.kind == .agent && item?.isOpen == true) { [self] in
                 if let item { shell.itemSheet = .give(item) }
             },
             AppAction(id: "item.builder", menu: .item, title: "Start a Builder", symbol: "hammer", key: "b",

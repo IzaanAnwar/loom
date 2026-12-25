@@ -174,7 +174,8 @@ fn bulk(app: &mut App, ids: &[String], act: impl Fn(&mut dyn Tx, &Ctx, &str) -> 
 fn archive_many(app: &mut App, a: &SharedArchiveManyArgs) -> Result<Value> {
     let named: Vec<String> = a.ids.iter().map(ToString::to_string).collect();
     let ids = bulk_ids(&named)?;
-    let hub = loom::link::linked_hub(app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
+    let hub =
+        loom::link::linked_hub(app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
     let out = archive_each(&ids, |id| {
         let item = hub.archive_shared(SharedArchive { id: id.parse()?, archived: a.archived })?;
         app.write(Source::Ui, |tx, _| loom::link::desktop::remember(tx, &hub, &item))
@@ -477,7 +478,8 @@ pub(crate) mod tests {
         let agent = Caller { session_id: Some(SID.into()), ..Default::default() };
         let teammate = Caller { actor_id: Some("kai".into()), ..Default::default() };
         for (who, caller) in [("an agent", agent), ("a teammate", teammate)] {
-            let mut app = App::open_embedded(cfg.clone(), &database("not-owner"), caller, Box::new(SystemClock)).unwrap();
+            let mut app =
+                App::open_embedded(cfg.clone(), &database("not-owner"), caller, Box::new(SystemClock)).unwrap();
             let seq = |app: &mut App| app.read(|r, _| r.last_seq()).unwrap();
             let before = seq(&mut app);
             for (name, args) in lever_calls(&work, &run) {
@@ -559,7 +561,10 @@ pub(crate) mod tests {
             ("its pid went to another session", Shows { live: BTreeMap::from([(other.clone(), 4242)]), ..kai.clone() }),
             ("it moved", Shows { live: BTreeMap::from([(SID.into(), 5000)]), rows: Some(vec![claude(5000, later)]) }),
             ("its pid was reused", Shows { rows: Some(vec![claude(4242, later)]), ..kai.clone() }),
-            ("another program", Shows { rows: Some(vec![Proc { comm: "zsh".into(), ..claude(4242, kai_start()) }]), ..kai.clone() }),
+            (
+                "another program",
+                Shows { rows: Some(vec![Proc { comm: "zsh".into(), ..claude(4242, kai_start()) }]), ..kai.clone() },
+            ),
             ("the table is unreadable", Shows { rows: None, ..kai.clone() }),
         ];
         for (what, after) in cases {
@@ -595,7 +600,8 @@ pub(crate) mod tests {
         .unwrap();
         let run_with = |app: &mut App, pid: i64| {
             let run = helper(app, &work, Some(SID));
-            app.write(Source::Cli, |tx, _| tx.set_meta(&format!("run.agent_pid.{}", run.id), &pid.to_string())).unwrap();
+            app.write(Source::Cli, |tx, _| tx.set_meta(&format!("run.agent_pid.{}", run.id), &pid.to_string()))
+                .unwrap();
             run
         };
         let run = run_with(&mut app, 5001);
@@ -608,17 +614,38 @@ pub(crate) mod tests {
         let older = run.started_at.minus(std::time::Duration::from_secs(60));
         let cases = [
             ("the session's own process", 4242, own.clone(), "session's own"),
-            ("an older process of the session", 6001, Shows { rows: Some(vec![claude(6001, after)]), ..own.clone() }, "session's own"),
+            (
+                "an older process of the session",
+                6001,
+                Shows { rows: Some(vec![claude(6001, after)]), ..own.clone() },
+                "session's own",
+            ),
             ("not running", 5001, Shows { rows: Some(vec![claude(4242, kai_start())]), ..own.clone() }, "not running"),
-            ("older than the run", 5001, Shows { rows: Some(vec![claude(5001, older)]), ..own.clone() }, "another process"),
-            ("another program", 5001, Shows { rows: Some(vec![Proc { comm: "node".into(), ..claude(5001, after) }]), ..own.clone() }, "runs node"),
+            (
+                "older than the run",
+                5001,
+                Shows { rows: Some(vec![claude(5001, older)]), ..own.clone() },
+                "another process",
+            ),
+            (
+                "another program",
+                5001,
+                Shows { rows: Some(vec![Proc { comm: "node".into(), ..claude(5001, after) }]), ..own.clone() },
+                "runs node",
+            ),
             ("an unreadable table", 5001, Shows { rows: None, ..own.clone() }, "process table"),
             ("reused after the check", 5001, own.clone(), "changed or ended"),
         ];
         for (what, pid, shows, why) in cases {
             let run = run_with(&mut app, pid);
             let fake = match what {
-                "reused after the check" => Fake::changing(shows, Shows { rows: Some(vec![claude(5001, after.plus(std::time::Duration::from_secs(30)))]), ..own.clone() }),
+                "reused after the check" => Fake::changing(
+                    shows,
+                    Shows {
+                        rows: Some(vec![claude(5001, after.plus(std::time::Duration::from_secs(30)))]),
+                        ..own.clone()
+                    },
+                ),
                 _ => Fake::steady(shows),
             };
             let stopped = fake.run(|m| run_stop(&mut app, &run.id, m)).unwrap();
@@ -722,7 +749,11 @@ pub(crate) mod tests {
         };
         let out = bulk(&mut app, &[a.clone(), b.clone()], fails_on(b.clone(), ErrorCode::Refused)).unwrap();
         assert_eq!((out["done"].clone(), out["failed"][0]["why"].clone()), (json!([a]), json!("not this one")));
-        assert_eq!((mark(&mut app, &a), mark(&mut app, &b)), (Some("1".into()), None), "the refused item wrote nothing");
+        assert_eq!(
+            (mark(&mut app, &a), mark(&mut app, &b)),
+            (Some("1".into()), None),
+            "the refused item wrote nothing"
+        );
 
         let c = item(&mut app, "Three");
         let error = bulk(&mut app, &[c.clone(), b.clone()], fails_on(b.clone(), ErrorCode::Internal)).unwrap_err();
