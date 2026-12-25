@@ -1801,6 +1801,7 @@ fn hook_line(waits: &[f64]) -> String {
 }
 
 /// This process's CPU seconds and peak memory in MB.
+#[cfg(unix)]
 fn usage() -> (f64, f64) {
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
@@ -1812,6 +1813,7 @@ fn usage() -> (f64, f64) {
 
 /// A keeper's first build of 600 items with 8 comments each, while a hook writes every 2 ms: wall time, this
 /// process's CPU and peak memory, and the hook's waits (run by hand).
+#[cfg(unix)]
 #[test]
 #[ignore]
 fn a_first_build_measured() {
