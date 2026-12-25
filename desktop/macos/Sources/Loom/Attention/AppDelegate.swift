@@ -16,6 +16,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.keepWatching()
     }
 
+    /// An answer still waiting for Undo goes now, since he pressed Send. If one can't go, or he typed words he didn't
+    /// send, he says whether to quit.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.drafts.unsettled else { return .terminateNow }
+        Task { @MainActor in
+            let left = await model.drafts.settle()
+            sender.reply(toApplicationShouldTerminate: left.isEmpty || Self.quitAnyway(left))
+        }
+        return .terminateLater
+    }
+
+    @MainActor private static func quitAnyway(_ left: [String]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Quit with answers not sent?"
+        alert.informativeText = left.joined(separator: "\n")
+        alert.addButton(withTitle: "Stay")
+        alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         model.stopWatching()
     }

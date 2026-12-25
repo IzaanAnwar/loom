@@ -95,7 +95,7 @@ WebGL the page is the town's list, the same tree VoiceOver reads; if the page's 
 | `agent.edit` | `{id, title}` | Renamed local item |
 | `agent.link` | `{id, shared}` | `{id, shared_id}`: the local item now carries out that shared item (owner only) |
 | `spaces.list` | `{}` | `[{key, repo, name, clone, clone_found}]`: each configured repo, a space in the app; `clone` the local checkout loom reads its commits in (null: none), `clone_found` when loom found it itself (`gh::clones`) rather than from `[gh] clones` or `clone_dirs` |
-| `decision.answer` | `{id, answer, seen?: {what, ask, options}}` | Decision; with `seen`, refused when the ask's what, ask or options differ from what the owner read |
+| `decision.answer` | `{id, answer, seen?: {what, ask, options, does, situation, why}}` | Decision; with `seen`, refused when anything the owner read differs from the ask's card now: its what, ask, options, `descriptions` (`does`), `situation` or given `why` (null when not given) |
 | `settings.set` | `{key, value}` (`value` null goes back to the default; a critical key's system check then says "back to its default (V)") | Updated setting |
 | `changes.poll` | `{after_seq, limit}` | `{next_seq, changed, has_more, has_facts}`: `has_facts` when an event since the cursor changes what a page shows (`event::refreshes_pages`) |
 | `github.status` | `{}` | `{host, via, login, error, client_id_set, repos}`: `via` is `api`, `gh` or `none` |

@@ -230,18 +230,31 @@ import Testing
 
     // MARK: Approving from a notification
 
-    @Test func approvingAPlainGateSendsExactlyItsApproval() async throws {
-        let (model, core, attention, revealed) = try await Self.approving([Self.ask("D-1", "Done gate", gate: "done")])
-        await attention.handle(AlertResponse(choice: .approve, ask: "D-1", session: nil))
-        #expect(await core.sent == [Sent(op: .decisionAnswer, args: ["id": "D-1", "answer": "Approve"])])
-        #expect(revealed.count == 0)
-        #expect(model.wantedAsk == nil)
+    /// An approval loom took: exactly the answer, with what he read.
+    private static func expectApproval(_ sent: [Sent], _ id: String) {
+        // Reads after it don't count.
+        let sent = sent.filter { $0.op == .decisionAnswer }
+        #expect(sent.count == 1)
+        #expect(sent.first?.args["id"].string == id && sent.first?.args["answer"].string == "Approve")
+        #expect(sent.first?.args["seen"]["what"].string != nil, "with what he read")
     }
 
-    @Test func approvingAGateBehindTouchIDShowsItFirst() async throws {
+    @Test func approvingAPlainGateWaitsForUndoWhereLoomShowsIt() async throws {
+        let (model, core, attention, revealed) = try await Self.approving([Self.ask("D-1", "Done gate", gate: "done")])
+        await attention.handle(AlertResponse(choice: .approve, ask: "D-1", session: nil))
+        #expect(await core.sent.isEmpty, "it waits for Undo, the way a click in the list does")
+        #expect(model.drafts.waiting?.id == "D-1")
+        #expect(revealed.count == 1 && model.wantedAsk == "D-1", "loom opens at the ask, where Undo is")
+        model.drafts.flush()
+        await Self.settle()
+        Self.expectApproval(await core.sent, "D-1")
+    }
+
+    @Test func approvingAGateBehindTouchIDAsksAtOnceAndShowsIt() async throws {
         let (model, core, attention, revealed) = try await Self.approving([Self.ask("D-2", "Release 2", gate: "release", proof: true)])
         await attention.handle(AlertResponse(choice: .approve, ask: "D-2", session: nil))
-        #expect(await core.sent == [Sent(op: .decisionAnswer, args: ["id": "D-2", "answer": "Approve"])])
+        await Self.settle()
+        Self.expectApproval(await core.sent, "D-2")
         #expect(revealed.count == 1)
         #expect(model.wantedAsk == "D-2")
     }
@@ -263,7 +276,9 @@ import Testing
         await attention.handle(AlertResponse(choice: .approve, ask: "D-6", session: nil))
         #expect(revealed.count == 1)
         #expect(model.wantedAsk == "D-6")
-        #expect(model.failure?.on == "D-6")
+        model.drafts.flush()
+        await Self.settle()
+        #expect(model.failure?.on == "D-6", "the refusal says why on the ask he is looking at")
     }
 
     // MARK: The watch loop

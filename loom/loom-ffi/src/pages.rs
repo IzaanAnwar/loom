@@ -2162,18 +2162,27 @@ mod tests {
             work_id: None,
         };
         let id = app.write(Source::Ui, |tx, ctx| Ok(decide::ask(tx, ctx, &ask)?.id)).unwrap();
-        let answer = |ask: &str| DecisionAnswerArgs {
-            id: id.clone(),
-            answer: "Short".into(),
-            seen: Some(AskSeen {
-                what: "Name the export".into(),
-                ask: ask.into(),
-                options: vec!["Short".into(), "Long".into()],
-            }),
+        let card = app.read(|r, ctx| loom::domain::ops::cockpit::card_for(r, ctx, &id)).unwrap();
+        let shown = || AskSeen {
+            what: "Name the export".into(),
+            ask: "Short or long name?".into(),
+            options: vec!["Short".into(), "Long".into()],
+            does: card.descriptions.clone(),
+            situation: card.situation.clone(),
+            why: card.why_given.then(|| card.why.clone()),
         };
-        let refused = crate::runtime::answer(&mut app, answer("Short name?"));
-        assert!(refused.unwrap_err().message.contains("changed"), "a reworded ask refuses the answer");
-        crate::runtime::answer(&mut app, answer("Short or long name?")).unwrap();
+        let answer = |seen: AskSeen| DecisionAnswerArgs { id: id.clone(), answer: "Short".into(), seen: Some(seen) };
+        let reworded = [
+            AskSeen { ask: "Short name?".into(), ..shown() },
+            AskSeen { does: vec!["Ships it short".into(), String::new()], ..shown() },
+            AskSeen { situation: Some("The export is late".into()), ..shown() },
+            AskSeen { why: Some("nothing waits".into()), ..shown() },
+        ];
+        for seen in reworded {
+            let refused = crate::runtime::answer(&mut app, answer(seen));
+            assert!(refused.unwrap_err().message.contains("changed"), "anything he read, reworded, refuses the answer");
+        }
+        crate::runtime::answer(&mut app, answer(shown())).unwrap();
         let d = app.read(|r, _| need_decision(r, &id)).unwrap();
         assert_eq!(d.answer.as_deref(), Some("Short"));
     }

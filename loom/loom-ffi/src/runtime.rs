@@ -512,10 +512,19 @@ pub(crate) fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::do
     let (decision, gate, ask) = app.read(|r, ctx| {
         require_owner(ctx)?;
         let decision = need_decision(r, &args.id)?;
-        if let Some(seen) = &args.seen
-            && (seen.what != decision.what || seen.ask != decision.ask || seen.options != decision.options)
-        {
-            return Err(Error::refused("this question changed since you read it: look at it again"));
+        if let Some(seen) = &args.seen {
+            let card = loom::domain::ops::cockpit::card_for(r, ctx, &args.id)?;
+            let now = AskSeen {
+                what: decision.what.clone(),
+                ask: decision.ask.clone(),
+                options: decision.options.clone(),
+                does: card.descriptions,
+                situation: card.situation,
+                why: card.why_given.then_some(card.why),
+            };
+            if *seen != now {
+                return Err(Error::refused("this question changed since you read it: look at it again"));
+            }
         }
         let gate = if decision.gate_for.is_none() {
             None

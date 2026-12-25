@@ -433,6 +433,7 @@ final class TodayModel {
         drafts.deliver = { [weak self] id, choice in
             await self?.act(choice.op, choice.args, done: "\(id): \(choice.label)") ?? false
         }
+        drafts.tell = { [weak self] words in self?.notice = words }
     }
 
     /// Operations that walk the disk or wait on processes for seconds to minutes. They run on a connection of their
@@ -795,8 +796,13 @@ final class TodayModel {
         select(selection == nil ? lastSelection : nil)
     }
 
-    func answer(_ id: String, _ answer: String) async -> Bool {
-        await act(.decisionAnswer, ["id": .string(id), "answer": .string(answer)], done: "Answer sent")
+    /// The answer `text` to ask `id` from outside the window (the menu bar, a notification), sent the list's one way:
+    /// the caller then shows the ask, where its Undo is. False when its row doesn't offer it.
+    @discardableResult
+    func answerFromOutside(_ id: String, _ text: String) -> Bool {
+        guard let board = snapshot, let need = Need.all(board).first(where: { $0.id == id }),
+              let choice = NeedChoice.answer(text, of: need, in: board) else { return false }
+        return drafts.send(choice, for: id)
     }
 
     /// Runs a page operation (an answer, done, drop, a room reply); true once loom took it. An ask it closes leaves

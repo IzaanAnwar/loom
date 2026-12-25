@@ -19,8 +19,8 @@ struct AskCard: View {
 
     /// The answer being made lives in the model's draft, which the keys, VoiceOver and Undo share.
     private var draft: Draft { model.drafts[ask.id] }
-    private var picked: Int? { draft.pick }
     private var need: Need { Need(kind: .ask(ask)) }
+    private var isQuestion: Bool { NeedList.asksQuestion(ask, in: model.snapshot) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -42,7 +42,7 @@ struct AskCard: View {
                 if isCommand { CommandBlock(command: ask.command) }
             }
             AskFacts(card: ask.card)
-            if ask.gate == nil && ask.plan == nil && ask.options.count > 1 {
+            if isQuestion {
                 AskOptions(options: ask.options, descriptions: ask.descriptions,
                            picked: Binding(get: { draft.pick }, set: { model.drafts.pick(ask.id, $0) }))
             }
@@ -54,8 +54,8 @@ struct AskCard: View {
             if draft.words != nil {
                 ReplyField(placeholder: ask.plan == nil ? "Answer in your own words" : "What should change",
                            text: Binding(get: { draft.words ?? "" }, set: { model.drafts.setWords(ask.id, $0) }),
-                           sendHelp: "Send this answer", takesFocus: true) {
-                    model.drafts.submit(need, in: model.snapshot, byKey: false)
+                           sendHelp: "Send this answer", takesFocus: true, hasButton: false) {
+                    model.drafts.sendWords(need)
                 }
                 .transition(.reducible(.opacity))
             }
@@ -118,21 +118,13 @@ struct AskCard: View {
                 }
             } else if ask.isChore {
                 primary("Done", symbol: nil, help: "Tells the session you did it") { await finish() }
-            } else if ask.gate != nil || ask.options.count <= 1 {
+            } else if !isQuestion {
                 let approve = ask.gate != nil ? ask.approveTitle : (ask.options.first ?? "Approve")
                 primary(approve, symbol: ask.approveSymbol, help: ask.gate != nil ? ask.approveHelp : "Sends this answer to the session") {
                     send(ask.gate != nil ? "Approve" : approve)
                 }
-            } else {
-                // Until an option is picked it is a plain button: a primary one that does nothing reads as broken.
-                let help = picked == nil ? "Pick an answer first"
-                    : askerStopped ? "\(ask.asker ?? "Its session") has stopped: it reads this answer when it starts again"
-                    : "Sends the picked option to the session"
-                primary("Send Answer", symbol: nil, help: help, isPlain: picked == nil) {
-                    if let picked { send(ask.options[picked]) }
-                }
-                    .off(picked == nil ? "Pick an answer first" : nil)
             }
+            if isQuestion || draft.words != nil { sendButton }
             Button(draft.words != nil ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for Changes") {
                 let replying = draft.words != nil
                 withMotion(replying ? Motion.shut : Motion.fold) { model.drafts.setWords(ask.id, replying ? nil : "") }
@@ -186,6 +178,24 @@ struct AskCard: View {
         }
     }
 
+    /// The one Send: it says what goes, his words over his pick, and is off until there is either. ⌘Return is its own
+    /// shortcut while its row is open, so the key does exactly what a click does; an approval takes no shortcut.
+    private var sendButton: some View {
+        let choice = model.drafts.sending(need, in: model.snapshot)
+        let title = choice.map { $0.isWords ? "Send reply" : "Send “\($0.label)”" } ?? "Send"
+        let help = choice == nil ? "Pick an answer or write a reply"
+            : askerStopped ? "\(ask.asker ?? "Its session") has stopped: it reads this answer when it starts again"
+            : "Sends it to the session, with 10 seconds to undo"
+        let keyed = model.openNeed == ask.id && ask.card["kind"].string != "approval"
+        // Until there is something to send it is a plain button: a primary one that does nothing reads as broken.
+        // What goes is read again at the press, so it is what the button says now.
+        return primary(title, symbol: nil, help: help, isPlain: choice == nil) {
+            if let choice = model.drafts.sending(need, in: model.snapshot) { model.drafts.send(choice, for: ask.id) }
+        }
+        .off(choice == nil ? "Pick an answer or write a reply" : nil)
+        .keyboardShortcut(keyed ? KeyboardShortcut(.return, modifiers: .command) : nil)
+    }
+
     @ViewBuilder
     private func primary(_ title: String, symbol: String?, help: String, isPlain: Bool = false,
                          action: @escaping () async -> Void) -> some View {
@@ -203,8 +213,7 @@ struct AskCard: View {
         await model.act(.decisionDone, ["id": .string(ask.id)], done: "Marked done")
     }
 
-    /// Sends the answer `text` the way every answer on Needs you goes (`Drafts.send`): with the row's Touch ID, else
-    /// after 10 seconds for Undo.
+    /// Sends the answer `text` the way every answer goes (`Drafts.send`), if the row offers it.
     private func send(_ text: String) {
         guard let choice = NeedChoice.answer(text.trimmed, of: need, in: model.snapshot) else { return }
         model.drafts.send(choice, for: ask.id)

@@ -85,10 +85,10 @@ import Testing
         #expect(NeedChoice.of(held, in: board).isEmpty, "no key answers a row Needs you holds back")
     }
 
-    @Test func returnOpensARowAndCommandReturnSendsItsAnswer() {
+    @Test func returnOpensARowAndCommandReturnIsLeftToSend() {
         let none: EventModifiers = []
         #expect(NeedKey.of(key: .return, characters: "\r", modifiers: none) == .toggle, "Return opens or closes")
-        #expect(NeedKey.of(key: .return, characters: "\r", modifiers: .command) == .send)
+        #expect(NeedKey.of(key: .return, characters: "\r", modifiers: .command) == nil, "the Send button's shortcut")
         #expect(NeedKey.of(key: .return, characters: "\r", modifiers: .option) == nil)
         #expect(NeedKey.of(key: .downArrow, characters: "", modifiers: none) == .move(1))
         #expect(NeedKey.of(key: .upArrow, characters: "", modifiers: none) == .move(-1))

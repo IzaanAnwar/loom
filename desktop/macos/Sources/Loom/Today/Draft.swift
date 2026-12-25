@@ -1,61 +1,67 @@
 import SwiftUI
 
-/// What the owner saw of an ask: its words and its options with what each does. A decision answer carries it, so loom
-/// refuses the answer if the ask was reworded in between.
+/// All the owner read of an ask: the question, its options and what each does, the situation and why it matters. A
+/// decision answer carries it, so loom refuses the answer if any of it was reworded in between.
 struct AskContent: Equatable {
     var what = ""
     var ask = ""
     var options: [String] = []
-    var descriptions: [String] = []
+    var does: [String] = []
+    var situation: String?
+    var why: String?
 
-    init(what: String = "", ask: String = "", options: [String] = [], descriptions: [String] = []) {
-        (self.what, self.ask, self.options, self.descriptions) = (what, ask, options, descriptions)
+    var seen: JSON {
+        ["what": .string(what), "ask": .string(ask), "options": .array(options.map { .string($0) }),
+         "does": .array(does.map { .string($0) }), "situation": situation.map(JSON.string) ?? .null,
+         "why": why.map(JSON.string) ?? .null]
     }
-
-    init(_ ask: Ask) {
-        self.init(what: ask.card["what"].text, ask: ask.card["ask"].text, options: ask.options, descriptions: ask.descriptions)
-    }
-
-    var seen: JSON { ["what": .string(what), "ask": .string(ask), "options": .array(options.map { .string($0) })] }
 }
 
-/// The owner's answer to one row, kept in one place: what he saw, the option picked, the words typed, the answer
-/// waiting out its Undo, and whether he chose the row himself.
+extension AskContent {
+    init(_ ask: Ask) {
+        let card = ask.card
+        self.init(what: card["what"].text, ask: card["ask"].text, options: ask.options,
+                  does: card["descriptions"].array.compactMap(\.string), situation: card["situation"].string,
+                  why: card["why_given"].bool ? card["why"].string : nil)
+    }
+}
+
+/// The owner's answer to one row, kept in one place: what he saw, the option he picked, the words he typed and the
+/// answer waiting out its Undo.
 struct Draft: Equatable {
     let askID: String
     var content = AskContent()
-    /// The asker's recommended option until he picks; none once the question changed.
+    /// The option he picked; nothing is picked for him.
     var pick: Int?
     /// The reply being typed; nil while no reply is open. Kept until it is sent.
     var words: String?
     var waiting: NeedChoice?
-    /// He opened, moved to or picked on this row himself: only then do keys act on it.
-    var chosen = false
-    /// The question changed since he saw it: its pick and waiting answer were dropped.
+    /// The question changed while he had a pick, a reply or an answer waiting: the pick and the answer were dropped.
     var changed = false
 
     var hasWords: Bool { !(words ?? "").trimmed.isEmpty }
 }
 
-/// Every row's draft and the one way an answer leaves Needs you. The card, the keys, VoiceOver and Undo only read and
-/// change this.
+/// Every row's draft and the one way an answer leaves loom's window: the cards, VoiceOver, the menu bar and
+/// notifications all send through `send`, so each gets the same Undo, Touch ID and `seen`.
 ///
-/// - Words win: while a draft has words, its Send, Return in the field and ⌘Return all send them.
-/// - An answer with Touch ID goes at once (the dialog is its confirmation); an ordinary setting's Apply asks in a sheet;
-///   anything else waits `seconds` for Undo. Touch ID is the row's own `touch_id`, whatever the row is.
+/// - A Touch ID answer goes at once (the dialog is its confirmation); an ordinary setting's Apply asks in a sheet;
+///   anything else waits `delay` for Undo.
 /// - A different answer while one waits replaces it and starts the wait again; the same answer again does nothing. An
 ///   answer on another row sends the waiting one at once.
-/// - Keys act only on a row he chose. ⌘Return never approves.
 @MainActor
 @Observable
 final class Drafts {
-    static let seconds = 10
+    /// How long an answer waits for Undo.
+    @ObservationIgnored var delay = Duration.seconds(10)
 
     private(set) var all: [String: Draft] = [:]
     /// An ordinary setting's Apply, waiting on its sheet.
     var confirming: Pending?
     /// Sends an answer to loom; true once loom took it.
     @ObservationIgnored var deliver: @MainActor (String, NeedChoice) async -> Bool = { _, _ in false }
+    /// Says something once, where the window shows notices.
+    @ObservationIgnored var tell: @MainActor (String) -> Void = { _ in }
     @ObservationIgnored private var timer: Task<Void, Never>?
 
     struct Pending: Equatable {
@@ -70,90 +76,74 @@ final class Drafts {
         all.values.first { $0.waiting != nil }.flatMap { draft in draft.waiting.map { Pending(id: draft.askID, choice: $0) } }
     }
 
-    /// Takes in what each ask shows now. A new one starts on its recommended option; one whose question changed loses
-    /// its pick and any waiting answer, keeps its words, and says so.
+    /// Answers he pressed Send on that haven't gone, or words he typed and didn't send.
+    var unsettled: Bool { waiting != nil || all.values.contains(where: \.hasWords) }
+
+    /// Takes in the rows open now. A row answered elsewhere or gone loses its draft and waiting answer, and his unsent
+    /// words there are mentioned once; an ask whose words changed loses its pick and waiting answer and keeps his reply.
     func see(_ needs: [Need]) {
+        let open = Set(needs.map(\.id))
+        for (id, draft) in all where !open.contains(id) {
+            if draft.waiting != nil { timer?.cancel() }
+            if draft.hasWords { tell("Your reply to \(id) wasn’t sent: it was answered elsewhere or is gone") }
+            all[id] = nil
+        }
         for case let ask? in needs.map(\.ask) {
-            see(ask.id, content: AskContent(ask), recommended: AskOptions.recommended(ask.options))
+            let content = AskContent(ask)
+            guard var draft = all[ask.id] else {
+                all[ask.id] = Draft(askID: ask.id, content: content)
+                continue
+            }
+            guard draft.content != content else { continue }
+            if draft.waiting != nil { timer?.cancel() }
+            draft.changed = draft.pick != nil || draft.waiting != nil || draft.words != nil
+            (draft.content, draft.pick, draft.waiting) = (content, nil, nil)
+            all[ask.id] = draft
         }
     }
 
-    func see(_ id: String, content: AskContent, recommended: Int?) {
-        guard var draft = all[id] else {
-            all[id] = Draft(askID: id, content: content, pick: recommended)
-            return
-        }
-        guard draft.content != content else { return }
-        if draft.waiting != nil { timer?.cancel() }
-        (draft.content, draft.pick, draft.waiting, draft.changed) = (content, nil, nil, true)
-        all[id] = draft
-    }
-
-    func choose(_ id: String) {
-        update(id) { $0.chosen = true }
-    }
-
-    /// An option picked on the card: a click, or a key on a row he chose.
-    func pick(_ id: String, _ index: Int?, byKey: Bool = false) {
-        guard !byKey || self[id].chosen else { return }
-        update(id) { draft in
-            (draft.pick, draft.chosen, draft.changed) = (index, true, false)
-        }
+    func pick(_ id: String, _ index: Int?) {
+        update(id) { draft in (draft.pick, draft.changed) = (index, false) }
     }
 
     /// Opens (`""`), types into or closes (`nil`) the reply.
     func setWords(_ id: String, _ words: String?) {
-        update(id) { draft in
-            (draft.words, draft.chosen) = (words, true)
-        }
+        update(id) { $0.words = words }
     }
 
-    /// The card's Send, Return in its reply field and ⌘Return: the words when there are any, else the picked option.
-    /// By key it needs a row he chose and never approves.
-    @discardableResult
-    func submit(_ need: Need, in board: TodaySnapshot?, byKey: Bool) -> Bool {
+    /// What the Send button sends: his words when there are any, else the option he picked as the row offers it.
+    func sending(_ need: Need, in board: TodaySnapshot?) -> NeedChoice? {
         let draft = self[need.id]
-        guard !byKey || draft.chosen else { return false }
-        if let words = draft.words, draft.hasWords { return send(NeedChoice.words(words.trimmed, for: need), for: need.id) }
-        guard let index = draft.pick, let choice = NeedChoice.option(index, of: need, in: board) else { return false }
-        if byKey && (choice.approves || choice.touchID) { return false }
-        return send(choice, for: need.id)
+        if let words = draft.words, draft.hasWords { return NeedChoice.words(words.trimmed, for: need) }
+        return draft.pick.flatMap { NeedChoice.option($0, of: need, in: board) }
     }
 
-    /// The one way an answer leaves: by click, key or VoiceOver alike. False when nothing was sent.
+    /// Return in the reply field: his words, or nothing.
     @discardableResult
-    func send(_ choice: NeedChoice, for id: String, byKey: Bool = false) -> Bool {
-        guard !byKey || self[id].chosen else { return false }
+    func sendWords(_ need: Need) -> Bool {
+        guard let words = self[need.id].words, !words.trimmed.isEmpty else { return false }
+        return send(NeedChoice.words(words.trimmed, for: need), for: need.id)
+    }
+
+    /// The one way an answer leaves. False when nothing was sent.
+    @discardableResult
+    func send(_ choice: NeedChoice, for id: String) -> Bool {
         var choice = choice
-        let content = self[id].content
-        if choice.op == .decisionAnswer, !content.options.isEmpty || !content.ask.isEmpty {
-            choice.args = choice.args.with("seen", content.seen)
+        if choice.op == .decisionAnswer, self[id].content != AskContent() {
+            choice.args = choice.args.with("seen", self[id].content.seen)
         }
         if choice.confirm != nil {
             confirming = Pending(id: id, choice: choice)
             return true
         }
-        if let current = self[id].waiting {
-            if current == choice { return false }
-            timer?.cancel()
-        }
-        if let other = waiting, other.id != id {
-            update(other.id) { $0.waiting = nil }
-            fire(other.id, other.choice)
-        }
-        update(id) { draft in
-            (draft.waiting, draft.chosen, draft.changed) = (nil, true, false)
-        }
+        if self[id].waiting == choice { return false }
+        if let other = waiting, other.id != id { flush() }
         if choice.touchID {
-            fire(id, choice)
+            prove(choice, for: id)
             return true
         }
-        update(id) { $0.waiting = choice }
-        timer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.seconds))
-            guard !Task.isCancelled else { return }
-            self?.flush()
-        }
+        update(id) { draft in (draft.waiting, draft.changed) = (choice, false) }
+        wait()
         return true
     }
 
@@ -165,12 +155,12 @@ final class Drafts {
         send(choice, for: pending.id)
     }
 
-    /// Takes the waiting answer back; he stays on its row. False when none waits.
+    /// Takes the waiting answer back. False when none waits.
     @discardableResult
     func undo() -> Bool {
         guard let waiting else { return false }
         timer?.cancel()
-        update(waiting.id) { $0.waiting = nil }
+        all[waiting.id]?.waiting = nil
         return true
     }
 
@@ -178,16 +168,54 @@ final class Drafts {
     func flush() {
         guard let waiting else { return }
         timer?.cancel()
-        update(waiting.id) { $0.waiting = nil }
-        fire(waiting.id, waiting.choice)
+        all[waiting.id]?.waiting = nil
+        Task { await deliverNow(waiting.id, waiting.choice) }
     }
 
-    private func fire(_ id: String, _ choice: NeedChoice) {
-        Task {
-            guard await deliver(id, choice), choice.isWords else { return }
-            // Sent words leave the reply; words typed since stay.
-            if let words = self[id].words, words.trimmed == choice.label { update(id) { $0.words = nil } }
+    /// Before quitting: the waiting answer goes now, since he pressed Send. Returns what still isn't sent, one line each.
+    func settle() async -> [String] {
+        var left: [String] = []
+        if let waiting {
+            timer?.cancel()
+            all[waiting.id]?.waiting = nil
+            if await !deliverNow(waiting.id, waiting.choice) { left.append("“\(waiting.choice.label)” for \(waiting.id) wasn’t sent") }
         }
+        for draft in all.values.sorted(by: { $0.askID < $1.askID }) where draft.hasWords {
+            left.append("Your reply to \(draft.askID) isn’t sent")
+        }
+        return left
+    }
+
+    /// Touch ID is the answer's own confirmation. An answer waiting on the same row stays until it passes, and waits
+    /// again if he declines.
+    private func prove(_ choice: NeedChoice, for id: String) {
+        let held = waiting?.id == id
+        if held { timer?.cancel() }
+        Task {
+            let sent = await deliverNow(id, choice)
+            guard held, all[id]?.waiting != nil else { return }
+            if sent { all[id]?.waiting = nil } else { wait() }
+        }
+    }
+
+    private func wait() {
+        timer?.cancel()
+        timer = Task { [weak self] in
+            guard let delay = self?.delay else { return }
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
+    }
+
+    /// Sent words leave the reply first, so a refresh before loom answers doesn't count them unsent; they come back if
+    /// loom refuses them.
+    @discardableResult
+    private func deliverNow(_ id: String, _ choice: NeedChoice) async -> Bool {
+        if choice.isWords { all[id]?.words = nil }
+        let sent = await deliver(id, choice)
+        if !sent, choice.isWords, all[id] != nil, all[id]?.words == nil { all[id]?.words = choice.label }
+        return sent
     }
 
     private func update(_ id: String, _ change: (inout Draft) -> Void) {

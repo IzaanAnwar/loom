@@ -370,8 +370,9 @@ private struct PanelNeedRow: View {
         let busy = model.acting.contains(need.id) ? "Sending your answer" : nil
         switch action {
         case .approve(let proof):
-            ActionButton(help: proof ? "Asks for Touch ID, then approves" : "Sends your approval") {
-                _ = await model.answer(need.id, "Approve")
+            ActionButton(help: proof ? "Asks for Touch ID, then approves" : "Sends your approval, with Undo in loom") {
+                model.answerFromOutside(need.id, "Approve")
+                open()
             } title: {
                 if proof { Label("Approve", systemImage: "touchid") } else { Text("Approve") }
             }
@@ -384,7 +385,10 @@ private struct PanelNeedRow: View {
             .buttonStyle(PanelButtonStyle())
             .off(busy)
         case .answer(let option):
-            ActionButton(action.title, help: "Sends “\(action.title)” to the session") { _ = await model.answer(need.id, option) }
+            ActionButton(action.title, help: "Sends “\(action.title)” to the session, with Undo in loom") {
+                model.answerFromOutside(need.id, option)
+                open()
+            }
                 .buttonStyle(PanelButtonStyle())
                 .off(busy)
         case .review(let url):

@@ -13,8 +13,6 @@ struct NeedChoice: Equatable {
     var args: JSON
     /// The row's own `touch_id`: it goes at once to the system check instead of waiting for Undo.
     var touchID = false
-    /// It approves a gate or merges a PR.
-    var approves = false
     /// An ordinary setting's Apply asks first in a sheet.
     var confirm: Confirm?
     /// It is the owner's typed words.
@@ -23,19 +21,17 @@ struct NeedChoice: Equatable {
     /// The row's buttons in order, the recommended one first: exactly the buttons loom's Needs-you row shows (none
     /// for a row held back), else, with no Needs-you read, the ask's options.
     @MainActor static func of(_ need: Need, in board: TodaySnapshot?) -> [NeedChoice] {
-        if let row = board.flatMap({ need.row(in: $0) }) { return of(row: row, gate: need.ask?.gate != nil) }
+        if let row = board.flatMap({ need.row(in: $0) }) { return of(row: row) }
         guard let ask = need.ask else { return [] }
         return ask.options.map { answer($0, ask: ask) }
     }
 
-    /// A Needs-you row's buttons, each with whether it approves, takes Touch ID or asks first in a sheet.
-    @MainActor static func of(row: JSON, gate: Bool = false) -> [NeedChoice] {
-        let gated = gate || ["gate", "merge"].contains(row["kind"].string)
-        return row["actions"].array.compactMap { action in
+    /// A Needs-you row's buttons, each with whether it takes Touch ID or asks first in a sheet.
+    @MainActor static func of(row: JSON) -> [NeedChoice] {
+        row["actions"].array.compactMap { action in
             guard let op = NeedsYouCard.buttonOps.first(where: { $0.rawValue == action["op"].string }) else { return nil }
             let touchID = action["touch_id"].bool
-            var choice = NeedChoice(label: action["label"].text, op: op, args: action["args"], touchID: touchID,
-                                    approves: op == .needsYouMerge || (gated && op == .decisionAnswer))
+            var choice = NeedChoice(label: action["label"].text, op: op, args: action["args"], touchID: touchID)
             if op == .needsYouApply && !touchID {
                 let apply = row["apply"]
                 choice.confirm = Confirm(title: "Apply \(apply["key"].text)?",
@@ -45,24 +41,21 @@ struct NeedChoice: Equatable {
         }
     }
 
-    /// The answer `text` to an ask: the row's own button for it when it has one, with its Touch ID; else a plain answer
-    /// that takes Touch ID where loom says approving it does.
+    /// The answer `text` to an ask, only as the ask offers it: its row's own button, with its Touch ID, or with no
+    /// Needs-you row, one of its options. Nil for anything else, a row held back included.
     @MainActor static func answer(_ text: String, of need: Need, in board: TodaySnapshot?) -> NeedChoice? {
         guard let ask = need.ask else { return nil }
         let bare = { (text: String) in text.hasSuffix(AskOptions.mark) ? String(text.dropLast(AskOptions.mark.count)) : text }
         if let row = board.flatMap({ need.row(in: $0) }) {
-            // A row held back offers nothing to answer.
-            let choices = of(row: row, gate: ask.gate != nil)
-            if choices.isEmpty { return nil }
-            if let own = choices.first(where: { $0.op == .decisionAnswer && bare($0.args["answer"].text) == bare(text) }) { return own }
+            return of(row: row).first { $0.op == .decisionAnswer && bare($0.args["answer"].text) == bare(text) }
         }
+        guard ask.options.map(bare).contains(bare(text)) else { return nil }
         return answer(text, ask: ask)
     }
 
     private static func answer(_ text: String, ask: Ask) -> NeedChoice {
-        let approves = ask.gate != nil && !text.hasPrefix("Reject")
-        return NeedChoice(label: text, op: .decisionAnswer, args: ["id": .string(ask.id), "answer": .string(text)],
-                          touchID: approves && ask.needsProof, approves: approves)
+        NeedChoice(label: text, op: .decisionAnswer, args: ["id": .string(ask.id), "answer": .string(text)],
+                   touchID: ask.gate != nil && !text.hasPrefix("Reject") && ask.needsProof)
     }
 
     /// Option `index` of the ask, as its row offers it.
@@ -92,22 +85,13 @@ enum NeedKey: Equatable {
     case move(Int)
     case toggle
     case pick(Int)
-    /// ⌘Return: the open row's words, else its picked option.
-    case send
     case hold, explain, openPR, law
 
-    /// The key's meaning: ↑ ↓ (and J K) move, Return opens or closes the row, ⌘Return sends, 1 to 3 pick an option,
-    /// H E O L as named. Nil for anything else, or a modifier these keys don't take.
+    /// The key's meaning: ↑ ↓ (and J K) move, Return opens or closes the row, 1 to 3 pick an option, H E O L as named.
+    /// Nil for anything else, or a modifier these keys don't take. ⌘Return is the Send button's own shortcut.
     static func of(key: KeyEquivalent, characters: String, modifiers: EventModifiers) -> NeedKey? {
-        let mods = modifiers.intersection([.command, .control, .option])
-        if key == .return {
-            switch mods {
-            case []: return .toggle
-            case .command: return .send
-            default: return nil
-            }
-        }
-        guard mods.isEmpty else { return nil }
+        guard modifiers.intersection([.command, .control, .option]).isEmpty else { return nil }
+        if key == .return { return .toggle }
         if key == .downArrow { return .move(1) }
         if key == .upArrow { return .move(-1) }
         switch characters.lowercased() {
@@ -153,32 +137,36 @@ private struct WindowReader: NSViewRepresentable {
     }
 }
 
-/// Today's keys: ↑ ↓ or J K move between rows, Return opens or closes one, 1 to 3 pick an option (or press a row's
-/// button when it has no options), ⌘Return sends, H holds with a reason, E asks for plainer words, O opens the PR, L
-/// makes a law. They act only on a row the owner chose, and answer through `Drafts`, as a click does.
+/// Today's keys: ↑ ↓ or J K move between rows, Return opens or closes one, 1 to 3 pick an option on a question, H
+/// holds with a reason, E asks for plainer words, O opens the PR, L makes a law. They act only on the open row, which
+/// only he opens; none of them answers.
 struct NeedKeys: ViewModifier {
     let model: TodayModel
     let needs: [Need]
     @Binding var holding: Need?
     @FocusState private var focused: Bool
     @State private var box = WindowBox()
+    /// Where he was in the list: after the open row leaves, ↓ goes to the row that took its place.
+    @State private var place = 0
 
     func body(content: Content) -> some View {
         content
             .focusable()
             .focused($focused)
             .background(WindowReader(box: box))
-            // Repeats never reach here (`.down` only): holding ⌘Return answers one row, not the ones that open after.
             .onKeyPress(phases: .down) { press in
                 guard let key = NeedKey.of(key: press.key, characters: press.characters, modifiers: press.modifiers)
                 else { return .ignored }
-                // Typing is the field's: ⌘Return there sends the words through the field itself.
+                // Typing is the field's.
                 guard !Self.typing(in: box.window) else { return .ignored }
                 return handle(key) ? .handled : .ignored
             }
             // The list holds the keyboard unless a field does: on arrival and whenever a row opens.
             .onAppear { if !Self.typing(in: box.window) { focused = true } }
-            .onChange(of: model.openNeed) { if !Self.typing(in: box.window) { focused = true } }
+            .onChange(of: model.openNeed) { _, open in
+                if let at = needs.firstIndex(where: { $0.id == open }) { place = at }
+                if !Self.typing(in: box.window) { focused = true }
+            }
     }
 
     /// Whether a text field holds the keyboard in `window`, the list's own (the key window until it is known).
@@ -187,29 +175,27 @@ struct NeedKeys: ViewModifier {
         return responder is NSText || responder is NSTextField
     }
 
-    /// The open row; keys that act on it need him to have chosen it.
     private var current: Need? { needs.first { $0.id == model.openNeed } }
-    private var chosen: Need? { current.flatMap { model.drafts[$0.id].chosen ? $0 : nil } }
 
     private func handle(_ key: NeedKey) -> Bool {
         switch key {
         case .move(let step): return move(step)
         case .toggle:
-            guard let need = current ?? needs.first else { return false }
+            guard let need = current ?? (needs.indices.contains(place) ? needs[place] : needs.last) else { return false }
             let open = model.openNeed == need.id
             withMotion(open ? Motion.shut : Motion.fold) { model.openNeed = open ? nil : need.id }
-            if !open { model.drafts.choose(need.id) }
             return true
-        case .pick(let index): return pick(index)
-        case .send:
-            guard let need = current else { return false }
-            return model.drafts.submit(need, in: model.snapshot, byKey: true)
+        case .pick(let index):
+            guard let need = current, let ask = need.ask, NeedList.asksQuestion(ask, in: model.snapshot),
+                  ask.options.indices.contains(index) else { return false }
+            model.drafts.pick(need.id, index)
+            return true
         case .hold:
-            guard let need = chosen, model.snapshot.flatMap({ need.row(in: $0) }) != nil else { return false }
+            guard let need = current, model.snapshot.flatMap({ need.row(in: $0) }) != nil else { return false }
             holding = need
             return true
         case .explain:
-            guard let need = chosen, need.ask != nil else { return false }
+            guard let need = current, need.ask != nil else { return false }
             Task { await model.act(.decisionExplain, ["id": .string(need.id)], done: "Asked for a plainer explanation") }
             return true
         case .openPR:
@@ -217,7 +203,7 @@ struct NeedKeys: ViewModifier {
             NSWorkspace.shared.open(url)
             return true
         case .law:
-            guard let need = chosen, let kind = model.snapshot.flatMap({ need.row(in: $0) })?["law_kind"].string else { return false }
+            guard let need = current, let kind = model.snapshot.flatMap({ need.row(in: $0) })?["law_kind"].string else { return false }
             let args: JSON = ["kind": .string(kind), "from": .array([.string(need.id)])]
             Task { await model.act(.townLawMake, args, done: "A law now answers these") }
             return true
@@ -226,24 +212,11 @@ struct NeedKeys: ViewModifier {
 
     private func move(_ step: Int) -> Bool {
         guard !needs.isEmpty else { return false }
-        let at = needs.firstIndex { $0.id == model.openNeed } ?? (step > 0 ? -1 : needs.count)
+        // With no row open, ↓ takes the row now where he was and ↑ the one above it.
+        let at = needs.firstIndex { $0.id == model.openNeed } ?? (step > 0 ? place - 1 : place)
         let next = needs[min(max(at + step, 0), needs.count - 1)].id
         withMotion(Motion.fold) { model.openNeed = next }
-        model.drafts.choose(next)
         return true
-    }
-
-    /// On a card with options the key picks one, as a click on it would; on any other row it presses that button.
-    private func pick(_ index: Int) -> Bool {
-        guard let need = chosen else { return false }
-        if let ask = need.ask, ask.gate == nil, ask.plan == nil, ask.options.count > 1 {
-            guard ask.options.indices.contains(index) else { return false }
-            model.drafts.pick(need.id, index, byKey: true)
-            return true
-        }
-        let choices = NeedChoice.of(need, in: model.snapshot)
-        guard choices.indices.contains(index) else { return false }
-        return model.drafts.send(choices[index], for: need.id, byKey: true)
     }
 
     private func prURL(_ need: Need) -> URL? {
@@ -264,7 +237,7 @@ struct SendLaterBar: View {
         if let waiting = drafts.waiting {
             HStack(spacing: 10) {
                 Image(systemName: "paperplane").foregroundStyle(Ink.secondary)
-                Text("Sending “\(waiting.choice.label)” for \(waiting.id) in \(Drafts.seconds) s")
+                Text("Sending “\(waiting.choice.label)” for \(waiting.id) in \(drafts.delay.components.seconds) s")
                     .font(TextStyle.callout)
                     .foregroundStyle(Ink.secondary)
                 Spacer(minLength: 8)
@@ -353,7 +326,7 @@ private struct BulkLine: View {
 /// The page's keys, said once so they can be found.
 struct NeedKeysHint: View {
     var body: some View {
-        Text("Keys: ↑ ↓ or J K move · Return open or close · 1–3 pick · ⌘Return send the picked answer · H hold · E plainer words · O open the PR · L make a law · ⌘Z undo")
+        Text("Keys: ↑ ↓ or J K move · Return open or close · 1–3 pick an option · ⌘Return Send · H hold · E plainer words · O open the PR · L make a law · ⌘Z undo")
             .font(TextStyle.caption)
             .foregroundStyle(Ink.secondary)
             .fixedSize(horizontal: false, vertical: true)

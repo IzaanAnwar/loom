@@ -161,8 +161,8 @@ final class Attention {
     /// The "N more need you" summary's key.
     static let moreKey = "more"
 
-    /// Approve sends a plain gate's approval at once; a gate behind Touch ID opens loom at the ask and asks for it
-    /// there. Open shows the ask or the agent. Not now leaves it on Needs you.
+    /// Approve sends a gate's approval the list's one way and opens loom at the ask, where its Undo or Touch ID is.
+    /// Open shows the ask or the agent. Not now leaves it on Needs you.
     func handle(_ response: AlertResponse) async {
         switch response.choice {
         case .notNow:
@@ -174,10 +174,8 @@ final class Attention {
             await model.firstRead()
             guard let id = response.ask else { return show(response) }
             let ask = model.snapshot?.shownCards.map(Ask.init(card:)).first { $0.id == id }
-            guard let ask, ask.gate != nil, ask.plan == nil, !ask.isReadyToMerge else { return show(response) }
-            if ask.needsProof { show(response) }
-            // A refused answer says why on the ask's card, so he sees it where he can act on it.
-            if await !model.answer(id, "Approve") { show(response) }
+            if let ask, ask.gate != nil, ask.plan == nil, !ask.isReadyToMerge { model.answerFromOutside(id, "Approve") }
+            show(response)
         }
     }
 

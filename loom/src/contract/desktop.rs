@@ -306,13 +306,17 @@ pub struct DecisionAnswerArgs {
     pub seen: Option<AskSeen>,
 }
 
-/// An ask's words and options as a page showed them.
-#[derive(Debug, Serialize, Deserialize)]
+/// All the owner read of an ask, as its card showed it: the question, its options and what each does, the situation
+/// and why it matters.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskSeen {
     pub what: String,
     pub ask: String,
     pub options: Vec<String>,
+    pub does: Vec<String>,
+    pub situation: Option<String>,
+    pub why: Option<String>,
 }
 
 /// `settings.set`: a new value, or null to go back to the default.
