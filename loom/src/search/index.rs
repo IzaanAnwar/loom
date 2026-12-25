@@ -1,6 +1,5 @@
-//! The indexer: `loom serve` runs it on a thread and a connection of its own. loom rows follow the event log
-//! (meta `search.cursor`) and `gh_thread` (`search.gh_thread_at`); transcripts and docs are looked at by size and
-//! mtime (`search_source`). Writes go in short transactions so hooks never wait long.
+//! The indexer: loom rows follow the event log (`search.cursor`) and `gh_thread`, transcripts and docs their size
+//! and mtime; writes go in short transactions so hooks never wait long.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,6 +9,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use super::docs;
 use super::embed::{Embedder, IDLE_UNLOAD, MODEL_ID, Passages, background_thread, to_blob};
 use super::engine;
+use super::fresh::KeeperState;
 use super::model::{ChunkRow, DocRow, NewDoc, SourceRow};
 use super::sources::{self, Ctx};
 use super::transcript::{self, Log};
@@ -17,17 +17,20 @@ use crate::clock::{Clock, Ts};
 use crate::config::Config;
 use crate::error::Result;
 use crate::gh::glob::glob_match;
-use crate::store::search::{AllIds, SearchDb};
+use crate::store::search::{AllIds, SCRUB_PENDING, Scrub, SearchDb};
 
 pub const CURSOR: &str = "search.cursor";
 pub const GH_THREAD_AT: &str = "search.gh_thread_at";
 pub const INDEXED_AT: &str = "search.indexed_at";
+/// When the transcripts and docs were last read.
+pub const FILES_AT: &str = "search.files_at";
 pub const DENY: &str = "search.deny";
 const TITLE_PREFIX: &str = "search.ai_title:";
 /// A turn with no new line for this long is closed: its last text is its answer.
 pub const QUIET: Duration = Duration::from_secs(600);
 const BATCH_CHUNKS: usize = 32;
-const EVENT_PAGE: usize = 2000;
+/// Events rebuilt per page: small enough that one page fits a reader's budget.
+pub const EVENT_PAGE: usize = 150;
 const DOC_FILE_CAP: u64 = 2 * 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 
@@ -35,6 +38,15 @@ pub struct Indexer<'a> {
     pub db: SearchDb,
     ctx: Ctx<'a>,
     deny: HashSet<String>,
+    /// A reader's deadline: past it no new batch is written, and the page it cut keeps the cursor where it was.
+    until: Option<Instant>,
+    wrote: bool,
+    cut: bool,
+    /// The docs a cut write left, in order.
+    left: Vec<NewDoc>,
+    /// A first build cut by its deadline: the cursor it will store, and the docs still to write, so the next slice
+    /// goes on without reading every row again.
+    build: Option<(i64, Vec<NewDoc>)>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -150,14 +162,18 @@ fn mtime(meta: &std::fs::Metadata) -> String {
 
 impl<'a> Indexer<'a> {
     pub fn new(db: SearchDb, cfg: &'a Config) -> Result<Indexer<'a>> {
-        let deny = db
-            .meta(DENY)?
-            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        let deny = deny_list(&db)?;
         let keys = crate::domain::item_key::ItemKeys::with(cfg, &db.item_keys()?);
-        Ok(Indexer { db, ctx: Ctx::new(cfg, keys), deny })
+        Ok(Indexer {
+            db,
+            ctx: Ctx::new(cfg, keys),
+            deny,
+            until: None,
+            wrote: false,
+            cut: false,
+            left: Vec::new(),
+            build: None,
+        })
     }
 
     /// Left out by `[search] exclude`, and always the files beside loom's database (the board's token) and the
@@ -178,53 +194,112 @@ impl<'a> Indexer<'a> {
         self.ctx.cfg.search.exclude.iter().any(|g| glob_match(&slashed(&expand_home(g)), &path))
     }
 
-    /// Writes docs in transactions of at most `BATCH_CHUNKS` chunks; denied keys and targets are left out.
+    /// Writes the changed docs in transactions of at most `BATCH_CHUNKS` chunks; denied keys and targets are left
+    /// out. Past a reader's deadline the rest is left, and the page is marked cut (the pass's first batch always runs).
     fn put(&mut self, docs: Vec<NewDoc>) -> Result<usize> {
+        let docs: Vec<NewDoc> =
+            docs.into_iter().filter(|d| !self.deny.contains(&d.key) && !self.deny.contains(&d.target)).collect();
+        let mut rest = self.db.changed(docs)?.into_iter();
         let mut changed = 0;
-        let mut batch: Vec<NewDoc> = Vec::new();
-        let mut chunks = 0;
-        for d in docs.into_iter().filter(|d| !self.deny.contains(&d.key) && !self.deny.contains(&d.target)) {
-            chunks += d.chunks.len();
-            batch.push(d);
-            if chunks >= BATCH_CHUNKS {
-                changed += self.db.put(&batch)?;
-                batch.clear();
-                chunks = 0;
+        loop {
+            let (mut batch, mut chunks) = (Vec::new(), 0);
+            while chunks < BATCH_CHUNKS
+                && let Some(d) = rest.next()
+            {
+                chunks += d.chunks.len();
+                batch.push(d);
             }
-        }
-        if !batch.is_empty() {
+            if batch.is_empty() {
+                break;
+            }
+            if self.wrote && self.until.is_some_and(|t| Instant::now() >= t) {
+                self.cut = true;
+                self.left = batch.into_iter().chain(rest).collect();
+                break;
+            }
             changed += self.db.put(&batch)?;
+            self.wrote = true;
         }
         Ok(changed)
     }
 
     /// loom's rows: everything on the first pass, then what the events since the cursor dirtied.
     pub fn loom_pass(&mut self) -> Result<Pass> {
-        let cursor: i64 = self.db.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
-        let mut dirty = Dirty::default();
-        let mut next = cursor;
-        if cursor == 0 {
-            next = self.db.last_seq()?;
-            dirty.work.extend(self.db.all_ids(AllIds::Work)?);
-            dirty.decisions.extend(self.db.all_ids(AllIds::Decision)?);
-            dirty.mistakes.extend(self.db.all_ids(AllIds::Mistake)?);
-            dirty.prs.extend(self.db.all_ids(AllIds::Pr)?);
-            dirty.sessions.extend(self.db.all_ids(AllIds::Session)?);
-            dirty.messages.extend(self.db.all_ids(AllIds::Message)?.iter().filter_map(|s| s.parse::<i64>().ok()));
-        } else {
+        self.loom_pass_until(None)
+    }
+
+    /// As `loom_pass`, a page of events at a time, each page's cursor moved after its rows; with `until`, a page
+    /// the last one says would end past it is left for later (the first always runs).
+    pub fn loom_pass_until(&mut self, until: Option<Instant>) -> Result<Pass> {
+        // A forget since the last pass keeps its doc out of this one.
+        self.deny = deny_list(&self.db)?;
+        (self.until, self.wrote, self.cut) = (until, false, false);
+        self.left.clear();
+        let pass = self.loom_pages();
+        self.until = None;
+        pass
+    }
+
+    fn loom_pages(&mut self) -> Result<Pass> {
+        let until = self.until;
+        let stored: Option<i64> = self.db.meta(CURSOR)?.and_then(|c| c.parse().ok());
+        let mut pass = Pass::default();
+        if let Some(cursor) = stored {
+            // Built meanwhile (a reindex elsewhere): a first build this indexer had under way is moot.
+            self.build = None;
+            let mut next = cursor;
+            let mut took: Option<Duration> = None;
             loop {
+                if let (Some(t), Some(d)) = (until, took)
+                    && Instant::now() + d > t
+                {
+                    break;
+                }
+                let start = Instant::now();
                 let page = self.db.events_after(next, EVENT_PAGE)?;
                 let Some(last) = page.last().map(|e| e.seq) else { break };
+                let mut dirty = Dirty::default();
                 for e in &page {
                     dirty.add(e);
                 }
+                pass += self.rebuild(dirty)?;
+                if self.cut {
+                    return Ok(pass);
+                }
                 next = last;
+                self.db.set_meta(CURSOR, &next.to_string())?;
+                took = Some(start.elapsed());
                 if page.len() < EVENT_PAGE {
                     break;
                 }
             }
+        } else {
+            // Built once from every row; the cursor is stored even at an empty log, so readers know it was built.
+            // Rows changed after `next` are rebuilt by the pages that follow, so docs read before a cut stay good.
+            let (next, docs) = match self.build.take() {
+                Some(b) => b,
+                None => {
+                    let next = self.db.last_seq()?;
+                    let mut dirty = Dirty::default();
+                    dirty.work.extend(self.db.all_ids(AllIds::Work)?);
+                    dirty.decisions.extend(self.db.all_ids(AllIds::Decision)?);
+                    dirty.mistakes.extend(self.db.all_ids(AllIds::Mistake)?);
+                    dirty.prs.extend(self.db.all_ids(AllIds::Pr)?);
+                    dirty.sessions.extend(self.db.all_ids(AllIds::Session)?);
+                    dirty
+                        .messages
+                        .extend(self.db.all_ids(AllIds::Message)?.iter().filter_map(|s| s.parse::<i64>().ok()));
+                    // An index never built holds none of the gone keys.
+                    (next, self.gather(&dirty)?.0)
+                }
+            };
+            pass.docs += self.put(docs)?;
+            if self.cut {
+                self.build = Some((next, std::mem::take(&mut self.left)));
+                return Ok(pass);
+            }
+            self.db.set_meta(CURSOR, &next.to_string())?;
         }
-        let mut pass = self.rebuild(dirty)?;
         let since = self.db.meta(GH_THREAD_AT)?;
         let (prs, commits, newest) = self.db.threads_since(since.as_deref())?;
         let mut docs = Vec::new();
@@ -233,17 +308,24 @@ impl<'a> Indexer<'a> {
         }
         docs.extend(commits.iter().map(|c| sources::commit(&self.ctx, c)));
         pass.docs += self.put(docs)?;
-        if let Some(n) = newest {
+        if let Some(n) = newest.filter(|_| !self.cut) {
             self.db.set_meta(GH_THREAD_AT, &n)?;
-        }
-        if next != cursor {
-            self.db.set_meta(CURSOR, &next.to_string())?;
         }
         Ok(pass)
     }
 
     fn rebuild(&mut self, d: Dirty) -> Result<Pass> {
         let mut pass = Pass::default();
+        let (docs, gone) = self.gather(&d)?;
+        pass.docs += self.put(docs)?;
+        if !self.cut {
+            pass.removed += self.db.remove(&gone)?;
+        }
+        Ok(pass)
+    }
+
+    /// The docs of every dirty row, and the keys of those that went.
+    fn gather(&self, d: &Dirty) -> Result<(Vec<NewDoc>, Vec<String>)> {
         let mut docs = Vec::new();
         let mut gone = Vec::new();
         for id in &d.work {
@@ -267,13 +349,13 @@ impl<'a> Indexer<'a> {
             let titles: Vec<String> = self.db.meta(&format!("{TITLE_PREFIX}{id}"))?.into_iter().collect();
             docs.extend(sources::session(&self.db, &self.ctx, id, &titles)?);
         }
-        pass.docs += self.put(docs)?;
-        pass.removed += self.db.remove(&gone)?;
-        Ok(pass)
+        Ok((docs, gone))
     }
 
-    /// Transcripts and docs whose size or mtime moved; `now` decides which open turns are closed.
+    /// Transcripts and docs whose size or mtime moved; `now` decides which open turns are closed. The caller holds
+    /// the writer turn.
     pub fn files_pass(&mut self, now: Ts) -> Result<Pass> {
+        self.deny = deny_list(&self.db)?;
         let mut pass = Pass::default();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let (transcripts, docs) = sources_of(&self.ctx.cfg.search);
@@ -317,6 +399,7 @@ impl<'a> Indexer<'a> {
                 self.db.drop_source(&src.path)?;
             }
         }
+        self.db.set_meta(FILES_AT, &now.to_string())?;
         Ok(pass)
     }
 
@@ -411,6 +494,60 @@ impl<'a> Indexer<'a> {
     }
 }
 
+/// What `forget` did: the docs removed, how many keys and targets are kept out now, and whether their text is
+/// already gone from the files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Forgot {
+    pub removed: usize,
+    pub denied: usize,
+    pub scrub: Scrub,
+}
+
+/// Takes `target` and every doc a click on it opens out of the index at `path`, its text with them, and keeps them
+/// out from now on; on the writer turn, so no pass is half way through putting it back.
+pub fn forget(path: &Path, target: &str) -> Result<Forgot> {
+    let _turn = super::fresh::Writer::take(path, Duration::from_secs(30))?.ok_or_else(|| {
+        crate::error::Error::refused("another process is writing the search index; try again in a moment")
+    })?;
+    let mut db = SearchDb::open(path, false)?;
+    let keys = db.keys_for(target)?;
+    let mut deny: Vec<String> = db.meta(DENY)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    for k in keys.iter().map(String::as_str).chain([target]) {
+        if !deny.iter().any(|d| d == k) {
+            deny.push(k.to_string());
+        }
+    }
+    let (removed, scrub) = db.forget(&keys, DENY, &serde_json::to_string(&deny)?)?;
+    Ok(Forgot { removed, denied: deny.len(), scrub })
+}
+
+/// Set once this version of loom has scrubbed the files of what was forgotten before it scrubbed on forget.
+const DENY_SCRUBBED: &str = "search.deny_scrubbed";
+
+/// What earlier versions of loom left in the files, cleared once: logged queries that may hold a secret, and the
+/// words of docs they forgot, which linger in old FTS segments (the keeper's next pass merges them out). The text
+/// those versions freed stays in free pages until SQLite reuses them.
+pub fn upgrade(db: &mut SearchDb) -> Result<()> {
+    db.scrub_log()?;
+    if db.meta(DENY_SCRUBBED)?.is_none() {
+        if !deny_list(db)?.is_empty() && db.meta(SCRUB_PENDING)?.is_none() {
+            db.set_meta(SCRUB_PENDING, "merge")?;
+        }
+        db.set_meta(DENY_SCRUBBED, "1")?;
+    }
+    Ok(())
+}
+
+/// The keys and targets `loom search forget` keeps out.
+fn deny_list(db: &SearchDb) -> Result<HashSet<String>> {
+    Ok(db
+        .meta(DENY)?
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect())
+}
+
 #[derive(Default)]
 struct Dirty {
     work: BTreeSet<String>,
@@ -464,6 +601,10 @@ const EMBED_BATCH: usize = 8;
 /// Between backfill batches, so the backfill stays near one core at a low priority.
 const EMBED_PAUSE: Duration = Duration::from_millis(30);
 const INDEX_EVERY: Duration = Duration::from_secs(5);
+/// How often the keeper counts the vectors again, for a loom from before the counts were kept.
+const RECOUNT_EVERY: Duration = Duration::from_secs(3600);
+/// The keeper's slice while it builds an index never built: longer than a reader's, as nobody can search it yet.
+pub const BUILD_SLICE: Duration = Duration::from_secs(1);
 
 /// A doc's first chunk counts its title too, so an item with no body still has a meaning.
 fn worth_embedding(title: &str, body: &str, n: i64) -> bool {
@@ -476,8 +617,9 @@ pub fn embed_text(d: &DocRow, body: &str) -> String {
     format!("{} · {}:\n{body}", d.title, d.kind)
 }
 
-/// Embeds up to one batch of waiting chunks, stepping aside while a query waits; returns how many it stored.
-pub fn embed_step(db: &mut SearchDb, e: &dyn Passages) -> Result<usize> {
+/// Embeds up to one batch of waiting chunks, stepping aside while a query waits, and stores them on the writer turn
+/// of `turn`'s index when given; returns how many it stored.
+pub fn embed_step(db: &mut SearchDb, e: &dyn Passages, turn: Option<&Path>) -> Result<usize> {
     if db.meta(MODEL_KEY)?.as_deref() != Some(MODEL_ID) {
         db.reset_embeddings()?;
         db.set_meta(MODEL_KEY, MODEL_ID)?;
@@ -506,58 +648,137 @@ pub fn embed_step(db: &mut SearchDb, e: &dyn Passages) -> Result<usize> {
         };
         out.push((p.chunk_id, blob));
     }
+    let _turn = match turn {
+        Some(path) => match super::fresh::Writer::take(path, super::fresh::WAIT)? {
+            Some(t) => Some(t),
+            None => return Ok(0),
+        },
+        None => None,
+    };
+    // A reindex while these were embedding gave their chunk ids to other text.
+    let still: HashSet<i64> = db
+        .chunks(&out.iter().map(|(id, _)| *id).collect::<Vec<_>>())?
+        .into_iter()
+        .filter(|c| chunks.get(&c.id).is_some_and(|was| was.text == c.text && was.doc_id == c.doc_id))
+        .map(|c| c.id)
+        .collect();
+    out.retain(|(id, _)| still.contains(id));
     db.set_embeddings(&out)?;
     Ok(out.len())
 }
 
-/// `loom serve`'s indexer thread, on a connection of its own at a low priority: loom rows every 5 s, files (unless
-/// `files` is false) every 10 s, and between passes the embedding backfill when the model is installed.
-pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embedder: Option<Arc<Embedder>>) {
+/// One keeper pass: loom's rows a slice at a time until caught up, then the files on the turn when due, then a
+/// scrub a forget left pending, then the `indexed_at` mark.
+fn keeper_pass(ix: &mut Indexer<'_>, path: &Path, files: bool, now: Ts, state: &KeeperState) -> Result<()> {
+    ix.rows_in_slices(path, BUILD_SLICE, &|| state.stopping())?;
+    if files && let Some(_turn) = super::fresh::Writer::take(path, super::fresh::WAIT)? {
+        ix.files_pass(now)?;
+    }
+    if ix.db.meta(SCRUB_PENDING)?.is_some()
+        && let Some(_turn) = super::fresh::Writer::take(path, super::fresh::WAIT)?
+    {
+        let pending = ix.db.scrub(false)? == Scrub::Pending;
+        if state.note_scrub(pending) {
+            crate::errln!("loom: search forget: open readers still hold the WAL; the scrub is tried again each pass");
+        }
+    }
+    ix.mark(now)
+}
+
+impl Indexer<'_> {
+    /// loom's rows on the writer turn, a slice at a time until caught up; returns how many slices it took.
+    /// An index never built goes on in `build`-long slices back to back with no pause, as no reader catches up an
+    /// index never built; a built one in `KEEPER_SLICE` turns with a pause after each, so a waiting reader gets in.
+    /// Either way the commits leave the write lock free for hooks once they have held it `HOLD_BUDGET`.
+    pub fn rows_in_slices(&mut self, path: &Path, build: Duration, stop: &dyn Fn() -> bool) -> Result<usize> {
+        let mut slices = 0;
+        loop {
+            let built = {
+                let Some(_turn) = super::fresh::Writer::take(path, super::fresh::WAIT)? else { break };
+                let built = self.db.meta(CURSOR)?.is_some();
+                let slice = if built { super::fresh::KEEPER_SLICE } else { build };
+                self.loom_pass_until(Some(Instant::now() + slice))?;
+                slices += 1;
+                built
+            };
+            let done = match self.db.meta(CURSOR)?.and_then(|c| c.parse::<i64>().ok()) {
+                Some(c) => self.db.behind(c, 1)?.0 == 0,
+                None => false,
+            };
+            if done || stop() {
+                break;
+            }
+            if built {
+                std::thread::sleep(super::fresh::KEEPER_YIELD);
+            }
+        }
+        Ok(slices)
+    }
+}
+
+/// The keeper's indexer thread at a low priority until `state` stops it: loom rows every 5 s, files (unless `files`
+/// is false) every 10 s, and the embedding backfill between passes.
+pub fn run(
+    path: PathBuf,
+    cfg: Config,
+    files: bool,
+    clock: Box<dyn Clock>,
+    embedder: Option<Arc<Embedder>>,
+    state: &KeeperState,
+) {
     background_thread();
     let db = match SearchDb::open(&path, false) {
         Ok(db) => db,
         Err(e) => {
-            crate::errln!("loom serve: search index: {}", e.message);
+            crate::errln!("loom: search index: {}", e.message);
             return;
         }
     };
     let mut ix = match Indexer::new(db, &cfg) {
         Ok(ix) => ix,
         Err(e) => {
-            crate::errln!("loom serve: search index: {}", e.message);
+            crate::errln!("loom: search index: {}", e.message);
             return;
         }
     };
+    if let Err(e) = upgrade(&mut ix.db) {
+        crate::errln!("loom: search index: {}", e.message);
+    }
     let mut tick: u64 = 0;
     let mut last: Option<Instant> = None;
     let mut embed_error: Option<String> = None;
-    loop {
+    let mut counted: Option<Instant> = None;
+    while !state.stopping() {
         if last.is_none_or(|t| t.elapsed() >= INDEX_EVERY) {
             last = Some(Instant::now());
             let now = clock.now();
-            let r = if files && tick.is_multiple_of(2) {
-                ix.once(now)
-            } else {
-                ix.loom_pass().and_then(|p| ix.mark(now).map(|_| p))
-            };
+            let r = keeper_pass(&mut ix, &path, files && tick.is_multiple_of(2), now, state);
             if let Err(e) = r {
-                crate::errln!("loom serve: search index: {}", e.message);
+                crate::errln!("loom: search index: {}", e.message);
             }
             tick += 1;
         }
         let mut embedded = 0;
         if let Some(e) = embedder.as_deref().filter(|e| e.available()) {
-            match embed_step(&mut ix.db, e) {
+            match embed_step(&mut ix.db, e, Some(&path)) {
                 Ok(n) => {
                     embedded = n;
                     embed_error = None;
                 }
                 Err(err) if embed_error.as_deref() != Some(err.message.as_str()) => {
-                    crate::errln!("loom serve: meaning search: {}", err.message);
+                    crate::errln!("loom: meaning search: {}", err.message);
                     embed_error = Some(err.message);
                 }
                 Err(_) => {}
             }
+        }
+        // Every answer's footer reads these: counted once a write dropped them, and again hourly, as a loom from
+        // before they were kept writes vectors without moving them.
+        let recount = counted.is_none_or(|t| t.elapsed() >= RECOUNT_EVERY);
+        match ix.db.keep_embed_counts(recount) {
+            Ok(()) if recount => counted = Some(Instant::now()),
+            Ok(()) => {}
+            Err(e) => crate::errln!("loom: search index: {}", e.message),
         }
         if embedded > 0 {
             std::thread::sleep(EMBED_PAUSE);
@@ -566,7 +787,7 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
                 e.unload_if_idle(IDLE_UNLOAD);
             }
             let wait = last.map(|t| INDEX_EVERY.saturating_sub(t.elapsed())).unwrap_or_default();
-            std::thread::sleep(wait.max(Duration::from_millis(200)));
+            super::fresh::nap(wait.max(Duration::from_millis(200)), state);
         }
     }
 }

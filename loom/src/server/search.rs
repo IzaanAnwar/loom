@@ -9,7 +9,6 @@ use tokio::sync::oneshot;
 use crate::clock::{self, Ts};
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::search::embed::{Embedder, models_dir};
 use crate::store::search::SearchDb;
 
 type Job = Box<dyn FnOnce(&SearchDb, &Config, Ts) + Send>;
@@ -18,20 +17,20 @@ type Job = Box<dyn FnOnce(&SearchDb, &Config, Ts) + Send>;
 pub struct SearchHandle {
     tx: mpsc::Sender<Job>,
     path: PathBuf,
-    pub embedder: Arc<Embedder>,
+    cfg: Config,
+    /// Serve's bid to keep the index, stopped when serve drops it.
+    #[allow(dead_code)]
+    keeper: Option<Arc<crate::search::fresh::Keeper>>,
 }
 
-/// Starts the query thread, the indexer thread (with the embedding backfill) and `search.sock` on the database at
-/// `path`; `files` false indexes loom's rows only (`--no-sync`: tests and the demo never read the owner's transcripts
-/// and docs). Nothing here waits on the board's token, so search runs even while a Keychain prompt is open.
+/// Starts the query thread and serve's bid to keep the index (`search::fresh`: the indexer with the embedding
+/// backfill, and `search.sock`, unless the app already keeps it) on the database at `path`; `files` false indexes
+/// loom's rows only (`--no-sync`: tests and the demo never read the owner's transcripts and docs). Nothing here
+/// waits on the board's token, so search runs even while a Keychain prompt is open.
 pub fn start(path: PathBuf, cfg: Config, files: bool) -> Result<SearchHandle> {
     let (tx, rx) = mpsc::channel::<Job>();
     let db_path_for_writes = path.clone();
-    let embedder = Arc::new(Embedder::new(models_dir(&path)));
-    if let Err(e) = super::embed::listen(&crate::search::sock::path(&path), embedder.clone()) {
-        crate::errln!("loom serve: search.sock: {e}; `loom search` stays lexical");
-    }
-    let backfill = embedder.clone();
+    let embedder = crate::search::fresh::embedder(&path);
     let (db_path, qcfg) = (path.clone(), cfg.clone());
     std::thread::Builder::new().name("loom-search".into()).spawn(move || {
         let db = match SearchDb::open(&db_path, true) {
@@ -54,26 +53,22 @@ pub fn start(path: PathBuf, cfg: Config, files: bool) -> Result<SearchHandle> {
             }
         }
     })?;
-    std::thread::Builder::new().name("loom-search-index".into()).spawn(move || match clock::from_env() {
-        Ok(c) => crate::search::index::run(path, cfg, files, c, Some(backfill)),
-        Err(e) => crate::errln!("loom serve: search index: {}", e.message),
-    })?;
-    Ok(SearchHandle { tx, path: db_path_for_writes, embedder })
+    let keeper = crate::search::fresh::start_keeper(path, cfg.clone(), files, embedder.clone())?;
+    Ok(SearchHandle { tx, path: db_path_for_writes, cfg, keeper: Some(keeper) })
 }
 
 /// The query thread alone, lexical: no indexer, no embedding model, no `search.sock` (`loom bench`).
 pub fn queries_only(path: PathBuf, cfg: Config) -> Result<SearchHandle> {
     let (tx, rx) = mpsc::channel::<Job>();
-    let embedder = Arc::new(Embedder::new(models_dir(&path)));
-    let db_path = path.clone();
+    let (db_path, qcfg) = (path.clone(), cfg.clone());
     std::thread::Builder::new().name("loom-search".into()).spawn(move || {
         let Ok(db) = SearchDb::open(&db_path, true) else { return };
         let Ok(clock) = clock::from_env() else { return };
         for job in rx {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&db, &cfg, clock.now())));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&db, &qcfg, clock.now())));
         }
     })?;
-    Ok(SearchHandle { tx, path, embedder })
+    Ok(SearchHandle { tx, path, cfg, keeper: None })
 }
 
 impl SearchHandle {
@@ -92,16 +87,15 @@ impl SearchHandle {
         .map_err(|e| Error::internal(e.to_string()))?
     }
 
-    /// The meaning leg for the board's searches, in process.
+    /// The meaning leg for the board's searches: serve's own model when it keeps the index, else the keeper's.
     pub fn embed(&self) -> crate::search::engine::Embed {
-        let e = self.embedder.clone();
-        crate::search::engine::Embed(Arc::new(move |q: &str| {
-            use crate::search::embed::Semantic;
-            match e.status() {
-                Semantic::On | Semantic::Loading => e.query(q).map_err(|_| e.status()),
-                other => Err(other),
-            }
-        }))
+        crate::search::sock::embed_for(&self.path)
+    }
+
+    /// Brings loom's rows in the index up to the event log before a search (`search::fresh::catch_up`).
+    pub async fn catch_up(&self) {
+        let (path, cfg) = (self.path.clone(), self.cfg.clone());
+        let _ = tokio::task::spawn_blocking(move || crate::search::fresh::catch_up_quietly(&path, &cfg)).await;
     }
 
     pub async fn call<T, F>(&self, f: F) -> Result<T>

@@ -132,7 +132,8 @@ fn page_operation_args_round_trip() {
             | SecretWaiting | AgentsList
             | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
             | NeedsYouGet
-            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList => {
+            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList
+            | SearchRecent => {
                 empty(name, value)
             }
             SessionsRestore => args::<SessionsRestoreArgs>(name, value),
@@ -183,6 +184,9 @@ fn page_operation_args_round_trip() {
             MistakeNote => args::<MistakeNoteArgs>(name, value),
             DocView => args::<DocArgs>(name, value),
             SearchQuery => args::<SearchArgs>(name, value),
+            SearchPreview => args::<SearchPreviewArgs>(name, value),
+            SearchChat => args::<SearchChatArgs>(name, value),
+            SearchLog => args::<SearchLogArgs>(name, value),
             FeedGet => args::<FeedArgs>(name, value),
             CapacitySet => args::<CapacityArgs>(name, value),
             other => panic!("{} is not a page operation", other.name()),
@@ -231,6 +235,9 @@ const NEVER_CALLED: &str = "never called by the Mac app";
 /// Ops the town view calls; it lands with the town app.
 const TOWN_APP: &str = "the town view calls it; it lands with the town app";
 
+/// Search ops the palette calls; it lands with the palette.
+const PALETTE: &str = "the palette calls it; it lands with the palette";
+
 /// Operations the Mac app no longer calls, each with what does its job now. Anything else loom offers the app must
 /// be called from it, so no owner act goes missing in a redesign.
 const REPLACED: &[(&str, &str)] = &[
@@ -254,7 +261,11 @@ const REPLACED: &[(&str, &str)] = &[
     ("room.search", NEVER_CALLED),
     ("room.owner", NEVER_CALLED),
     ("shared.jira", NEVER_CALLED),
-    ("search.query", "full-text search arrives with the palette's search"),
+    ("search.query", PALETTE),
+    ("search.preview", PALETTE),
+    ("search.chat", PALETTE),
+    ("search.recent", PALETTE),
+    ("search.log", PALETTE),
     ("room.snapshot", TOWN_APP),
     ("room.events", TOWN_APP),
     ("room.desk.pin", TOWN_APP),

@@ -383,13 +383,48 @@ pub struct DocArgs {
     pub path: String,
 }
 
-/// `search.query`: loom's search, as the owner sees it.
+/// `search.query`: loom's search, as the owner sees it. `quick` is the as-you-type pass (words only); `kinds`
+/// keeps those kinds (`item`, `pr`, `message`, `session`, `prompt`, `answer`, `doc`, ...).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchArgs {
     pub q: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
+    /// The words as typed: no search of a spelling nearby when they match nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
+}
+
+/// `search.preview`: one search doc's text, by its id (a prompt, an answer, a report or a doc section).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchPreviewArgs {
+    pub id: String,
+}
+
+/// `search.chat`: the conversation around transcript line `at` of a session.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchChatArgs {
+    pub session: String,
+    pub at: i64,
+}
+
+/// `search.log`: one palette search, logged when a row opens or the palette closes on a query.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchLogArgs {
+    pub q: String,
+    pub results: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clicked_rank: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms_to_click: Option<i64>,
 }
 
 /// `feed.get`: the activity feed, filtered; `before` is the previous page's `next`.
