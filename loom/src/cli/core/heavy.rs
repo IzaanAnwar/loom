@@ -555,10 +555,22 @@ impl TargetHold {
         let name = self.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let secs = crate::clock::file_now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let tomb = self.folder.with_file_name(format!("{TOMB}{name}-{}-{secs}", std::process::id()));
-        let moved = std::fs::rename(&self.folder, &tomb);
-        let _ = gate.unlock();
-        drop(gate);
-        drop(self);
+        let folder = self.folder.clone();
+        let release = move || {
+            let _ = gate.unlock();
+            drop(gate);
+            drop(self);
+        };
+        // Windows moves no folder with an open file in it, so the hold ends first; a run that takes the folder
+        // meanwhile has its lock file open, and the move fails.
+        let moved = if cfg!(windows) {
+            release();
+            std::fs::rename(&folder, &tomb)
+        } else {
+            let moved = std::fs::rename(&folder, &tomb);
+            release();
+            moved
+        };
         moved?;
         std::fs::remove_dir_all(&tomb)
     }
@@ -1226,6 +1238,7 @@ mod tests {
     /// A lock file replaced between its open and its lock (its folder removed meanwhile) is no hold: the taker opens
     /// the new one.
     #[test]
+    #[cfg_attr(windows, ignore = "Windows moves no folder with an open file in it, so this can't happen there")]
     fn a_lock_file_replaced_before_it_was_locked_is_no_hold() {
         let target = std::env::temp_dir().join(format!("loom-heavy-moved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&target);
@@ -1283,11 +1296,13 @@ mod tests {
         let target = std::env::temp_dir().join(format!("loom-heavy-in-use-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&target);
         assert!(!target_in_use(&target), "never held");
-        let hold = hold_target(&target, "/w/a (pid 1)", true).unwrap();
+        let holder = format!("/w/a (pid {})", std::process::id());
+        let hold = hold_target(&target, &holder, true).unwrap();
         assert!(hold.is_some());
         assert!(target_in_use(&target), "held by a run");
         let second = hold_target(&target, "/w/a (pid 2)", true).unwrap_err().why().to_string();
-        assert!(second.contains("in use by a heavy run of /w/a (pid 1)"), "the same worktree waits too: {second}");
+        let busy = format!("in use by a heavy run of {holder}");
+        assert!(second.contains(&busy), "the same worktree waits too: {second}");
         drop(hold);
         // A test elsewhere in this process may fork meanwhile: its child holds the lock until it execs.
         let started = std::time::Instant::now();
