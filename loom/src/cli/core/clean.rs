@@ -30,6 +30,9 @@ pub struct CleanArgs {
     /// Remove them; without it, only list what would go.
     #[arg(long)]
     pub apply: bool,
+    /// With --apply, remove only the item with this id (as the list gives it); repeat for more.
+    #[arg(long, requires = "apply")]
+    pub only: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -73,6 +76,12 @@ impl Item {
             error: None,
             skipped: None,
         }
+    }
+
+    /// The same row under its own id, when the id says more than the text shown.
+    fn with_id(mut self, id: String) -> Item {
+        self.id = id;
+        self
     }
 }
 
@@ -468,7 +477,11 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
         .filter_map(|t| {
             let why = t.stale.clone()?;
             let bytes = crate::host::usage::dir_bytes(&t.target);
-            Some(Item::new(UNITS, cargo::folder_id(&t.target), bytes, format!("the whole folder: {why}")))
+            let what = format!("shared {}", t.target.display());
+            Some(
+                Item::new(UNITS, what, bytes, format!("the whole folder: {why}"))
+                    .with_id(cargo::folder_id(&t.target, true)),
+            )
         })
         .collect();
     let kept: Vec<PathBuf> = scans.iter().filter(|t| t.shared && t.stale.is_none()).map(|t| t.target.clone()).collect();
@@ -482,7 +495,7 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
         let why = format!(
             "{n} of the workspace's own build outputs past the {cap_gb} GB all shared folders keep, least recently used"
         );
-        Item::new(UNITS, cargo::folder_id(&target), bytes, why)
+        Item::new(UNITS, format!("shared {}", target.display()), bytes, why).with_id(cargo::folder_id(&target, false))
     }));
     items
 }
@@ -610,7 +623,7 @@ pub fn text(r: &Report) -> String {
 }
 
 pub fn run_cmd(app: &mut App, a: CleanArgs) -> Result<Out> {
-    let report = clean(app, a.apply)?;
+    let report = if a.only.is_empty() { clean(app, a.apply)? } else { clean_only(app, &a.only)? };
     if a.apply && report.freed_bytes > 0 {
         tell_room(app, &report);
     }

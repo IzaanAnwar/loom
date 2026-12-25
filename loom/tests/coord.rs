@@ -1584,6 +1584,62 @@ fn clean_frees_what_it_lists_and_says_how_much() {
     assert!(v["freed_bytes"].as_u64().unwrap() >= 5_000_000, "the sum of what each freed: {v}");
 }
 
+/// `clean --apply --only` removes just the items it names: a picked build-units row frees its units and says how
+/// much, while the other row's units and an unpicked stale shared folder stay; an id no longer in the plan comes back
+/// kept.
+#[cfg(all(unix, feature = "test-fault"))]
+#[test]
+fn clean_apply_only_removes_the_named_rows() {
+    let b = Bin::new("coord-clean-only", 3);
+    let target = b.dir.join("builds/units-target");
+    let mut ledger = String::new();
+    let mut binaries = Vec::new();
+    for (unit, worktree) in [("loom-1111111111111111", "gone-a"), ("loom-2222222222222222", "gone-b")] {
+        let fp = target.join("debug/.fingerprint").join(unit);
+        std::fs::create_dir_all(&fp).unwrap();
+        std::fs::write(fp.join("test-lib-loom"), "fp").unwrap();
+        std::fs::write(fp.join("invoked.timestamp"), "").unwrap();
+        write_mb(&target.join("debug/deps").join(unit), 1);
+        binaries.push(target.join("debug/deps").join(unit));
+        ledger.push_str(&format!("debug\t{unit}\t{}\n", b.dir.join(worktree).display()));
+    }
+    std::fs::write(target.join(".loom-units"), ledger).unwrap();
+    // One of loom's shared folders, unused for three weeks: it would go whole, if picked.
+    let shared = b.dir.join("builds/loom-0a1b2c3d-rust");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join(".loom-target"), "loom-0a1b2c3d-rust").unwrap();
+    write_mb(&shared.join("debug/big"), 1);
+    // A fixed date in 2001: long past the stale age, and no wall-clock read in tests.
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    for dir in [shared.join("debug"), shared.clone()] {
+        std::fs::File::open(&dir).unwrap().set_modified(long_ago).unwrap();
+    }
+
+    let (code, plan, err) = b.json(&["clean"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let items = plan["items"].as_array().unwrap().clone();
+    let id_of =
+        |pick: &dyn Fn(&Value) -> bool| items.iter().find(|i| pick(i)).map(|i| i["id"].as_str().unwrap().to_string());
+    let a = id_of(&|i| i["kind"] == "units" && i["what"].as_str().unwrap().contains("gone-a")).expect("gone-a's row");
+    assert!(id_of(&|i| i["kind"] == "units" && i["what"].as_str().unwrap().contains("gone-b")).is_some(), "{plan}");
+    let folder = id_of(&|i| i["kind"] == "units" && i["what"].as_str().unwrap().contains("loom-0a1b2c3d-rust"));
+    assert!(folder.is_some(), "the stale shared folder is listed: {plan}");
+
+    let args = ["clean", "--apply", "--only", &a, "--only", "no-such-item"];
+    let (code, v, err) = b.json(&args, &[("LOOM_TEST_CLEANUP_LOG", "run")]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!binaries[0].exists(), "the picked row's units went: {v}");
+    assert!(binaries[1].exists(), "the other row's units stay: {v}");
+    assert!(shared.join("debug/big").exists(), "the unpicked shared folder stays: {v}");
+    let done = v["items"].as_array().unwrap();
+    assert_eq!(done.len(), 2, "only what was named: {v}");
+    let row = done.iter().find(|i| i["id"] == a.as_str()).unwrap();
+    assert!(row["freed_bytes"].as_u64().unwrap() >= 1_000_000, "the row says what it freed: {row}");
+    assert_eq!(v["freed_bytes"], row["freed_bytes"], "the total is the rows': {v}");
+    let kept = done.iter().find(|i| i["id"] == "no-such-item").unwrap();
+    assert!(kept["kind"] == "kept" && kept["skipped"].as_str().is_some(), "{kept}");
+}
+
 /// A heavy run going on the machine keeps the caches even when this loom's own database holds no heavy lease.
 #[cfg(all(unix, feature = "test-fault"))]
 #[test]
