@@ -194,7 +194,32 @@ impl Export {
         record(&export.dir, Path::new(""), &mut written).map_err(io)?;
         export.written = written;
         export.holds_the_commit(&plan.commit)?;
+        export.is_githubs_tree(repo, plan)?;
         Ok(export)
+    }
+
+    /// The checkout's files, hashed from their bytes on disk into a fresh index, make exactly GitHub's tree. The
+    /// checkout read the source repo's objects, and git never checks a loose object's content against its name, so a
+    /// forged blob or tree there would give files that aren't the commit's under its ids. A hash is computed from the
+    /// content, so it can't be forged; the source repo is never written (new blobs go to the checkout's own objects).
+    fn is_githubs_tree(&self, repo: &Path, plan: &Plan) -> Result<()> {
+        let index = self.dir.with_file_name("hashed.index");
+        let hashed = |args: &[&str]| checkout_git_with(&self.dir, args, &[("GIT_INDEX_FILE", index.as_os_str())]);
+        // `--force`: a file of the commit that its .gitignore names is still one of its files.
+        hashed(&["add", "--all", "--force", "--", "."])?;
+        let tree = hashed(&["write-tree"])?;
+        let _ = std::fs::remove_file(&index);
+        if tree != plan.tree {
+            return Err(Error::refused(format!(
+                "the files {} holds for {} aren't GitHub's: they hash to tree {}, and GitHub's is {}. Its objects \
+                 were changed; prove from a fresh clone",
+                repo.display(),
+                short(&plan.commit),
+                short(&tree),
+                short(&plan.tree)
+            )));
+        }
+        Ok(())
     }
 
     /// The files and links loom recorded are exactly the commit's, by path, before any check runs. A submodule
@@ -439,6 +464,11 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 /// (`core.autocrlf`, filters, sparse checkout, the object format) can't make the checkout's files differ from the
 /// commit's; only the commit's own `.gitattributes` applies, as in any checkout.
 fn checkout_git(dir: &Path, args: &[&str]) -> Result<String> {
+    checkout_git_with(dir, args, &[])
+}
+
+/// `checkout_git` with `env` set after loom's own clearing (`GIT_INDEX_FILE` for a fresh index).
+fn checkout_git_with(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
     let mut c = Command::new("git");
     c.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).args(["-c", "core.fsmonitor=false"]);
     c.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"]);
@@ -447,6 +477,7 @@ fn checkout_git(dir: &Path, args: &[&str]) -> Result<String> {
         c.env_remove(name);
     }
     c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
+    c.envs(env.iter().copied());
     run_git(c, args)
 }
 

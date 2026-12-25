@@ -677,6 +677,76 @@ fn review_r2_global_autocrlf_checkout_is_the_commit() {
     assert_eq!(ran[0].data["exit"], 0, "main.rs is not the commit's 13 bytes in the checkout: {}", ran[0].data);
 }
 
+/// Plants a loose object in `repo` under `id` whose content is `kind` `body`, replacing the real one: git never checks
+/// a loose object's content against its name when it reads it.
+#[cfg(unix)]
+fn forge_object(scratch_root: &Path, repo: &Path, id: &str, kind: &str, body: &[u8]) {
+    use std::io::Write;
+    let scratch = scratch_root.join("forge.git");
+    if !scratch.exists() {
+        assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(&scratch).status().unwrap().success());
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(&scratch)
+        .args(["hash-object", "-t", kind, "-w", "--literally", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(body).unwrap();
+    let real = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim().to_string();
+    let from = scratch.join("objects").join(&real[..2]).join(&real[2..]);
+    let to = repo.join(".git/objects").join(&id[..2]);
+    std::fs::create_dir_all(&to).unwrap();
+    let _ = std::fs::remove_file(to.join(&id[2..]));
+    std::fs::copy(from, to.join(&id[2..])).unwrap();
+}
+
+/// git in `repo`, its output.
+#[cfg(unix)]
+fn git_in(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// A forged blob in the source repo, under the id of the commit's `app/main.rs`: the checkout would hold other bytes
+/// than GitHub's under the right tree, so loom refuses before any check runs.
+#[cfg(unix)]
+#[test]
+fn pr_prove_refuses_a_forged_blob_in_the_source_repo() {
+    let p = Proving::new("cli-prove-forged-blob");
+    let blob = git_in(&p.repo, &["rev-parse", "HEAD:app/main.rs"]);
+    forge_object(&p.cli.dir, &p.repo, &blob, "blob", b"fn main() { forged }\n");
+    p.grant(&[sh_check("true")]);
+    let out = p.prove().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
+    assert!(stderr.contains("aren't GitHub's"), "says why: {stderr}");
+    assert!(p.runs().is_empty(), "no check ran on forged files");
+}
+
+/// A forged tree in the source repo, under the id of the commit's `app` folder, naming another blob for main.rs.
+#[cfg(unix)]
+#[test]
+fn pr_prove_refuses_a_forged_tree_in_the_source_repo() {
+    let p = Proving::new("cli-prove-forged-tree");
+    let other = p.cli.dir.join("other.rs");
+    std::fs::write(&other, "fn main() { forged }\n").unwrap();
+    let blob = git_in(&p.repo, &["hash-object", "-w", other.to_str().unwrap()]);
+    let app = git_in(&p.repo, &["rev-parse", "HEAD:app"]);
+    let mut body = b"100644 main.rs\0".to_vec();
+    body.extend((0..20).map(|i| u8::from_str_radix(&blob[i * 2..i * 2 + 2], 16).unwrap()));
+    forge_object(&p.cli.dir, &p.repo, &app, "tree", &body);
+    p.grant(&[sh_check("true")]);
+    let out = p.prove().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
+    assert!(stderr.contains("aren't GitHub's"), "says why: {stderr}");
+    assert!(p.runs().is_empty(), "no check ran on forged files");
+}
+
 /// REVIEW-R2: a check that leaves a read-only folder behind (a test of permission errors, a Go module cache).
 #[cfg(unix)]
 #[test]
