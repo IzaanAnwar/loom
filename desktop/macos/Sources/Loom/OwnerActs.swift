@@ -81,6 +81,27 @@ nonisolated enum AwaySpan: String, CaseIterable, Identifiable, Sendable {
                  done: "\(ref) planned for \(lane.title)")
     }
 
+    /// Removes the items a clean preview listed, by their `what`, and nothing else.
+    static func freeSpace(_ items: [String]) -> OwnerAct {
+        OwnerAct(operation: .cleanApply, args: ["only": .array(items.map(JSON.string))], done: "Space freed")
+    }
+
+    /// Stops these of loom's own leftover processes, each with what runs under it.
+    static func stopIdle(_ pids: [Int]) -> OwnerAct {
+        OwnerAct(operation: .idleStop, args: ["pids": .array(pids.map { .number(Double($0)) })],
+                 done: pids.count == 1 ? "Process stopped" : "Processes stopped")
+    }
+
+    /// Builders at once (0: no ceiling, they follow the machine) and heavy runs at once; only what changed is sent.
+    static func capacity(builders: Int, was: Int?, heavy: Int, wasHeavy: Int?, why: String) -> OwnerAct {
+        OwnerAct(operation: .capacitySet, args: JSON.args([
+            "builders": builders == 0 || builders == was ? nil : .number(Double(builders)),
+            "clear_builders": builders == 0 && was != nil ? .bool(true) : nil,
+            "heavy": heavy == wasHeavy ? nil : .number(Double(heavy)),
+            "why": Optional(why).json,
+        ]), done: "Capacity set")
+    }
+
     /// Parks issues until they change on GitHub; none named parks every stale one.
     static func park(_ refs: [String]) -> OwnerAct {
         OwnerAct(operation: .plannedPark, args: ["refs": .array(refs.map(JSON.string))],
@@ -93,6 +114,9 @@ extension PageRead {
     static let digest = PageRead(.digestGet)
     static let roadmap = PageRead(.roadmapGet)
     static let planned = PageRead(.plannedGet)
+    static let health = PageRead(.healthGet)
+    static let freeable = PageRead(.cleanPreview)
+    static let idle = PageRead(.idleList)
 
     static func livePlan(_ item: String) -> PageRead { PageRead(.workPlanLive, ["id": .string(item)]) }
     static func planReport(_ item: String) -> PageRead { PageRead(.workPlanReport, ["id": .string(item)]) }
