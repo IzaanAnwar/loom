@@ -1279,11 +1279,14 @@ fn one_keeper_per_process_stops_with_its_last_handle() {
     drop((first, second));
     let lock = std::fs::OpenOptions::new().read(true).write(true).open(fresh::beside(&path, fresh::KEEPER)).unwrap();
     let until = std::time::Instant::now() + Duration::from_secs(10);
-    while lock.try_lock().is_err() && std::time::Instant::now() < until {
+    // Taken once only: Windows refuses a second lock even to the handle that holds the first.
+    let mut free = lock.try_lock().is_ok();
+    while !free && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
+        free = lock.try_lock().is_ok();
     }
     assert!(!fresh::keeps(&path), "stopped");
-    assert!(lock.try_lock().is_ok(), "the keeper lock is free");
+    assert!(free, "the keeper lock is free");
     assert!(!loom::search::sock::path(&path).exists(), "its socket is gone");
 }
 
@@ -1677,6 +1680,21 @@ fn an_upgrade_scrubs_what_earlier_versions_forgot_once() {
 /// a reader pinning frames from before the forget, then one reading the latest frames.
 #[test]
 fn a_scrub_waiting_on_readers_never_stalls_hooks() {
+    // A checkpoint that waited for readers with the lock held kept hooks out 50 to 450 ms a try, every time. A busy
+    // machine stalls one round, so one round without a stall is enough.
+    let mut rounds = Vec::new();
+    for _ in 0..3 {
+        let waits = hook_waits_beside_a_held_up_scrub();
+        if waits.last().copied().unwrap_or(0.0) < 200.0 {
+            return;
+        }
+        rounds.push(hook_line(&waits));
+    }
+    panic!("{rounds:?}");
+}
+
+/// A hook's waits, sorted, while readers hold up a scrub beside it.
+fn hook_waits_beside_a_held_up_scrub() -> Vec<f64> {
     use loom::search::model::Kind;
     use loom::store::search::Scrub;
     let fx = fixture("search-scrub-hooks");
@@ -1699,9 +1717,7 @@ fn a_scrub_waiting_on_readers_never_stalls_hooks() {
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let waits = hook.join().unwrap();
     assert_eq!(keeper.scrub(false).unwrap(), Scrub::Done);
-    let worst = waits.last().copied().unwrap_or(0.0);
-    // A checkpoint that waited for readers with the lock held kept hooks out 50 to 450 ms a try.
-    assert!(worst < 200.0, "{}", hook_line(&waits));
+    waits
 }
 
 /// A forget while another connection holds a read transaction removes the doc at once and says its bytes wait;

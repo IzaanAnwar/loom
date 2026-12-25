@@ -278,7 +278,8 @@ mod tests {
         let setting = crate::domain::ops::settings::spec("scheduler.target_root").unwrap();
         assert_eq!(setting.fallback, "", "shared folders are opt-in: unset, nothing changes");
         assert_eq!(root(""), Ok(None));
-        assert_eq!(root("/abs/x"), Ok(Some(PathBuf::from("/abs/x"))));
+        let abs = if cfg!(windows) { "C:/abs/x" } else { "/abs/x" };
+        assert_eq!(root(abs), Ok(Some(PathBuf::from(abs))));
         assert!(root("rel/x").is_err_and(|e| e.contains("relative")), "a relative root");
         if let Ok(Some(c)) = root("cache") {
             assert!(c.is_absolute() && c.ends_with("loom/cargo"), "{c:?}");

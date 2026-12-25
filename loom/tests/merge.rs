@@ -1635,8 +1635,9 @@ fn a_clone_found_outside_the_clones_folder_keeps_the_review_across_a_base_merge(
     let missing = loom::gh::clones::missing(&env.cfg.gh);
     assert!(!missing.iter().any(|(name, _)| name == "acme-app"), "found, it is no longer looked for: {missing:?}");
 
-    env.cfg.gh.clone_dirs.insert("acme-app".into(), "/srv/acme-app".into());
-    assert_eq!(env.cfg.gh.clone_dir("acme-app").unwrap(), std::path::PathBuf::from("/srv/acme-app"));
+    let named = env.dir.join("srv").join("acme-app");
+    env.cfg.gh.clone_dirs.insert("acme-app".into(), named.to_string_lossy().into_owned());
+    assert_eq!(env.cfg.gh.clone_dir("acme-app").unwrap(), named);
 }
 
 /// The repo needs its checks named, each program by its full path; the owner names each repo (no `*`), is shown

@@ -461,7 +461,7 @@ mod tests {
         std::fs::create_dir_all(target.join("debug/deps")).unwrap();
         let binary = target.join("debug/deps").join(unit);
         std::fs::write(&binary, vec![0u8; 1000]).unwrap();
-        std::fs::write(target.join(".loom-units"), format!("debug\t{unit}\t/w/gone\n")).unwrap();
+        std::fs::write(target.join(".loom-units"), format!("debug\t{unit}\t{}\n", units::rooted("/w/gone"))).unwrap();
         let scan = units::scan(&target, &BTreeSet::new(), &|_| Owner::Gone, false);
         assert_eq!(scan.reclaimable.len(), 1, "nothing was open when it was scanned");
         let scans = [TargetScan { target: target.clone(), scan, shared: false, stale: None, used: None }];
@@ -490,12 +490,12 @@ mod tests {
             let binary = target.join("debug/deps").join(unit);
             std::fs::write(&binary, vec![0u8; 4096]).unwrap();
             binaries.push(binary);
-            ledger.push_str(&format!("debug\t{unit}\t{worktree}\n"));
+            ledger.push_str(&format!("debug\t{unit}\t{}\n", units::rooted(worktree)));
         }
         std::fs::write(target.join(".loom-units"), ledger).unwrap();
         let scan = units::scan(&target, &BTreeSet::new(), &|_| Owner::Gone, false);
         assert_eq!(scan.reclaimable.len(), 2);
-        let a = scan.reclaimable.iter().find(|r| r.worktree == "/w/gone-a").unwrap();
+        let a = scan.reclaimable.iter().find(|r| r.worktree == units::rooted("/w/gone-a")).unwrap();
         let picked = BTreeSet::from([unit_id(&target, a)]);
         let scans = [TargetScan { target: target.clone(), scan: scan.clone(), shared: false, stale: None, used: None }];
         let nothing_open = || Ok(crate::host::usage::OpenFiles::default());

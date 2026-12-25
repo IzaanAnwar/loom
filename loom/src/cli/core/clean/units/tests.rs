@@ -39,7 +39,7 @@ impl Target {
     }
 
     fn ledger(&self, lines: &[(&str, &str)]) {
-        let text: String = lines.iter().map(|(unit, wt)| format!("debug\t{unit}\t{wt}\n")).collect();
+        let text: String = lines.iter().map(|(unit, wt)| format!("debug\t{unit}\t{}\n", rooted(wt))).collect();
         fs::write(self.0.join(LEDGER), text).unwrap();
     }
 }
@@ -53,6 +53,18 @@ impl Drop for Target {
 const OLD: &str = "loom-1111111111111111";
 const NEW: &str = "loom-2222222222222222";
 const DEP: &str = "ahash-3333333333333333";
+
+/// `dir` opened so its times can be set.
+fn folder_handle(dir: &Path) -> File {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        File::options().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir).unwrap()
+    }
+    #[cfg(not(windows))]
+    File::open(dir).unwrap()
+}
 
 fn at(secs: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
@@ -127,7 +139,7 @@ fn a_unit_a_live_worktree_still_uses_stays_whoever_else_listed_it() {
     t.unit(OLD, "test-lib-loom", 10);
     t.unit(NEW, "test-lib-loom", 20);
     t.ledger(&[(OLD, "/w/merged"), (NEW, "/w/live"), (NEW, "/w/merged")]);
-    let owner = |w: &str| if w == "/w/merged" { Owner::Merged } else { Owner::Live };
+    let owner = |w: &str| if w == rooted("/w/merged") { Owner::Merged } else { Owner::Live };
     let s = scan(&t.0, &BTreeSet::new(), &owner, false);
     assert_eq!(units_of(&s), vec![OLD], "the live worktree's current unit stays: {s:?}");
     assert_eq!(s.reclaimable[0].why, "its branch merged");
@@ -148,7 +160,7 @@ fn compiler_caches_go_all_at_once_in_a_shared_folder_or_when_every_worktree_is_d
         let session = inc.join(name).join("s-1");
         fs::create_dir_all(&session).unwrap();
         fs::write(session.join("query-cache.bin"), vec![0u8; 4000]).unwrap();
-        File::open(inc.join(name)).unwrap().set_modified(at(secs)).unwrap();
+        folder_handle(&inc.join(name)).set_modified(at(secs)).unwrap();
     }
     let caches = |s: &Scan| {
         let mut c: Vec<&str> = s.reclaimable.iter().filter(|r| r.incremental).map(|r| r.unit.as_str()).collect();
@@ -181,7 +193,7 @@ fn a_gone_or_merged_worktrees_units_all_go() {
     t.unit(OLD, "test-lib-loom", 10);
     t.unit(NEW, "test-lib-loom", 20);
     t.ledger(&[(OLD, "/w/gone"), (NEW, "/w/merged")]);
-    let owner = |w: &str| if w == "/w/gone" { Owner::Gone } else { Owner::Merged };
+    let owner = |w: &str| if w == rooted("/w/gone") { Owner::Gone } else { Owner::Merged };
     let scan = scan(&t.0, &BTreeSet::new(), &owner, false);
     let mut whys: Vec<&str> = scan.reclaimable.iter().map(|r| r.why.as_str()).collect();
     whys.sort();
@@ -271,12 +283,12 @@ fn a_run_notes_only_its_own_crates_it_built() {
     t.unit(NEW, "test-lib-loom", 30);
     t.unit(DEP, "lib-ahash", 30);
     let since = SystemTime::UNIX_EPOCH + Duration::from_secs(20);
-    let n = note_built(&t.0, "/w/a", &["loom".to_string(), "owner-proof".to_string()], since).unwrap();
+    let n = note_built(&t.0, &rooted("/w/a"), &["loom".to_string(), "owner-proof".to_string()], since).unwrap();
     assert_eq!(n, 1);
     let l = ledger(&t.0);
     assert_eq!(l.len(), 1);
-    assert_eq!(l[&("debug".to_string(), NEW.to_string())], BTreeSet::from(["/w/a".to_string()]));
-    assert!(built_before(&t.0, "/w/a") && !built_before(&t.0, "/w/b"));
+    assert_eq!(l[&("debug".to_string(), NEW.to_string())], BTreeSet::from([rooted("/w/a")]));
+    assert!(built_before(&t.0, &rooted("/w/a")) && !built_before(&t.0, &rooted("/w/b")));
 }
 
 #[test]
@@ -329,7 +341,7 @@ fn used_at(t: &Target, id: &str, files: &[PathBuf], secs: u64) {
     for f in files {
         File::options().write(true).open(f).unwrap().set_times(times).unwrap();
     }
-    File::open(t.0.join("debug/.fingerprint").join(id)).unwrap().set_times(times).unwrap();
+    folder_handle(&t.0.join("debug/.fingerprint").join(id)).set_times(times).unwrap();
 }
 
 /// A shared folder keeps its workspace crates' most recently used outputs up to the cap, and the older ones go; a

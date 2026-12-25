@@ -4,6 +4,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::io::{BufRead as _, Read as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -1419,25 +1420,34 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
     write_facts(&facts, 40.0, 6.5, 50);
     let f = facts.display().to_string();
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let mut first = b.cmd(&["lock", "run", "heavy", "--", "sleep", "6"], &[("LOOM_HOST_FACTS", &f)]).start();
-    until("the first lease", 5, || held(&b) == 1);
+    // The first run goes on until the test releases it (30 s at most), so a slow machine can't end it early.
+    let release = b.dir.join("release");
+    let hold = "i=0; until [ -f release ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done";
+    let mut first = b
+        .cmd(&["lock", "run", "heavy", "--", "sh", "-c", hold], &[("LOOM_HOST_FACTS", &f)])
+        .current_dir(&b.dir)
+        .start();
+    until("the first lease", 15, || held(&b) == 1);
     let out = b.cmd(&["health"], &[("LOOM_HOST_FACTS", &f)]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
         text.contains("the next heavy run waits: swap used 6.5 GB (limit 6 GB)"),
         "health says it in words: {text}"
     );
-    let second = b
+    let mut second = b
         .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
         .start();
-    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let mut said = std::io::BufReader::new(second.stderr.take().unwrap());
+    let mut err = String::new();
+    while !err.contains("another heavy run is going") {
+        assert_ne!(said.read_line(&mut err).unwrap(), 0, "it never said it waits: {err}");
+    }
     write_facts(&facts, 40.0, 2.0, 50);
-    let out = second.wait_with_output().unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{err}");
-    assert!(err.contains("another heavy run is going"), "{err}");
+    said.read_to_string(&mut err).unwrap();
+    assert_eq!(second.wait().unwrap().code(), Some(0), "{err}");
     assert!(err.contains("the machine has room again; starting"), "{err}");
+    std::fs::write(&release, "").unwrap();
     assert!(first.wait().unwrap().success());
 }
 

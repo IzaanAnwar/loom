@@ -362,6 +362,12 @@ fn manifests_in(metadata: &serde_json::Value) -> Vec<PathBuf> {
         .collect()
 }
 
+/// `/w/a` as an absolute path on this system: Windows needs a drive.
+#[cfg(test)]
+pub fn rooted(path: &str) -> String {
+    if cfg!(windows) { format!("C:{path}") } else { path.to_string() }
+}
+
 /// Whether the worktree at `path` built into `target` before (the ledger names it).
 #[cfg(test)]
 pub fn built_before(target: &Path, worktree: &str) -> bool {
