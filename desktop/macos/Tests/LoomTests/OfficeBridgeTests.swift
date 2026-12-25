@@ -94,10 +94,10 @@ import Testing
     /// The door reads Needs you as Today does and answers an ask with one of its options.
     @Test func theDoorReadsAndAnswersNeedsYou() throws {
         #expect(try call(["id": 1, "op": "needs_you.get"]) == OfficeCall(id: 1, op: .needs, args: [:]))
-        #expect(try call(["id": 2, "op": "decision.answer", "args": ["id": "D-12", "answer": "yes"]]).args == ["id": "D-12", "answer": "yes"])
+        #expect(try call(["id": 2, "op": "town.answer", "args": ["id": "D-12", "answer": "yes"]]).args == ["id": "D-12", "answer": "yes"])
         #expect(refused(["id": 3, "op": "needs_you.get", "args": ["all": true]]) == "needs_you.get: unknown argument all")
-        #expect(refused(["id": 4, "op": "decision.answer", "args": ["id": "D-12"]]) == "decision.answer: the answer is 1 to 4000 characters")
-        #expect(refused(["id": 5, "op": "decision.answer", "args": ["id": "D-12", "answer": "yes", "touch_id": false] as Body]) == "decision.answer: unknown argument touch_id")
+        #expect(refused(["id": 4, "op": "town.answer", "args": ["id": "D-12"]]) == "town.answer: the answer is 1 to 4000 characters")
+        #expect(refused(["id": 5, "op": "town.answer", "args": ["id": "D-12", "answer": "yes", "touch_id": false] as Body]) == "town.answer: unknown argument touch_id")
     }
 
     @Test func holdsTheLettersAndLawsShapes() {

@@ -102,10 +102,11 @@ export function installFakeTown(win: Window, town: TownSnapshot, office: Snapsho
         }
         case 'needs_you.get':
           return reply({ id: call.id, ok: true, value: structuredClone(fake.needs) });
-        // an answer closes the row, and loom's count goes down with it
-        case 'decision.answer': {
+        // an answer closes the row, and loom's count goes down with it; like loom, only a plain ask with its own button
+        case 'town.answer': {
           const row = fake.needs.rows.find((r) => r.id === call.args.id);
           if (!row) throw new Error(`no open ask ${String(call.args.id)}`);
+          if (row.plan || row.state !== 'ready' || !row.actions.some((a) => a.op === 'decision.answer' && !a.touch_id && a.args.answer === call.args.answer)) throw new Error(`${row.id}: open it on Today`);
           fake.needs.rows = fake.needs.rows.filter((r) => r !== row);
           fake.needs.count = fake.needs.rows.length;
           fake.push([{ op: 'sum', s: { need_you: fake.needs.count } }]);

@@ -30,7 +30,7 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case reopen = "town.reopen"
     case clear = "town.clear"
     case needs = "needs_you.get"
-    case answer = "decision.answer"
+    case answer = "town.answer"
 
     /// The owner's writes: the page reads the room again after one.
     var writes: Bool { [.pin, .unpin, .hold, .homePin, .homeUnpin, .homeHold, .say, .lawMake, .lawRevoke, .answer].contains(self) }
@@ -57,7 +57,7 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
         case .lawRevoke: .townLawRevoke
         case .yard: .townYard
         case .needs: .needsYouGet
-        case .answer: .decisionAnswer
+        case .answer: .townAnswer
         case .open, .prefs, .reopen, .clear: nil
         }
     }

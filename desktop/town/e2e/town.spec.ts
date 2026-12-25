@@ -225,8 +225,13 @@ test('the owner writes to a resident, runs the hall and the yard, and reads a pl
   await expect.poll(() => fake('args').then((a) => a['town.clear'])).toEqual({ op: 'decision.card', args: { id: 'D-14' } });
   await card.locator('.law.need', { hasText: 'load-test notice' }).getByRole('button', { name: 'Open' }).click();
   await expect.poll(() => fake('args').then((a) => a['town.clear'])).toEqual({ op: 'needs_you.get', args: {} });
+  // a plan is approved with its items on Today, never with a bare Approve here
+  const plan = card.locator('.law.need', { hasText: 'Plan for BEA-996' });
+  await expect(plan.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+  await plan.getByRole('button', { name: 'Open' }).click();
+  await expect.poll(() => fake('args').then((a) => a['town.clear'])).toEqual({ op: 'decision.card', args: { id: 'D-17' } });
   await d12.getByRole('button', { name: 'Yes' }).click();
-  await expect.poll(() => fake('args').then((a) => a['decision.answer'])).toEqual({ id: 'D-12', answer: 'yes' });
+  await expect.poll(() => fake('args').then((a) => a['town.answer'])).toEqual({ id: 'D-12', answer: 'yes' });
   await expect(page.locator('.top-bar .needpill')).toHaveText('9 need you');
   await expect(card.locator('.law.need')).toHaveCount(9);
   // an ask's roadblock offers its law; the answer opens in the app
@@ -255,7 +260,7 @@ test('a resident says something: a bubble over its head for a few seconds, and n
   // past its 0.18 s fade-in
   await page.waitForTimeout(400);
   await page.screenshot({ path: `${OUT}/bubble-light.png` });
-  expect(await drawn(), 'a bubble is page text: the scene is not drawn again for it').toBeLessThanOrEqual(before + 1);
+  expect(await drawn(), 'a bubble is page text: the scene is not drawn again for it').toBe(before);
   await expect(bubble).toHaveCount(0, { timeout: 7000 });
   expect(errors).toEqual([]);
 });

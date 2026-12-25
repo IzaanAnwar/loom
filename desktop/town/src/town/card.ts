@@ -234,9 +234,10 @@ function flat(rows: NeedRow[]): NeedRow[] {
   return rows.flatMap((r) => [r, ...flat(r.under ?? [])]);
 }
 
-/** Inline buttons only for a plain ask that is ready: its few options, none behind Touch ID. Anything else opens. */
+/** Inline buttons only for a plain ask that is ready: its few options, none behind Touch ID. Anything else, a plan
+ *  above all, opens on Today. loom checks the same again when the answer arrives. */
 export function inlineAnswers(r: NeedRow): NeedRow['actions'] {
-  const plain = (r.kind === 'decision' || r.kind === 'command') && r.state === 'ready' && r.actions.length > 0 && r.actions.length <= 3;
+  const plain = !r.plan && (r.kind === 'decision' || r.kind === 'command') && r.state === 'ready' && r.actions.length > 0 && r.actions.length <= 3;
   return plain && r.actions.every((x) => x.op === 'decision.answer' && !x.touch_id) ? r.actions : [];
 }
 

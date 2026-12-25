@@ -225,6 +225,7 @@ fn town_operation_args_round_trip() {
             TownReceipts => args::<TownLetterArgs>(name, value),
             TownLawMake => args::<TownLawMakeArgs>(name, value),
             TownLawRevoke => args::<TownLawArgs>(name, value),
+            TownAnswer => args::<TownAnswerArgs>(name, value),
             other => panic!("{} has no args type here", other.name()),
         }
     }

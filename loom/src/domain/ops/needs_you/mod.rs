@@ -91,6 +91,9 @@ pub struct Row {
     /// The session that asked, when one did: the hooks show each session the rows it presents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by_session: Option<String>,
+    /// A plan an agent proposed: approving it creates its items, which only Today's plan card does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +163,33 @@ impl Waiting {
         }
         self.urgent |= other.urgent;
     }
+}
+
+/// Whether a surface other than Today (the town's door) may answer row `id` with `answer`: only a plain ask that is
+/// ready, whose answer is one of its own buttons and none of them needs Touch ID. A plan, a gate, a look, a merge, a
+/// task or a held row is refused and opens on Today, where its own card does what it needs.
+pub fn answerable_in_place(list: &NeedsYou, id: &str, answer: &str) -> Result<()> {
+    fn find<'a>(rows: &'a [Row], id: &str) -> Option<&'a Row> {
+        rows.iter().find_map(|r| if r.id == id { Some(r) } else { find(&r.under, id) })
+    }
+    let refuse = |why: &str| Err(crate::error::Error::refused(format!("{id} {why}: open it on Today")));
+    let Some(row) = find(&list.rows, id) else { return refuse("is not waiting on you") };
+    if row.plan {
+        return refuse("is a plan");
+    }
+    if !matches!(row.kind, RowKind::Decision | RowKind::Command) {
+        return refuse("is not a plain ask");
+    }
+    if row.state != RowState::Ready || row.hold.is_some() {
+        return refuse("is not ready to answer");
+    }
+    if row.actions.is_empty() || row.actions.iter().any(|a| a.op != ANSWER_OP || a.touch_id) {
+        return refuse("needs more than a plain answer");
+    }
+    if !row.actions.iter().any(|a| a.args.get("answer").and_then(|v| v.as_str()) == Some(answer)) {
+        return refuse("has no such answer");
+    }
+    Ok(())
 }
 
 /// One button: the core operation it calls with its arguments.

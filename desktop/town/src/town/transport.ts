@@ -22,6 +22,8 @@ export interface NeedRow {
   actions: { label: string; op: string; args: Record<string, unknown>; touch_id?: boolean }[];
   under?: NeedRow[];
   opened_at?: string;
+  /** A plan an agent proposed: approved with its items on Today, never at the door. */
+  plan?: boolean;
 }
 
 /** Needs you: its rows, most blocking first, and the count every surface shows. */
@@ -61,7 +63,7 @@ export interface TownTransport {
   yard(): Promise<PlotView[]>;
   /** What waits on the owner, the same rows and count as the app's Needs you. */
   needsYou(): Promise<NeedsYou>;
-  /** The owner answers an ask with one of its options. */
+  /** The owner answers a plain ask with one of its own buttons; loom refuses anything else. */
   answer(id: string, answer: string): Promise<unknown>;
   /** A roadblock's clear that the app carries out: open an ask, the queue or settings, or one more builder. */
   clear(c: Clear): Promise<unknown>;
@@ -84,7 +86,7 @@ export function townTransport(call: BridgeCall, open: (resident: string) => void
     revokeLaw: (law) => call<LawView>('town.law.revoke', { law }),
     yard: () => call<PlotView[]>('town.yard', {}),
     needsYou: () => call<NeedsYou>('needs_you.get', {}),
-    answer: (id, answer) => call('decision.answer', { id, answer }),
+    answer: (id, answer) => call('town.answer', { id, answer }),
     clear: (c) => call('town.clear', { op: c.op, args: c.args }),
     subscribe,
   };
