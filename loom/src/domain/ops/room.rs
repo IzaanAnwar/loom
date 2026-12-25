@@ -1247,9 +1247,6 @@ fn one_line(s: &str) -> String {
 pub struct Chased {
     pub resent: u32,
     pub escalated: u32,
-    /// Owner decisions shown to their askers as stuck.
-    #[serde(default)]
-    pub stuck: u32,
 }
 
 /// When an open request is due: its `--by`, else `delivery.reply_by` after it was sent.
@@ -1343,45 +1340,13 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
             one_line(&o.to_label),
             super::cards::ago(ctx.now, o.at)
         );
-        let p = msg::Post { kind: Kind::Fyi, to: Some(to.clone()), text, ..Default::default() };
+        let p = msg::Post { kind: Kind::Fyi, to: Some(to.clone()), text, wakes: true, ..Default::default() };
         msg::post(tx, &loom, &p)?;
         let ev = loom.event(ty::MSG_ESCALATED).subject(o.id.clone()).data(json!({"to": to}));
         emit(tx, &loom, ev.dedupe(format!("escalate:{}", o.id)))?;
         done.escalated += 1;
     }
-    done.stuck = stuck_decisions(tx, &loom)?;
     Ok(done)
-}
-
-/// An owner decision open past `delivery.decision_stuck_after` is shown once to the live session that asked
-/// it (a decision once sat three hours unseen while its asker couldn't tell), so it can bring it to the owner again.
-fn stuck_decisions(tx: &mut dyn Tx, loom: &Ctx) -> Result<u32> {
-    let after = super::settings::duration(&*tx, loom.cfg, super::request::STUCK_KEY)?;
-    let mut n = 0;
-    for d in tx.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })? {
-        let Some(asker) = d.asked_by_session.clone() else { continue };
-        if d.kind == DecisionKind::Note || d.opened_at > loom.now.minus(after) {
-            continue;
-        }
-        if tx.has_dedupe(&format!("stuck:{}", d.id))? || claim::session_live(&*tx, &asker, loom.now)?.is_none() {
-            continue;
-        }
-        let text = format!(
-            "{} has waited on the owner for {} with no answer (\"{}\"). Put it to the owner again: in your Needs-you \
-             block and with AskUserQuestion naming {}, or improve it with `loom decide reword {}`",
-            d.id,
-            super::cards::ago(loom.now, d.opened_at).trim_end_matches(" ago"),
-            one_line(&d.what),
-            d.id,
-            d.id
-        );
-        let p = msg::Post { kind: Kind::Fyi, to: Some(asker), text, work: d.work_id.clone(), ..Default::default() };
-        msg::post(tx, loom, &p)?;
-        let ev = loom.event(ty::MSG_CHASED).decision(&d.id).subject(d.id.clone()).data(json!({"stuck": d.id}));
-        emit(tx, loom, ev.dedupe(format!("stuck:{}", d.id)))?;
-        n += 1;
-    }
-    Ok(n)
 }
 
 /// Whether a reminder about `o` would go back to its own asker: the recipient is the asker (its finished

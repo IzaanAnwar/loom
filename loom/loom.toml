@@ -423,13 +423,11 @@ roots = []
 "cockpit.recent_window" = "24h"
 "cockpit.min_question_words" = "30"
 "cockpit.similar_pct" = "45"
-"cockpit.hold" = "30m"
 "cockpit.away_after" = "20m"
 "delivery.reply_by" = "10m"
 "delivery.escalate_after" = "10m"
 "delivery.unreachable_after" = "5m"
 "scheduler.cache_ttl" = "24h"
-"rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
 # Paths and repos that are yours to set: "scheduler.target_root" (where a repo's worktrees share one cargo folder per
 # toolchain: an absolute path, `~/…`, or `cache` for the user's cache folder; empty, the default, is off),

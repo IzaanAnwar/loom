@@ -145,9 +145,15 @@ fn recent_asks(r: &dyn Reader, since: Ts) -> Result<Vec<AskRow>> {
 }
 
 /// Whether `session` asked `d` or joined it: its own question, which it may show the owner again.
-pub fn asked_or_joined(r: &dyn Reader, d: &Decision, session: Option<&str>) -> Result<bool> {
+pub fn asked_or_joined(r: &dyn Reader, now: Ts, d: &Decision, session: Option<&str>) -> Result<bool> {
     let Some(s) = session else { return Ok(false) };
     if d.asked_by_session.as_deref() == Some(s) {
+        return Ok(true);
+    }
+    // The question of the session it carries on from is its own.
+    if let Some(asker) = &d.asked_by_session
+        && super::session::successor(r, now, asker)?.as_deref() == Some(s)
+    {
         return Ok(true);
     }
     let joined = r.events(&EventQuery {
@@ -183,7 +189,7 @@ pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool, incoming: (&s
             None => Verdict::Reuse(reask::owner_answer(d).unwrap_or_default()),
         });
     }
-    let own = asked_or_joined(r, d, ctx.session_id.as_deref())?;
+    let own = asked_or_joined(r, ctx.now, d, ctx.session_id.as_deref())?;
     // Scopes that overlap but differ only ever refuse: joining would give the new question's answer to
     // D-n. The session's own open question (asked, joined, or taken up with `decide present`) named
     // in a pop-up is that question shown to the owner, in whatever words and labels: one approval, one decision.
@@ -334,7 +340,7 @@ fn askers(r: &dyn Reader, now: Ts, d: &Decision, with_joined: bool) -> Result<Ve
     {
         out.push(o.claim.session_id);
     }
-    Ok(out)
+    out.into_iter().map(|s| super::session::current(r, now, s)).collect()
 }
 
 /// The owner items that are `session`'s to present or close: open ones it asked or joined, answered ones
@@ -403,7 +409,7 @@ fn open(
         // at the ask; the card says where the item stands when it is shown (`ask_card::placeholder_why`).
         unblocks: match work.map(|w| tx.work(w)).transpose()?.flatten() {
             Some(w) => format!("{} \u{201c}{}\u{201d} waits on this answer", w.id, w.title),
-            None => format!("{handle}'s turn waits on this answer"),
+            None => format!("{handle} waits on this answer"),
         },
         options: q.labels(),
         gate_for: None,
@@ -441,7 +447,7 @@ pub fn present(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
     if ctx.session_id.is_none() {
         return Err(crate::error::Error::usage("present a question from inside a session"));
     }
-    if !asked_or_joined(&*tx, &d, ctx.session_id.as_deref())? {
+    if !asked_or_joined(&*tx, ctx.now, &d, ctx.session_id.as_deref())? {
         let ev = ctx.event(ty::DECISION_JOINED).decision(&d.id).work(d.work_id.as_deref());
         emit(tx, ctx, ev.data(json!({"presented": true, "question": d.ask})))?;
     }
@@ -571,6 +577,7 @@ pub fn tell_waiters(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, cause: &Event) -> 
             to: Some(s.clone()),
             text: text.clone(),
             work: d.work_id.clone(),
+            wakes: true,
             ..Default::default()
         };
         if let Err(e) = super::msg::post(tx, &loom, &post) {
@@ -603,6 +610,7 @@ pub fn share_answer(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
             to: Some(s.clone()),
             text,
             work: d.work_id.clone(),
+            wakes: true,
             ..Default::default()
         };
         let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
@@ -780,7 +788,7 @@ pub struct Card {
     pub for_agents: Vec<String>,
     /// How many times another session improved the question's words in place (`decide reword`).
     pub reworded: usize,
-    /// Asked through AskUserQuestion (the session's turn waits on it) rather than `loom decide ask`.
+    /// Asked through AskUserQuestion rather than `loom decide ask`.
     pub from_pop_up: bool,
     /// Sessions that asked the same question and wait on this answer, besides the asker.
     pub also_waiting: Vec<String>,
@@ -871,15 +879,14 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         Some(w) => format!(" on {} \u{201c}{}\u{201d} ({})", w.id, w.title, w.stage.words()),
         None => String::new(),
     };
-    let waits = if brief.from_pop_up { " and its turn waits on your answer" } else { "" };
-    let context = format!("{who} asks{on}{waits}.");
+    let context = format!("{who} asks{on}.");
     let merge = ac::merge_facts(r, ctx.cfg, &d)?;
     let given = d.unblocks.trim_end_matches('.').to_string();
     let (why, why_given) = if let Some(m) = &merge {
         let item = row.work.as_ref().map(|w| format!("{} \u{201c}{}\u{201d}", w.id, w.title)).unwrap_or_default();
         (format!("{item}: {}", m.reason).trim_start_matches(": ").to_string(), true)
     } else if ac::placeholder_why(&given) {
-        (ac::why_from_item(row.work.as_ref(), brief.from_pop_up), false)
+        (ac::why_from_item(row.work.as_ref()), false)
     } else {
         (ac::without_commands(&given), true)
     };

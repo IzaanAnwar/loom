@@ -1604,11 +1604,10 @@ fn blocked_reads_the_same_on_every_surface() {
     assert!(blocked.text.contains(&order), "{}", blocked.text);
 }
 
-/// 12 of 13 epics had no date because nobody proposed a plan. A big epic without an approved plan names who
-/// owes it, and the plan nudge fires when a prompt names it; a small one stays quiet.
+/// An epic without an approved plan has no date and names who owes the plan.
 #[test]
-fn a_big_unplanned_epic_names_who_owes_the_plan_and_is_nudged() {
-    let mut env = Env::new("orch-plan-nudge");
+fn an_unplanned_epic_names_who_owes_the_plan() {
+    let mut env = Env::new("orch-plan-owed");
     let epic = |env: &mut Env, title: &str, parts: usize| {
         let e = env.work(title);
         for n in 0..parts {
@@ -1621,20 +1620,8 @@ fn a_big_unplanned_epic_names_who_owes_the_plan_and_is_nudged() {
         e
     };
     let big = epic(&mut env, "Support console", 3);
-    let small = epic(&mut env, "One fix", 2);
     let row = read(&mut env, &human(), |r, ctx| ops::epic_rows::row(r, ctx, &big)).unwrap();
     assert_eq!(row.when, "no date yet: Owner owes the plan");
-    let nudge =
-        read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &big, &ops::proposal::open(r, ctx)?))
-            .expect("a nudge");
-    assert!(
-        nudge.contains(&format!("loom work decompose {big} --plan")) && nudge.contains("Owner owes the plan"),
-        "{nudge}"
-    );
-    assert!(
-        read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &small, &ops::proposal::open(r, ctx)?))
-            .is_none()
-    );
 }
 
 /// A PR row in acme-domains by the owner, as sync writes it.

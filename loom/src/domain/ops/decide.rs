@@ -809,6 +809,7 @@ fn tell_asker(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, text: String, not_self: 
         to: Some(to),
         text,
         work: d.work_id.clone(),
+        wakes: true,
         ..Default::default()
     };
     super::msg::post(tx, &loom, &post)?;
@@ -1179,7 +1180,7 @@ fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()>
     {
         return Err(refused);
     }
-    if super::cockpit::asked_or_joined(r, d, ctx.session_id.as_deref())? || (how.relayed && said_where) {
+    if super::cockpit::asked_or_joined(r, ctx.now, d, ctx.session_id.as_deref())? || (how.relayed && said_where) {
         return Ok(());
     }
     let asker = super::reask::handle_of(r, d.asked_by_session.as_deref())?.unwrap_or_else(|| "another session".into());
@@ -1672,7 +1673,7 @@ pub fn drop_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>, how
     if ctx.actor.kind == ActorKind::Agent
         && ctx.grant.is_none()
         && d.asked_by_session.is_some()
-        && !super::cockpit::asked_or_joined(&*tx, &d, ctx.session_id.as_deref())?
+        && !super::cockpit::asked_or_joined(&*tx, ctx.now, &d, ctx.session_id.as_deref())?
         && !(how.relayed && how.context.as_deref().is_some_and(|c| !c.trim().is_empty()))
     {
         let asker =

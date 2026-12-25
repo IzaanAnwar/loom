@@ -272,6 +272,13 @@ pub fn emit(tx: &mut dyn Tx, ctx: &Ctx, mut ev: NewEvent) -> Result<Option<Event
     if ev.notify && ev.to_session.is_none() {
         ev.to_session = route(tx, &ev)?;
     }
+    // A restarted session has a new id: news for the old one goes to the session that carries on from it.
+    if ev.notify
+        && ev.kind != ty::MSG_RECEIVED
+        && let Some(to) = ev.to_session.take()
+    {
+        ev.to_session = Some(session::current(&*tx, ctx.now, to)?);
+    }
     if ev.work_id.is_none() {
         ev.work_id = bind::git_work(tx, ctx.cfg, &ev)?;
     } else if let Some(w) = ev.work_id.as_deref()

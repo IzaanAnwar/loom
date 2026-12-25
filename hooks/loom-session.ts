@@ -40,6 +40,8 @@ export type InboxItem = {
   workId: string | null
   // The wait (`W-n`) that fired or timed out.
   waitId: string | null
+  // A message that needs no reply: it starts no turn.
+  quiet: boolean
   // A room message the owner wrote on the board (LOOM-316): its id goes in the prompt, its text through the hook.
   fromOwner: boolean
 }
@@ -79,6 +81,7 @@ export function parseInbox(json: string): InboxItem[] {
         msgId: only(str(data.msg), MSG_ID),
         workId: only(str(row.work_id), WORK_ID),
         waitId: only(str(data.wait), WAIT_ID),
+        quiet: row.quiet === true,
         fromOwner: str(row.type) === 'msg.received' && str(data.via) === 'board' && !str(data.from_actor).includes(':'),
       }
     })
@@ -93,7 +96,8 @@ export const isOwnSubagentAsk = (item: InboxItem, sessionId: string): boolean =>
 
 export type WakeState = { sessionId: string; isBusy: boolean; firstSeen: Map<number, number>; now: number; askWokeAt: number | undefined }
 
-// What wakes the main agent now: owner actions always; its own messages (not those for a subagent, which reach
+// What wakes the main agent now: owner actions always; never a message that needs no reply (`quiet`), which its next
+// turn reads; its own messages (not those for a subagent, which reach
 // that subagent after its tool calls) when it is idle, or once one has waited past the grace while it is busy.
 // From its own subagents only a request wakes it, at most once per ASK_WAKE_GAP_MS; their other mail waits for
 // the parent's next tool call or prompt.
@@ -101,6 +105,7 @@ export function wakeFor(items: InboxItem[], w: WakeState): InboxItem[] {
   const isAskGap = w.askWokeAt !== undefined && w.now - w.askWokeAt < ASK_WAKE_GAP_MS
   return items.filter(item => {
     if (!isMessage(item)) return true
+    if (item.quiet) return false
     if (item.forSubagent) return item.stoppedAgent !== null && !w.isBusy
     if (item.fromAgent !== null && item.fromSession === w.sessionId) return item.kind === 'request' && !w.isBusy && !isAskGap
     if (!w.isBusy) return true

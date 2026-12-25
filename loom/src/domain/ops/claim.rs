@@ -183,6 +183,8 @@ pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &st
     tx.set_session_name(id, Some(name))?;
     emit(tx, ctx, ctx.event(ty::SESSION_NAMED).session(Some(id)).subject(name))?;
     super::msg::deliver_held(tx, ctx, name, id)?;
+    super::msg::inherit(tx, ctx, id)?;
+    super::inbox::inherit(tx, ctx, id)?;
     Ok(tx.session(id)?.expect("exists"))
 }
 

@@ -175,7 +175,8 @@ pub fn apply(tx: &mut dyn Tx, ctx: &Ctx, states: &[DepState]) -> Result<usize> {
             d.work,
             d.work
         );
-        super::msg::post(tx, &loom, &Post { to: Some(to), text, work: Some(d.work.clone()), ..Default::default() })?;
+        let post = Post { to: Some(to), text, work: Some(d.work.clone()), wakes: true, ..Default::default() };
+        super::msg::post(tx, &loom, &post)?;
     }
     Ok(n)
 }

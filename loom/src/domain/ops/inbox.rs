@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde_json::Value;
 
 use crate::domain::event::ty;
@@ -56,6 +58,7 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
         }
         let what = decision.as_ref().map(|d| d.what.clone()).unwrap_or_default();
         let stopped_agent = stopped_agent(&*tx, &e, decision.as_ref())?;
+        let quiet = e.kind == ty::MSG_RECEIVED && !super::msg::starts_turn(&e);
         out.push(InboxItem {
             seq: e.seq,
             ts: e.ts,
@@ -66,6 +69,7 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
             decision_id: e.decision_id,
             data: e.data,
             stopped_agent,
+            quiet,
         });
     }
     if !stale.is_empty() {
@@ -177,7 +181,38 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str, seqs: &[i64]) -> Result
     Ok(InboxAck { acked: tx.set_delivered(seqs, session_id, ctx.now)? })
 }
 
-/// Retargets undelivered items whose session ended, went silent for `runs.lost_after`, or was never set.
+/// A restart keeps this long to come back for its answers before another session adopts them.
+const RETURNS_WITHIN: Duration = Duration::from_secs(24 * 3600);
+
+/// Hands `session_id` the owner's answers and news for the ended sessions with its name, wherever they wait.
+pub fn inherit(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<()> {
+    let past = super::session::predecessors(&*tx, ctx.now, session_id)?;
+    if past.is_empty() {
+        return Ok(());
+    }
+    let is_past = |s: Option<&String>| s.is_some_and(|s| past.contains(s));
+    for e in tx.events(&EventQuery { undelivered: true, ..Default::default() })? {
+        if e.kind == ty::MSG_RECEIVED || e.to_session.as_deref() == Some(session_id) {
+            continue;
+        }
+        let asked = match e.decision_id.as_deref().filter(|_| e.kind.starts_with("decision.")) {
+            Some(d) => tx.decision(d)?.and_then(|d| d.asked_by_session),
+            None => None,
+        };
+        if is_past(e.to_session.as_ref()) || is_past(asked.as_ref()) {
+            tx.set_inbox_target(e.seq, session_id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether an answer waits for its asker: a named session seen within `RETURNS_WITHIN` may restart under its name.
+fn awaits_restart(ctx: &Ctx, e: &Event, s: &Session) -> bool {
+    e.kind.starts_with("decision.") && s.name.is_some() && s.last_seen_at >= ctx.now.minus(RETURNS_WITHIN)
+}
+
+/// Retargets undelivered items whose session ended, went silent for `runs.lost_after`, or was never set; an answer
+/// to a named session's question waits `RETURNS_WITHIN` for it first.
 pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<InboxAdopt> {
     let quiet = Quiet::of(ctx)?;
     let pending = tx.events(&EventQuery { undelivered: true, ..Default::default() })?;
@@ -186,7 +221,9 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<InboxAdopt>
         let dead = match e.to_session.as_deref() {
             None => true,
             Some(s) if s == session_id => false,
-            Some(s) => tx.session(s)?.is_none_or(|s| s.ended_at.is_some() || quiet.holds(ctx.now, s.last_seen_at)),
+            Some(s) => tx.session(s)?.is_none_or(|s| {
+                (s.ended_at.is_some() || quiet.holds(ctx.now, s.last_seen_at)) && !awaits_restart(ctx, &e, &s)
+            }),
         };
         if dead {
             tx.set_inbox_target(e.seq, session_id)?;

@@ -88,7 +88,7 @@ Bump `version` in both `.claude-plugin/plugin.json` and `.claude-plugin/marketpl
 ### What is distributed, what is enforced, what stays in each repo
 
 **Centrally distributed by the plugin:**
-- **Core policy, always on.** `hooks/core-policy.md` (about 550 tokens) is injected by a `SessionStart` hook when a session starts, after `/clear`, and after compaction. It is not re-injected on resume, because the conversation already contains it. It is a short digest of `AGENTS.md` that points to the skills; keep the two in sync.
+- **Core policy, always on.** `hooks/core-policy.md` (about 1.6 KB; a test caps it) is injected by a `SessionStart` hook when a session starts, after `/clear`, and after compaction. It is not re-injected on resume, because the conversation already contains it. It is a short digest of `AGENTS.md` that points to the skills; keep the two in sync.
   - Claude Code does **not** load a plugin's root `CLAUDE.md` or `AGENTS.md`, and the plugin manifest has no instructions field. A hook is the supported route. A skill can't do this job, because skills load only when invoked.
 - **Skills** (`plan-work`, `execute-work`, `review-work`, `loom-work`). Loaded on demand. The policy tells Claude when to use them, so engineers don't have to remember.
 - **The scripts and templates**, which the skills reference inside the installed plugin. The `loom` binary is installed separately (Install loom above).
@@ -109,8 +109,8 @@ Bump `version` in both `.claude-plugin/plugin.json` and `.claude-plugin/marketpl
 
 ### Owner attention hooks
 - Enabled with the plugin (`/plugin install loom@loom`, then restart or `/reload-plugins`); they call `loom hook ...` and fail open when `loom` is missing.
-- `SessionStart` and `UserPromptSubmit` add the open decisions and owner notes to the context, plus interrupted or lost runs to resume, and tell Claude to start with the "Needs you" block and ask decisions with AskUserQuestion.
-- `Stop` blocks a turn once if open decisions exist and the final message has no "Needs you" block.
+- `SessionStart` adds the brief (at most 15 lines): the owner's rules, what the session owns, its open questions to the owner, stopped runs to resume and its messages. `UserPromptSubmit` adds only what is new since: owner items, owner notes and messages, at most about 4 KB of them.
+- A question asked with AskUserQuestion goes to Needs you in the app instead of a pop-up. The agent carries on, and the answer arrives as a prompt in its session.
 - Decisions are one table per machine, shared by every project and worktree: `loom decide ask|wait|answer|done|drop|list`. Subagents ask and wait themselves; the orchestrator lifts their "Owner needed:" items into its block.
 - An owner action on the board (an answer, a comment, an edit, a move) reaches the asking session, or the item's live run, or the orchestrator (`loom session claim-orchestrator`), as one prompt within seconds; a dead session's actions show at the next session start.
 

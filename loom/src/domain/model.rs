@@ -1561,6 +1561,9 @@ pub struct InboxItem {
     /// can resume it (SendMessage), so the item wakes the parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_agent: Option<String>,
+    /// A message that needs no reply: it is read with the session's next turn and starts none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

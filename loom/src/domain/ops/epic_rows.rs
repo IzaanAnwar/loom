@@ -242,34 +242,6 @@ pub fn no_plan(cfg: &crate::config::Config, w: &Work) -> String {
     }
 }
 
-/// Parts at which an epic without an approved plan is big enough that the plan nudge names it.
-const BIG_EPIC_PARTS: u32 = 3;
-
-/// The plan nudge for a big epic without an approved plan (12 of 13 epics had no date because nobody
-/// proposed a plan): what it is, who owes the plan, and how to propose one. None for a small, finished or planned one.
-/// `proposed`: the open plan proposals by item (`proposal::open`), read once by the caller.
-pub fn plan_nudge<T>(
-    r: &dyn Reader,
-    ctx: &Ctx,
-    id: &str,
-    proposed: &std::collections::BTreeMap<String, T>,
-) -> Result<Option<String>> {
-    let Some(w) = r.work(id)? else { return Ok(None) };
-    let Some(parts) = super::standing::parts(r, ctx.cfg, ctx.now, &w)? else { return Ok(None) };
-    if parts.total < BIG_EPIC_PARTS || finished(&parts) || proposed.contains_key(id) {
-        return Ok(None);
-    }
-    if super::proposal::live(r, ctx, id)?.is_some() {
-        return Ok(None);
-    }
-    Ok(Some(format!(
-        "loom: {id} has {} parts and no approved plan, so it has no date ({}). Plan it with the plan-work skill: a \
-         plan file, `loom work decompose {id} --plan <file> --check` until no BLOCK remains, then --propose.",
-        parts.total,
-        no_plan(ctx.cfg, &w)
-    )))
-}
-
 /// When its last part reached prod: the newest stage change to in prod among its children and itself.
 fn last_part_live(r: &dyn Reader, w: &Work) -> Result<Option<Ts>> {
     let kids = r.works(&WorkQuery { parent_id: Some(w.id.clone()), ..Default::default() })?;

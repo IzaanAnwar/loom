@@ -169,8 +169,8 @@ pub enum DecideCmd {
         /// What the check saw ("dig returns the new TXT value").
         note: String,
     },
-    /// Show another session's open question to the owner in this session instead of asking a copy: you
-    /// join it, and the owner's answer here (AskUserQuestion with its words and options, printed here) answers it.
+    /// Take up another session's open question instead of asking a copy: you join it, and the owner's answer comes
+    /// to this session too.
     Present {
         id: String,
     },
@@ -450,8 +450,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         DecideCmd::Present { id } => {
             let d = app.write(Source::Cli, |tx, ctx| cockpit::present(tx, ctx, &id))?;
             let mut text = format!(
-                "{}\nYou present {} now: put it to the owner with AskUserQuestion in these words, and their answer \
-                 there answers it.\nQuestion: {}",
+                "{}\nYou present {} now: it is on the owner's Needs you, and his answer comes to this session too.\n\
+                 Question: {}",
                 text::decision_line(&d),
                 d.id,
                 d.ask

@@ -13,6 +13,8 @@ use crate::domain::ops::{artefact, cards, channel, desk, guest, near, pin, reque
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
+/// The most bytes of unread messages one `room read` prints.
+const READ_BYTES: usize = 24 * 1024;
 
 /// The loom room: every live session and its subagents, who can address each other by name.
 #[derive(Debug, Subcommand)]
@@ -1130,12 +1132,17 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&reply, line)
         }
         RoomCmd::Read { ids } => {
-            let list = app.write(Source::Cli, |tx, ctx| {
+            let (list, more) = app.write(Source::Cli, |tx, ctx| {
                 let me = msg::me(&*tx, ctx)?.ok_or_else(|| Error::usage("read from inside a session"))?;
+                let mut more = 0;
                 let list: Vec<Message> = if ids.is_empty() {
                     msg::deliver_pending(tx, ctx, &me.session)?;
                     let unread = msg::list_for(&*tx, ctx.now, &me, false)?;
-                    near::route::in_order(&*tx, ctx, &me, unread)
+                    let mut unread = near::route::in_order(&*tx, ctx, &me, unread);
+                    let shown = msg::within(READ_BYTES, unread.iter().map(|m| msg::line(m).len()));
+                    more = unread.len() - shown;
+                    unread.truncate(shown);
+                    unread
                 } else {
                     let all = msg::list_for(&*tx, ctx.now, &me, true)?;
                     let mut picked: Vec<Message> = all.into_iter().filter(|m| ids.contains(&m.id)).collect();
@@ -1148,7 +1155,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                     picked
                 };
                 msg::mark_seen(tx, ctx, &me, &list.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
-                Ok(list)
+                Ok((list, more))
             })?;
             if list.is_empty() && ids.is_empty() {
                 let seen = app.read(|r, ctx| match msg::me(r, ctx)? {
@@ -1168,8 +1175,11 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 };
                 return Out::new(&seen, text);
             }
-            let text = list.iter().map(msg::line).collect::<Vec<_>>().join("\n");
-            Out::new(&list, text)
+            let mut lines: Vec<String> = list.iter().map(msg::line).collect();
+            if more > 0 {
+                lines.push(format!("+{more} more, still unread: run `loom room read` again"));
+            }
+            Out::new(&list, lines.join("\n"))
         }
         RoomCmd::Show { id } => {
             let v = app.read(|r, ctx| room::show(r, ctx, &id))?;

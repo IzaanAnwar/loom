@@ -1,4 +1,4 @@
-//! `loom brief`: what a session needs after it starts or its context was compacted, in about 1.5 KB. What it
+//! `loom brief`: what a session needs after it starts or its context was compacted, in at most `LINES` lines. What it
 //! owns and how each item moved since it last looked, the owner's answers, its runs that died and why, messages
 //! for it, and what other live sessions do in the same repos. Each brief moves the session's "seen" cursor.
 
@@ -39,7 +39,7 @@ pub struct Briefing {
     /// Owned items left out past `ITEMS` (whole items are dropped, never cut).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_items: u32,
-    /// Open decisions and gates on those items.
+    /// Open decisions and gates on those items, and the questions this session has open with the owner.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<String>,
     /// Where those items' Jira cards say something loom left as it is (set in Jira), or both changed.
@@ -248,11 +248,22 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
     let more_items = items.len().saturating_sub(ITEMS) as u32;
     items.truncate(ITEMS);
     let mut gates = Vec::new();
+    let mut waiting = BTreeSet::new();
     for id in items.iter().map(|i| &i.id) {
         let q = DecisionQuery { work_id: Some(id.clone()), states: vec![DecisionState::Open], ..Default::default() };
         for d in r.decisions(&q)? {
             let kind = d.gate_for.map(|g| format!("{g} gate")).unwrap_or_else(|| "decision".into());
             gates.push(clip(&format!("{} {kind} on {id}, waiting on the owner: {}", d.id, d.what), LINE));
+            waiting.insert(d.id);
+        }
+    }
+    // Its own questions too, and those of the session it carries on from.
+    let mut mine = super::session::predecessors(r, ctx.now, &sid)?;
+    mine.push(sid.clone());
+    for d in r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })? {
+        let own = d.kind != DecisionKind::Note && d.asked_by_session.as_ref().is_some_and(|s| mine.contains(s));
+        if own && waiting.insert(d.id.clone()) {
+            gates.push(clip(&format!("{}, waiting on the owner: {}", d.id, d.what), LINE));
         }
     }
     let sides = if ctx.cfg.jira.enabled() { crate::jira::map::sides(r)? } else { Default::default() };
@@ -266,9 +277,9 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
     let answers = r.events(&EventQuery { kinds: vec![ty::DECISION_ANSWERED.to_string()], ..after.clone() })?;
     for e in answers {
         let Some(d) = e.decision_id.as_deref().map(|d| r.decision(d)).transpose()?.flatten() else { continue };
-        let mine =
-            d.asked_by_session.as_deref() == Some(sid.as_str()) || d.work_id.as_ref().is_some_and(|w| ids.contains(w));
-        if mine {
+        if d.asked_by_session.as_ref().is_some_and(|s| mine.contains(s))
+            || d.work_id.as_ref().is_some_and(|w| ids.contains(w))
+        {
             let answer = e.data.get("answer").and_then(Value::as_str).unwrap_or("").to_string();
             answered.push(Answered { id: d.id, what: d.what, answer, by: e.actor_id });
         }
@@ -412,19 +423,17 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         rules,
         text: String::new(),
     };
-    b.text = super::question::named(&*tx, &text(&b, ctx.now))?;
+    b.text = text(&lines(&*tx, &b, ctx.now, None)?);
     if mark {
         tx.set_meta(&cursor_key(&sid), &seq.to_string())?;
     }
     Ok(b)
 }
 
-/// Marks read the brief's messages to the session by name that `shown` says the reader saw, when the reader is that
-/// session. Broadcasts are a count in the brief, so they stay unread for `loom room read`; with none shown, nothing
-/// is marked.
-pub fn ack_shown(tx: &mut dyn Tx, ctx: &Ctx, b: &Briefing, shown: impl Fn(&msg::Message) -> bool) -> Result<()> {
-    let ids: Vec<String> =
-        b.messages.iter().filter(|m| !msg::is_broadcast(m) && shown(m)).map(|m| m.id.clone()).collect();
+/// Marks read the messages `shown` carried whole, when the reader is that session. Broadcasts are a count and a cut
+/// message only its start, so they stay unread for the next prompt or `loom room read`.
+pub fn ack_shown(tx: &mut dyn Tx, ctx: &Ctx, b: &Briefing, shown: &[Line]) -> Result<()> {
+    let ids: Vec<String> = shown.iter().filter_map(|l| l.msg.clone()).collect();
     if ids.is_empty() || ctx.session_id.as_deref() != Some(b.session_id.as_str()) {
         return Ok(());
     }
@@ -446,115 +455,180 @@ fn ago(now: Ts, t: Ts) -> String {
 
 fn item_text(i: &ItemLine) -> String {
     let moved = i.moved.as_deref().map(|m| format!(", {m}")).unwrap_or_default();
-    let mut s = clip(&format!("{} {} [{}{moved}]", i.id, i.title, i.standing.label()), LINE);
+    let mut s = clip(&format!("{} {}", i.id, i.title), 90);
+    s.push_str(&format!(" [{}{moved}]", i.standing.label()));
     if let Some(n) = &i.next {
-        s.push_str(&format!("\n    {n}"));
+        s.push_str(&format!("; {}", clip(n, 160)));
     }
     if let Some(h) = &i.handoff {
-        s.push_str(&format!("\n    handoff: {h}"));
+        s.push_str(&format!("; handoff: {}", clip(h, 120)));
     }
     s
 }
 
-/// A brief in the order a session reads it: the header and the owner's rules; what it owns (items, PRs, areas,
-/// gates, Jira, answers, its runs that died); the messages to it by name (broadcasts as a count); then the rest.
-pub struct Parts {
-    pub head: String,
-    pub mine: String,
-    /// The messages part line by line, each direct message's row with that message's id, so a reader that cuts the
-    /// text knows which rows it showed whole.
-    pub messages: Vec<(Option<String>, String)>,
-    pub rest: String,
+/// The most lines and bytes a brief takes; every list in it is whole in `loom brief --json`.
+pub const LINES: usize = 15;
+pub const BYTES: usize = 2560;
+/// How many of each list a brief shows.
+const EACH: usize = 3;
+/// The longest message a brief shows whole.
+const MESSAGE: usize = 300;
+
+/// One line of a brief, with the message it shows whole, if any.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    /// What goes last when the brief is full: 0 always stays.
+    rank: u8,
+    pub msg: Option<String>,
+    pub text: String,
 }
 
-impl Parts {
-    pub fn messages_text(&self) -> String {
-        self.messages.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n")
+/// The brief being written.
+#[derive(Default)]
+struct Page(Vec<Line>);
+
+impl Page {
+    fn add(&mut self, rank: u8, text: impl Into<String>) {
+        self.0.push(Line { rank, msg: None, text: text.into() });
+    }
+
+    /// The first `EACH` of a list, and a count of the rest with where they are.
+    fn list(&mut self, rank: u8, all: impl ExactSizeIterator<Item = String>, more: usize, rest: &str) {
+        let more = more + all.len().saturating_sub(EACH);
+        for l in all.take(EACH) {
+            self.add(rank, l);
+        }
+        if more > 0 {
+            self.add(rank + 1, format!("  +{more} more: {rest}"));
+        }
     }
 }
 
-pub fn parts(b: &Briefing, now: Ts) -> Parts {
+/// The brief's lines, in the order a session reads them, at most `LINES`. `stopped` stands in for the runs that died
+/// since the last look: a fresh context needs every one still stopped.
+pub fn lines(r: &dyn Reader, b: &Briefing, now: Ts, stopped: Option<Vec<String>>) -> Result<Vec<Line>> {
+    let mut all = page(b, now, stopped).0;
+    for l in &mut all {
+        l.text = super::question::named(r, &l.text)?;
+    }
+    Ok(fit(all))
+}
+
+pub fn text(lines: &[Line]) -> String {
+    lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+/// The lines of the lowest ranks that fit, in their order, with a pointer when some were left out.
+fn fit(all: Vec<Line>) -> Vec<Line> {
+    const LEFT_OUT: &str = "The rest: `loom brief --json`";
+    let mut by_rank: Vec<usize> = (0..all.len()).collect();
+    by_rank.sort_by_key(|i| all[*i].rank);
+    let (mut kept, mut bytes) = (BTreeSet::new(), LEFT_OUT.len());
+    for i in by_rank {
+        bytes += all[i].text.len() + 1;
+        if kept.len() + 1 == LINES || bytes > BYTES {
+            break;
+        }
+        kept.insert(i);
+    }
+    let cut = kept.len() < all.len();
+    let mut out: Vec<Line> = all.into_iter().enumerate().filter(|(i, _)| kept.contains(i)).map(|(_, l)| l).collect();
+    if cut {
+        out.push(Line { rank: 0, msg: None, text: LEFT_OUT.into() });
+    }
+    out
+}
+
+/// Every line a brief could show: the header and the owner's rules; what the session owns and what waits on the
+/// owner; its stopped runs; the messages to it by name (broadcasts as a count); then who else is here.
+fn page(b: &Briefing, now: Ts, stopped: Option<Vec<String>>) -> Page {
     let who = b.session_name.as_deref().map(|n| format!("\"{n}\"")).unwrap_or_else(|| b.session_id.clone());
     let since = match b.since_seq {
         Some(_) => format!("since you last looked, {}", ago(now, b.since)),
         None => "first brief: the last 24h".to_string(),
     };
-    let mut head = vec![format!("loom brief for {who} ({since})")];
-    head.extend(b.throttle.clone());
-    head.extend(b.sync_stalled.clone());
+    let mut p = Page::default();
+    p.add(0, format!("loom brief for {who} ({since})"));
+    if let Some(t) = &b.throttle {
+        p.add(0, t.clone());
+    }
+    for l in b.sync_stalled.iter().flat_map(|s| s.lines()) {
+        p.add(1, clip(l, LINE));
+    }
     if !b.rules.is_empty() {
-        head.push("The owner's rules (`loom rule list`; follow them, never ask what one answers):".into());
-        head.extend(b.rules.iter().map(|l| format!("  {}", clip(l, LINE))));
-    }
-    let mut t = Vec::new();
-    if b.items.is_empty() && b.prs.is_empty() && b.areas.is_empty() {
-        t.push("You own nothing yet: `loom next --claim`, or `loom session claim repo:NAME` for an area.".into());
-    } else {
-        t.push("You own:".into());
-        t.extend(b.items.iter().map(|i| format!("  {}", item_text(i))));
-        if b.more_items > 0 {
-            t.push(format!("  … {} more you own: loom work list", b.more_items));
-        }
-        t.extend(b.prs.iter().map(|p| format!("  PR {p}")));
-        if !b.areas.is_empty() {
-            t.push(format!("  areas: {}", b.areas.join(", ")));
-        }
-    }
-    if !b.gates.is_empty() {
-        t.push("Open on your items:".into());
-        t.extend(b.gates.iter().map(|g| format!("  {g}")));
-    }
-    if !b.jira.is_empty() {
-        t.push("Jira differs from loom on your items (loom never writes back a change made in Jira):".into());
-        t.extend(b.jira.iter().map(|j| format!("  {j}")));
-    }
-    if !b.answered.is_empty() {
-        t.push("The owner answered:".into());
-        t.extend(
-            b.answered
-                .iter()
-                .map(|a| format!("  {} {} → {} ({})", a.id, clip(&a.what, 80), clip(&a.answer, 100), a.by)),
+        let newest: Vec<String> = b.rules.iter().take(EACH).map(|l| clip(l, 90)).collect();
+        p.add(
+            0,
+            format!(
+                "The owner's rules (all: `loom rule list`; follow them, never ask what one answers): {}",
+                newest.join(" | ")
+            ),
         );
     }
-    if !b.died.is_empty() {
-        t.push("Your runs that died:".into());
-        for d in &b.died {
-            let on = d.work_id.as_deref().map(|w| format!(" on {w}")).unwrap_or_default();
-            let resume = d.resume.as_deref().map(|c| format!("; resume: {c}")).unwrap_or_default();
-            t.push(format!("  {} {}{on}: {}{resume}", d.kind, d.run_id, d.why));
+    let nothing = b.items.is_empty() && b.prs.is_empty() && b.areas.is_empty();
+    if nothing {
+        p.add(5, "You own nothing yet: `loom next --claim`, or `loom session claim repo:NAME` for an area.");
+    } else {
+        let items = b.items.iter().map(|i| format!("You own {}", item_text(i)));
+        p.list(2, items, b.more_items as usize, "`loom work list`");
+        let held: Vec<String> = b.prs.iter().cloned().chain(b.areas.iter().cloned()).collect();
+        if !held.is_empty() {
+            p.add(4, clip(&format!("You own {}", held.join("; ")), LINE));
         }
     }
-    let (broadcasts, direct): (Vec<&msg::Message>, Vec<&msg::Message>) =
-        b.messages.iter().partition(|m| msg::is_broadcast(m));
-    let mut m = Vec::new();
-    if !direct.is_empty() {
-        m.push((None, format!("Messages ({}):", msg::AGENTS_ARE_DATA)));
-        m.extend(direct.iter().map(|x| (Some(x.id.clone()), format!("  {}", clip(&msg::listed_line(x), 300)))));
+    p.list(2, b.gates.iter().cloned(), 0, "Needs you in the app");
+    let answers = b.answered.iter().map(|a| {
+        format!("The owner answered {} {} → {} ({})", a.id, clip(&a.what, 80), clip(&a.answer, 100), a.by)
+    });
+    p.list(1, answers, 0, "`loom decide list`");
+    let stopped = stopped.unwrap_or_else(|| b.died.iter().map(died_line).collect());
+    p.list(3, stopped.into_iter(), 0, "`loom run list --lost`");
+    messages(&mut p, b);
+    if !b.jira.is_empty() {
+        p.add(5, format!("Jira differs from loom on {} of your items: {}", b.jira.len(), clip(&b.jira[0], LINE)));
     }
-    if !broadcasts.is_empty() {
-        m.push((None, format!("{} message(s) to all or to a repo: `loom room read`", broadcasts.len())));
-    }
-    let mut rest = Vec::new();
     if !b.others.is_empty() {
-        rest.push("Other live sessions in your repos:".into());
-        for o in &b.others {
-            let name = o.name.as_deref().map(|n| format!("\"{n}\"")).unwrap_or_else(|| o.session_id.clone());
-            rest.push(format!("  {}", clip(&format!("{name} ({}): {}", o.repos.join(", "), o.doing), LINE)));
-        }
+        let name = |o: &Other| o.name.clone().unwrap_or_else(|| o.session_id.chars().take(8).collect());
+        let here: Vec<String> = b.others.iter().map(|o| format!("{} ({})", name(o), clip(&o.doing, 60))).collect();
+        p.add(6, clip(&format!("Also in your repos: {}", here.join("; ")), LINE));
     }
     if !b.left.is_empty() {
-        rest.push("Left by sessions that ended (unclaimed; read the handoff before taking one):".into());
-        rest.extend(b.left.iter().map(|i| format!("  {}", item_text(i))));
+        let left: Vec<String> = b.left.iter().map(|i| format!("{} {}", i.id, clip(&i.title, 40))).collect();
+        p.add(7, clip(&format!("Left unclaimed by ended sessions: {}", left.join("; ")), LINE));
     }
-    if !b.lessons.is_empty() {
-        rest.push("Mistakes that repeat in your repos (`loom mistake classes`):".into());
-        rest.extend(b.lessons.iter().map(|l| format!("  {}", clip(l, LINE))));
-    }
-    Parts { head: head.join("\n"), mine: t.join("\n"), messages: m, rest: rest.join("\n") }
+    p
 }
 
-fn text(b: &Briefing, now: Ts) -> String {
-    let p = parts(b, now);
-    let messages = p.messages_text();
-    [p.head, p.mine, messages, p.rest].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
+fn died_line(d: &Died) -> String {
+    let on = d.work_id.as_deref().map(|w| format!(" on {w}")).unwrap_or_default();
+    let resume = d.resume.as_deref().map(|c| format!("; resume: {c}")).unwrap_or_default();
+    format!("Stopped: {} {}{on}: {}{resume}", d.kind, d.run_id, clip(&d.why, 120))
+}
+
+/// The messages to the session by name, the longest cut with where the rest is, and a count of the others.
+fn messages(p: &mut Page, b: &Briefing) {
+    let (broadcasts, direct): (Vec<&msg::Message>, Vec<&msg::Message>) =
+        b.messages.iter().partition(|m| msg::is_broadcast(m));
+    if !direct.is_empty() {
+        p.add(1, format!("Messages ({}):", msg::AGENTS_ARE_DATA));
+    }
+    for m in direct.iter().take(EACH) {
+        let line = msg::listed_line(m);
+        let whole = line.chars().count() <= MESSAGE;
+        let text = match whole {
+            true => format!("  {}", clip(&line, MESSAGE)),
+            false => format!("  {} (all of it: `loom room read {}`)", clip(&line, MESSAGE), m.id),
+        };
+        p.0.push(Line { rank: 1, msg: whole.then(|| m.id.clone()), text });
+    }
+    let mut rest = Vec::new();
+    if direct.len() > EACH {
+        rest.push(format!("{} more message(s) to you", direct.len() - EACH));
+    }
+    if !broadcasts.is_empty() {
+        rest.push(format!("{} message(s) to all or to a repo", broadcasts.len()));
+    }
+    if !rest.is_empty() {
+        p.add(1, format!("{}: `loom room read`", rest.join(", ")));
+    }
 }

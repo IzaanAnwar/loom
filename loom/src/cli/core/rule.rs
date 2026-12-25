@@ -208,13 +208,12 @@ pub struct NowArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum NowCmd {
-    /// You are away: a session's question waits for your answer on the Now page (up to `cockpit.hold`) before
-    /// its terminal pop-up shows.
+    /// You are away until then. Questions wait for you on Needs you either way; your next prompt ends it.
     Away {
         #[arg(long = "for", default_value = "12h")]
         duration: String,
     },
-    /// You are back at the terminal: questions pop up at once again.
+    /// You are back.
     Back,
 }
 

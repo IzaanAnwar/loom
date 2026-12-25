@@ -1,7 +1,7 @@
 //! The planner against a held-out set it was never tuned on (`fixtures/plans-heldout`, written by an
 //! independent author from the planning history; imported unchanged). This harness maps the set's plain-TOML fields
 //! onto the planner's plan file and facts, maps the set's problem classes onto the planner's check ids, and scores
-//! recall, false flags, blocks on good plans, and the "when to plan" nudge. `PLAN_EVAL_PRINT=1` prints every case.
+//! recall, false flags and blocks on good plans. `PLAN_EVAL_PRINT=1` prints every case.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -260,57 +260,23 @@ fn score_plans() -> Totals {
     t
 }
 
-fn score_nudge() -> (usize, usize, usize, usize, Vec<String>) {
-    let (mut tp, mut fp, mut fneg, mut tn) = (0, 0, 0, 0);
-    let mut misses = Vec::new();
-    let mut hist: BTreeMap<(i32, bool), u32> = BTreeMap::new();
-    for l in std::fs::read_to_string(Path::new(DIR).join("nudge/prompts.jsonl")).unwrap().lines() {
-        let v: serde_json::Value = serde_json::from_str(l).unwrap();
-        let text = v["text"].as_str().unwrap();
-        let want = v["plan_worthy"].as_bool().unwrap();
-        let keys = loom::domain::item_key::ItemKeys::new(["ITEM"]);
-        let got = planning::states_outcome(text, &keys);
-        *hist.entry((planning::nudge_score(text, &keys), want)).or_insert(0) += 1;
-        match (want, got) {
-            (true, true) => tp += 1,
-            (false, true) => {
-                fp += 1;
-                let n = planning::nudge_score(text, &keys);
-                misses.push(format!("false nudge ({}, {n}): {}", v["origin"], &text[..text.len().min(90)]));
-            }
-            (true, false) => {
-                fneg += 1;
-                let n = planning::nudge_score(text, &keys);
-                misses.push(format!("missed ({}, {n}): {}", v["origin"], &text[..text.len().min(90)]));
-            }
-            (false, false) => tn += 1,
-        }
-    }
-    misses.push(format!("scores (score, plan-worthy) → prompts: {hist:?}"));
-    (tp, fp, fneg, tn, misses)
-}
-
 /// The held-out numbers; the thresholds are what the planner reached on the set, so a change that loses ground
 /// fails here.
 #[test]
 fn the_planner_on_the_held_out_set() {
     let t = score_plans();
-    let (tp, fp, fneg, tn, misses) = score_nudge();
-    let precision = tp as f64 / (tp + fp).max(1) as f64;
-    let recall = tp as f64 / (tp + fneg).max(1) as f64;
     let report = format!(
         "plans: {}/{} planted problems hit ({} more found below the expected severity), {} false flags, {} blocks on \
-         good plans\nnudge: precision {precision:.2}, recall {recall:.2} ({tp} tp, {fp} fp, {fneg} fn, {tn} tn)",
+         good plans",
         t.hits, t.problems, t.soft, t.false_flags, t.good_blocks
     );
     eprintln!("{report}");
     if std::env::var_os("PLAN_EVAL_PRINT").is_some() {
-        for l in t.lines.iter().chain(&misses) {
+        for l in &t.lines {
             eprintln!("  {l}");
         }
     }
-    // What the planner reached on 2026-11-24 (before: 9/17 hits, 10 false flags, 13 blocks on good plans; nudge
-    // precision 1.00, recall 0.03). A change that loses ground fails here; the cases themselves are never edited.
+    // What the planner reached on 2026-11-24 (before: 9/17 hits, 10 false flags, 13 blocks on good plans).
+    // A change that loses ground fails here; the cases themselves are never edited.
     assert!(t.hits >= 17 && t.false_flags <= 1 && t.good_blocks == 0, "{report}");
-    assert!(precision >= 0.85 && recall >= 0.85, "{report}");
 }

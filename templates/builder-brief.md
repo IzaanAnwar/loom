@@ -9,7 +9,7 @@ Read first: `loom work show <PREFIX>-n` (the owner's words and the outcome), the
 - Repo: <path> (base <branch> at <sha>); branch `<prefix>-n-short-outcome` in worktree <path>.
 - One commit per item; the PR body says `Work: <PREFIX>-n`.
 
-## Repo rules (they bind; the hooks keep them in your context)
+## Repo rules (they bind; a hook shows them at your first edit in the repo)
 - Rules files: <AGENTS.md, CLAUDE.md, REVIEW.md, DESIGN.md: each one the repo has>.
 - Project skills: <the .agents/skills and .claude/skills names that fit this change>.
 - `loom review rules <repo dir> --path <file>...` prints what applies; paste its output here.
@@ -22,5 +22,5 @@ Read first: `loom work show <PREFIX>-n` (the owner's words and the outcome), the
 
 ## Report
 End your final report with:
-- **Rules followed:** each rules file and skill above that your change touched, and how you followed it (or why a rule did not apply). The SubagentStop hook checks this section is there and names the rules files your edits were shown, and tells the parent when it doesn't.
+- **Rules:** any rule above you could not follow, and why. Leave it out when there is none.
 - **Owner needed:** what waits on the owner, or None.

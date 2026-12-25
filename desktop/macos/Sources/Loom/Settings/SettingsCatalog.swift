@@ -69,7 +69,6 @@ nonisolated enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         "self.github_logins": .autonomy,
         "self.github_skip_orgs": .autonomy,
         "cockpit.away_after": .sessions,
-        "cockpit.hold": .sessions,
         "rules.loom_repo": .github,
     ]
 }
@@ -204,11 +203,10 @@ nonisolated struct SettingRowModel: Identifiable, Equatable, Sendable {
         "cockpit.min_question_words": ("Words a question to you needs", "So every question carries enough context to answer without looking anything up."),
         "cockpit.distinct_words": ("Words that make two questions different", "Two questions naming different ones of these are asked separately, however alike."),
         "cockpit.similar_pct": ("How alike two questions must be to count as one", "Shared words in percent; sharing an item or an asker counts extra."),
-        "cockpit.hold": ("How long a question waits while you are away", "Before it goes to the session that stands in for you."),
         "cockpit.away_after": ("You count as away after", "Time with no prompt from you in a terminal."),
         "delivery.reply_by": ("Send an unanswered request again after", "The request is sent once more and its recipient woken."),
         "delivery.escalate_after": ("Pass an unanswered request up after", "It goes to the supervisor, and Today shows who isn’t answering."),
-        "delivery.decision_stuck_after": ("Remind an agent of your open question after", "The agent that asked sees it once more and can put it to you again."),
+        "delivery.decision_stuck_after": ("Your open question counts as long-waiting after", "Its agent’s own list of what it waits on shows it; it is never asked again."),
         "delivery.unreachable_after": ("An agent counts as unreachable after", "Silence this long marks it unreachable, with the cause and the fix."),
         "session.terminal": ("Terminal for resumed sessions", "ghostty, terminal or iterm; empty picks one that is installed."),
         "session.restore_within": ("Restore sessions cut off within", "Restore reopens sessions cut off this close to the latest one."),
@@ -221,7 +219,6 @@ nonisolated struct SettingRowModel: Identifiable, Equatable, Sendable {
         "clean.build_idle": ("Remove a build folder idle for", "Once its worktree is gone."),
         "clean.worktrees": ("Where agents’ worktrees live", "Merged, unchanged and unclaimed ones are removed when loom cleans up."),
         "clean.shared_keep_gb": ("Shared build space to keep, in GB", "The oldest build outputs go first when the disk runs short."),
-        "rules.reinject_every": ("Remind agents of a repo’s rules every", "Tool calls between reminders, and after each compaction; 0 turns it off."),
         "rules.reinject_chars": ("Longest rules reminder, in characters", "The most one reminder may add to an agent’s context."),
         "load.max_items": ("Items one person or agent can hold now", "More than this shows them as overloaded."),
         "team.asks": ("Teammates’ agents may ask yours", "Off: their asks wait for you, and yours can’t ask them."),

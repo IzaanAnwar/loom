@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -188,6 +189,54 @@ pub fn wake(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: &str) -> Result<Session> 
         super::msg::deliver_held(tx, ctx, &super::msg::rest_box(id), id)?;
     }
     Ok(tx.session(id)?.expect("exists"))
+}
+
+/// A session marked ended that acted after it counts as running until it is silent this long.
+const STILL_ACTING: Duration = Duration::from_secs(30 * 60);
+
+/// Whether a session has ended, and wasn't only marked so while it still runs.
+fn gone(s: &Session, now: Ts) -> bool {
+    s.ended_at.is_some_and(|end| s.last_seen_at <= end || s.last_seen_at < now.minus(STILL_ACTING))
+}
+
+fn same_name(a: &Session, b: &Session) -> bool {
+    matches!((&a.name, &b.name), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+}
+
+/// The live session that carries on from `id`: `id` ended, and this one has its name now (a restart gets a new id).
+pub fn successor(r: &dyn Reader, now: Ts, id: &str) -> Result<Option<String>> {
+    let Some(old) = r.session(id)?.filter(|s| s.name.is_some() && gone(s, now)) else { return Ok(None) };
+    Ok(r.live_sessions()?.into_iter().find(|s| s.id != id && !s.is_guest() && same_name(s, &old)).map(|s| s.id))
+}
+
+/// `id`, or the session that carries on from it.
+pub fn current(r: &dyn Reader, now: Ts, id: String) -> Result<String> {
+    Ok(successor(r, now, &id)?.unwrap_or(id))
+}
+
+/// The sessions of the last week that `id` carries on from: ended, with its name.
+pub fn predecessors(r: &dyn Reader, now: Ts, id: &str) -> Result<Vec<String>> {
+    let Some(me) = r.session(id)?.filter(|s| s.ended_at.is_none() && !s.is_guest()) else { return Ok(Vec::new()) };
+    let past = r.sessions_since(now.minus(super::msg::WAITS_FOR))?;
+    Ok(past.into_iter().filter(|s| s.id != id && gone(s, now) && same_name(s, &me)).map(|s| s.id).collect())
+}
+
+/// The one of several live sessions called `name` that its messages go to: a running one before a silent one, then
+/// the first to take the name, so taking a name never brings another live session's mail.
+pub fn holder(r: &dyn Reader, now: Ts, name: &str) -> Result<Option<String>> {
+    let mut held = Vec::new();
+    for s in r.live_sessions()?.into_iter().filter(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name))) {
+        let named = r.events(&EventQuery {
+            kinds: vec![ty::SESSION_NAMED.to_string()],
+            session_id: Some(s.id.clone()),
+            newest_first: true,
+            limit: Some(1),
+            ..Default::default()
+        })?;
+        let silent = super::claim::session_live(r, &s.id, now)?.is_none();
+        held.push((silent, named.first().map_or(0, |e| e.seq), s.id));
+    }
+    Ok(held.into_iter().min().map(|(_, _, id)| id))
 }
 
 /// Records which Claude config dir a session runs under, from its transcript path (`~/.claude-work/projects/…`),

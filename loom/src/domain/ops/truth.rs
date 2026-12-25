@@ -343,7 +343,7 @@ pub fn checks_missing(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Vec<Strin
             t
         }
     };
-    let post = super::msg::Post { to: Some(to.clone()), text, ..Default::default() };
+    let post = super::msg::Post { to: Some(to.clone()), text, wakes: true, ..Default::default() };
     if super::msg::post(tx, ctx, &post).is_ok() {
         for (rel, age, waiting, _) in &tell {
             let ev = ctx
