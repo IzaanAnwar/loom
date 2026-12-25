@@ -73,13 +73,9 @@ jobs:
         id: build
         run: cargo check --locked --features test-fault --all-targets
       - name: Unit tests
-        # Windows tests run and report, but don't fail the check yet; being made green separately.
-        continue-on-error: ${{ matrix.os == 'windows-latest' }}
         run: cargo test --locked --features test-fault --lib
       # Runs after failed unit tests too, so one run shows every failure.
       - name: Integration suites
-        # Windows tests run and report, but don't fail the check yet; being made green separately.
-        continue-on-error: ${{ matrix.os == 'windows-latest' }}
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --locked --features test-fault --tests --no-fail-fast
       # LOOM-789: the desktop bridge's own tests (its page operations on a scratch database).
