@@ -93,7 +93,7 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
         let plan = plan.clone();
         tokio::task::spawn_blocking(move || pipeline::fetch(&plan, at)).await.map_err(|e| e.to_string())?
     };
-    let all = db
+    let stepped = db
         .steps_as(ACTOR, Source::Sync, move |steps| {
             // The clones are read before the writes, on this thread, so no step runs git under the lock.
             let _memo = crate::gh::cmd::git_memo();
@@ -102,8 +102,16 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
             }
             pipeline::apply_steps(&mut |step: pipeline::Step| steps.write(step), &plan, fetched)
         })
-        .await
-        .map_err(|e| e.message)?;
+        .await;
+    let all = match stepped {
+        Ok(all) => all,
+        // Its own connection failed to open, or a step failed: health shows it as it shows a failed plan.
+        Err(e) => {
+            let msg = e.message.clone();
+            let _ = db.write_as(ACTOR, Source::Sync, move |tx, ctx| pipeline::record_failure(tx, ctx, &msg)).await;
+            return Err(e.message);
+        }
+    };
     if let Some(e) = all.health.error.filter(|_| all.prs.is_none()) {
         return Err(e);
     }
