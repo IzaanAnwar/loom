@@ -95,7 +95,7 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
         return Ok(());
     }
     let merger = who::line_merger(&*tx, ctx.cfg, &pr, ctx.now)?;
-    let throttled = super::super::throttle::covers(&*tx, &pr, ctx.now)?;
+    let throttled = super::super::throttle::covers(&*tx, ctx.cfg, &pr, ctx.now)?;
     let r = readiness(&*tx, ctx.cfg, &pr, merger, false, throttled)?;
     if let Some(v) = &r.council {
         council::record(tx, ctx, &work, v)?;

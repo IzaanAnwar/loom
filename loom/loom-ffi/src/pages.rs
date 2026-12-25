@@ -277,6 +277,9 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         }),
         DigestGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::digest::digest(r, ctx)?))),
         SettingsGet => empty(args).and_then(|()| {
+            if app.read(|_, ctx| Ok(require_owner(ctx).is_ok()))? {
+                loom::cli::core::throttle::refresh_orgs(app, Source::Ui)?;
+            }
             read(app, &|r, ctx| {
                 let user_config = loom::config::Config::user_dir().map(|d| d.join("loom.toml").display().to_string());
                 Ok(json!({
@@ -329,16 +332,16 @@ fn throttle_on(app: &mut App, a: ThrottleOnArgs) -> Result<Value> {
         return Err(Error::usage("give `for` or `until`, not both"));
     }
     let span = a.span.as_deref().map(loom::clock::parse_duration).transpose()?;
-    let (until, owners) = app.read(|r, ctx| {
-        require_owner(ctx)?;
-        ops::throttle::terms(r, ctx, a.until.or(span.map(|d| ctx.now.plus(d))))
-    })?;
-    confirm(app, loom::owner::Act::FullThrottle, &ops::throttle::words(until, &owners))?;
+    app.read(|_, ctx| require_owner(ctx))?;
+    loom::cli::core::throttle::refresh_orgs(app, Source::Ui)?;
+    let terms = app.read(|r, ctx| ops::throttle::terms(r, ctx, a.until.or(span.map(|d| ctx.now.plus(d)))))?;
+    confirm(app, loom::owner::Act::FullThrottle, &ops::throttle::words(terms.until, &terms.owners, &terms.orgs))?;
     owner_write(app, |tx, ctx| {
-        if ops::throttle::terms(&*tx, ctx, Some(until))?.1 != owners {
-            return Err(Error::refused("the logins full throttle covers changed. Turn it on again"));
+        if ops::throttle::terms(&*tx, ctx, Some(terms.until))? != terms {
+            let why = "the logins full throttle covers changed, or their organisations did. Turn it on again";
+            return Err(Error::refused(why));
         }
-        Ok(json!({"on": true, "throttle": ops::throttle::on(tx, ctx, Some(until))?}))
+        Ok(json!({"on": true, "throttle": ops::throttle::on(tx, ctx, Some(terms.until))?}))
     })
 }
 
@@ -498,7 +501,7 @@ fn home(app: &mut App) -> Result<Value> {
     })?;
     let (home, locks, grant, cfg, throttle) = home;
     let mut view = value(home)?;
-    view["throttle"] = value(throttle.as_ref().map(|t| json!({"throttle": t, "line": ops::throttle::line(t)})))?;
+    view["throttle"] = value(throttle.as_ref().map(|t| json!({"throttle": t, "line": ops::throttle::line(&cfg, t)})))?;
     view["machine"] = value(loom::server::machine::read(&cfg, locks, grant))?;
     view["demo"] = false.into();
     Ok(view)
