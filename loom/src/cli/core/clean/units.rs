@@ -1,6 +1,7 @@
 //! loom's own build units in Cargo target folders: who built each one, which loom can prove unused, and which of a
 //! shared folder's are the least recently used. A unit is Cargo's output for one crate build
-//! (`<profile>/.fingerprint/<name>-<hash>` and every file named `-<hash>` beside it). After each heavy run `lock run
+//! (`<profile>/.fingerprint/<name>-<hash>` and every file named `-<hash>` beside it, or, in Cargo's newer layout,
+//! `<profile>/build/<name>/<hash>/` with its `fingerprint/`). After each heavy run `lock run
 //! heavy` writes which units it built, and for which worktree, to the folder's ledger; only units of that worktree's
 //! own workspace crates are written, so shared dependencies are never anyone's to free. A unit is reclaimable when its
 //! worktree is gone or its branch merged, or when a newer unit of the same worktree, crate and kind superseded it, and
@@ -102,17 +103,37 @@ fn children(dir: &Path) -> Vec<(PathBuf, String)> {
     entries.map(|e| (e.path(), e.file_name().to_string_lossy().into_owned())).collect()
 }
 
-/// The profiles of a target folder: its subfolders with a `.fingerprint`, and those of a target platform's folder
+/// Whether `dir` is a profile folder: Cargo keeps its fingerprints there, in either layout.
+fn is_profile(dir: &Path) -> bool {
+    is_dir(&dir.join(".fingerprint")) || !fingerprints(dir).is_empty()
+}
+
+/// The profiles of a target folder: its profile subfolders, and those of a target platform's folder
 /// (`x86_64-unknown-linux-gnu/debug`).
 fn profiles(target: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for (dir, name) in children(target).into_iter().filter(|(p, n)| !n.starts_with('.') && is_dir(p)) {
-        if is_dir(&dir.join(".fingerprint")) {
+        if is_profile(&dir) {
             out.push(name);
             continue;
         }
-        let nested = children(&dir).into_iter().filter(|(p, _)| is_dir(&p.join(".fingerprint")));
+        let nested = children(&dir).into_iter().filter(|(p, _)| is_profile(p));
         out.extend(nested.map(|(_, n)| format!("{name}/{n}")));
+    }
+    out
+}
+
+/// A profile's fingerprint folders with their unit ids (`<name>-<hash>`): `.fingerprint/<id>`, or
+/// `build/<name>/<hash>/fingerprint` in Cargo's newer layout.
+fn fingerprints(profile: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = children(&profile.join(".fingerprint"));
+    for (package, name) in children(&profile.join("build")) {
+        for (unit, hash) in children(&package) {
+            let id = format!("{name}-{hash}");
+            if split_id(&id).is_some() && is_dir(&unit.join("fingerprint")) {
+                out.push((unit.join("fingerprint"), id));
+            }
+        }
     }
     out
 }
@@ -121,7 +142,7 @@ fn profiles(target: &Path) -> Vec<String> {
 pub fn units(target: &Path) -> Vec<Unit> {
     let mut out = Vec::new();
     for profile in profiles(target) {
-        for (dir, id) in children(&target.join(&profile).join(".fingerprint")) {
+        for (dir, id) in fingerprints(&target.join(&profile)) {
             let Some((name, _)) = split_id(&id) else { continue };
             let files = children(&dir);
             let built = fs::metadata(dir.join("invoked.timestamp"))
@@ -566,8 +587,19 @@ fn executable(_: &fs::Metadata) -> bool {
 /// Whether a unit is a third-party crate's: its dep-info names sources in Cargo's registry or git checkouts. Such a
 /// unit is never trimmed, whatever its name.
 fn third_party(target: &Path, unit: &Unit) -> bool {
-    let info = fs::read_to_string(target.join(&unit.profile).join("deps").join(format!("{}.d", unit.id)));
-    info.is_ok_and(|t| t.contains("/registry/src/") || t.contains("/git/checkouts/"))
+    let profile = target.join(&unit.profile);
+    let newer = children(&profile.join("build").join(&unit.name).join(unit.hash()).join("out"));
+    let mut infos: Vec<PathBuf> = newer.into_iter().filter(|(_, n)| n.ends_with(".d")).map(|(p, _)| p).collect();
+    infos.push(profile.join("deps").join(format!("{}.d", unit.id)));
+    let from_outside = |t: &str| t.contains("/registry/src/") || t.contains("/git/checkouts/");
+    infos.iter().filter_map(|d| fs::read_to_string(d).ok()).any(|t| from_outside(&t))
+}
+
+/// A unit's fingerprint folder, in whichever layout Cargo wrote it.
+fn fingerprint_dir(target: &Path, unit: &Unit) -> PathBuf {
+    let profile = target.join(&unit.profile);
+    let older = profile.join(".fingerprint").join(&unit.id);
+    if is_dir(&older) { older } else { profile.join("build").join(&unit.name).join(unit.hash()).join("fingerprint") }
 }
 
 /// Why a folder can't be trimmed now, if it can't: a Cargo build holds a profile, a heavy run holds the folder, or a
@@ -684,7 +716,7 @@ pub fn plan(target: &Path, source: Option<&str>, profiles: Option<&[String]>) ->
 
 /// Whether any of `profiles` in `target` holds a build.
 pub fn has_units(target: &Path, profiles: &BTreeSet<String>) -> bool {
-    profiles.iter().any(|p| !children(&target.join(p).join(".fingerprint")).is_empty())
+    profiles.iter().any(|p| !fingerprints(&target.join(p)).is_empty())
 }
 
 /// Hands `target` to a run that builds `profiles` (None: loom can't tell, so every one) from the worktree `source`
@@ -718,7 +750,7 @@ pub fn hand_over(
                         profile.join(".cargo-lock").display()
                     )));
                 }
-                fs::remove_dir_all(profile.join(".fingerprint").join(&u.id))?;
+                fs::remove_dir_all(fingerprint_dir(target, &u))?;
                 gone += 1;
             }
             Ok(())

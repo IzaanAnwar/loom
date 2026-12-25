@@ -460,6 +460,32 @@ fn a_registry_crate_named_like_the_workspace_stays_at_a_hand_over() {
     assert!(t.0.join("debug/.fingerprint").join(NAMESAKE).exists());
 }
 
+/// Cargo's newer layout keeps a unit in `<profile>/build/<name>/<hash>/`: its units are found and a hand-over drops
+/// the workspace's fingerprint there, never a registry crate's.
+#[test]
+fn a_hand_over_works_in_cargos_newer_layout() {
+    let t = Target::new("hand-over-newer");
+    let _ = fs::remove_dir_all(t.0.join("debug/.fingerprint"));
+    let unit = |name: &str, hash: &str, kind: &str, info: &str| {
+        let dir = t.0.join("debug/build").join(name).join(hash);
+        fs::create_dir_all(dir.join("fingerprint")).unwrap();
+        fs::create_dir_all(dir.join("out")).unwrap();
+        fs::write(dir.join("fingerprint").join(kind), "fp").unwrap();
+        fs::write(dir.join("out").join(format!("{}-{hash}.d", name.replace('-', "_"))), info).unwrap();
+        dir.join("fingerprint")
+    };
+    let ours = unit("loom", "1111111111111111", "test-lib-loom", "/w/a/src/lib.rs\n");
+    let registry = "/Users/me/.cargo/registry/src/index.crates.io-1/loom-0.7.0/src/lib.rs\n";
+    let namesake = unit("loom", "4444444444444444", "lib-loom", registry);
+    let ids: Vec<String> = units(&t.0).into_iter().map(|u| u.id).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    note_crates(&t.0, &["loom".into()]).unwrap();
+    let debug = ["debug".to_string()];
+    assert!(has_units(&t.0, &BTreeSet::from(["debug".to_string()])));
+    assert_eq!(hand_over(&t.0, Some("/w/a"), Some(&debug)).unwrap().1, 1, "only the workspace's own build goes");
+    assert!(!ours.exists() && namesake.exists());
+}
+
 /// Only the profiles a run builds are handed over: a `release` build from another worktree keeps `debug`, and `debug`
 /// keeps its own worktree's note. A target platform's folder counts with its profile.
 #[test]
