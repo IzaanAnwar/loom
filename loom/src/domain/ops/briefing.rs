@@ -581,9 +581,10 @@ fn page(b: &Briefing, now: Ts, stopped: Option<Vec<String>>) -> Page {
         }
     }
     p.list(1, b.gates.iter().cloned(), 0, "Needs you in the app");
-    let answers = b.answered.iter().map(|a| {
-        format!("The owner answered {} {} → {} ({})", a.id, clip(&a.what, 80), clip(&a.answer, 100), a.by)
-    });
+    let answers = b
+        .answered
+        .iter()
+        .map(|a| format!("The owner answered {} {} → {} ({})", a.id, clip(&a.what, 80), clip(&a.answer, 100), a.by));
     p.list(1, answers, 0, "`loom decide list`");
     let stopped = stopped.unwrap_or_else(|| b.died.iter().map(died_line).collect());
     p.list(3, stopped.into_iter(), 0, "`loom run list --lost`");

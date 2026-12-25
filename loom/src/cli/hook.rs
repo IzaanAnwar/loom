@@ -1727,7 +1727,8 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     let me = resident.map(|res| ops::resident::introduce(&res, &parent));
     let mut join = text::subagent_join(me.as_deref(), &handle, &parent);
-    let throttle = app.read(|r, ctx| Ok(ops::throttle::active(r, ctx.now)?.map(|t| ops::throttle::line(ctx.cfg, &t))))?;
+    let throttle =
+        app.read(|r, ctx| Ok(ops::throttle::active(r, ctx.now)?.map(|t| ops::throttle::line(ctx.cfg, &t))))?;
     if let Some(line) = throttle {
         join.push_str(&format!("\nloom: {line}"));
     }
