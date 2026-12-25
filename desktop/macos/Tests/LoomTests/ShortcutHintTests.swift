@@ -127,3 +127,18 @@ struct ShortcutHintTests {
         #expect(model.shell.layout != layout)
     }
 }
+
+/// Actions that open a sheet are off while one is up, so a shortcut never queues a second sheet behind it.
+@MainActor @Suite
+struct SheetActionTests {
+    @Test func sheetActionsWaitWhileASheetIsUp() {
+        let model = TodayModel(client: StandInLoom(issues: []))
+        let opensSheet = ["health.clean", "health.idle"]
+        #expect(model.actions.filter { opensSheet.contains($0.id) }.allSatisfy(\.isEnabled))
+        model.healthSheet = .clean
+        #expect(model.actions.filter { opensSheet.contains($0.id) || $0.id == "new" }.allSatisfy { !$0.isEnabled })
+        model.healthSheet = nil
+        model.create = true
+        #expect(model.actions.filter { opensSheet.contains($0.id) }.allSatisfy { !$0.isEnabled })
+    }
+}

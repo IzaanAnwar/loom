@@ -6,7 +6,7 @@ import SwiftUI
 final class RecordingWindow: NSWindow {
     private(set) var cancels = 0
     private(set) var escapes = 0
-    private(set) var miniaturized = 0
+    private(set) var minimises = 0
 
     override func cancelOperation(_ sender: Any?) {
         cancels += 1
@@ -18,17 +18,17 @@ final class RecordingWindow: NSWindow {
     }
 
     override func performMiniaturize(_ sender: Any?) {
-        miniaturized += 1
+        minimises += 1
     }
 
     override func miniaturize(_ sender: Any?) {
-        miniaturized += 1
+        minimises += 1
     }
 
     override var canBecomeKey: Bool { true }
 
     /// Whether any of AppKit's own window answers to Esc ran.
-    var tookEscape: Bool { cancels > 0 || escapes > 0 || miniaturized > 0 }
+    var tookEscape: Bool { cancels > 0 || escapes > 0 || minimises > 0 }
 }
 
 /// A SwiftUI view in a window that is never put on screen, driven by real key events through the window, as a user's
@@ -77,8 +77,11 @@ final class KeyHost {
     let window: RecordingWindow
     let host: NSView
 
+    let height: CGFloat
+
     init(_ view: some View, width: CGFloat = 900, height: CGFloat = 640) {
-        let host = NSHostingView(rootView: view.frame(width: width, height: height))
+        let host = NSHostingView(rootView: view.frame(width: width, height: height, alignment: .topLeading))
+        self.height = height
         window = RecordingWindow(contentRect: CGRect(x: -20000, y: -20000, width: width, height: height), styleMask: [.titled, .resizable],
                                  backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -94,14 +97,40 @@ final class KeyHost {
         host.layoutSubtreeIfNeeded()
     }
 
-    /// Sends a key down and up through the window, as AppKit delivers a key press.
-    func press(_ key: Key, _ modifiers: NSEvent.ModifierFlags = []) {
+    /// A key press as the window gets it from AppKit.
+    func event(_ key: Key, _ type: NSEvent.EventType = .keyDown, _ modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
         var flags = modifiers
         if key.isArrow { flags.formUnion([.numericPad, .function]) }
+        return NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                windowNumber: window.windowNumber, context: nil, characters: key.characters,
+                                charactersIgnoringModifiers: key.characters, isARepeat: false, keyCode: key.code)!
+    }
+
+    /// A click at `x`, `y` from the view's top left corner, as the window gets it.
+    func click(x: CGFloat, y: CGFloat) {
+        let point = NSPoint(x: x, y: height - y)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            window.sendEvent(event)
+        }
+        settle(0.15)
+    }
+
+    /// Makes the first text field in the view the first responder, as a click in it would.
+    func focusTextField() {
+        func field(in view: NSView) -> NSTextField? {
+            if let text = view as? NSTextField, text.isEditable { return text }
+            return view.subviews.lazy.compactMap(field).first
+        }
+        if let text = field(in: host) { window.makeFirstResponder(text) }
+        settle(0.1)
+    }
+
+    /// Sends a key down and up through the window, as AppKit delivers a key press.
+    func press(_ key: Key, _ modifiers: NSEvent.ModifierFlags = []) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
-            let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-                                         windowNumber: window.windowNumber, context: nil, characters: key.characters,
-                                         charactersIgnoringModifiers: key.characters, isARepeat: false, keyCode: key.code)!
+            let event = event(key, type, modifiers)
             // Key equivalents (shortcuts, the default and cancel buttons) go first, as NSApplication sends them.
             if type == .keyDown, !modifiers.isEmpty || key.code == Key.return.code || key.code == Key.escape.code,
                window.performKeyEquivalent(with: event) {

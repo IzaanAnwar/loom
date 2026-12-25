@@ -7,7 +7,7 @@ import SwiftUI
 struct AskCard: View {
     let ask: Ask
     let model: TodayModel
-    /// The first card on the page takes ⌘↩, so the shortcut never answers one out of sight.
+    /// The card the keys are on (the open one in a list) takes ⌘↩, so the shortcut never answers one out of sight.
     var isFirst = false
     /// Open in a list whose line already names it and says who asked: the card shows only what follows.
     var inList = false
@@ -142,6 +142,15 @@ struct AskCard: View {
                     : "Sends the picked option to the session"
                 primary("Send Answer", symbol: nil, help: help, isPlain: picked == nil) { if let picked { await answer(ask.options[picked]) } }
                     .off(picked == nil ? "Pick an answer first" : nil)
+                // With nothing picked yet (none is recommended), ⌘↩ sends the first option.
+                if isFirst, picked == nil, let first = ask.options.first {
+                    Button("Send \(first)") { Task { await answer(first) } }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .opacity(0)
+                        .allowsHitTesting(false)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
             }
             Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for Changes") {
                 withMotion(replying ? Motion.shut : Motion.fold) { replying.toggle() }

@@ -33,9 +33,20 @@ struct EscapeKeyTests {
         keys.window.makeFirstResponder(keys.host)
         keys.press(.escape)
         #expect(!keys.window.tookEscape)
-        // With no view holding the keyboard, the window is first responder itself.
+        keys.close()
+    }
+
+    /// With no view holding the keyboard the window is first responder itself; the app's key monitor still takes the
+    /// Esc before the window does and closes the top layer.
+    @Test func escapeIsTakenWhenTheWindowIsFirstResponder() {
+        let layers = Layers()
+        layers.panel = true
+        let keys = KeyHost(LayeredPage(layers: layers).escapeStaysInWindow())
         keys.window.makeFirstResponder(nil)
-        keys.press(.escape)
+        #expect(keys.window.firstResponder === keys.window)
+        NSApplication.shared.sendEvent(keys.event(.escape))
+        keys.settle()
+        #expect(!layers.panel)
         #expect(!keys.window.tookEscape)
         keys.close()
     }

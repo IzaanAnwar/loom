@@ -38,7 +38,9 @@ struct KeyboardTests {
         let model = TodayModel()
         let keys = KeyHost(SidebarView(model: model), width: 240)
         keys.window.makeFirstResponder(keys.host)
-        keys.press(.tab)
+        // A click on Today gives the sidebar the keyboard.
+        keys.click(x: 60, y: 67)
+        #expect(model.page == .today)
         keys.press(.down)
         keys.settle()
         #expect(model.page == .work)
@@ -51,7 +53,7 @@ struct KeyboardTests {
         keys.close()
     }
 
-    /// Needs you: ↓ opens the next ask, Return closes and opens the one the keys are on.
+    /// Needs you: ↓ and J open the next ask, ↑ and K the one before, Return closes and opens the one the keys are on.
     @Test func needsYouArrowsAndReturn() throws {
         let model = TodayModel()
         let board = try Self.board(cards: [Self.ask("D-1", "Rename the module?"), Self.ask("D-2", "Ship the release?")])
@@ -72,20 +74,26 @@ struct KeyboardTests {
         keys.press(.up)
         keys.settle()
         #expect(model.openNeed == "D-1")
+        keys.press(.character("j"))
+        keys.settle()
+        #expect(model.openNeed == "D-2")
+        keys.press(.character("k"))
+        keys.settle()
+        #expect(model.openNeed == "D-1")
         keys.close()
     }
 
-    /// An ask's options: ↓ and ↑ move the pick, Space picks, as a radio group does.
+    /// An ask's options: a click gives them the keyboard, ↓ and ↑ move the pick and hold at the ends.
     @Test func askOptionsArrowsPick() {
         final class Pick { var value: Int? }
         let pick = Pick()
         let binding = Binding(get: { pick.value }, set: { pick.value = $0 })
         let keys = KeyHost(AskOptions(options: ["One", "Two", "Three"], descriptions: [], picked: binding), width: 500)
         keys.window.makeFirstResponder(keys.host)
-        keys.press(.tab)
-        keys.press(.down)
+        keys.click(x: 40, y: 15)
         #expect(pick.value == 0)
         keys.press(.down)
+        #expect(pick.value == 1)
         keys.press(.down)
         #expect(pick.value == 2)
         keys.press(.down)
@@ -100,8 +108,8 @@ struct KeyboardTests {
         let model = TodayModel()
         model.search = true
         let keys = KeyHost(SearchPalette(model: model).escapeStaysInWindow())
-        keys.window.makeFirstResponder(keys.host)
         keys.settle(0.4)
+        keys.focusTextField()
         keys.press(.down)
         keys.press(.return)
         keys.settle()
@@ -138,7 +146,7 @@ struct KeyboardTests {
         let binding = Binding(get: { pick.value }, set: { pick.value = $0 })
         let keys = KeyHost(Segments(selection: binding, options: [("a", "A"), ("b", "B"), ("c", "C")]), width: 300, height: 60)
         keys.window.makeFirstResponder(keys.host)
-        keys.press(.tab)
+        keys.click(x: 14, y: 14)
         keys.press(.right)
         keys.settle()
         #expect(pick.value == "b")

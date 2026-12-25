@@ -66,7 +66,8 @@ struct NeedsYouCard: View {
             Text(label).lineLimit(1)
         }
         if primary {
-            Button(action: tap) { content }.buttonStyle(.primary)
+            // The card is open only while the keys are on it: ⌘↩ sends its first answer.
+            Button(action: tap) { content }.buttonStyle(.primary).keyboardShortcut(.return, modifiers: .command)
         } else {
             Button(action: tap) { content }.buttonStyle(.secondary)
         }
