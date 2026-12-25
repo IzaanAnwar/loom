@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: tests/check-neutral.test.sh
       - run: scripts/check-neutral.sh
+      - run: scripts/merge-when-green.test.sh
 
   # LOOM-651: the owner proof is built and tested on a real Windows and a real Linux. loom itself builds on Linux (its
   # owner unit tests run there); on Windows only the owner-proof crate builds today. The ignored tests call the real

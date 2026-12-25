@@ -279,6 +279,27 @@ pub fn last_handback(path: &str) -> Option<String> {
     })
 }
 
+/// A reviewer's final report: its last hand-back, or text it wrote after one that gives a verdict of its own (a
+/// resumed reviewer's corrected answer, after a hand-back loom refused). Later text without a verdict ("Done.")
+/// never replaces the report.
+pub fn last_report(path: &str) -> Option<String> {
+    let text = tail_lines(path, SUMMARY_TAIL)?;
+    text.lines().rev().filter(|l| l.contains("\"assistant\"")).find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        v.pointer("/message/content")?.as_array()?.iter().rev().find_map(|c| match c.get("type")?.as_str()? {
+            "tool_use" if c.get("name")?.as_str()? == "SubagentHandback" => {
+                c.pointer("/input/message")?.as_str().map(str::to_string)
+            }
+            "text" => c
+                .get("text")?
+                .as_str()
+                .filter(|t| !crate::domain::ops::review_report::parse(t).is_empty())
+                .map(str::to_string),
+            _ => None,
+        })
+    })
+}
+
 /// The files staged in the clone at `dir`.
 pub fn staged_files(dir: &str) -> Option<Vec<String>> {
     let out = Command::new("git")

@@ -15,10 +15,26 @@ CARGO_TARGET_DIR="$(cd "$CARGO_TARGET_DIR" && pwd)"
 generated="$(mktemp -d)"
 trap 'rm -rf "$generated"' EXIT
 
+# LOOM_ARCH (arm64 or x86_64) picks the CPU the app is built for; the default is this Mac's.
+host_arch="$(uname -m)"
+arch="${LOOM_ARCH:-$host_arch}"
+case "$arch" in
+    arm64) rust_target=aarch64-apple-darwin ;;
+    x86_64) rust_target=x86_64-apple-darwin ;;
+    *) echo "build.sh: LOOM_ARCH must be arm64 or x86_64, not $arch" >&2; exit 1 ;;
+esac
+
+# The bindings generator runs here, so it is always built for this Mac.
 (
     cd "$root/loom"
     cargo build --locked --release -p loom-ffi --features bindgen
 )
+rust_out="$CARGO_TARGET_DIR/release"
+if [[ "$arch" != "$host_arch" ]]; then
+    if command -v rustup >/dev/null; then rustup target add "$rust_target"; fi
+    (cd "$root/loom" && cargo build --locked --release -p loom-ffi --lib --target "$rust_target")
+    rust_out="$CARGO_TARGET_DIR/$rust_target/release"
+fi
 (cd "$root/loom" && "$CARGO_TARGET_DIR/release/loom-bindgen" generate --no-format \
     --library "$CARGO_TARGET_DIR/release/libloom_ffi.dylib" \
     --crate loom_ffi \
@@ -27,10 +43,14 @@ trap 'rm -rf "$generated"' EXIT
 mkdir -p "$here/Sources/LoomCore" "$here/Sources/LoomCoreFFI/include"
 cp "$generated/LoomCore.swift" "$here/Sources/LoomCore/"
 cp "$generated/LoomCoreFFI.h" "$here/Sources/LoomCoreFFI/include/"
-export LOOM_RUST_ARCHIVE="$CARGO_TARGET_DIR/release/libloom_ffi.a"
+export LOOM_RUST_ARCHIVE="$rust_out/libloom_ffi.a"
 cd "$here"
-swift build -c release --product Loom
-bin="$(swift build -c release --show-bin-path)"
+swift_target=()
+[[ "$arch" == "$host_arch" ]] || swift_target=(--triple "$arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET")
+swift build -c release --product Loom ${swift_target[@]+"${swift_target[@]}"}
+bin="$(swift build -c release --show-bin-path ${swift_target[@]+"${swift_target[@]}"})"
+built_arch="$(lipo -archs "$bin/Loom")"
+[[ "$built_arch" == "$arch" ]] || { echo "build.sh: the app was built for $built_arch, not $arch" >&2; exit 1; }
 # macOS draws an app by the SDK its binary names, so a wrong stamp means last year's controls.
 built="$(xcrun vtool -show-build "$bin/Loom" | awk '$1 == "sdk" { print $2 }')"
 wanted="$(xcrun --sdk macosx --show-sdk-version)"
