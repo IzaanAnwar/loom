@@ -625,7 +625,7 @@ fn r5_an_old_mention_reaches_a_new_session_with_the_same_name_once() {
     let mut db = Db::open(&j.dir.join("loom.db")).unwrap();
     let inbox = db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-2", true)).unwrap();
     eprintln!("mentions {} inbox s-2: {inbox:?}", out["mentions"]);
-    assert!(inbox.is_empty(), "an old comment re-delivered to a new session: {inbox:?}");
+    assert_eq!(inbox.len(), 1, "the first acme-a0 never read it, so the next one gets it, once: {inbox:?}");
 }
 
 /// The owner's clean slate: issues with an ignored label never come back as external work, a linked issue that was

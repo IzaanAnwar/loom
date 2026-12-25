@@ -472,7 +472,7 @@ pub const BYTES: usize = 2560;
 /// How many of each list a brief shows.
 const EACH: usize = 3;
 /// The longest message a brief shows whole.
-const MESSAGE: usize = 300;
+const MESSAGE: usize = 350;
 
 /// One line of a brief, with the message it shows whole, if any.
 #[derive(Clone, Debug, PartialEq)]
@@ -508,8 +508,12 @@ impl Page {
 /// since the last look: a fresh context needs every one still stopped.
 pub fn lines(r: &dyn Reader, b: &Briefing, now: Ts, stopped: Option<Vec<String>>) -> Result<Vec<Line>> {
     let mut all = page(b, now, stopped).0;
-    for l in &mut all {
-        l.text = super::question::named(r, &l.text)?;
+    // Named as one text, so an id is explained once; every line is a single one (`clip`).
+    let named = super::question::named(r, &text(&all))?;
+    if named.lines().count() == all.len() {
+        for (l, named) in all.iter_mut().zip(named.lines()) {
+            l.text = named.to_string();
+        }
     }
     Ok(fit(all))
 }
@@ -525,11 +529,11 @@ fn fit(all: Vec<Line>) -> Vec<Line> {
     by_rank.sort_by_key(|i| all[*i].rank);
     let (mut kept, mut bytes) = (BTreeSet::new(), LEFT_OUT.len());
     for i in by_rank {
-        bytes += all[i].text.len() + 1;
-        if kept.len() + 1 == LINES || bytes > BYTES {
-            break;
+        let size = all[i].text.len() + 1;
+        if kept.len() + 1 < LINES && bytes + size <= BYTES {
+            bytes += size;
+            kept.insert(i);
         }
-        kept.insert(i);
     }
     let cut = kept.len() < all.len();
     let mut out: Vec<Line> = all.into_iter().enumerate().filter(|(i, _)| kept.contains(i)).map(|(_, l)| l).collect();
@@ -576,7 +580,7 @@ fn page(b: &Briefing, now: Ts, stopped: Option<Vec<String>>) -> Page {
             p.add(4, clip(&format!("You own {}", held.join("; ")), LINE));
         }
     }
-    p.list(2, b.gates.iter().cloned(), 0, "Needs you in the app");
+    p.list(1, b.gates.iter().cloned(), 0, "Needs you in the app");
     let answers = b.answered.iter().map(|a| {
         format!("The owner answered {} {} → {} ({})", a.id, clip(&a.what, 80), clip(&a.answer, 100), a.by)
     });

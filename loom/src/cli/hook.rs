@@ -1463,7 +1463,9 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             };
             ops::correction::remember_call(tx, sid, &call)?;
         }
+        // A failed call showed no box: loom took the question to the owner's list, where it stays open.
         if input.tool_name.as_deref() == Some("AskUserQuestion")
+            && failure.is_none()
             && let Some(id) = input.tool_use_id.as_deref()
         {
             ops::cockpit::answered_in_terminal(tx, ctx, id, &input.tool_response)?;
@@ -1496,7 +1498,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     if let Some(error) = failure {
         match (denied, repeated) {
             // loom's own answer to a question in place of the pop-up is no mistake; a refused call recorded its own.
-            (Some(_), _) if input.tool_name.as_deref() == Some("AskUserQuestion") => {}
+            _ if input.tool_name.as_deref() == Some("AskUserQuestion") => {}
             (Some(signal), _) => mistake::capture(app, input, signal, error),
             (None, true) => mistake::capture(app, input, mistake::REPEATED_FAILURE, error),
             _ => {}

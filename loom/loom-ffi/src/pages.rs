@@ -1012,7 +1012,6 @@ fn clean_apply(app: &mut App, a: CleanApplyArgs) -> Result<Value> {
     let words = format!("Free up space: remove {n} item{}", if n == 1 { "" } else { "s" });
     confirm(app, loom::owner::Act::Ordinary, &words)?;
     let report = loom::cli::core::clean::clean_only(app, &a.only)?;
-    loom::cli::core::clean::tell_room(app, &report);
     value(report)
 }
 
