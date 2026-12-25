@@ -263,12 +263,12 @@ private struct ThrottleLine: View {
     /// The switch shows once loom's core offers these operations; until then the line says the state only.
     static let turnOn = LoomOp(rawValue: "throttle.on")
     static let turnOff = LoomOp(rawValue: "throttle.off")
-    private static let spans = [("4h", "4 hours"), ("12h", "12 hours"), ("24h", "24 hours"), ("7d", "Until I turn it off")]
+    private static let spans = [("4h", "4 h"), ("12h", "12 h"), ("24h", "24 h"), ("7d", "Until off")]
 
     var body: some View {
         let throttle = model.snapshot?.throttle.flatMap { $0.isNull ? nil : $0 }
         let isOn = throttle != nil
-        let state = isOn ? throttle?["until"].date.map { "On until \(Clock.when($0))" } ?? "On" : "Off: agents ask before merging"
+        let state = isOn ? throttle?["until"].date.map { "On until \(Clock.when($0))" } ?? "On" : "Off: agents ask first"
         PanelLine(symbol: isOn ? "bolt.fill" : "bolt", tint: isOn ? Ink.ask : Ink.secondary, title: "Full throttle", state: state) {
             if let on = Self.turnOn, let off = Self.turnOff {
                 HStack(spacing: 6) {
@@ -277,8 +277,10 @@ private struct ThrottleLine: View {
                             ForEach(Self.spans, id: \.0) { Text($0.1).tag($0.0) }
                         }
                         .labelsHidden()
+                        .controlSize(.small)
                         .fixedSize()
-                        .help("How long full throttle stays on")
+                        .help("How long full throttle stays on; “Until off” ends after 7 days at most")
+                        .accessibilityLabel("Full throttle for")
                     }
                     Toggle("Full throttle", isOn: Binding(get: { isOn }, set: { turn in
                         Task {
