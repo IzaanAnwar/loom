@@ -183,6 +183,9 @@ struct FactMark: View {
             .font(Glyph.fact)
             .foregroundStyle(isFailure ? Ink.bad : isPass ? Ink.ok : Ink.tertiary)
             .frame(width: 16)
+            // Its colour says passed or failed, so VoiceOver says it in words; a grey mark only leads its fact's words.
+            .accessibilityLabel(isFailure ? "Failed" : "Passed")
+            .accessibilityHidden(!isFailure && !isPass)
     }
 }
 
@@ -249,7 +252,7 @@ struct AgentMark: View {
         }
         // No tooltip of its own: a line or a card says it in its one tooltip, and the sidebar and a page's head in words.
         .accessibilityElement()
-        .accessibilityLabel(state.words(name, minutes: minutes))
+        .accessibilityLabel(isStopped ? "\(name), stopped" : state.words(name, minutes: minutes))
     }
 }
 
