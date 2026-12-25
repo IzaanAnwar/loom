@@ -7,7 +7,7 @@ use crate::cli::app::{App, Out};
 use crate::clock::parse_duration;
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
-use crate::domain::ops::{artefact, cockpit, decide, merge, proven, question};
+use crate::domain::ops::{artefact, cockpit, decide, merge, needs_you, proven, question};
 use crate::error::{Error, ErrorCode, Result};
 use crate::store::DecisionQuery;
 
@@ -30,6 +30,33 @@ pub struct ShownArgs {
     /// The text after the change (a file), shown beside --before-file.
     #[arg(long)]
     pub after_file: Option<std::path::PathBuf>,
+}
+
+/// What Needs you shows of an ask beyond its words: how long it takes, what waiting costs, until when it matters.
+#[derive(Debug, clap::Args)]
+pub struct NeedsArgs {
+    /// About how many minutes the owner needs for it.
+    #[arg(long)]
+    pub minutes: Option<u32>,
+    /// What happens while it waits, in plain words ("the prod fix slips a day").
+    #[arg(long = "if-waits")]
+    pub if_waits: Option<String>,
+    /// When it stops mattering: a time (2026-12-24T18:00:00Z) or a span from now (2h). Past it, Needs you closes it.
+    #[arg(long)]
+    pub until: Option<String>,
+    /// The PR it asks to merge or look at (URL, owner/name#N or key#N): Needs you folds it into that PR's Merge row
+    /// and closes it once the PR merges or closes.
+    #[arg(long)]
+    pub pr: Option<String>,
+}
+
+/// `--until`: a timestamp, or a span from `now`.
+fn until_of(raw: Option<&str>, now: crate::clock::Ts) -> Result<Option<crate::clock::Ts>> {
+    let Some(raw) = raw.map(str::trim).filter(|r| !r.is_empty()) else { return Ok(None) };
+    if let Ok(at) = raw.parse() {
+        return Ok(Some(at));
+    }
+    Ok(Some(now.plus(parse_duration(raw)?)))
 }
 
 #[derive(Debug, Subcommand)]
@@ -109,6 +136,21 @@ pub enum DecideCmd {
         why_not_agent: Option<String>,
         #[command(flatten)]
         shown: Box<ShownArgs>,
+        #[command(flatten)]
+        needs: Box<NeedsArgs>,
+    },
+    /// What the owner can act on now, as Needs you shows it: one row each, most blocking first, with what each
+    /// unblocks and what waiting costs. Rows whose PR merged or closed, or whose time passed, are closed first.
+    NeedsYou,
+    /// Put a decision on hold with why: Needs you shows "on hold: <why>" and no button until `--off`.
+    Hold {
+        id: String,
+        /// Why it must wait.
+        #[arg(long, required_unless_present = "off")]
+        reason: Option<String>,
+        /// Take the hold off.
+        #[arg(long, conflicts_with = "reason")]
+        off: bool,
     },
     /// What loom decided for the owner: agents' non-critical asks answered with their recommended option.
     Digest {
@@ -299,8 +341,10 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             alternatives,
             why_not_agent,
             shown,
+            needs,
         } => {
             let ShownArgs { fields, verify, before_file, after_file } = *shown;
+            let until = until_of(needs.until.as_deref(), app.clock.now())?;
             if kind != DecisionKind::Task && !attach.is_empty() {
                 return Err(Error::usage(
                     "--attach is for a task (add --kind task); a decision carries a file's text with --body-file",
@@ -361,6 +405,10 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 critical,
                 routine,
                 body,
+                minutes: needs.minutes,
+                if_waits: needs.if_waits.clone(),
+                until,
+                pr: needs.pr.clone(),
                 alternatives,
                 why_not_agent,
             };
@@ -521,6 +569,32 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 return Err(Error::usage("say what the check found: --pass or --fail"));
             }
             one(app.write(Source::Cli, |tx, ctx| decide::check(tx, ctx, &id, pass, &note))?)
+        }
+        DecideCmd::NeedsYou => {
+            let list = app.write(Source::Cli, |tx, ctx| {
+                needs_you::sweep(tx, ctx)?;
+                needs_you::list(&*tx, ctx.cfg, ctx.now)
+            })?;
+            let text = match needs_you::block(&list, usize::MAX) {
+                t if t.is_empty() => "Nothing needs the owner.".to_string(),
+                t => t.split_once('\n').map(|(_, rows)| rows.to_string()).unwrap_or(t),
+            };
+            Out::new(&list, text)
+        }
+        DecideCmd::Hold { id, reason, off } => {
+            let id = id.trim().to_uppercase();
+            app.write(Source::Cli, |tx, ctx| {
+                let d = crate::domain::ops::need_decision(&*tx, &id)?;
+                if d.state != DecisionState::Open {
+                    return Err(Error::refused(format!("{id} is {}: only an open ask is put on hold", d.state)));
+                }
+                needs_you::set_hold(tx, ctx, &id, !off, reason.as_deref())
+            })?;
+            let text = match off {
+                true => format!("{id} is off hold"),
+                false => format!("{id} is on hold: {}", reason.unwrap_or_default()),
+            };
+            Out::new(&serde_json::json!({"id": id, "on_hold": !off}), text)
         }
         DecideCmd::Drop { id, reason, relayed, context } => {
             let how = decide::How { relayed, context, head: None };

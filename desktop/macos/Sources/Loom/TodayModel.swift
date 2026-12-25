@@ -217,6 +217,8 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
     let presence: JSON?
     /// The owner's asks loom answered for him in the last day, as the digest lists them.
     let decidedForYou: [JSON]?
+    /// Needs you as loom's core orders it (`needs_you.get`), read beside Today.
+    var needsYou: JSON?
 
     enum CodingKeys: String, CodingKey {
         case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden, me, throttle, presence
@@ -233,8 +235,27 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
         let name: String
     }
 
-    /// Asks, room questions and reviews: the one count every surface shows.
-    var needsYouCount: Int { cards.count + asks.count + reviews.count }
+    /// Asks, room questions, reviews and ready PRs: the one count every surface shows.
+    var needsYouCount: Int { shownCards.count + asks.count + reviews.count + mergeRows.count }
+
+    /// The ask cards Today lists: all of them, less those a Needs-you row stands for (a ready PR's own line, an ask
+    /// folded into its Merge row). Without a Needs-you read, none is left out.
+    var shownCards: [JSON] {
+        let hidden = Set(needsYou?["hidden"].array.compactMap(\.string) ?? [])
+        return cards.filter { !hidden.contains($0["id"].text) }
+    }
+
+    /// Every Needs-you row in order, a row's waiting rows right after it.
+    var needsYouRows: [JSON] {
+        func flat(_ rows: [JSON]) -> [JSON] { rows.flatMap { [$0] + flat($0["under"].array) } }
+        return flat(needsYou?["rows"].array ?? [])
+    }
+
+    /// The rows no ask stands behind: ready PRs to merge.
+    var mergeRows: [JSON] { needsYouRows.filter { $0["kind"].string == "merge" } }
+
+    /// The Needs-you row of the ask or PR `id`.
+    func needsYouRow(_ id: String) -> JSON? { needsYouRows.first { $0["id"].string == id } }
 }
 
 @MainActor
@@ -453,6 +474,8 @@ final class TodayModel {
             async let read: TodayAnswer = client.call(.todayGet, arguments: TodayQuery(agents: filter))
             async let moved: WorkSince = client.call(.workSince, arguments: WorkSinceQuery(lookedAt: shell.lookedAt))
             let answer = try await read
+            // Needs you's order, holds and merge rows; Today still shows its asks if this read fails.
+            let needsYou: JSON? = try? await client.call(.needsYouGet)
             // A failed read of what moved fails only Since You Looked, which says so; an answer from before the owner
             // looked again is dropped, and the next read asks from the new look.
             do {
@@ -464,7 +487,9 @@ final class TodayModel {
                 let why = error.localizedDescription
                 if workSinceFailure != why { workSinceFailure = why }
             }
-            let today = answer.today, board = answer.agents
+            var today = answer.today
+            let board = answer.agents
+            today.needsYou = needsYou
             Avatar.owner = (today.me.id, today.me.name)
             if snapshot?.me != today.me {
                 UserDefaults.standard.set(today.me.id, for: .ownerID)
