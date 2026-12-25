@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -36,10 +36,15 @@ pub enum LockCmd {
         /// How long the lease lasts unless renewed; it renews while the command runs.
         #[arg(long, default_value = "30m")]
         ttl: String,
-        /// Give up waiting after this long (exit 3); default waits forever for the lease, and `[guard] wait` for
-        /// the machine before a heavy run.
+        /// Give up waiting after this long (exit 3); default waits forever for the lease, and for a heavy run that
+        /// waits, `[guard] wait` for the machine and the queue together (then exit 6). A heavy run that goes to CI
+        /// never waits, so it ignores this.
         #[arg(long)]
         wait: Option<String>,
+        /// The heavy run must be local (CI can't run it): it waits for the machine and the queue. Without it, in a
+        /// repo with CI, a heavy run that can't start now exits 6 within 30 s, so you push and let CI test it.
+        #[arg(long)]
+        local: bool,
         /// Release-blocking work: goes ahead of the queue (also when this session holds a release lease or its item
         /// is urgent).
         #[arg(long)]
@@ -76,7 +81,7 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 .collect();
             Out::new(&locks, if text.is_empty() { "No locks held.".to_string() } else { text.join("\n") })
         }
-        LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, command } => {
+        LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, local, command } => {
             let domain = lock::canonical(&app.cfg, &domain)?;
             if domain.starts_with(lock::RELEASE) {
                 yard_release(&domain)?;
@@ -179,7 +184,14 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 b.shared = shared;
                 b
             });
-            let code = hold(app, &domain, ttl, wait, release, &command.join(" "), cmd, build)?;
+            let how = Hold { ttl, wait, release, local };
+            let code = match hold(app, &domain, how, &command.join(" "), cmd, build) {
+                Err(e) if stopped_by(&e).is_some() => {
+                    crate::errln!("loom: {}", e.message);
+                    128 + stopped_by(&e).unwrap_or_default()
+                }
+                other => other?,
+            };
             if code == 0
                 && let Some(k) = key
             {
@@ -256,23 +268,179 @@ fn docker_down() -> Option<String> {
     }
 }
 
+/// How a run holds its lease: how long the lease lasts, how long it may wait, whether it is release-blocking, and
+/// whether a heavy run must be local (it waits for the machine instead of going to CI).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hold {
+    pub ttl: Duration,
+    pub wait: Option<Duration>,
+    pub release: bool,
+    pub local: bool,
+}
+
+/// The answer to a heavy run that can't start now and needn't be local: exit 6 at once, so its tests go to CI.
+fn use_ci(why: &str, details: serde_json::Value) -> Error {
+    Error::new(
+        ErrorCode::UseCi,
+        format!(
+            "this heavy run did not start: {why}. Push and let CI test it, and run only quick targeted checks here. If \
+             this repo's CI doesn't run these tests, add --local: a run CI can't do waits its turn with `loom lock run \
+             heavy --local`"
+        ),
+    )
+    .with_details(details)
+}
+
+/// How long a heavy run that goes to CI may take to be admitted or answered, database retries included; it frees
+/// nothing.
+const ATTEMPT: Duration = Duration::from_secs(30);
+
+/// `ATTEMPT`, or a test's `LOOM_FAULT_ATTEMPT_MS`.
+fn attempt() -> Duration {
+    #[cfg(feature = "test-fault")]
+    if let Some(ms) = std::env::var("LOOM_FAULT_ATTEMPT_MS").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    ATTEMPT
+}
+
+/// A heavy run whose whole wait ran out at `[guard] wait` (`bound`, no `--wait` given): exit 6, saying how long it
+/// waited and for what.
+fn waited_out(waited_for: &str, waited: Duration, bound: Duration, ci: bool, details: serde_json::Value) -> Error {
+    let next = if ci { "Push and let CI test it, or run it again later" } else { "Run it again later" };
+    Error::new(
+        ErrorCode::UseCi,
+        format!(
+            "this heavy run did not start: it waited {}s for {waited_for}, until `[guard] wait` ({}s) ran out. {next}",
+            waited.as_secs(),
+            bound.as_secs()
+        ),
+    )
+    .with_details(details)
+}
+
+/// A heavy run that never started because loom's database was busy when `until` (what bounded it) ran out: exit 75,
+/// to retry.
+fn busy_out(waited: Duration, until: &str) -> Error {
+    Error::new(
+        ErrorCode::Busy,
+        format!(
+            "this heavy run did not start: it waited {}s; loom's database was busy when {until} ran out; retry",
+            waited.as_secs()
+        ),
+    )
+}
+
+/// Whether the repo at `here` has CI to test a pushed branch: a GitHub workflow run on push or pull request
+/// (`runs_for_branches`), or another CI service's file at the checkout's root. Without one a heavy run has nowhere
+/// else to go, so it waits.
+fn repo_has_ci(here: &Path) -> bool {
+    let Some(root) = here.ancestors().find(|d| d.join(".git").exists()) else { return false };
+    let workflows = std::fs::read_dir(root.join(".github/workflows")).into_iter().flatten().flatten();
+    let yaml = |p: &Path| p.extension().is_some_and(|x| x == "yml" || x == "yaml");
+    let for_branches = |p: &Path| yaml(p) && std::fs::read_to_string(p).is_ok_and(|t| runs_for_branches(&t));
+    let others = [".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".buildkite"];
+    workflows.into_iter().any(|e| for_branches(&e.path())) || others.iter().any(|f| root.join(f).exists())
+}
+
+/// Whether a GitHub workflow surely runs for a pushed branch: its `on` names `pull_request` or `pull_request_target`,
+/// or `push` with no filter at all. Anything else (a filtered push, review events, tags, releases, schedules) is taken
+/// for no CI, which only makes a run wait. Read line by line, enough for the usual forms: `on: push`,
+/// `on: [push, pull_request]`, a list, and the block form with each event's filters below it.
+fn runs_for_branches(yaml: &str) -> bool {
+    let lines: Vec<&str> = yaml.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let unquote = |s: &str| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+    let key = |l: &str| unquote(l.trim().trim_start_matches("- ").split(':').next().unwrap_or_default());
+    let value = |l: &str| l.split_once(':').map_or(String::new(), |(_, v)| v.trim().to_string());
+    let opens_prs = |event: &str| event == "pull_request" || event == "pull_request_target";
+    let Some(at) = lines.iter().position(|l| indent(l) == 0 && matches!(key(l).as_str(), "on" | "true")) else {
+        return false;
+    };
+    let inline = value(lines[at]);
+    if !inline.is_empty() {
+        let events = inline.trim_matches(|c| c == '[' || c == ']').split(',').map(unquote).collect::<Vec<_>>();
+        return events.iter().any(|e| e == "push" || opens_prs(e));
+    }
+    let block: Vec<&str> = lines[at + 1..].iter().take_while(|l| indent(l) > 0).copied().collect();
+    let Some(level) = block.first().map(|l| indent(l)) else { return false };
+    block.iter().enumerate().filter(|(_, l)| indent(l) == level).any(|(i, l)| {
+        let event = key(l);
+        let filtered = !value(l).is_empty() || block.get(i + 1).is_some_and(|next| indent(next) > level);
+        opens_prs(&event) || (event == "push" && !filtered)
+    })
+}
+
+/// The signal that asked loom to stop while a run waits (after `forward_signals`), else None. Left pending, so a
+/// command already started still gets it.
+fn stop_asked() -> Option<i32> {
+    Some(PENDING_SIGNAL.load(Ordering::SeqCst)).filter(|s| *s != 0)
+}
+
+/// Sleeps `d`, waking early when loom is asked to stop.
+fn nap(d: Duration) {
+    let end = Instant::now() + d;
+    while stop_asked().is_none() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+}
+
+/// A wait ended by a signal: the run never started.
+fn stopped(sig: i32) -> Error {
+    Error::new(ErrorCode::Refused, format!("stopped by signal {sig} while waiting; the command did not run"))
+        .with_details(serde_json::json!({"signal": sig}))
+}
+
+/// The signal that ended a wait, when `hold` says so; `lock run` exits 128 plus it.
+pub(crate) fn stopped_by(e: &Error) -> Option<i32> {
+    e.details["signal"].as_i64().map(|s| s as i32)
+}
+
+/// Whether loom got SIGHUP, SIGINT or SIGTERM at any time (after `forward_signals`): a check stopped while it ran is no
+/// verdict on the commit.
+pub(crate) fn was_stopped() -> bool {
+    STOP_SEEN.load(Ordering::SeqCst)
+}
+
 /// Runs `cmd` (shown as `text`) once `domain` admits it, holding the lease while it runs; its exit code. A heavy run
-/// says where it builds (`build`), so the machine admits it by its kind's measured cost.
-#[allow(clippy::too_many_arguments)]
+/// says where it builds (`build`), so the machine admits it by its kind's measured cost. In a repo with CI, a heavy
+/// run that isn't `local` never waits: when it can't start within `ATTEMPT` it gets `use_ci`. A run waiting for a slot
+/// holds no other lock. The time it was held back is recorded (`blocked`), whatever the outcome, a run turned away or
+/// stopped by a signal while it waits included.
 pub(crate) fn hold(
     app: &mut App,
     domain: &str,
-    ttl: Duration,
-    wait: Option<Duration>,
-    release: bool,
+    how: Hold,
+    text: &str,
+    cmd: Command,
+    build: Option<super::heavy::Build>,
+) -> Result<i32> {
+    let mut blocked = super::blocked::Blocked::default();
+    let code = hold_held_back(app, domain, how, text, cmd, build, &mut blocked);
+    let turned_away = code.as_ref().is_err_and(|e| matches!(e.code, ErrorCode::UseCi | ErrorCode::Timeout));
+    blocked.record(app, text, turned_away);
+    code
+}
+
+fn hold_held_back(
+    app: &mut App,
+    domain: &str,
+    how: Hold,
     text: &str,
     mut cmd: Command,
     build: Option<super::heavy::Build>,
+    blocked: &mut super::blocked::Blocked,
 ) -> Result<i32> {
+    let Hold { ttl, wait, release, local } = how;
     let pid = std::process::id() as i64;
     let host = hostname();
     let claim = Claim { domain, ttl, pid, host: &host, command: text };
     let started = Instant::now();
+    let deadline = started + attempt();
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
     let build = if domain == HEAVY { build } else { None };
     if let Some(b) = build.as_ref().filter(|b| b.nested()) {
@@ -288,6 +456,9 @@ pub(crate) fn hold(
             }
         });
     }
+    // Caught from here (a nested run above dies with its holder), so a waiter that is stopped records its wait and
+    // leaves its queues.
+    forward_signals();
     if let Some(note) = build.as_ref().and_then(|b| b.folder_note()) {
         crate::errln!("{note}");
     }
@@ -298,36 +469,107 @@ pub(crate) fn hold(
     let price = super::heavy::Price { repo: repo.clone(), shared: shared.clone() };
     let mut said = None;
     let mut target_hold;
+    // Only a heavy run in a repo with CI goes there; a lease of any other domain waits as asked.
+    let ci = build.is_some() && std::env::current_dir().is_ok_and(|d| repo_has_ci(&d));
+    let to_ci = ci && !local;
+    // One bound on the whole wait, the machine and the slot queue together, never restarted when a slot goes back:
+    // `--wait`, else `[guard] wait` for a heavy run; a lease of any other domain waits for `--wait` or for ever.
+    let bound = wait.or_else(|| build.is_some().then(|| crate::server::machine::guard_wait(&app.cfg.guard)));
+    let end = bound.map(|b| started + b);
+    let out_of_time = || end.is_some_and(|e| Instant::now() >= e);
+    // A heavy run that ends without starting names the bound that ended it and the time it really waited: a busy
+    // database, exit 75; the guard's bound (no `--wait`), exit 6 with what it waited for; `--wait`, exit 3 as it was.
+    let gave_up = |e: Error| {
+        if build.is_none() {
+            return e;
+        }
+        let until = match (to_ci, bound) {
+            (true, _) => format!("the {}s a run that goes to CI is answered in", attempt().as_secs()),
+            (false, Some(b)) if wait.is_none() => format!("`[guard] wait` ({}s)", b.as_secs()),
+            (false, _) => "`--wait`".to_string(),
+        };
+        match bound {
+            _ if crate::store::stayed_busy(&e) => busy_out(started.elapsed(), &until),
+            Some(b) if !to_ci && wait.is_none() && e.code == ErrorCode::Timeout => {
+                let why = e.details["verdict"]["why"].as_str().unwrap_or(&e.message).to_string();
+                waited_out(&why, started.elapsed(), b, ci, e.details)
+            }
+            _ => e,
+        }
+    };
+    if to_ci {
+        if wait.is_some() {
+            crate::errln!("loom: --wait applies to a run that waits (`--local`); this one is answered within 30 s");
+        }
+        // No write of the attempt, busy retries included, goes past it.
+        app.db.set_deadline(deadline)?;
+    }
     'admitted: loop {
         target_hold = None;
         if let Some(b) = &build {
-            let left = wait.map(|w| w.saturating_sub(started.elapsed()));
-            let waited = wait_for_machine(app, left, pid, &host, &price, text, b, priority);
+            let left =
+                if to_ci { Some(Duration::ZERO) } else { end.map(|e| e.saturating_duration_since(Instant::now())) };
+            let gate = blocked.start();
+            let by = to_ci.then_some(deadline);
+            let waited = wait_for_machine(app, left, by, pid, &host, &price, text, b, priority);
+            blocked.gate_since(gate);
             let _ = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::stop_waiting(tx, pid, &host));
-            target_hold = waited?;
+            target_hold = match waited {
+                // Only the machine or the folder holding it back sends it to CI, never a busy database.
+                Err(e) if to_ci && e.code == ErrorCode::Timeout && !e.details.is_null() => {
+                    let why = e.details["verdict"]["why"].as_str().unwrap_or(&e.message).to_string();
+                    return Err(use_ci(&why, e.details));
+                }
+                Err(e) => return Err(gave_up(e)),
+                Ok(hold) => hold,
+            };
         }
         let mut said_cleanup = false;
         let mut said_busy = false;
+        // A run that waits for a slot holds no target folder meanwhile; it takes the folder again once the slot is its.
+        let mut gave_back_target = false;
+        let queue = blocked.start();
         loop {
+            if let Some(sig) = stop_asked() {
+                let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                blocked.queue_since(queue);
+                return Err(stopped(sig));
+            }
             let polled = app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority));
-            let Some(turn) = busy_poll(polled, &mut said_busy)? else {
-                if wait.is_some_and(|w| started.elapsed() >= w) {
+            let Some(turn) = busy_poll(polled, &mut said_busy).map_err(gave_up)? else {
+                if to_ci && Instant::now() >= deadline {
                     let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
-                    return Err(Error::new(ErrorCode::Timeout, format!("{domain}'s queue stayed busy")));
+                    return Err(gave_up(crate::store::busy::statement_busy()));
                 }
-                std::thread::sleep(POLL);
+                if out_of_time() {
+                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                    // A heavy run says the database held it; another lease keeps its old answer.
+                    let busy = if build.is_some() {
+                        crate::store::busy::statement_busy()
+                    } else {
+                        Error::new(ErrorCode::Timeout, format!("{domain}'s queue stayed busy"))
+                    };
+                    return Err(gave_up(busy));
+                }
+                nap(POLL);
                 continue;
             };
             let turn = match turn {
+                Turn::Cleanup(pruner) if to_ci => {
+                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                    let why = format!("pid {pruner} is pruning stale Cargo artifacts");
+                    return Err(use_ci(&why, serde_json::json!({"limit": "cleanup"})));
+                }
                 Turn::Cleanup(pruner) => {
+                    gave_back_target |= target_hold.take().is_some();
                     if !said_cleanup {
                         crate::errln!("loom: waiting for pid {pruner} to finish pruning stale Cargo artifacts");
                         said_cleanup = true;
                     }
-                    if wait.is_some_and(|w| started.elapsed() >= w) {
-                        return Err(give_up_on_cleanup(app, domain, pid, &host, pruner));
+                    if out_of_time() {
+                        return Err(gave_up(give_up_on_cleanup(app, domain, pid, &host, pruner)));
                     }
-                    std::thread::sleep(POLL);
+                    nap(POLL);
                     continue;
                 }
                 Turn::Lock(turn) => turn,
@@ -357,7 +599,14 @@ pub(crate) fn hold(
                     }
                     break;
                 }
+                Err((l, _)) if to_ci => {
+                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                    let why = format!("every {domain} slot is taken, pid {} holds one", l.pid);
+                    note_held(app, domain, &format!("to CI: {why}"), text);
+                    return Err(use_ci(&why, serde_json::json!({"limit": "slots"})));
+                }
                 Err((l, place)) => {
+                    gave_back_target |= target_hold.take().is_some();
                     let line = (place.position, place.of);
                     if said.is_none() {
                         note_held(app, domain, &format!("waiting for {domain}: pid {} holds a slot", l.pid), text);
@@ -374,13 +623,29 @@ pub(crate) fn hold(
                         );
                         said = Some(line);
                     }
-                    if wait.is_some_and(|w| started.elapsed() >= w) {
+                    if out_of_time() {
                         let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
                         let why = format!("{domain} is still held by pid {}", l.pid);
                         note_held(app, domain, &format!("refused: {why}"), text);
-                        return Err(Error::new(ErrorCode::Timeout, why));
+                        return Err(gave_up(Error::new(ErrorCode::Timeout, why)));
                     }
-                    std::thread::sleep(POLL);
+                    nap(POLL);
+                }
+            }
+        }
+        blocked.queue_since(queue);
+        // The folder it gave back while queued: taken again now, or, while another run holds it, the slot goes back and
+        // the run waits for the folder holding nothing.
+        if gave_back_target && let Some(b) = &build {
+            match b.take_target() {
+                Ok(hold) => target_hold = hold,
+                Err(no) => {
+                    app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
+                    if let super::heavy::NoHold::Cannot(why) = &no {
+                        return Err(Error::refused(format!("{why}; the command did not run")));
+                    }
+                    crate::errln!("loom: {}; the slot goes back until the folder is free", no.why());
+                    continue 'admitted;
                 }
             }
         }
@@ -391,17 +656,27 @@ pub(crate) fn hold(
             break 'admitted;
         }
         // A busy database leaves the machine as it was measured before the queue.
-        let Some(v) = busy_poll(super::heavy::admit_and_reserve(app, &price, pid, &host), &mut false)? else {
+        let Some(v) =
+            busy_poll(super::heavy::admit_and_reserve(app, &price, pid, &host), &mut false).map_err(gave_up)?
+        else {
             break 'admitted;
         };
         if v.ok {
             break 'admitted;
+        }
+        if to_ci {
+            app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
+            return Err(use_ci(&v.why, serde_json::json!({"limit": "machine", "verdict": v})));
         }
         crate::errln!(
             "loom: the machine filled up while this run waited for a slot ({}); the slot goes back until it has room",
             v.why
         );
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
+    }
+    // Admitted: the run's own writes (its lease, its record) wait for the database as any command's do.
+    if to_ci {
+        app.db.clear_deadline()?;
     }
     let mut shim = None;
     if let (Some(hold), Some(b)) = (target_hold.as_ref().filter(|h| h.owned()), build.as_ref()) {
@@ -436,7 +711,6 @@ pub(crate) fn hold(
             crate::sys::inherit_fd(&mut cmd, fd);
         }
     }
-    forward_signals();
     crate::sys::own_group(&mut cmd);
     let since = crate::clock::file_now();
     let child = cmd.spawn();
@@ -647,11 +921,13 @@ const WAITING_EVERY: Duration = Duration::from_secs(20);
 /// measures again. A run waiting here holds no slot and no target, so it never jams the queue for runs that could
 /// start (the target is tried, never waited on, only once the machine has room), and it is recorded with what holds
 /// it, a busy target included, for `loom coord` and `loom capacity`. Exit 3 once `wait` (default `[guard] wait`) runs
-/// out. Returns the run's share of its target folder.
+/// out; a run that may not wait (`wait` zero) frees nothing and is answered at once, its database retries over by
+/// `by`. Returns the run's share of its target folder.
 #[allow(clippy::too_many_arguments)]
 fn wait_for_machine(
     app: &mut App,
     wait: Option<Duration>,
+    by: Option<Instant>,
     pid: i64,
     host: &str,
     price: &super::heavy::Price,
@@ -677,25 +953,27 @@ fn wait_for_machine(
     };
     let mut said_busy = false;
     let mut noted = false;
+    let end = by.unwrap_or_else(|| started + limit);
     loop {
+        if let Some(sig) = stop_asked() {
+            leave(app);
+            return Err(stopped(sig));
+        }
         let measured = app
             .read(|r, ctx| price.cost(r, ctx.now))
             .and_then(|c| super::heavy::verdict(app, &c, pid).map(|(_, v)| (v, c)));
         let Some((mut v, cost)) = busy_poll(measured, &mut said_busy)? else {
-            let left = limit.saturating_sub(started.elapsed());
+            let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 leave(app);
-                return Err(Error::new(ErrorCode::Timeout, "loom's database stayed busy while this run waited"));
+                return Err(crate::store::busy::statement_busy());
             }
-            std::thread::sleep(GUARD_POLL.min(left));
+            nap(GUARD_POLL.min(left));
             continue;
         };
         let cost = &cost;
-        let short = |v: &crate::domain::health::Verdict| v.checks.iter().find(|c| c.name == "disk" && !c.ok).cloned();
-        if let Some(disk) = short(&v).filter(|_| reclaim_due(reclaimed, Instant::now())) {
-            let floor = disk.limit * (1u64 << 30) as f64;
-            let left = disk.value.unwrap_or(0.0) * (1u64 << 30) as f64;
-            let enough = (floor - left).max(0.0) as u64;
+        // A run that may not wait frees nothing: it checks, answers and exits.
+        if let Some(enough) = disk_short_by(&v).filter(|_| !limit.is_zero() && reclaim_due(reclaimed, Instant::now())) {
             // Only a walk that ran waits its turn again; beside a heavy run nothing is scanned, so it asks again soon.
             if let Some(freed) = super::clean::before_heavy(app, enough.max(1)) {
                 reclaimed = Some(Instant::now());
@@ -742,6 +1020,11 @@ fn wait_for_machine(
         }
         let target_busy = v.checks.iter().any(|c| c.name == "target");
         let disk_short = v.checks.iter().any(|c| c.name == "disk" && !c.ok);
+        // A run that may not wait is answered at once, without a waiting line or record.
+        if limit.is_zero() {
+            leave(app);
+            return Err(cannot_start(app, &v, target_busy, disk_short, pid, command));
+        }
         if said != v.why {
             crate::errln!("{}", machine_wait_message(&v, limit));
             // What holds the disk and what can be freed: a run the disk holds back never starts below the owner's
@@ -776,26 +1059,42 @@ fn wait_for_machine(
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
             leave(app);
-            let what = if target_busy { "target" } else { "machine" };
-            let advice = match (target_busy, disk_short) {
-                (true, _) => "Wait for that run: worktrees sharing a Cargo folder take turns. A worktree that must \
-                              not wait gets a folder of its own: `CARGO_TARGET_DIR=<folder> loom lock run heavy -- …`"
-                    .to_string(),
-                (false, true) => match super::heavy::disk_context(app, pid) {
-                    Ok(context) => format!("Free disk first ({context}), or wait"),
-                    Err(_) => "Free disk first, or wait".to_string(),
-                },
-                (false, false) => "Free memory first, or wait".to_string(),
-            };
-            note_held(app, what, &format!("refused: {}", v.why), command);
-            return Err(Error::new(
-                ErrorCode::Timeout,
-                format!("the {what} is still not free for this run: {}. {advice}", v.why),
-            )
-            .with_details(serde_json::json!({"limit": what, "verdict": v})));
+            return Err(cannot_start(app, &v, target_busy, disk_short, pid, command));
         }
-        std::thread::sleep(GUARD_POLL.min(left));
+        nap(GUARD_POLL.min(left));
     }
+}
+
+/// The bytes to free so that every failing disk check passes, if one fails: the most any of them lacks.
+fn disk_short_by(v: &crate::domain::health::Verdict) -> Option<u64> {
+    let gb = (1u64 << 30) as f64;
+    let lacks = v.checks.iter().filter(|c| c.name == "disk" && !c.ok).map(|c| (c.limit - c.value.unwrap_or(0.0)) * gb);
+    lacks.fold(None, |most: Option<f64>, l| Some(most.map_or(l, |m| m.max(l)))).map(|b| b.max(0.0) as u64)
+}
+
+/// The refusal of a heavy run the machine or its target folder still holds back (exit 3), with what would let it in.
+fn cannot_start(
+    app: &mut App,
+    v: &crate::domain::health::Verdict,
+    target_busy: bool,
+    disk_short: bool,
+    pid: i64,
+    command: &str,
+) -> Error {
+    let what = if target_busy { "target" } else { "machine" };
+    let advice = match (target_busy, disk_short) {
+        (true, _) => "Wait for that run: worktrees sharing a Cargo folder take turns. A worktree that must not wait \
+                      gets a folder of its own: `CARGO_TARGET_DIR=<folder> loom lock run heavy -- …`"
+            .to_string(),
+        (false, true) => match super::heavy::disk_context(app, pid) {
+            Ok(context) => format!("Free disk first ({context}), or wait"),
+            Err(_) => "Free disk first, or wait".to_string(),
+        },
+        (false, false) => "Free memory first, or wait".to_string(),
+    };
+    note_held(app, what, &format!("refused: {}", v.why), command);
+    Error::new(ErrorCode::Timeout, format!("the {what} is still not free for this run: {}. {advice}", v.why))
+        .with_details(serde_json::json!({"limit": what, "verdict": v}))
 }
 
 /// A test's hold on a queued waiter: while the file `LOOM_FAULT_PAUSE_QUEUED` names is missing, the waiter stays
@@ -926,6 +1225,8 @@ fn renew_until_stopped(
 }
 
 static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
+/// Set by any signal `forward_signals` catches, and never cleared.
+static STOP_SEEN: AtomicBool = AtomicBool::new(false);
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
@@ -938,6 +1239,7 @@ unsafe extern "C" {
 /// Only records the signal: anything more is not async-signal-safe.
 extern "C" fn remember_signal(sig: i32) {
     PENDING_SIGNAL.store(sig, Ordering::SeqCst);
+    STOP_SEEN.store(true, Ordering::SeqCst);
 }
 
 /// The command has its own process group, so Ctrl-C, TaskStop and a closed terminal reach only loom;
@@ -1241,5 +1543,81 @@ mod liveness_tests {
         // SAFETY: getpgrp only reads this process's group id.
         l.child_pid = Some(i64::from(unsafe { libc::getpgrp() }));
         assert!(super::holder_alive(&l) && super::command_alive(&l));
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use crate::domain::health::{Check, Verdict};
+
+    fn disk(value: f64, limit: f64) -> Check {
+        Check { name: "disk".into(), value: Some(value), limit, ok: value >= limit, text: String::new() }
+    }
+
+    /// A run short on two disk checks asks to free what passes both, not only the first: 1 GB short of the floor after
+    /// builds and 7 GB short of the owner's floor is 7 GB.
+    #[test]
+    fn a_refusal_frees_enough_for_every_disk_check() {
+        let gb = 1u64 << 30;
+        let checks = vec![disk(1.0, 2.0), disk(3.0, 10.0), disk(50.0, 4.0)];
+        let v = Verdict { ok: false, checks, why: String::new() };
+        assert_eq!(super::disk_short_by(&v), Some(7 * gb));
+        let fine = Verdict { ok: true, checks: vec![disk(50.0, 4.0)], why: String::new() };
+        assert_eq!(super::disk_short_by(&fine), None);
+    }
+}
+
+#[cfg(test)]
+mod ci_tests {
+    use super::{repo_has_ci, runs_for_branches};
+
+    /// Only a pull request workflow or an unfiltered push is CI; a filtered push, review events, tags, releases and
+    /// schedules are not, so a deploy on releases and tags is no CI.
+    #[test]
+    fn only_a_workflow_run_for_branches_is_ci() {
+        let branch = [
+            "on: push\n",
+            "on: [push, pull_request]\n",
+            "\"on\": [pull_request]\n",
+            "on:\n  pull_request:\n    branches: [main]\n",
+            "on:\n  pull_request_target:\n  workflow_dispatch:\n",
+            "on:\n  push:\n  release:\n",
+            "on:\n  - push\n",
+        ];
+        for w in branch {
+            assert!(runs_for_branches(&format!("name: ci\n{w}jobs:\n  a:\n    runs-on: x\n")), "{w}");
+        }
+        let not = [
+            "on:\n  push:\n    tags: ['v*']\n",
+            "on:\n  push:\n    tags-ignore: ['x']\n",
+            "on:\n  push:\n    branches: [main]\n",
+            "on:\n  push:\n    branches: [main]\n    tags: ['v*']\n",
+            "on:\n  push:\n    paths: ['src/**']\n  workflow_dispatch:\n",
+            "on:\n  pull_request_review:\n  pull_request_review_comment:\n",
+            "on: [pull_request_review]\n",
+            "on:\n  release:\n    types: [published]\n  push:\n    tags: ['v*']\n",
+            "on: [release, workflow_dispatch]\n",
+            "on:\n  schedule:\n    - cron: '0 0 * * *'\n",
+            "jobs:\n  a:\n    runs-on: x\n",
+        ];
+        for w in not {
+            assert!(!runs_for_branches(&format!("name: release\n{w}jobs:\n  a:\n    runs-on: x\n")), "{w}");
+        }
+    }
+
+    /// A checkout whose only workflow runs on tags has no CI for a pushed branch; add one run on push and it has.
+    #[test]
+    fn a_tag_only_workflow_is_not_ci() {
+        let root = std::env::temp_dir().join(format!("loom-ci-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let release = "on:\n  push:\n    tags: ['v*']\njobs:\n  a:\n    runs-on: x\n";
+        std::fs::write(root.join(".github/workflows/release.yml"), release).unwrap();
+        assert!(!repo_has_ci(&root.join("app")), "a tag-only workflow");
+        std::fs::write(root.join(".github/workflows/ci.yml"), "on: [pull_request]\njobs: {}\n").unwrap();
+        assert!(repo_has_ci(&root.join("app")), "a pull request workflow");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

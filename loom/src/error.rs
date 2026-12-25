@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Exit codes are the CLI contract: 0 ok, 1 internal, 2 usage, 3 refused by a check, 4 capacity, 5 gate open,
-/// 75 the database stayed busy (EX_TEMPFAIL: retry).
+/// 6 the machine can't take a heavy run now (push and let CI test it), 75 the database stayed busy (EX_TEMPFAIL:
+/// retry).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -15,6 +16,8 @@ pub enum ErrorCode {
     Timeout,
     Capacity,
     GateOpen,
+    /// A heavy run the machine can't start now: CI tests it instead.
+    UseCi,
     Unimplemented,
     Busy,
 }
@@ -27,6 +30,7 @@ impl ErrorCode {
             ErrorCode::Refused | ErrorCode::Timeout => 3,
             ErrorCode::Capacity => 4,
             ErrorCode::GateOpen => 5,
+            ErrorCode::UseCi => 6,
             ErrorCode::Busy => 75,
         }
     }

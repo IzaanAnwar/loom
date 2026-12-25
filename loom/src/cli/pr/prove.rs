@@ -45,6 +45,10 @@ pub fn prove(app: &mut App, url: &str, wait: Option<Duration>) -> Result<Out> {
     for (check, env) in plan.checks.iter().zip(envs) {
         let export = Export::new(&repo, &plan)?;
         let ran = run_one(app, &pr, &plan, &export, check, env, wait)?;
+        // A check stopped by a signal is no verdict: nothing is recorded for it or the rest, so an earlier pass stands.
+        if crate::cli::core::lock::was_stopped() {
+            return Err(Error::refused("stopped by a signal: this check and the rest are not recorded"));
+        }
         app.write(Source::Cli, |tx, ctx| local_proof::record(tx, ctx, &ran))?;
         runs.push(ran);
     }
@@ -113,7 +117,9 @@ fn run_one(
         target,
         repo,
     );
-    let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd, Some(build))?;
+    // The merge proof is the local check itself, so it waits for the machine rather than going to CI.
+    let how = crate::cli::core::lock::Hold { ttl: LEASE, wait, release: false, local: true };
+    let exit = hold(app, HEAVY, how, &text, cmd, Some(build))?;
     let ms = started.elapsed().as_millis() as i64;
     let changed = !export.unchanged();
     if changed {

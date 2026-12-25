@@ -1061,7 +1061,7 @@ fn a_heavy_run_the_guard_refused_is_evidence() {
     let home = env.dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let vars = [("LOOM_HOST_FACTS", facts.to_str().unwrap()), ("HOME", home.to_str().unwrap())];
-    let run = ["lock", "run", "heavy", "--wait", "1s", "--", "sh", "-c", "echo e2e suite"];
+    let run = ["lock", "run", "heavy", "--local", "--wait", "1s", "--", "sh", "-c", "echo e2e suite"];
     let q = EventQuery { kinds: vec!["guard.held".into()], ..Default::default() };
     let out = loom_with(&env, Some(SID), &run, None, &vars);
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));

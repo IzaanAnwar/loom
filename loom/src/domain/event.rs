@@ -60,6 +60,10 @@ pub mod ty {
         /// A loom guard held back or refused an agent's command (subject the guard, `machine` or `lock`; data `{why,
         /// command}`, the command masked): evidence for a limit the agent then claims.
         GUARD_HELD = "guard.held";
+        /// loom itself held work back for at least a second (subject the cause: `gate` waiting for the machine,
+        /// `queue` waiting for a heavy slot, `busy` retrying a busy database; data `{ms, command}`, the command
+        /// masked).
+        LOOM_BLOCKED = "loom.blocked";
         DOMAIN_CONFLICT = "domain.conflict";
 
         WORK_CREATED = "work.created";

@@ -585,8 +585,16 @@ fn retry_busy<T>(f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
     busy::retry(Instant::now() + budget, f)?.ok_or_else(|| busy::stayed_busy(budget, None))
 }
 
+const PAST_DEADLINE: &str = "loom's database stayed busy past this command's deadline";
+
 fn busy_past_deadline() -> Error {
-    Error::new(crate::error::ErrorCode::Timeout, "loom's database stayed busy past this command's deadline")
+    Error::new(crate::error::ErrorCode::Timeout, PAST_DEADLINE)
+}
+
+/// Whether `e` says the database stayed busy: past a write's budget, a statement's wait or the command's deadline.
+pub fn stayed_busy(e: &Error) -> bool {
+    e.code == crate::error::ErrorCode::Busy
+        || (e.code == crate::error::ErrorCode::Timeout && e.message == PAST_DEADLINE)
 }
 
 /// The database holds commands, summaries and decisions: new directories are 0700 and a new file 0600

@@ -1242,6 +1242,14 @@ export interface Insights {
   models: ({ model: string; runs: number } & InsightTokens)[];
   items: ({ work_id: string; title: string; runs: number } & InsightTokens)[];
   releases: { id: string; recorded_at: string; tags: Record<string, string>; work: number }[];
+  /** Time loom held work back, by cause, in all and per day (`loom.blocked`). */
+  blocked?: InsightBlockedTime & { days: ({ day: string } & InsightBlockedTime)[] };
+}
+export interface InsightBlockedTime {
+  gate_s: number;
+  queue_s: number;
+  busy_s: number;
+  turned_away?: number;
 }
 export interface Brief {
   id: string;

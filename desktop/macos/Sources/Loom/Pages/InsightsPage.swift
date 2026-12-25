@@ -211,6 +211,7 @@ private struct InsightsLocal: View {
                                 WeekPoint(week: start, series: "Failed", value: failed)]
                     }, series: ["Ended well", "Failed"], colors: ["Ended well": Series.neutral, "Failed": Series.failed])
                 }
+                BlockedByLoom(blocked: value["blocked"])
                 SectionLabel("How long work takes")
                 ForEach([("idea_to_merged", "Created to merged"), ("idea_to_done", "Created to verified"), ("idea_to_prod", "Created to prod"),
                          ("review_wait", "Waiting for review"), ("qa_to_prod", "QA to prod")], id: \.0) { key, name in
@@ -256,6 +257,41 @@ private struct InsightsLocal: View {
         keys.flatMap { key, name in
             weeks.compactMap { week in week["start"].date.map { WeekPoint(week: $0, series: name, value: week[key].double ?? 0) } }
         }
+    }
+}
+
+/// Time loom itself held work back: runs waiting for the machine or a slot, retries of a busy database, and runs it
+/// turned away. The target is near zero, so a day with any shows as a bar. What loom can't record is named.
+private struct BlockedByLoom: View {
+    let blocked: JSON
+
+    private static let causes = [("gate_s", "Waiting for the machine"), ("queue_s", "Waiting for a slot"), ("busy_s", "Busy database")]
+    private static let uncounted = "Not counted: builder starts loom queued, a loom killed outright (SIGKILL), and a record a busy database dropped."
+
+    var body: some View {
+        let total = Self.causes.map { blocked[$0.0].double ?? 0 }.reduce(0, +)
+        let away = Int(blocked["turned_away"].double ?? 0)
+        let days = blocked["days"].array
+        let said = total == 0 && away == 0
+            ? "None recorded in these days."
+            : "\(heldFor(total)) in all\(away > 0 ? ", \(away) run\(away == 1 ? "" : "s") turned away" : ""). Heavy runs that can't start are answered within 30 s, so this should stay near zero."
+        ChartCard(title: "Time loom held work back", note: "\(said) \(Self.uncounted)") {
+            if !days.isEmpty {
+                DayBars(points: days.flatMap { day -> [WeekPoint] in
+                    guard let date = day["day"].date else { return [] }
+                    return Self.causes.map { WeekPoint(week: date, series: $0.1, value: (day[$0.0].double ?? 0) / 60) }
+                }, series: Self.causes.map(\.1), colors: ["Busy database": Series.neutral], unit: { "\(Int($0.rounded()))m" })
+            }
+            StatLine(stats: Self.causes.map { key, name in
+                .init(value: heldFor(blocked[key].double ?? 0), label: name.lowercased(), isBad: (blocked[key].double ?? 0) >= 600)
+            } + [.init(value: "\(away)", label: "runs turned away", help: "Sent to CI or refused by loom's guards")])
+            .padding(.top, 8)
+        }
+    }
+
+    /// Seconds as a short span: "40s", "12m", "1.5h".
+    private func heldFor(_ seconds: Double) -> String {
+        seconds < 60 ? "\(Int(seconds.rounded()))s" : hours(seconds / 3600)
     }
 }
 
