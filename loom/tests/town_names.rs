@@ -148,8 +148,8 @@ fn a_retired_helper_is_reached_by_its_full_name_only() {
     let res = named(&mut env, "sa", "ag-old");
     end(&mut env, &res);
     env.advance(25 * 60);
-    let bare = parse(&mut env, &res.name).unwrap();
-    assert!(!matches!(bare, To::Agent(_)), "a bare given name reaches the living only: {bare:?}");
+    let bare = parse(&mut env, &res.name);
+    assert!(!matches!(bare, Ok(To::Agent(_))), "a bare given name reaches the living only: {bare:?}");
     let full = parse(&mut env, &res.full_name).unwrap();
     assert_eq!(full, To::Agent(Member { session: "sa".into(), agent: Some("ag-old".into()) }));
 }

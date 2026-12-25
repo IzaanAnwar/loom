@@ -83,6 +83,11 @@ pub struct Expect<'a> {
 /// Two reads of one process's start differ by `ps`'s rounding of its elapsed time.
 const ROUNDING: Duration = Duration::from_secs(2);
 
+/// Whether two reads of a start, in Unix milliseconds, are one process's.
+pub fn same_start(a: i64, b: i64) -> bool {
+    u128::from(a.abs_diff(b)) <= ROUNDING.as_millis()
+}
+
 /// The process `pid` when it is the one `expect` describes, in `rows` read at `now`, else why not.
 pub fn prove(rows: Option<&[Row]>, pid: i64, expect: &Expect, now: Ts) -> Result<Seen, String> {
     let at = Instant::now();

@@ -121,7 +121,7 @@ fn begin(env: &mut Env, sid: &str, name: &str, cwd: &str, pid: i64) {
 }
 
 fn process(pid: i64) -> Process {
-    Process { host: "mac".into(), pid: Some(pid), started_at: Some(pid), ..Default::default() }
+    Process { host: "mac".into(), pid: Some(pid), started_at: Some(pid * 1_000_000), ..Default::default() }
 }
 
 fn begin_as(env: &mut Env, sid: &str, name: &str, cwd: &str, p: &Process) {
@@ -169,11 +169,13 @@ fn ended_with_open_ends(env: &mut Env) -> (String, String, String) {
     (left, early, late)
 }
 
-/// `/clear` in one process, and a background job started again, are the same session: name, mail, answers and rights.
+/// `/clear`, another conversation in one process, and a background job started again are the same session: name, mail,
+/// answers and rights.
 #[test]
 fn the_same_process_or_job_is_the_same_session() {
     for (name, p) in [
         ("quiet-clear", Process { cleared: true, ..process(2) }),
+        ("quiet-process", Process { started_at: Some(2_001_000), ..process(2) }),
         ("quiet-job", Process { job: Some("job-1".into()), ..process(9) }),
     ] {
         let mut env = Env::new(name);
@@ -245,6 +247,16 @@ fn elsewhere_only_the_answers_go_and_only_after_an_hour() {
     assert!(!may_drop(&mut env, "later", &late));
     begin(&mut env, "back", "Mio", "/work/app", 5);
     assert_eq!(unread(&mut env, "back"), vec![left]);
+}
+
+/// A pid given to a later process is another process.
+#[test]
+fn a_reused_pid_is_another_session() {
+    let mut env = Env::new("quiet-pid");
+    ended_with_open_ends(&mut env);
+    begin_as(&mut env, "new", "Sora", "/work/third", &Process { started_at: Some(9_000_000), ..process(2) });
+    assert_eq!(env.db_read(|r| r.session("new")).unwrap().name.as_deref(), Some("Sora"));
+    assert_eq!((news(&mut env, "new"), unread(&mut env, "new")), (vec![], vec![]));
 }
 
 /// Taking an ended session's name passes on nothing: no mail, no answer, no say over its questions.

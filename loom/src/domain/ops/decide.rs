@@ -1363,7 +1363,7 @@ pub fn answered_row(r: &dyn Reader, me: &str, decision: Decision) -> Result<crat
         None => None,
     };
     let mut answered_words = answered_words(&decision, me, name.as_deref());
-    if decision.state == DecisionState::Answered && super::carry::waits(r, &decision.id)? {
+    if super::carry::waits(r, &decision)? {
         answered_words.push_str(NOT_PICKED_UP);
     }
     Ok(crate::contract::DecisionRow { decision, answered_words })

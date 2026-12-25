@@ -140,7 +140,10 @@ fn same_process(tx: &mut dyn Tx, ctx: &Ctx, sid: &str, me: &Process) -> Result<O
         let of = |k: &str| e.data.get(k).cloned().unwrap_or_default();
         let here = of("host").as_str() == Some(me.host.as_str());
         // A pid alone may be another process's by now, unless the runtime says it cleared.
-        let started = of("started_at").as_i64() == me.started_at && (me.started_at.is_some() || me.cleared);
+        let started = match (of("started_at").as_i64(), me.started_at) {
+            (Some(a), Some(b)) => crate::host::procs::same_start(a, b),
+            _ => me.cleared,
+        };
         let process = me.pid.is_some() && of("pid").as_i64() == me.pid && started;
         let job = !me.one_off && me.job.is_some() && of("job").as_str() == me.job.as_deref();
         if here && (process || job) {
@@ -228,9 +231,12 @@ pub fn asked_by_another(r: &dyn Reader, d: &Decision, me: &str) -> Result<Option
     Ok(Some(format!("{name}, which has ended")))
 }
 
-/// Whether an answer to decision `id` is still unread.
-pub fn waits(r: &dyn Reader, id: &str) -> Result<bool> {
-    let q = EventQuery { undelivered: true, decision_id: Some(id.to_string()), ..Default::default() };
+/// Whether an answer to `d` is still unread. One loom gave itself went back to the asker with its question.
+pub fn waits(r: &dyn Reader, d: &Decision) -> Result<bool> {
+    if d.state != DecisionState::Answered || d.answered_by.as_deref().is_some_and(|by| by.starts_with("service:")) {
+        return Ok(false);
+    }
+    let q = EventQuery { undelivered: true, decision_id: Some(d.id.clone()), ..Default::default() };
     Ok(r.events(&q)?.iter().any(is_answer))
 }
 
@@ -239,7 +245,7 @@ pub fn not_picked_up(r: &dyn Reader) -> Result<Vec<Decision>> {
     let mut out: Vec<Decision> = Vec::new();
     for e in r.events(&EventQuery { undelivered: true, ..Default::default() })?.into_iter().filter(is_answer) {
         let Some(d) = e.decision_id.as_deref().map(|id| r.decision(id)).transpose()?.flatten() else { continue };
-        if d.state == DecisionState::Answered && !out.iter().any(|x| x.id == d.id) {
+        if !out.iter().any(|x| x.id == d.id) && waits(r, &d)? {
             out.push(d);
         }
     }

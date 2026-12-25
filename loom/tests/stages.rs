@@ -1189,7 +1189,8 @@ fn a_stale_items_ask_wakes_its_session() {
     let mut env = Env::new("stages-stale-ask");
     let w = env.work("Merged, then silence");
     env.start_session("s1");
-    env.builder("s1", &w).unwrap();
+    let run = env.builder("s1", &w).unwrap();
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
     pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
     env.advance(5 * 24 * 60);
     env.as_(&session("s1"), |tx, ctx| ops::session::touch(tx, ctx, "s1"));

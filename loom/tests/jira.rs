@@ -611,6 +611,7 @@ fn r5_unlink_of_a_created_issue_stops_writes() {
 #[test]
 fn r5_an_old_mention_reaches_a_new_session_with_the_same_name_once() {
     let j = Jira::new("r5-mention");
+    j.ok(&["status"]);
     j.start_session("s-1", "acme-a0");
     let mention = json!({"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [
         {"type": "text", "text": "@acme-a0 ping me"}]}]});
