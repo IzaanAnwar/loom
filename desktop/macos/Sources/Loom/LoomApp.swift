@@ -9,6 +9,7 @@ struct LoomApp: App {
     var body: some Scene {
         Window("loom", id: "main") {
             WorkspaceView(model: model)
+                .escapeStaysInWindow()
                 .environment(\.openURL, LinkPolicy.action(model))
                 .frame(minWidth: 820, minHeight: 520)
                 .modifier(ChosenLook())
@@ -23,6 +24,7 @@ struct LoomApp: App {
         WindowGroup("Item", id: "item", for: String.self) { $id in
             if let id {
                 ItemWindow(model: model, id: id)
+                    .escapeStaysInWindow()
                     .environment(\.openURL, LinkPolicy.action(model))
                     .frame(minWidth: 560, minHeight: 480)
                     .modifier(ChosenLook())
@@ -38,7 +40,7 @@ struct LoomApp: App {
         .menuBarExtraStyle(.window)
 
         Settings {
-            SettingsView(model: model).environment(\.openURL, LinkPolicy.action(model)).modifier(ChosenLook())
+            SettingsView(model: model).escapeStaysInWindow().environment(\.openURL, LinkPolicy.action(model)).modifier(ChosenLook())
         }
         .windowResizability(.contentMinSize)
     }

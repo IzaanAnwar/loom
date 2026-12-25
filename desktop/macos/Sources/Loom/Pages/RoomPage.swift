@@ -37,7 +37,7 @@ struct RoomPage: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model) }
+        .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model).closesSheetOnEscape { sendingSecret = false } }
         .focusedSceneValue(\.roomSteps, steps)
         .task(id: "\(model.wantedSession ?? "")|\(who.value != nil)") {
             guard let wanted = model.wantedSession, let members = who.value?["members"].array else { return }
@@ -312,10 +312,13 @@ private struct RoomList: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.never)
+        .keyList(list.order, current: target, label: "Conversations", enters: model.shell.pageKeys, pick: pick)
         .onChange(of: follow, initial: true) {
             if case .channel(let id) = target, let at = list.threads.firstIndex(where: { $0.id == id }), at >= 5 { allThreads = true }
             reader.scrollTo(target, anchor: .center)
         }
+        // An arrowed-to row comes into view; a clicked one is already there.
+        .onChange(of: target) { reader.scrollTo(target) }
         }
     }
 

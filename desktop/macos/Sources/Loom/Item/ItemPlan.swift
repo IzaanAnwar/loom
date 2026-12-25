@@ -44,7 +44,7 @@ struct ItemPlan: View {
         }
         .keepsFresh(data, model, every: 30, key: item)
         .sheet(isPresented: Binding(get: { report != nil }, set: { if !$0 { report = nil } })) {
-            PlanReportSheet(markdown: report ?? "") { report = nil }
+            PlanReportSheet(markdown: report ?? "") { report = nil }.closesSheetOnEscape { report = nil }
         }
     }
 

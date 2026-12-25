@@ -92,6 +92,7 @@ struct WorkspaceView: View {
             if panelShown && floating { panel.compositingGroup().elevation(.floating) }
         }
         .motion(sidebar ? Motion.sidebar : Motion.exit, value: sidebar)
+        .closesOnEscape(panelShown) { model.select(nil) }
     }
 
     /// Where the window's controls start: after the traffic lights, or at the edge in full screen.

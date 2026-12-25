@@ -86,7 +86,9 @@ struct WorkList<Footer: View>: View {
                 model.select(nil)
                 return .handled
             }
-            .onAppear { focused = true }
+            // Opened from the sidebar by keyboard, the keys stay there until Return or → moves them here.
+            .onAppear { if !model.shell.keysInSidebar { focused = true } }
+            .onChange(of: model.shell.pageKeys) { _, _ in focused = true }
         }
     }
 

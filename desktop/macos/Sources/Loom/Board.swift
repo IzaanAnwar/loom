@@ -152,6 +152,10 @@ final class Shell {
     var fullScreen = false
     /// The sidebar row just clicked, lit at once while its page is built on the next pass.
     var heading: String?
+    /// The sidebar holds the keyboard: a page it opens leaves the keys there, so ↓ goes on to the next place.
+    var keysInSidebar = false
+    /// Counts Return or → in the sidebar: each one moves the keyboard into the page.
+    var pageKeys = 0
     /// How Work groups its items, and whether as a list or as columns. It opens on what changed since he looked:
     /// agents move the work, so what he needs is what needs him, what moved and what is stuck.
     var grouping: Grouping = .changes {
