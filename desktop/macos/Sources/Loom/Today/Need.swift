@@ -85,7 +85,7 @@ struct Need: Identifiable {
 
     /// Everything waiting on the owner in Needs you's order (most blocking first), then the rest oldest first.
     static func all(_ board: TodaySnapshot) -> [Need] {
-        let needs = board.cards.map { Need(kind: .ask(Ask(card: $0))) } + board.asks.map { Need(kind: .question($0)) }
+        let needs = board.shownCards.map { Need(kind: .ask(Ask(card: $0))) } + board.asks.map { Need(kind: .question($0)) }
             + board.reviews.map { Need(kind: .review($0)) } + board.mergeRows.map { Need(kind: .row($0)) }
         let rank = Dictionary(board.needsYouRows.enumerated().map { ($1["id"].text, $0) }) { first, _ in first }
         return needs.sorted {

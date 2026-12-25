@@ -36,6 +36,10 @@ pub struct NeedsYou {
     pub count: usize,
     /// Rows on hold, nested ones included.
     pub on_hold: usize,
+    /// Open decisions a row stands for, so no list shows them again: loom's "Ready to merge" lines (the merge row is
+    /// that PR's row) and asks folded into a merge row.
+    #[serde(default)]
+    pub hidden: Vec<String>,
 }
 
 /// One thing the owner can act on.
@@ -188,15 +192,17 @@ pub const HOLD_OP: &str = "needs_you.hold";
 pub fn list(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<NeedsYou> {
     let facts = rows::Facts::read(r, now)?;
     let merges = rows::merge_rows(r, cfg, &facts)?;
-    let all = rows::decision_rows(r, cfg, &facts, merges)?;
-    order::arrange(r, cfg, &facts, all)
+    let (all, hidden) = rows::decision_rows(r, cfg, &facts, merges)?;
+    let mut list = order::arrange(r, cfg, &facts, all)?;
+    list.hidden = hidden;
+    Ok(list)
 }
 
 impl NeedsYou {
     pub(crate) fn from_rows(rows: Vec<Row>) -> NeedsYou {
         let flat: Vec<&Row> = rows.iter().flat_map(|r| std::iter::once(r).chain(r.under.iter())).collect();
         let on_hold = flat.iter().filter(|r| r.state == RowState::OnHold).count();
-        NeedsYou { count: flat.len(), on_hold, rows }
+        NeedsYou { count: flat.len(), on_hold, rows, hidden: Vec::new() }
     }
 
     /// Every row in display order: each top-level row followed by the rows under it.
@@ -206,6 +212,7 @@ impl NeedsYou {
 
     /// Only the rows `keep` keeps, nesting and order unchanged; a kept row under a dropped one moves up.
     pub fn only(self, keep: impl Fn(&Row) -> bool) -> NeedsYou {
+        let hidden = self.hidden;
         let mut out = Vec::new();
         for mut row in self.rows {
             let under = std::mem::take(&mut row.under);
@@ -220,7 +227,7 @@ impl NeedsYou {
                 }));
             }
         }
-        NeedsYou::from_rows(out)
+        NeedsYou { hidden, ..NeedsYou::from_rows(out) }
     }
 }
 

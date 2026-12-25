@@ -1,6 +1,6 @@
 //! Merging without asking. A PR is ready when loom's merge checks pass on its current head (`council::evaluate`);
 //! nobody approves it. Who presses merge is the owner's setting per repo, or one PR he hands to its agent (`who`); a
-//! ready PR the owner merges is one Needs-you line with the command. A PR with a check that is his gets his one look
+//! ready PR the owner merges is one Needs-you Merge row with its button. A PR with a check that is his gets his one look
 //! (`look`), and his own merge may go without green CI (`waiver`).
 
 mod lines;
@@ -134,8 +134,9 @@ const AGENT: &str = "the PR's agent clears it";
 const CHECKS_GRACE: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// Who clears held check `c`, or None when it clears on its own: checks still running on the head, or none reported
-/// yet on a head pushed (loom's sighting of it, else the PR's opening) less than `CHECKS_GRACE` before its last sync. Everything else waits on someone; the
-/// owner's look names the line that asks him (`look`) and how to wait for it.
+/// yet on a head pushed (loom's sighting of it, else the PR's opening) less than `CHECKS_GRACE` before its last sync.
+/// The owner's look is someone's only once its line (`look`) is open, and names it and how to wait for it; everything
+/// else waits on the PR's agent.
 fn who_clears(c: &council::CheckResult, pr: &Pr, look: Option<&str>) -> Option<String> {
     use super::local_proof::{CiStart, ci_start};
     let pushed = pr.detail.head_seen_at.or(pr.opened_at);
@@ -147,11 +148,9 @@ fn who_clears(c: &council::CheckResult, pr: &Pr, look: Option<&str>) -> Option<S
     };
     match c.kind {
         CheckKind::CiOnHead if clears_alone => None,
-        CheckKind::Owner => Some(match look {
-            Some(id) => {
-                format!("the owner clears it with his look, {id} on Needs you (`loom wait ask {id}`, then merge again)")
-            }
-            None => "the owner clears it".to_string(),
+        // The look is asked once the other checks pass: until its line is open, waiting on them is the way.
+        CheckKind::Owner => look.map(|id| {
+            format!("the owner clears it with his look, {id} on Needs you (`loom wait ask {id}`, then merge again)")
         }),
         _ => Some(AGENT.to_string()),
     }

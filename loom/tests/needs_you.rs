@@ -554,6 +554,26 @@ fn an_ask_about_a_ready_pr_folds_into_its_merge_row() {
     assert_eq!(rows.len(), 1, "{now:?}");
     assert_eq!(rows[0].kind, RowKind::Merge);
     assert!(rows[0].folded.iter().any(|f| f.starts_with(&format!("{asked}: "))), "{:?}", rows[0]);
+
+    // The app lists asks from every open decision: the ones this row stands for are named so it shows them once.
+    let q = loom::store::DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
+    let open = env.db_read(|r| r.decisions(&q));
+    let line = open.iter().find(|d| d.what.starts_with("Ready to merge")).expect("loom's own Ready line");
+    assert!(now.hidden.contains(&line.id) && now.hidden.contains(&asked), "{:?}", now.hidden);
+
+    // A gate keeps its own row and buttons: it outlives the merge.
+    let input = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Release the export to customers".into(),
+        ask: "Release it?".into(),
+        unblocks: "customers get the export".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Release),
+        work_id: Some(w.clone()),
+    };
+    let gate = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_with(tx, ctx, &input, json!({"pr": url}))).id;
+    let now = list(&mut env);
+    assert!(!now.hidden.contains(&gate) && row(&now, &gate).kind == RowKind::Gate, "{now:?}");
 }
 
 /// A ready PR that must go after another still open shows what it waits for and no Merge button, even when the
@@ -578,6 +598,20 @@ fn a_pr_after_an_unready_one_never_offers_merge() {
         assert!(r.actions.is_empty() && r.missing.iter().any(|m| m.starts_with("after app#560")), "{r:?}");
     }
     assert_eq!(row(&now, "app#562").unblocks, "Reads the new column.", "a Needs: line is no effect");
+
+    // What orders a release, a branch work merges into, and a merged item hold no merge back.
+    let third = env.work("Show the column");
+    ready(&mut env, &Pull { body: "Shows the column.\nDeploy after: app#560", ..Pull::new(563, &third) });
+    sync(&mut env, &Pull { branch: "release".into(), ..Pull::new(564, &third) });
+    ready(&mut env, &Pull { base: "release", ..Pull::new(565, &third) });
+    let now = list(&mut env);
+    for id in ["app#563", "app#565"] {
+        let r = row(&now, id);
+        assert_eq!((r.state, r.actions[0].label.as_str()), (RowState::Ready, "Merge"), "{r:?}");
+    }
+    sync(&mut env, &Pull { state: "MERGED", ..Pull::new(560, &first) });
+    let r = row(&list(&mut env), "app#562");
+    assert_eq!(r.state, RowState::Ready, "its Needs: PR merged: {r:?}");
 }
 
 /// The Merge button confirms only a ready row at exactly the head it showed; a merge in flight hides the button.

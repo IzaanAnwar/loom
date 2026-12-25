@@ -194,18 +194,27 @@ fn answer_actions(d: &Decision, chat: Option<&str>) -> Vec<Action> {
 
 /// One row per open decision the owner answers. loom's own "Ready to merge" lines give way to the merge rows, and an
 /// ask recorded (`--pr`) about a PR that has a merge row is folded into that row: one row per PR.
-pub(super) fn decision_rows(r: &dyn Reader, cfg: &Config, facts: &Facts, merges: Vec<Row>) -> Result<Vec<Row>> {
+pub(super) fn decision_rows(
+    r: &dyn Reader,
+    cfg: &Config,
+    facts: &Facts,
+    merges: Vec<Row>,
+) -> Result<(Vec<Row>, Vec<String>)> {
     let mut merges = merges;
     let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
-    let mut out = Vec::new();
+    let (mut out, mut hidden) = (Vec::new(), Vec::new());
     for d in r.decisions(&q)?.into_iter().filter(|d| d.kind != DecisionKind::Note) {
         let mark = merge::line_mark(r, &d)?;
         if mark.as_ref().is_some_and(|m| m.line == merge::Line::Ready) {
+            hidden.push(d.id.clone());
             continue;
         }
         let extras = extras(r, &d.id)?;
         let asked = mark.as_ref().map(|m| m.pr.clone()).or_else(|| extras.pr.clone());
-        if let Some(row) = merges.iter_mut().find(|m| asked.is_some() && m.pr_url == asked) {
+        // A gate keeps its own row: it outlives the merge, and its buttons are the owner's.
+        let folds = asked.is_some() && d.gate_for.is_none();
+        if let Some(row) = merges.iter_mut().find(|m| folds && m.pr_url == asked) {
+            hidden.push(d.id.clone());
             row.folded.push(format!("{}: {}", d.id, one_line(&question::named(r, &d.what)?, LINE_CHARS)));
             for s in waiting_sessions(r, facts, &d)? {
                 push(&mut row.waiting.sessions, &s);
@@ -215,7 +224,7 @@ pub(super) fn decision_rows(r: &dyn Reader, cfg: &Config, facts: &Facts, merges:
         out.push(decision_row(r, cfg, facts, &d, extras, asked, mark.is_some())?);
     }
     out.extend(merges);
-    Ok(out)
+    Ok((out, hidden))
 }
 
 /// The hold on any of `subjects`, first found: what is held and why.
@@ -344,12 +353,15 @@ fn prerequisites(r: &dyn Reader, cfg: &Config, keys: &ItemKeys, facts: &Facts, p
     let open = [PrState::Open, PrState::Draft];
     if let Some(base) = pr.base.as_deref() {
         let q = PrQuery { states: open.to_vec(), branch: Some(base.to_string()), ..Default::default() };
-        for below in r.prs(&q)?.into_iter().filter(|p| p.repo == pr.repo && p.url != pr.url) {
-            push(&mut out, &format!("after {}: it is stacked on it", proof::label(cfg, &below)));
+        let below: Vec<Pr> = r.prs(&q)?.into_iter().filter(|p| p.repo == pr.repo && p.url != pr.url).collect();
+        if !below.is_empty() && !long_lived(r, pr, base)? {
+            for p in below {
+                push(&mut out, &format!("after {}: it is stacked on it", proof::label(cfg, &p)));
+            }
         }
     }
-    let needs = pr_body(r, pr)?.map(|b| proof::needs(&b, keys)).unwrap_or_default();
-    let mut items: Vec<String> = needs.iter().filter(|n| facts.works.contains_key(*n)).cloned().collect();
+    let needs = pr_body(r, pr)?.map(|b| proof::needs_in(&b, keys, &proof::MERGE_NEEDS)).unwrap_or_default();
+    let mut items: Vec<String> = needs.iter().filter(|n| unfinished(facts, n)).cloned().collect();
     for n in needs.iter().filter_map(|n| proof::pr_url(cfg, n)) {
         if let Some(p) = r.pr(&n)?.filter(|p| open.contains(&p.state)) {
             push(&mut out, &format!("after {}: its body needs it merged first", proof::label(cfg, &p)));
@@ -358,7 +370,7 @@ fn prerequisites(r: &dyn Reader, cfg: &Config, keys: &ItemKeys, facts: &Facts, p
     if let Some(w) = pr.work_id.as_deref().and_then(|w| facts.works.get(w)) {
         for b in &w.blocked_reasons {
             if let BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } = b
-                && facts.works.contains_key(work_id)
+                && unfinished(facts, work_id)
             {
                 items.push(work_id.clone());
             }
@@ -369,6 +381,21 @@ fn prerequisites(r: &dyn Reader, cfg: &Config, keys: &ItemKeys, facts: &Facts, p
         push(&mut out, &format!("after {id} ({title}): it isn't done yet"));
     }
     Ok(out)
+}
+
+/// Whether item `id` is open and not merged yet: a merged item no longer holds a merge back.
+fn unfinished(facts: &Facts, id: &str) -> bool {
+    facts.works.get(id).is_some_and(|w| w.stage < Stage::Merged)
+}
+
+/// Whether `base` is a branch work merges into, not a PR's branch to stack on: a shared branch (`main`, `release`,
+/// `patch-release`, ...), a `release/` or `hotfix/` branch, or one another PR of the repo has merged into.
+fn long_lived(r: &dyn Reader, pr: &Pr, base: &str) -> Result<bool> {
+    if claim::SHARED_BRANCHES.contains(&base) || ["release/", "hotfix/"].iter().any(|p| base.starts_with(p)) {
+        return Ok(true);
+    }
+    let merged = r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?;
+    Ok(merged.iter().any(|p| p.repo == pr.repo && p.base.as_deref() == Some(base)))
 }
 
 /// One row per open PR of the owner's that he merges (`merge.agent_repos` doesn't give it to agents and no agent was

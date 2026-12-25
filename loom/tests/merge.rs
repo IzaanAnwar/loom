@@ -646,6 +646,32 @@ fn customer_ui_waits_for_the_owners_look_only_when_an_agent_merges() {
     assert!(check_as(&mut env, &session("s1"), PR).ok, "his confirmed look passes it once, for any head");
 }
 
+/// The owner's look stops an agent's merge only once its line is open; while checks run there is nothing to wait on.
+#[test]
+fn the_owners_look_is_stuck_only_once_it_is_asked() {
+    let mut env = Env::new("merge-look-stuck");
+    env.start_session("s1");
+    let w = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
+    agents_merge(&mut env, "app");
+    let ui = &["web/src/Pricing.svelte"];
+    sync(&mut env, &w, Pull { files: ui, rollup: "PENDING", running: &["build"], ..Pull::default() });
+    evidence(&mut env, &w, HEAD, &[]);
+    evidence(&mut env, &w, HEAD, &["ui_rubric"]);
+    let cfg = env.cfg.clone();
+    let stuck = |env: &mut Env| {
+        let cfg = cfg.clone();
+        env.db.read(move |r| ops::merge::readiness(r, &cfg, &r.pr(PR)?.unwrap(), ops::merge::Merger::Agent, false, false)).unwrap()
+    };
+    assert!(lines(&mut env, LOOK, DecisionState::Open).is_empty(), "asked once the checks pass");
+    let r = stuck(&mut env);
+    assert!(!r.ready && r.stuck.is_empty(), "the checks are running, so waiting is the way: {r:?}");
+
+    sync(&mut env, &w, Pull { files: ui, ..Pull::default() });
+    let look = lines(&mut env, LOOK, DecisionState::Open).remove(0);
+    let r = stuck(&mut env);
+    assert!(r.stuck.iter().any(|m| m.contains(&format!("his look, {}", look.id))), "{r:?}");
+}
+
 fn look_confirmation(env: &mut Env, id: &str) -> Confirmation {
     let d = env.db_decision(id);
     env.db_read(|r| ops::merge::look_confirmation(r, &d))

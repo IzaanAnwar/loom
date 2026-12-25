@@ -223,7 +223,14 @@ nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
     }
 
     /// Asks, room questions, reviews and ready PRs: the one count every surface shows.
-    var needsYouCount: Int { cards.count + asks.count + reviews.count + mergeRows.count }
+    var needsYouCount: Int { shownCards.count + asks.count + reviews.count + mergeRows.count }
+
+    /// The ask cards Today lists: all of them, less those a Needs-you row stands for (a ready PR's own line, an ask
+    /// folded into its Merge row). Without a Needs-you read, none is left out.
+    var shownCards: [JSON] {
+        let hidden = Set(needsYou?["hidden"].array.compactMap(\.string) ?? [])
+        return cards.filter { !hidden.contains($0["id"].text) }
+    }
 
     /// Every Needs-you row in order, a row's waiting rows right after it.
     var needsYouRows: [JSON] {
