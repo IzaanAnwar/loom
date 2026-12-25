@@ -175,8 +175,7 @@ impl Runtime {
         if paths.pinned {
             github::isolate_thread(&app.cfg.gh);
         }
-        // The app keeps the search index fresh and embedded while it runs, unless `loom serve` already does; a
-        // launch pinned to its own files indexes loom's rows only, never the owner's transcripts and docs.
+        // A worker opens the database only; the window's instance follows changes and keeps the index.
         if paths.worker {
             return Ok(Self {
                 app,
@@ -188,6 +187,8 @@ impl Runtime {
                 place: Default::default(),
             });
         }
+        // The app keeps the search index fresh and embedded while it runs, unless `loom serve` already does; a
+        // launch pinned to its own files indexes loom's rows only, never the owner's transcripts and docs.
         let embedder = loom::search::fresh::embedder(&paths.database);
         let keeper =
             Some(loom::search::fresh::start_keeper(paths.database.clone(), app.cfg.clone(), !paths.pinned, embedder)?);

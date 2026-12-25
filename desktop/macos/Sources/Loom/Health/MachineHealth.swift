@@ -76,12 +76,13 @@ nonisolated struct MachineHealth: Equatable, Sendable {
         diskFree = disk["free_bytes"].double
         diskFloor = floor
         if let free = diskFree {
-            // loom keeps room for the builds already going: past the floor only once they take what they reserve.
+            // loom prices the next build, and any going, against free disk: over the floor can still mean it waits.
             let reserved = over("disk", false) && free >= floor
+            let because = checks["disk"]?["text"].string
+                ?? "free disk less what the builds need, this one included, falls under \(Self.bytes(floor))"
             readings.append(HealthReading(
                 id: "disk", title: "Disk", value: "\(Self.bytes(free)) free", short: "\(Self.bytes(free)) free",
-                limit: reserved ? "the builds going still need part of it, so the next waits; builds wait under \(Self.bytes(floor))"
-                                : "builds wait under \(Self.bytes(floor))",
+                limit: reserved ? because : "builds wait under \(Self.bytes(floor))",
                 share: free > 0 ? min(2, floor / free) : 2,
                 level: Self.level(over: over("disk", free < floor), near: free < floor * Self.diskNear)))
         }

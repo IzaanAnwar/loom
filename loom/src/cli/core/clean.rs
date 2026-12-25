@@ -77,6 +77,12 @@ impl Item {
             skipped: None,
         }
     }
+
+    /// The same row under its own id, when the id says more than the text shown.
+    fn with_id(mut self, id: String) -> Item {
+        self.id = id;
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -471,7 +477,11 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
         .filter_map(|t| {
             let why = t.stale.clone()?;
             let bytes = crate::host::usage::dir_bytes(&t.target);
-            Some(Item::new(UNITS, cargo::folder_id(&t.target), bytes, format!("the whole folder: {why}")))
+            let what = format!("shared {}", t.target.display());
+            Some(
+                Item::new(UNITS, what, bytes, format!("the whole folder: {why}"))
+                    .with_id(cargo::folder_id(&t.target, true)),
+            )
         })
         .collect();
     let kept: Vec<PathBuf> = scans.iter().filter(|t| t.shared && t.stale.is_none()).map(|t| t.target.clone()).collect();
@@ -485,7 +495,7 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
         let why = format!(
             "{n} of the workspace's own build outputs past the {cap_gb} GB all shared folders keep, least recently used"
         );
-        Item::new(UNITS, cargo::folder_id(&target), bytes, why)
+        Item::new(UNITS, format!("shared {}", target.display()), bytes, why).with_id(cargo::folder_id(&target, false))
     }));
     items
 }

@@ -129,7 +129,7 @@ struct GuardRows: View {
 }
 
 /// The loom.toml a guard is edited in: the owner's own, else the one this loom runs on, whichever exists.
-enum LoomToml {
+nonisolated enum LoomToml {
     static func file(_ settings: JSON) -> URL? {
         [settings["user_config"].string, settings["config"].string].compactMap { $0 }
             .map { URL(fileURLWithPath: $0) }
@@ -146,10 +146,21 @@ enum LoomToml {
     static func template(_ guards: JSON) -> String {
         var lines = ["# loom's settings on this Mac. Every value is a comment: remove its # to change it.", "", "[guard]"]
         for (key, title) in GuardRows.shown where !guards[key].isNull {
-            let value = guards[key].string.map(quoted) ?? guards[key].text
+            guard let value = tomlValue(guards[key]) else { continue }
             lines += ["# \(title)", "# \(key) = \(value)"]
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// A value as TOML writes it: strings quoted, whole numbers as integers, others in full.
+    static func tomlValue(_ value: JSON) -> String? {
+        switch value {
+        case .string(let text): quoted(text)
+        case .number(let number):
+            number.rounded() == number && abs(number) < 1e15 ? String(Int(number)) : String(describing: number)
+        case .bool(let flag): flag ? "true" : "false"
+        default: nil
+        }
     }
 
     /// A TOML basic string: quotes and backslashes escaped, control characters as \u escapes.
@@ -166,11 +177,16 @@ enum LoomToml {
         return out + "\""
     }
 
-    /// Writes the template at `file` unless a file is there; a file already there is left exactly as it is.
+    /// Writes the template at `file` unless a file is there; a file already there, even one that appeared just
+    /// before the write, is left exactly as it is.
     static func create(_ file: URL, guards: JSON) throws {
         guard !FileManager.default.fileExists(atPath: file.path) else { return }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(template(guards).utf8).write(to: file, options: .withoutOverwriting)
+        do {
+            try Data(template(guards).utf8).write(to: file, options: .withoutOverwriting)
+        } catch where FileManager.default.fileExists(atPath: file.path) {
+            return
+        }
     }
 
     /// In the app the Mac opens .toml files with, else TextEdit.
