@@ -68,12 +68,16 @@ struct KeyList<ID: Hashable>: ViewModifier {
     }
 
     /// The list itself has the keyboard, not a field inside it.
-    private var holdsTheKeys: Bool { focused && !window.textHasKeys }
+    private var holdsTheKeys: Bool { focused && window.textHasKeys == false }
 
-    /// Takes the keyboard unless someone is typing: a field in use keeps it.
-    private func takeFocus() {
-        guard !window.textHasKeys else { return }
-        focused = true
+    /// Takes the keyboard unless someone is typing: a field in use keeps it. Before the list is in its window there is
+    /// no telling, so it asks again on the next turn.
+    private func takeFocus(again: Bool = true) {
+        switch window.textHasKeys {
+        case false?: focused = true
+        case nil where again: Task { takeFocus(again: false) }
+        default: break
+        }
     }
 
     /// The row `by` steps from `current`, held at the ends; with none picked, the first (or the last going back).
@@ -88,8 +92,12 @@ struct KeyList<ID: Hashable>: ViewModifier {
 struct WindowProbe: NSViewRepresentable {
     @MainActor final class Box {
         weak var view: NSView?
-        /// A text field or text view has the keyboard: AppKit's field editor is an `NSText`.
-        var textHasKeys: Bool { view?.window?.firstResponder is NSText }
+        /// A text field or text view has the keyboard (AppKit's field editor is an `NSText`); nil before the view is
+        /// in a window.
+        var textHasKeys: Bool? {
+            guard let window = view?.window else { return nil }
+            return window.firstResponder is NSText
+        }
     }
 
     let box: Box

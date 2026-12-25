@@ -128,6 +128,8 @@ struct ShortcutHintTests {
         let shown = model.shell.sidebarShown
         run("⌃⌘S")
         #expect(model.shell.sidebarShown != shown)
+        // The choice is saved: put it back for the tests after this one.
+        model.shell.sidebarShown = shown
         model.page = .work
         let layout = model.shell.layout
         run("⇧⌘L")

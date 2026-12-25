@@ -101,18 +101,24 @@ final class EscapeGuardView: NSView {
         stopWatching()
         guard let window else { return }
         catcher.insert(in: window)
+        // Set as the window's content in the same pass, the content view may not be this one's yet.
+        Task { [weak self] in
+            if let self, let window = self.window { self.catcher.insert(in: window) }
+        }
         // The views can be built before they are the window's content, and AppKit can set the chain again: each time
         // the window becomes key the catcher goes back in (inserting it again is a no-op).
         becameKey = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window,
                                                            queue: .main) { [weak self, weak window] _ in
             MainActor.assumeIsolated {
-                if let self, let window { catcher.insert(in: window) }
+                if let self, let window { self.catcher.insert(in: window) }
             }
         }
         // With no view holding the keyboard the window itself is first responder and would take Esc directly.
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
-            guard let self, let window, event.window === window, window.firstResponder === window,
-                  EscapeCatcher.isEscape(event) else { return event }
+            guard let self, let window, event.window === window, EscapeCatcher.isEscape(event) else { return event }
+            // Every Esc checks the catcher is in place before AppKit hands the key on.
+            catcher.insert(in: window)
+            guard window.firstResponder === window else { return event }
             if !event.isARepeat { catcher.dismiss() }
             return nil
         }

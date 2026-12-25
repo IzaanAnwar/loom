@@ -152,7 +152,7 @@ struct EscapeKeyTests {
     }
 
     /// The guarded views built first and set as the window's content after it became key: Esc still stays inside.
-    @Test func contentSetAfterTheWindowIsKeyIsGuarded() {
+    @Test func contentSetAfterTheWindowIsKeyIsGuarded() async {
         let keys = KeyHost(Text("Placeholder"))
         keys.becomeKey()
         let layers = Layers()
@@ -161,6 +161,7 @@ struct EscapeKeyTests {
         host.layoutSubtreeIfNeeded()
         keys.window.contentView = host
         keys.settle()
+        await keys.settleQueue()
         keys.window.makeFirstResponder(host)
         let event = keys.event(.escape)
         if !keys.window.performKeyEquivalent(with: event) { keys.window.sendEvent(event) }

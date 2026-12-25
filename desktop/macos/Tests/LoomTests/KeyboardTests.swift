@@ -45,13 +45,16 @@ struct KeyboardTests {
         let model = try PageShotsTests.model()
         model.shell.grouping = .status
         model.shell.layout = .list
+        model.shell.sidebarShown = true
         let keys = KeyHost(WorkspaceView(model: model).escapeStaysInWindow(), width: 1100, height: 700)
         keys.window.makeFirstResponder(keys.host)
-        model.page = .today
+        model.page = .work
         keys.settle()
-        // A click on Today gives the sidebar the keyboard.
-        keys.click(x: 60, y: 67)
-        await keys.settleQueue()
+        // A click on Today gives the sidebar the keyboard; the window's bar sits above the rows, so look down for it.
+        for y in stride(from: 30, through: 260, by: 6) where model.page != .today {
+            keys.click(x: 60, y: CGFloat(y))
+            await keys.settleQueue()
+        }
         #expect(model.page == .today)
         #expect(model.shell.keysInSidebar)
         keys.press(.down)
@@ -93,7 +96,7 @@ struct KeyboardTests {
     }
 
     /// A list that takes the keyboard when it appears leaves it with a field someone is typing in.
-    @Test func aListAppearingNeverTakesTheKeysFromAField() {
+    @Test func aListAppearingNeverTakesTheKeysFromAField() async {
         let text = Pick("")
         let shown = Pick(false)
         let keys = KeyHost(AppearingList(text: text, shown: shown), width: 500, height: 300)
@@ -102,6 +105,7 @@ struct KeyboardTests {
         keys.type("ok")
         shown.value = true
         keys.settle()
+        await keys.settleQueue()
         #expect(keys.textHasKeys, "the field kept the keyboard")
         keys.type(" wait")
         keys.settle()
