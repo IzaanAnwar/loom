@@ -328,3 +328,37 @@ import Testing
         #expect(!shell.asksOnly && !shell.hasFilters)
     }
 }
+
+/// Arrow keys on the board move within a column and across columns, skipping empty ones.
+@Suite struct BoardStepTests {
+    private let columns = [["a1", "a2", "a3"], [], ["c1"], ["d1", "d2"]]
+
+    @Test func startsAtTheFirstCard() {
+        #expect(BoardStep.down.next(from: nil, in: columns) == "a1")
+    }
+
+    @Test func movesWithinAColumnAndStopsAtItsEnds() {
+        #expect(BoardStep.down.next(from: "a1", in: columns) == "a2")
+        #expect(BoardStep.down.next(from: "a3", in: columns) == "a3")
+        #expect(BoardStep.up.next(from: "a1", in: columns) == "a1")
+    }
+
+    @Test func movesAcrossColumnsKeepingTheRowWhereItCan() {
+        #expect(BoardStep.right.next(from: "a3", in: columns) == "c1")
+        #expect(BoardStep.right.next(from: "c1", in: columns) == "d1")
+        #expect(BoardStep.left.next(from: "d2", in: columns) == "c1")
+        #expect(BoardStep.right.next(from: "d2", in: columns) == "d2")
+    }
+}
+
+/// Help > Keyboard Shortcuts lists every menu command that has keys, under its menu.
+@MainActor @Suite struct ShortcutsListTests {
+    @Test func everyMenuCommandIsListed() {
+        let model = TodayModel()
+        let listed = ShortcutsView.menus(model.actions).flatMap(\.rows).map(\.what)
+        for action in model.actions where !action.shortcutText.isEmpty {
+            #expect(listed.contains(action.title), "\(action.title) is missing from Keyboard Shortcuts")
+        }
+        #expect(ShortcutsView.pageKeys.contains { $0.keys == "esc" })
+    }
+}
