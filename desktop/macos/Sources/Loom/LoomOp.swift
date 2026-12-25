@@ -42,6 +42,7 @@ nonisolated enum LoomOp: String, Hashable, Sendable {
     case townLawMake = "town.law.make"
     case townLawRevoke = "town.law.revoke"
     case townYard = "town.yard"
+    case townAnswer = "town.answer"
     case nowGet = "now.get"
     case homeGet = "home.get"
     case cardsList = "cards.list"

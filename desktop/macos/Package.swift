@@ -35,7 +35,7 @@ let package = Package(
                 .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
                 .enableUpcomingFeature("InferIsolatedConformances"),
             ],
-            linkerSettings: [.unsafeFlags(["-Xclang-linker", "-isysroot", "-Xclang-linker", sdk])]
+            linkerSettings: [.unsafeFlags(["-Xclang-linker", "-isysroot", "-Xclang-linker", sdk]), .linkedFramework("IOKit")]
         ),
         .testTarget(name: "LoomTests", dependencies: ["Loom"]),
     ]

@@ -38,6 +38,7 @@
   "town.law.make",
   "town.law.revoke",
   "town.yard",
+  "town.answer",
   "now.get",
   "home.get",
   "cards.list",
