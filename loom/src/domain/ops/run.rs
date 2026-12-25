@@ -438,6 +438,10 @@ fn agent_pid_key(run: &Run) -> String {
     format!("run.agent_pid.{}", run.id)
 }
 
+fn agent_start_key(run: &Run) -> String {
+    format!("run.agent_start.{}", run.id)
+}
+
 fn is_pid(pid: &u32) -> bool {
     (1..=i32::MAX as u32).contains(pid)
 }
@@ -447,7 +451,12 @@ pub fn track_agent_process(tx: &mut dyn Tx, run: &Run, pid: u32) -> Result<()> {
     if run.agent_id.is_none() || !is_pid(&pid) {
         return Err(Error::usage("a tracked subagent needs a valid process id"));
     }
-    tx.set_meta(&agent_pid_key(run), &pid.to_string())
+    tx.set_meta(&agent_pid_key(run), &pid.to_string())?;
+    // Its start too: a stop signals the pid only while the process started then still holds it.
+    match crate::host::procs::started(pid) {
+        Some(at) => tx.set_meta(&agent_start_key(run), &at.unix_ms().to_string()),
+        None => tx.delete_meta(&agent_start_key(run)),
+    }
 }
 
 /// Keeps the recorded process current from the agent's own hook: the one the runtime names for the agent (`named`)
@@ -462,13 +471,21 @@ fn retrack(tx: &mut dyn Tx, run: &Run, named: Option<u32>, host: impl FnOnce() -
     }
     match host() {
         Some(pid) => track_agent_process(tx, run, pid),
-        None => tx.delete_meta(&agent_pid_key(run)),
+        None => {
+            tx.delete_meta(&agent_start_key(run))?;
+            tx.delete_meta(&agent_pid_key(run))
+        }
     }
 }
 
 /// The process recorded for a helper run: its own, or the runtime hosting it.
 pub fn agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
     Ok(r.meta(&agent_pid_key(run))?.and_then(|value| value.parse().ok()))
+}
+
+/// When the helper's recorded process started, read when loom recorded it.
+pub fn agent_process_start(r: &dyn Reader, run: &Run) -> Result<Option<crate::clock::Ts>> {
+    Ok(r.meta(&agent_start_key(run))?.and_then(|value| value.parse().ok()).map(crate::clock::Ts::from_unix_ms))
 }
 
 fn dead_agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {

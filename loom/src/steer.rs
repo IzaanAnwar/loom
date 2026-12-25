@@ -12,7 +12,7 @@ use crate::domain::runtime;
 use crate::error::{Error, Result};
 use crate::host::ResumeFacts;
 use crate::host::idle::Row;
-use crate::host::procs::{self, Expect, Seen};
+use crate::host::procs::{self, Born, Expect, Seen};
 use crate::owner::Act;
 use crate::store::RunQuery;
 use crate::terminal::{self, Terminal};
@@ -104,13 +104,29 @@ pub fn stop_target(app: &mut App, spec: &str, facts: &ResumeFacts) -> Result<Res
     Ok(x)
 }
 
-/// The process running session `x`, proven from `facts` and the process table: it runs the session's program, and
-/// Claude Code's registry neither gives it to another session nor gives the session another process.
+/// Claude Code registers a session once its program is up, at most this long after its process started.
+const REGISTRY_LAG: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// When session `x`'s process started: Claude Code's registry for the process it names, else loom's own record.
+fn session_born(app: &mut App, x: &Resume, facts: &ResumeFacts) -> Result<Option<Born>> {
+    let Some(pid) = x.running else { return Ok(None) };
+    if facts.live().get(&x.session_id) == Some(&pid)
+        && let Some(at) = facts.registered_at(&x.session_id)
+    {
+        return Ok(Some(Born { at, early: REGISTRY_LAG }));
+    }
+    Ok(app.read(|r, _| resume::recorded_start(r, &x.session_id, pid))?.map(Born::exactly))
+}
+
+/// The process running session `x`, proven from `facts` and the process table: it runs the session's program,
+/// started when its record says, and Claude Code's registry neither gives it to another session nor gives the
+/// session another process.
 fn session_process(
     x: &Resume,
     facts: &ResumeFacts,
     rows: Option<&[Row]>,
     now: Ts,
+    born: Option<Born>,
 ) -> std::result::Result<Seen, String> {
     let pid = x.running.ok_or_else(|| "it shows no process".to_string())?;
     if let Some((other, _)) = facts.live().iter().find(|(id, p)| **p == pid && **id != x.session_id) {
@@ -119,7 +135,8 @@ fn session_process(
     if let Some(other) = facts.live().get(&x.session_id).filter(|p| **p != pid) {
         return Err(format!("it runs in process {other} now, not {pid}"));
     }
-    procs::prove(rows, pid, &Expect { programs: &[x.runtime.as_str()], started_after: None, not: &[] }, now)
+    let expect = Expect { programs: &[x.runtime.as_str()], started_after: None, not: &[], born };
+    procs::prove(rows, pid, &expect, now)
 }
 
 /// Stops session `spec` after the owner's check: signals its process, then records it stopped by the owner, which
@@ -130,9 +147,10 @@ pub fn stop_session(app: &mut App, source: Source, spec: &str, m: &Machine) -> R
     let x = stop_target(app, spec, &facts)?;
     let name = named(&x);
     let now = app.read(|_, ctx| Ok(ctx.now))?;
+    let born = session_born(app, &x, &facts)?;
     let seen = match x.running {
         Some(_) => Some(
-            session_process(&x, &facts, (m.table)().as_deref(), now)
+            session_process(&x, &facts, (m.table)().as_deref(), now, born)
                 .map_err(|why| Error::refused(format!("loom can't stop {name}: {why}")))?,
         ),
         None => None,
@@ -155,7 +173,11 @@ pub fn stop_session(app: &mut App, source: Source, spec: &str, m: &Machine) -> R
     if let Some(seen) = &seen {
         let rows = (m.table)();
         let at = app.read(|_, ctx| Ok(ctx.now))?;
-        session_process(&now, &fresh, rows.as_deref(), at).map_err(changed)?;
+        let born_now = session_born(app, &now, &fresh)?;
+        if born_now != born {
+            return Err(changed("its process's start changed".into()));
+        }
+        session_process(&now, &fresh, rows.as_deref(), at, born_now).map_err(changed)?;
         if !procs::same(seen, rows.as_deref()) {
             return Err(changed(format!("process {} is another process now", seen.pid())));
         }
@@ -173,8 +195,8 @@ pub fn stop_session(app: &mut App, source: Source, spec: &str, m: &Machine) -> R
 }
 
 /// Stops helper run `id` after the owner's check. Its recorded process is signalled only when proven its own: running
-/// an agent's program, started since the run, and none of its session's processes (a subagent usually runs inside
-/// its session's process). Otherwise its session is told to stop it; with no session either, nothing is done.
+/// an agent's program, started when loom recorded it and since the run, and none of its session's processes (a
+/// subagent usually runs inside its session's process). Otherwise its session is told to stop it; with no session either, nothing is done.
 pub fn stop_run(app: &mut App, source: Source, id: &str, m: &Machine) -> Result<Stopped> {
     person_only(app)?;
     let run = app.read(|r, _| Ok(need_run(r, id)?.clone()))?;
@@ -184,9 +206,9 @@ pub fn stop_run(app: &mut App, source: Source, id: &str, m: &Machine) -> Result<
     }
     let on = run.work_id.as_deref().map(|w| format!(" on {w}")).unwrap_or_default();
     prove_stop(app, source, &format!("Stop helper run {id}{on}: its unsaved work is lost"))?;
-    let (run, own) = app.read(|r, _| {
+    let (run, own, born) = app.read(|r, _| {
         let run = need_run(r, id)?;
-        Ok((run.clone(), ops::run::agent_process(r, &run)?))
+        Ok((run.clone(), ops::run::agent_process(r, &run)?, ops::run::agent_process_start(r, &run)?))
     })?;
     if !stoppable(&run) {
         return Err(Error::refused(format!("run {id} ended while you confirmed: nothing to stop")));
@@ -203,7 +225,8 @@ pub fn stop_run(app: &mut App, source: Source, id: &str, m: &Machine) -> Result<
         (Some(_), Err(why)) => Err(format!("its session's processes couldn't be read ({why})")),
         (Some(pid), Ok(not)) => {
             let rows = (m.table)();
-            let expect = Expect { programs: &programs, started_after: Some(run.started_at), not: &not };
+            let born = born.map(Born::exactly);
+            let expect = Expect { programs: &programs, started_after: Some(run.started_at), not: &not, born };
             procs::prove(rows.as_deref(), i64::from(pid), &expect, now)
                 .and_then(|seen| procs::signal_if_same(&seen, m.table, m.signal).map(|()| seen.pid()))
         }

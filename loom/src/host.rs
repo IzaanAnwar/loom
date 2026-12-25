@@ -254,6 +254,8 @@ pub struct ResumeFacts {
     booted_at: Option<crate::clock::Ts>,
     runs: Box<dyn Fn(i64, &str) -> bool>,
     live: std::collections::BTreeMap<String, i64>,
+    /// Session id to when Claude Code registered it.
+    starts: std::collections::BTreeMap<String, crate::clock::Ts>,
 }
 
 impl ResumeFacts {
@@ -261,7 +263,8 @@ impl ResumeFacts {
         let (home, procs) = (home_dir(), Processes::snapshot());
         let live = crate::domain::ops::resume::live_registry(&home, &|pid, comm| procs.runs(pid, comm));
         let runs = Box::new(move |pid: i64, comm: &str| procs.runs(pid, comm));
-        ResumeFacts { home, booted_at: booted_at(), runs, live }
+        let starts = crate::domain::ops::resume::registry_starts(&home);
+        ResumeFacts { home, booted_at: booted_at(), runs, live, starts }
     }
 
     /// Facts given outright: a test's machine.
@@ -270,7 +273,17 @@ impl ResumeFacts {
         live: std::collections::BTreeMap<String, i64>,
         runs: Box<dyn Fn(i64, &str) -> bool>,
     ) -> ResumeFacts {
-        ResumeFacts { home, booted_at: None, runs, live }
+        ResumeFacts { home, booted_at: None, runs, live, starts: Default::default() }
+    }
+
+    /// With Claude Code's registry giving each session's start.
+    pub fn with_starts(self, starts: std::collections::BTreeMap<String, crate::clock::Ts>) -> ResumeFacts {
+        ResumeFacts { starts, ..self }
+    }
+
+    /// When Claude Code registered session `id`.
+    pub fn registered_at(&self, id: &str) -> Option<crate::clock::Ts> {
+        self.starts.get(id).copied()
     }
 
     /// Session id to pid, from Claude Code's registry.

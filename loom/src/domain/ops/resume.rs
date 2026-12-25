@@ -116,6 +116,40 @@ pub fn live_registry(home: &Path, runs: &dyn Fn(i64, &str) -> bool) -> BTreeMap<
     live
 }
 
+/// Session id to when Claude Code registered it (`startedAt`), from each account's `sessions/<pid>.json`: soon after
+/// its process started.
+pub fn registry_starts(home: &Path) -> BTreeMap<String, Ts> {
+    let mut starts = BTreeMap::new();
+    for acct in account_dirs(home, ".claude") {
+        let Ok(entries) = std::fs::read_dir(acct.join("sessions")) else { continue };
+        for e in entries.filter_map(|e| e.ok()) {
+            let path = e.path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let Some(v) =
+                std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            else {
+                continue;
+            };
+            if let (Some(at), Some(id)) = (v["startedAt"].as_i64(), v["sessionId"].as_str()) {
+                starts.insert(id.to_string(), Ts::from_unix_ms(at));
+            }
+        }
+    }
+    starts
+}
+
+/// When process `pid` of session `id` started, as its newest process record says; `None` for a record written
+/// before loom kept starts.
+pub fn recorded_start(r: &dyn Reader, id: &str, pid: i64) -> Result<Option<Ts>> {
+    Ok(processes(r, id)?
+        .iter()
+        .find(|e| e.data["pid"].as_i64() == Some(pid))
+        .and_then(|e| e.data["started_at"].as_i64())
+        .map(Ts::from_unix_ms))
+}
+
 /// What any launcher (a terminal tab, a session host) needs to continue a conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResumeSpec {
@@ -359,7 +393,8 @@ pub fn of(r: &dyn Reader, s: &Session, probe: &Probe) -> Result<Resume> {
         last_seen_at: s.last_seen_at,
         ended_at: s.ended_at,
         end_reason: s.end_reason.clone(),
-        running: live_process(&procs, probe).or_else(|| probe.live.get(&s.id).copied()),
+        // Claude Code's registry names the process it runs in now; an older record's pid may have been reused.
+        running: probe.live.get(&s.id).copied().or_else(|| live_process(&procs, probe)),
         opened_by,
         reopened_at: last_reopen(r, &s.id)?,
         resting: s.rest_since.is_some(),

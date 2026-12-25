@@ -131,6 +131,40 @@ fn find_tool(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The programs whose process, among this app's ancestors, makes it an agent's: loom's own runtimes, which a config
+/// can't remove (the caller names the config), and any the config adds.
+pub(crate) fn agent_programs(configured: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = loom::domain::runtime::ALL.iter().map(|rt| rt.process.to_string()).collect();
+    for name in configured {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// Whether an agent's process started this app: one of `names` among its ancestors when the process tree can be read
+/// (`nearest`); when it can't, the agent's variables (`env_signal`) decide, as the command line's do. An app opened
+/// the usual way has no agent ancestor, so the variables an agent's shell passed it change nothing then.
+pub(crate) fn agent_started_by(
+    names: &[String],
+    nearest: Option<&dyn Fn(&[&str]) -> bool>,
+    env_signal: impl FnOnce() -> bool,
+) -> bool {
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    match nearest {
+        Some(nearest) => nearest(&names),
+        None => env_signal(),
+    }
+}
+
+/// [`agent_started_by`] on this machine, with `cfg`'s programs added to loom's own.
+fn agent_started(cfg: &Config) -> bool {
+    let nearest: &dyn Fn(&[&str]) -> bool = &|names| loom::cli::ancestry::nearest(names).is_some();
+    let tree = loom::sys::process_table(false).is_some().then_some(nearest);
+    agent_started_by(&agent_programs(&cfg.agent.ancestors), tree, || Caller::from_env().has_env_signal())
+}
+
 pub(crate) struct Runtime {
     app: App,
     poller: ChangePoller,
@@ -150,7 +184,7 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     pub(crate) fn open(paths: Paths) -> Result<Self> {
-        Self::open_with(paths, &|cfg| loom::cli::ancestry::agent_ancestor(&cfg.agent.ancestors))
+        Self::open_with(paths, &agent_started)
     }
 
     /// Opens with `in_agent_tree` saying whether an agent's process started this one. Only that makes the caller an
@@ -802,6 +836,45 @@ mod tests {
             "{stdout}{}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// A config can add agent programs but never remove loom's own: one naming none still finds a `claude` ancestor.
+    /// With the process tree unreadable, an agent's variables decide.
+    #[test]
+    fn a_config_never_removes_an_agent_program() {
+        let names = agent_programs(&[]);
+        assert!(names.iter().any(|n| n == "claude") && names.iter().any(|n| n == "codex"), "{names:?}");
+        let added = agent_programs(&["my-agent".into(), "claude".into()]);
+        assert_eq!(added.iter().filter(|n| *n == "claude").count(), 1, "{added:?}");
+        assert!(added.iter().any(|n| n == "my-agent"));
+        let under_claude: &dyn Fn(&[&str]) -> bool = &|names| names.contains(&"claude");
+        let under_none: &dyn Fn(&[&str]) -> bool = &|_| false;
+        let cfg: Config = Config::layered("[agent]\nancestors = []\n", "test config").unwrap();
+        assert!(cfg.agent.ancestors.is_empty(), "the config names no agent program");
+        assert!(agent_started_by(&agent_programs(&cfg.agent.ancestors), Some(under_claude), || false));
+        assert!(!agent_started_by(&agent_programs(&[]), Some(under_none), || true), "the tree decides");
+        assert!(agent_started_by(&agent_programs(&[]), None, || true), "no tree: the variables decide");
+        assert!(!agent_started_by(&agent_programs(&[]), None, || false));
+    }
+
+    /// `Runtime::open` itself checks the ancestry: a config naming this test's parent program (`cargo`) makes the
+    /// app an agent's, and its levers are refused.
+    #[cfg(unix)]
+    #[test]
+    fn opening_the_app_checks_who_started_it() {
+        let table = loom::sys::process_table(false).expect("the process table");
+        let (_, comm) = table.get(&loom::sys::parent_pid()).expect("this test's parent");
+        let parent = comm.rsplit('/').next().unwrap_or(comm).trim_start_matches('-').to_string();
+        let dir = scratch("opened-by");
+        let config = dir.join("loom.toml");
+        std::fs::write(&config, format!("[agent]\nancestors = [{parent:?}]\n")).unwrap();
+        let text = |path: &Path| Some(path.display().to_string());
+        let mut runtime = Runtime::open(Paths::launch(text(&config), text(&dir.join("loom.db"))).unwrap()).unwrap();
+        assert!(runtime.app.caller.in_agent, "started by {parent}, which the config names");
+        let refused = runtime.dispatch("work.new", r#"{"title": "An agent's item", "type": "chore"}"#).unwrap_err();
+        assert_eq!(refused.code, loom::error::ErrorCode::Refused, "{}", refused.message);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

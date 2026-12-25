@@ -393,6 +393,8 @@ pub(crate) mod tests {
     struct Shows {
         live: BTreeMap<String, i64>,
         rows: Option<Vec<Row>>,
+        /// When the registry says each session started.
+        starts: BTreeMap<String, Ts>,
     }
 
     /// A machine that shows `before` on its first read of each kind and `after` from then on (the owner's check sits
@@ -429,8 +431,9 @@ pub(crate) mod tests {
 
         fn run<T>(&self, f: impl FnOnce(&Machine) -> T) -> T {
             let facts = || {
-                let live = self.shows(&self.facts_read).live.clone();
-                ResumeFacts::fixed(std::env::temp_dir(), live, Box::new(|_, _| false))
+                let shows = self.shows(&self.facts_read);
+                ResumeFacts::fixed(std::env::temp_dir(), shows.live.clone(), Box::new(|_, _| false))
+                    .with_starts(shows.starts.clone())
             };
             let table = || self.shows(&self.table_read).rows.clone();
             let signal = |pid: i64| match &self.refuse {
@@ -451,7 +454,11 @@ pub(crate) mod tests {
     /// Kai runs in process 4242, which runs `claude`.
     fn kai_running() -> Shows {
         let started = Ts::from_unix_ms(0);
-        Shows { live: BTreeMap::from([(SID.to_string(), 4242)]), rows: Some(vec![claude(4242, started)]) }
+        Shows {
+            live: BTreeMap::from([(SID.to_string(), 4242)]),
+            rows: Some(vec![claude(4242, started)]),
+            starts: BTreeMap::from([(SID.to_string(), started)]),
+        }
     }
 
     fn ended(app: &mut App, id: &str) -> bool {
@@ -534,7 +541,7 @@ pub(crate) mod tests {
         let probe = ops::resume::Probe { home: &home, booted_at: None, runs: &|_, _| false, live: &none };
         let x = app.read(|r, ctx| ops::resume::find(r, ctx.now, SID, &probe)).unwrap();
         assert!(ops::resume::restore_reason(&x, x.last_seen_at.plus(std::time::Duration::from_secs(3600))).is_err());
-        let gone = Fake::steady(Shows { live: BTreeMap::new(), rows: Some(vec![]) });
+        let gone = Fake::steady(Shows { live: BTreeMap::new(), rows: Some(vec![]), starts: BTreeMap::new() });
         let again = gone.run(|m| session_stop(&mut app, SID, m)).unwrap_err();
         assert!(again.message.contains("ended already"), "{}", again.message);
         assert!(gone.signalled().is_empty(), "an ended session is never signalled");
@@ -562,9 +569,17 @@ pub(crate) mod tests {
         let kai = kai_running();
         let later = Ts::from_unix_ms(60_000);
         let cases = [
-            ("it ended", Shows { live: BTreeMap::new(), rows: Some(vec![]) }),
+            ("it ended", Shows { live: BTreeMap::new(), rows: Some(vec![]), starts: BTreeMap::new() }),
             ("its pid went to another session", Shows { live: BTreeMap::from([(other.clone(), 4242)]), ..kai.clone() }),
-            ("it moved", Shows { live: BTreeMap::from([(SID.into(), 5000)]), rows: Some(vec![claude(5000, later)]) }),
+            (
+                "it moved",
+                Shows {
+                    live: BTreeMap::from([(SID.into(), 5000)]),
+                    rows: Some(vec![claude(5000, later)]),
+                    starts: BTreeMap::from([(SID.into(), later)]),
+                },
+            ),
+            ("it restarted on its pid", Shows { starts: BTreeMap::from([(SID.into(), later)]), ..kai.clone() }),
             ("its pid was reused", Shows { rows: Some(vec![claude(4242, later)]), ..kai.clone() }),
             (
                 "another program",
@@ -580,9 +595,14 @@ pub(crate) mod tests {
             assert!(!ended(&mut app, SID), "{what}: nothing was recorded");
         }
         let both = BTreeMap::from([(SID.to_string(), 4242), (other, 4242)]);
-        let fake = Fake::steady(Shows { live: both, ..kai });
+        let fake = Fake::steady(Shows { live: both, ..kai.clone() });
         let refused = fake.run(|m| session_stop(&mut app, SID, m)).unwrap_err();
         assert!(refused.message.contains("can't stop Kai"), "{}", refused.message);
+        assert!(fake.signalled().is_empty() && !ended(&mut app, SID));
+        // With no start on record, the process can't be told from a later one given its pid.
+        let fake = Fake::steady(Shows { starts: BTreeMap::new(), ..kai });
+        let refused = fake.run(|m| session_stop(&mut app, SID, m)).unwrap_err();
+        assert!(refused.message.contains("no start time"), "{}", refused.message);
         assert!(fake.signalled().is_empty() && !ended(&mut app, SID));
     }
 
@@ -590,8 +610,9 @@ pub(crate) mod tests {
         Ts::from_unix_ms(0)
     }
 
-    /// A helper's recorded process is signalled only when proven its own: an agent's program, started since the run,
-    /// and none of its session's processes. Otherwise its session is told, and says why.
+    /// A helper's recorded process is signalled only when proven its own: an agent's program, started when loom
+    /// recorded it and since the run, and none of its session's processes. Otherwise its session is told, and says
+    /// why.
     #[test]
     fn a_helper_process_is_signalled_only_when_proven_its_own() {
         let mut app = scratch("helper-pid", "");
@@ -603,14 +624,22 @@ pub(crate) mod tests {
             ops::emit(tx, ctx, ctx.event(ty::SESSION_PROCESS).session(Some(SID)).data(data))
         })
         .unwrap();
-        let run_with = |app: &mut App, pid: i64| {
+        // A helper run whose process loom recorded as `pid`, started at `born` when given.
+        let run_with = |app: &mut App, pid: i64, born: Option<Ts>| {
             let run = helper(app, &work, Some(SID));
-            app.write(Source::Cli, |tx, _| tx.set_meta(&format!("run.agent_pid.{}", run.id), &pid.to_string()))
-                .unwrap();
+            app.write(Source::Cli, |tx, _| {
+                tx.set_meta(&format!("run.agent_pid.{}", run.id), &pid.to_string())?;
+                match born {
+                    Some(at) => tx.set_meta(&format!("run.agent_start.{}", run.id), &at.unix_ms().to_string()),
+                    None => Ok(()),
+                }
+            })
+            .unwrap();
             run
         };
-        let run = run_with(&mut app, 5001);
-        let after = run.started_at.plus(std::time::Duration::from_secs(5));
+        let first = helper(&mut app, &work, None);
+        let after = first.started_at;
+        let run = run_with(&mut app, 5001, Some(after));
         let own = Shows { rows: Some(vec![claude(4242, kai_start()), claude(5001, after)]), ..kai_running() };
         let fake = Fake::steady(own.clone());
         let stopped = fake.run(|m| run_stop(&mut app, &run.id, m)).unwrap();
@@ -640,9 +669,24 @@ pub(crate) mod tests {
             ),
             ("an unreadable table", 5001, Shows { rows: None, ..own.clone() }, "process table"),
             ("reused after the check", 5001, own.clone(), "changed or ended"),
+            ("no start on record", 5001, own.clone(), "no start time"),
+            (
+                "an agent program started at another moment",
+                5001,
+                Shows {
+                    rows: Some(vec![Row { args: "claude --chrome-native-host".into(), ..claude(5001, after) }]),
+                    ..own.clone()
+                },
+                "another process",
+            ),
         ];
         for (what, pid, shows, why) in cases {
-            let run = run_with(&mut app, pid);
+            let born = match what {
+                "no start on record" => None,
+                "an agent program started at another moment" => Some(after.plus(std::time::Duration::from_secs(60))),
+                _ => Some(after),
+            };
+            let run = run_with(&mut app, pid, born);
             let fake = match what {
                 "reused after the check" => Fake::changing(
                     shows,
