@@ -80,14 +80,19 @@ fn clone(env: &Env) -> (String, String) {
     (first, git(&dir, &["rev-parse", "HEAD"]))
 }
 
-/// A CI wait's refresh reads the clones before its write, so the write runs no git while it holds the lock.
+/// A CI wait's refresh runs no git and fetches nothing while it holds the write lock: what the write asks of GitHub's
+/// commits is fetched after it, off the lock, and a read before it (`sync::warm`) answers it ahead.
 #[test]
 fn a_wait_refresh_runs_no_git_under_the_write_lock() {
     let mut env = Env::new("sync-lock-no-git");
     let (first, head) = clone(&env);
+    // "GitHub" is the clone itself; a test build keeps its throwaway fetch folders beside it.
+    let remote = env.dir.join("clones").join("acme-app");
+    env.cfg.gh.git_remote = Some(remote.to_string_lossy().into_owned());
+    let probes = std::path::PathBuf::from(format!("{}.probes", remote.display()));
     let work = env.work("Invoices");
     refresh(&mut env, &response(vec![node(7, &work, &first)]), 7);
-    // A review of the PR's first head: once the PR moves on, the merge check asks the clone whether it carries.
+    // A review of the PR's first head: once the PR moves on, the merge check asks whether the new head carries it.
     let review = EvidenceAdd {
         work_id: work.clone(),
         kind: EvidenceKind::Review,
@@ -100,19 +105,20 @@ fn a_wait_refresh_runs_no_git_under_the_write_lock() {
     };
     env.as_(&human(), |tx, ctx| ops::evidence::add(tx, ctx, &review));
     let resp = response(vec![node(7, &work, &head)]);
+    let before = cmd::git_runs_here();
     refresh(&mut env, &resp, 7);
-
+    assert_eq!(cmd::git_runs_here(), before, "the write ran git under the lock");
+    assert!(!probes.exists(), "the write fetched from GitHub under the lock");
     let (cfg, now) = (env.cfg.clone(), env.now());
+    loom::gh::heads::answer_pending(&cfg);
+    assert!(probes.exists(), "what the write asked is fetched after it");
+
     let memo = cmd::git_memo();
     env.db_read(|r| sync::warm(r, &cfg, &resp, now));
     let before = cmd::git_runs_here();
     refresh(&mut env, &resp, 7);
-    assert_eq!(cmd::git_runs_here(), before, "the write ran git under the lock");
+    assert_eq!(cmd::git_runs_here(), before, "after the read before it, the write ran git under the lock");
     drop(memo);
-
-    let before = cmd::git_runs_here();
-    refresh(&mut env, &resp, 7);
-    assert!(cmd::git_runs_here() > before, "without the read before it, the write reads the clone itself");
 }
 
 /// One PR's write stays under a second on a store with as many PRs as a busy owner's.

@@ -87,6 +87,21 @@ pub fn share_qa_deploys(tx: &mut dyn Tx, ctx: &Ctx, pr: &Pr, to: &str) -> Result
     Ok(out.into_iter().map(|(_, r)| r).collect())
 }
 
+/// Reads, before the write, what adding `input` asks of GitHub's commits (a review's short ids, a QA verification's
+/// carrier PRs): the write holds the lock and fetches nothing, so it then finds these answers. Only a speed-up: a
+/// failure here leaves the write to refuse as it would.
+pub fn warm(r: &dyn Reader, ctx: &Ctx, input: &EvidenceAdd) {
+    match input.kind {
+        EvidenceKind::Review => {
+            let _ = short_review_ids(r, ctx.cfg, &input.work_id, input.reference.as_deref());
+        }
+        EvidenceKind::QaVerified if input.ok => {
+            let _ = undeployed_merges(r, ctx, &input.work_id);
+        }
+        _ => {}
+    }
+}
+
 pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> {
     need_work(tx, &input.work_id)?;
     if let Some(n) = input.proof_n

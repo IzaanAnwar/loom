@@ -118,6 +118,8 @@ fn evidence(
         ok: true,
         flags: flags.iter().map(|f| f.to_string()).collect(),
     };
+    // The read `loom evidence add` runs first, for what the write will ask of GitHub's commits.
+    env.read_as(who, |r, ctx| Ok(ops::evidence::warm(r, ctx, &input)))?;
     env.try_as(who, Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &input))
 }
 
@@ -177,7 +179,8 @@ fn the_train(env: &mut Env) -> train::Train {
 
 /// The owner's merge check of `pr`.
 fn gate_check(env: &mut Env, pr: &str) -> GateCheck {
-    env.try_as(&human(), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(pr), GateFor::Merge)).unwrap()
+    // A read, as `loom gate check` runs it.
+    env.read_as(&human(), |r, ctx| ops::gate::check(r, ctx, None, Some(pr), GateFor::Merge)).unwrap()
 }
 
 fn ready(env: &mut Env, pr: &str) -> ops::merge::Readiness {

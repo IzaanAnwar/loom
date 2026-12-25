@@ -1625,6 +1625,8 @@ fn a_doctored_clone_cannot_make_a_review_carry() {
     let sneaky = git(&work, &["rev-parse", "HEAD"]);
     git(&work, &["push", "-q", "origin", &format!("{merged}:refs/heads/clean-merge")]);
     git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/560/head"]);
+    // The clone holds every commit, as one an agent works in would; the gate never reads it.
+    git(&clone, &["fetch", "-q", "origin", "+refs/pull/560/head:refs/pr"]);
     let refused = |env: &mut Env, how: &str| {
         sync(env, &w, Pull { head: &sneaky, base: &base, ..Pull::default() });
         let c = check_as(env, &session("s1"), PR);
