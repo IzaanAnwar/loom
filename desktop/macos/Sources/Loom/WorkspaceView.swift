@@ -40,6 +40,7 @@ struct WorkspaceView: View {
         // The first click on the window, coming from another app, also works the control under it.
         .allowsWindowActivationEvents(true)
         .sheet(isPresented: $model.create) { NewItemView(model: model) }
+        .sheet(item: $model.previewedHit) { hit in SearchPreview(model: model, hit: hit) }
         .sheet(item: $model.healthSheet) { which in
             switch which {
             case .clean: CleanSheet(model: model) { model.healthSheet = nil }
