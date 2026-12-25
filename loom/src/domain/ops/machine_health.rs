@@ -1,12 +1,12 @@
 //! The Mac app's health strip: free disk against the floor heavy runs wait for, memory and swap, load, each model
 //! account's week and the heavy-run slots in use, each with the limit loom holds it to. Whether a reading is near its
-//! limit is the app's to show; whether a heavy run may start is loom's (`health::verdict`).
+//! limit is the app's to show; whether one is over it, and whether a heavy run may start, is loom's (`health::admit`).
 
 use serde::Serialize;
 
 use super::Ctx;
 use crate::clock::Ts;
-use crate::domain::health::{Facts, verdict};
+use crate::domain::health::{Check, Facts, admit};
 use crate::domain::model::AccountUsage;
 use crate::error::Result;
 use crate::store::Reader;
@@ -25,9 +25,11 @@ pub struct Health {
     /// The weekly use at which loom stops starting work on an account.
     pub weekly_stop_pct: f64,
     pub heavy: Slots,
-    /// Whether a heavy run may start now; `why` names the limits crossed when not.
+    /// Whether another heavy run may start now, with the runs already going; `why` names the limits crossed when not.
     pub ok: bool,
     pub why: String,
+    /// loom's own check of each reading (disk, memory, swap, load) for that start: the strip shows these as over.
+    pub checks: Vec<Check>,
     /// loom's own processes left running with nobody waiting on them (`host::idle`).
     pub idle: usize,
 }
@@ -66,8 +68,8 @@ pub struct Slots {
 /// The strip for `facts` read from the host, the disk's size, and how many leftover processes it found.
 pub fn view(r: &dyn Reader, ctx: &Ctx, facts: &Facts, disk_total: Option<u64>, idle: usize) -> Result<Health> {
     let guard = &ctx.cfg.guard;
-    let v = verdict(facts, guard);
     let held = super::lock::held(r, "heavy", ctx.now)?.len() as u32;
+    let v = admit(facts, guard, held);
     Ok(Health {
         at: ctx.now,
         disk: Disk {
@@ -89,6 +91,7 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, facts: &Facts, disk_total: Option<u64>, i
         heavy: Slots { held, slots: super::lock::holders(r, ctx.cfg, "heavy")? },
         ok: v.ok,
         why: v.why,
+        checks: v.checks,
         idle,
     })
 }

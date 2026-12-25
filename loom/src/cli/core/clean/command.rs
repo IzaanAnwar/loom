@@ -38,9 +38,9 @@ pub(in crate::cli::core) fn cut_words(after: Duration) -> String {
     format!("gave no answer within {} s and was stopped", after.as_secs())
 }
 
-/// Runs `prog` in a process group of its own; past `deadline` the group is killed.
+/// Runs `prog`, by the path `on_path` finds it at, in a process group of its own; past `deadline` the group is killed.
 pub(in crate::cli::core) fn run_for(dir: Option<&Path>, prog: &str, args: &[&str], deadline: Duration) -> Ran {
-    let mut c = Command::new(prog);
+    let mut c = Command::new(on_path(prog).map_or_else(|| prog.into(), std::ffi::OsString::from));
     c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(path) = search_path() {
         c.env("PATH", path);
@@ -158,33 +158,39 @@ fn record(log: &Path, prog: &str, args: &[&str]) -> Ran {
     if wrote.is_ok() { Ran::Done(String::new()) } else { Ran::Failed }
 }
 
-/// Folders the cleanup tools are installed in that an app opened from the Finder has no `PATH` for.
-#[cfg(not(any(test, feature = "test-fault")))]
+/// Folders the cleanup tools are installed in that an app opened from the Finder has no `PATH` for: those only an
+/// admin can write first, then Homebrew's, then the user's own.
 const TOOL_DIRS: &[&str] = &[
+    "/usr/local/go/bin",
+    "/Applications/Docker.app/Contents/Resources/bin",
     "/opt/homebrew/bin",
     "/usr/local/bin",
-    "/usr/local/go/bin",
-    "~/Library/pnpm",
-    "~/.local/bin",
+    "~/.docker/bin",
     "~/.orbstack/bin",
-    "/Applications/Docker.app/Contents/Resources/bin",
+    "~/Library/pnpm",
 ];
+
+/// `path`, then each folder of `extra` it lacks, `~/` taken from `home`.
+fn with_dirs(path: &std::ffi::OsStr, extra: &[&str], home: &Path) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(path).collect();
+    for dir in extra {
+        let dir = dir.strip_prefix("~/").map_or_else(|| std::path::PathBuf::from(dir), |rest| home.join(rest));
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).ok()
+}
 
 /// `PATH` and then the usual tool folders, for finding a tool and for what it runs (pnpm runs node). A test build
 /// keeps its `PATH` as it is, so only the stand-in's fakes are ever found.
 pub(in crate::cli::core) fn search_path() -> Option<std::ffi::OsString> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    #[cfg(not(any(test, feature = "test-fault")))]
-    let path = {
+    let path = if cfg!(any(test, feature = "test-fault")) {
+        path
+    } else {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-        let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
-        for dir in TOOL_DIRS {
-            let dir = dir.strip_prefix("~/").map_or_else(|| std::path::PathBuf::from(dir), |rest| home.join(rest));
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-        std::env::join_paths(dirs).ok()?
+        with_dirs(&path, TOOL_DIRS, &home)?
     };
     (!path.is_empty()).then_some(path)
 }
@@ -198,6 +204,18 @@ pub(in crate::cli::core) fn on_path(prog: &str) -> Option<std::path::PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// The tool folders come after `PATH`, admin-only ones first, each once, and never a user's general bin folder.
+    #[test]
+    fn tool_folders_follow_path() {
+        let home = Path::new("/Users/sam");
+        let path = with_dirs(std::ffi::OsStr::new("/usr/bin:/opt/homebrew/bin"), TOOL_DIRS, home).unwrap();
+        let dirs: Vec<String> = std::env::split_paths(&path).map(|d| d.display().to_string()).collect();
+        assert_eq!(dirs[..3], ["/usr/bin", "/opt/homebrew/bin", "/usr/local/go/bin"]);
+        assert_eq!(dirs.iter().filter(|d| *d == "/opt/homebrew/bin").count(), 1);
+        assert!(dirs.contains(&"/Users/sam/Library/pnpm".to_string()));
+        assert!(!dirs.iter().any(|d| d.ends_with(".local/bin")));
+    }
 
     fn script(name: &str, body: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("loom-clean-cmd-{name}-{}", std::process::id()));

@@ -187,17 +187,19 @@ pub fn list() -> Vec<Idle> {
 /// Stops the listed processes that are still loom's leftovers when read again now, each with everything under it:
 /// a polite stop first, then a kill for what is still there after a few seconds. Any other pid is kept, with why.
 pub fn stop(pids: &[u32]) -> Stopped {
-    stop_in(table(), pids)
+    stop_in(table(), pids, &table, GRACE)
 }
 
-fn stop_in(rows: Option<Vec<Row>>, pids: &[u32]) -> Stopped {
+/// Stops each of `pids` that `rows` shows as a leftover, with its children: SIGTERM, then after `grace` SIGKILL to
+/// those still running, each checked again in `reread` first so a pid taken by a new process since is left alone.
+fn stop_in(rows: Option<Vec<Row>>, pids: &[u32], reread: &dyn Fn() -> Option<Vec<Row>>, grace: Duration) -> Stopped {
     let Some(rows) = rows else {
         let kept = pids.iter().map(|&pid| Kept { pid, why: "the process table could not be read".into() }).collect();
         return Stopped { stopped: Vec::new(), kept };
     };
     let idle = find(&rows, std::process::id());
     let mut out = Stopped::default();
-    let mut going = Vec::new();
+    let mut going: Vec<u32> = Vec::new();
     for &pid in pids {
         match idle.iter().find(|i| i.pid == pid) {
             Some(i) => {
@@ -211,12 +213,25 @@ fn stop_in(rows: Option<Vec<Row>>, pids: &[u32]) -> Stopped {
     for &pid in &going {
         signal(pid, Signal::Stop);
     }
-    let until = Instant::now() + GRACE;
+    let until = Instant::now() + grace;
     while going.iter().any(|&p| crate::sys::alive(p)) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100));
     }
-    for &pid in going.iter().filter(|&&p| crate::sys::alive(p)) {
-        signal(pid, Signal::Kill);
+    let left: Vec<u32> = going.iter().copied().filter(|&p| crate::sys::alive(p)).collect();
+    if left.is_empty() {
+        return out;
+    }
+    // The same process is one with the same command that has run at least as long as it had.
+    let before: BTreeMap<u32, &Row> = rows.iter().map(|r| (r.pid, r)).collect();
+    let now = reread().unwrap_or_default();
+    for pid in left {
+        let same = match (before.get(&pid), now.iter().find(|r| r.pid == pid)) {
+            (Some(was), Some(is)) => was.args == is.args && is.running >= was.running,
+            _ => false,
+        };
+        if same {
+            signal(pid, Signal::Kill);
+        }
     }
     out
 }
@@ -292,9 +307,53 @@ mod tests {
     /// A stop reads the table again: a pid that is no longer a leftover is kept, and nothing is signalled.
     #[test]
     fn a_pid_that_is_no_leftover_is_kept() {
-        let done = stop_in(Some(rows()), &[50, 30, 11]);
+        let none = || None;
+        let done = stop_in(Some(rows()), &[50, 30, 11], &none, GRACE);
         assert!(done.stopped.is_empty(), "{done:?}");
         assert_eq!(done.kept.iter().map(|k| k.pid).collect::<Vec<_>>(), [50, 30, 11]);
-        assert_eq!(stop_in(None, &[10]).kept[0].why, "the process table could not be read");
+        assert_eq!(stop_in(None, &[10], &none, GRACE).kept[0].why, "the process table could not be read");
+    }
+
+    /// A process of the test's own, shown to `stop_in` as a leftover heavy run: its pid, and how it ended.
+    #[cfg(unix)]
+    fn leftover(script: &str) -> (u32, Vec<Row>, std::sync::mpsc::Receiver<Option<i32>>) {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = std::process::Command::new("sh").args(["-c", script]).spawn().unwrap();
+        let pid = child.id();
+        let (tx, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait().ok().and_then(|s| s.signal()));
+        });
+        let row = Row {
+            pid,
+            ppid: 1,
+            running: Duration::from_secs(7200),
+            rss_bytes: 0,
+            args: "loom lock run heavy -- sleep".into(),
+        };
+        (pid, vec![row], ended)
+    }
+
+    /// A leftover gets SIGTERM; one that ignores it gets SIGKILL after the grace, unless its pid now names a newer
+    /// process, which is left alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_is_stopped_and_a_reused_pid_is_not_killed() {
+        let (pid, rows, ended) = leftover("sleep 30");
+        let same = rows.clone();
+        let done = stop_in(Some(rows), &[pid], &move || Some(same.clone()), Duration::from_secs(2));
+        assert_eq!(done.stopped, [pid]);
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)).unwrap(), Some(libc::SIGTERM));
+
+        let (pid, rows, ended) = leftover("trap '' TERM; exec sleep 30");
+        std::thread::sleep(Duration::from_millis(200));
+        let mut newer = rows.clone();
+        newer[0].running = Duration::from_secs(1);
+        stop_in(Some(rows.clone()), &[pid], &move || Some(newer.clone()), Duration::from_millis(300));
+        assert!(ended.recv_timeout(Duration::from_millis(500)).is_err(), "a newer process under the pid is kept");
+
+        let same = rows.clone();
+        stop_in(Some(rows), &[pid], &move || Some(same.clone()), Duration::from_millis(300));
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)).unwrap(), Some(libc::SIGKILL));
     }
 }

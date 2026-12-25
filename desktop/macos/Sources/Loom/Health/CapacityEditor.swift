@@ -2,16 +2,28 @@ import AppKit
 import SwiftUI
 
 /// The owner's limits, beside what they hold back: builders at once (or no ceiling, following the machine's measured
-/// room) and heavy runs at once, set through `capacity.set` with why. `info` is loom's `settings.get`.
+/// room) and heavy runs at once, set through `capacity.set` with why. `info` is loom's `settings.get`; until it has
+/// answered there is nothing to show, so nothing can be applied over values the owner never saw.
 struct CapacityEditor: View {
     let model: TodayModel
     let info: PageData
+
+    var body: some View {
+        if let now = info.value?["capacity"], !now.isNull {
+            CapacityLines(model: model, info: info, now: now)
+        }
+    }
+}
+
+private struct CapacityLines: View {
+    let model: TodayModel
+    let info: PageData
+    let now: JSON
     @State private var builders = 0
     @State private var heavy = 1
     @State private var why = ""
 
     var body: some View {
-        let now = info.value?["capacity"] ?? .null
         let current = now["builders"].int
         let changed = builders != (current ?? 0) || heavy != now["heavy"].int
         SettingsGroup(title: "Your limits", note: "Builders past the limit wait in the queue; heavy runs take the machine’s slots one at a time.") {
@@ -70,12 +82,20 @@ struct GuardRows: View {
                         }
                     }
                 }
-                let file = LoomToml.file(value)
-                SettingsLine(title: "Change them", detail: file?.path ?? "No loom.toml on this Mac yet") {
-                    Button("Edit in loom.toml") { if let file { NSWorkspace.shared.open(file) } }
+                if let file = LoomToml.file(value) {
+                    SettingsLine(title: "Change them", detail: file.path) {
+                        Button("Edit in loom.toml") { LoomToml.open(file) }
+                            .buttonStyle(.secondary)
+                            .help("Opens loom.toml in your editor")
+                    }
+                } else if let file = LoomToml.userFile(value) {
+                    SettingsLine(title: "Change them", detail: "No loom.toml yet. Create one at \(file.path) with these values commented out, then uncomment what you change.") {
+                        Button("Create loom.toml") {
+                            if LoomToml.create(file, guards: value["guard"]) { LoomToml.open(file) }
+                        }
                         .buttonStyle(.secondary)
-                        .off(file == nil ? "No loom.toml on this Mac yet" : nil)
-                        .help("Opens loom.toml in your editor")
+                        .help("Writes a loom.toml whose lines are all comments, and opens it")
+                    }
                 }
             }
         }
@@ -97,5 +117,42 @@ enum LoomToml {
         [settings["user_config"].string, settings["config"].string].compactMap { $0 }
             .map { URL(fileURLWithPath: $0) }
             .first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Where the owner's own loom.toml goes when there is none yet.
+    static func userFile(_ settings: JSON) -> URL? {
+        settings["user_config"].string.map { URL(fileURLWithPath: $0) }
+    }
+
+    /// A new loom.toml holding only comments, each guard at its value now, so nothing changes until the owner
+    /// uncomments a line. Never replaces a file that is there.
+    static func template(_ guards: JSON) -> String {
+        var lines = ["# loom's settings on this Mac. Each line is a comment: remove the # to change a value.", "", "[guard]"]
+        for (key, title) in GuardRows.shown where !guards[key].isNull {
+            let value = guards[key].string.map { "\"\($0)\"" } ?? guards[key].text
+            lines += ["# \(title)", "# \(key) = \(value)"]
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    static func create(_ file: URL, guards: JSON) -> Bool {
+        guard !FileManager.default.fileExists(atPath: file.path) else { return true }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(template(guards).utf8).write(to: file, options: .withoutOverwriting)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// In the app the Mac opens .toml files with, else TextEdit.
+    static func open(_ file: URL) {
+        if NSWorkspace.shared.urlForApplication(toOpen: file) != nil {
+            NSWorkspace.shared.open(file)
+        } else {
+            NSWorkspace.shared.open([file], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                    configuration: NSWorkspace.OpenConfiguration())
+        }
     }
 }

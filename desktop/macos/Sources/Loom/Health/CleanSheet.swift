@@ -50,8 +50,8 @@ struct CleanSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(report.items) { item in
-                            CleanRow(item: item, isPicked: picked.contains(item.what), done: result != nil) {
-                                if picked.contains(item.what) { picked.remove(item.what) } else { picked.insert(item.what) }
+                            CleanRow(item: item, isPicked: picked.contains(item.id), done: result != nil) {
+                                if picked.contains(item.id) { picked.remove(item.id) } else { picked.insert(item.id) }
                             }
                         }
                     }
@@ -95,12 +95,12 @@ struct CleanSheet: View {
     }
 
     private var selectedBytes: Int64 {
-        (preview?.items ?? []).filter { picked.contains($0.what) && !$0.atMost }.reduce(0) { $0 + $1.bytes }
+        (preview?.items ?? []).filter { picked.contains($0.id) && !$0.atMost }.reduce(0) { $0 + $1.bytes }
     }
 
     private func total(_ report: CleanReport) -> String {
         let sure = selectedBytes
-        let maybe = report.items.filter { picked.contains($0.what) && $0.atMost }.reduce(0) { $0 + $1.bytes }
+        let maybe = report.items.filter { picked.contains($0.id) && $0.atMost }.reduce(0) { $0 + $1.bytes }
         let picks = plural(picked.count, "item")
         return maybe > 0 ? "\(picks): at least \(MachineHealth.bytes(Double(sure))), up to \(MachineHealth.bytes(Double(maybe))) more"
                          : "\(picks): \(MachineHealth.bytes(Double(sure)))"
@@ -122,7 +122,7 @@ struct CleanSheet: View {
     private func show(_ value: JSON?) {
         guard let value, result == nil else { return }
         let report = CleanReport(value)
-        if report != preview { picked = Set(report.items.filter(\.canGo).map(\.what)) }
+        if report != preview { picked = Set(report.items.filter(\.canGo).map(\.id)) }
         preview = report
     }
 
@@ -162,7 +162,6 @@ private struct CleanRow: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
-        .opacity(item.canGo || done ? 1 : 0.7)
         .help(item.what)
         .accessibilityElement(children: .combine)
     }
@@ -186,6 +185,8 @@ nonisolated struct CleanReport: Equatable, Sendable {
 }
 
 nonisolated struct CleanItem: Identifiable, Equatable, Sendable {
+    /// What `clean.apply` names it by.
+    let id: String
     let kind: String
     let what: String
     let bytes: Int64
@@ -195,11 +196,10 @@ nonisolated struct CleanItem: Identifiable, Equatable, Sendable {
     let error: String?
     let skipped: String?
 
-    var id: String { what }
-
     init(_ json: JSON) {
         kind = json["kind"].text
         what = json["what"].text
+        id = json["id"].string ?? what
         bytes = Int64(json["bytes"].double ?? 0)
         atMost = json["at_most"].bool
         why = json["why"].text
@@ -211,21 +211,26 @@ nonisolated struct CleanItem: Identifiable, Equatable, Sendable {
     /// Neither left alone this time nor failed.
     var canGo: Bool { skipped == nil && error == nil }
 
-    /// A folder by its last part; a cache by its name.
+    /// A folder by its last part; a cache by its name; build output by the worktree it was built for and where.
     var title: String {
-        let name = what.split(separator: "/").last.map(String.init) ?? what
+        let last = { (path: Substring) in path.split(separator: "/").last.map(String.init) ?? String(path) }
         switch kind {
-        case "worktree": return "Worktree \(name)"
-        case "build": return "Build folder \(name)"
-        case "units": return "Build output: \(name)"
+        case "worktree": return "Worktree \(last(what[...]))"
+        case "build": return "Build folder \(last(what[...]))"
+        case "kept": return "No longer safe to remove"
+        case "units":
+            if what.hasPrefix("shared ") { return "Shared build folder \(last(what.dropFirst(7)))" }
+            guard let split = what.range(of: " in ") else { return "Build output \(last(what[...]))" }
+            return "Build output of \(last(what[..<split.lowerBound])) (\(last(what[split.upperBound...])))"
         default: return what.prefix(1).uppercased() + what.dropFirst()
         }
     }
 
+    /// Why it is safe, or why it stays. A worktree's reason starts with its branch, whose case is kept.
     var detail: String {
         if let error { return error.prefix(1).uppercased() + error.dropFirst() }
-        if let skipped { return "Left alone now: \(skipped)" }
-        return why.prefix(1).uppercased() + why.dropFirst()
+        if let skipped { return kind == "kept" ? skipped.prefix(1).uppercased() + skipped.dropFirst() : "Left alone now: \(skipped)" }
+        return kind == "worktree" ? why : why.prefix(1).uppercased() + why.dropFirst()
     }
 
     var sizeWords: String {

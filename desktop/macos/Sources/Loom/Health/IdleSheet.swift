@@ -74,7 +74,7 @@ struct IdleSheet: View {
             Spacer()
             if stopped == nil {
                 Button("Cancel", action: close).buttonStyle(.secondary).keyboardShortcut(.cancelAction)
-                ActionButton("Stop \(picked.count)") { await stop() }
+                ActionButton("Stop \(plural(picked.count, "Process", "Processes"))") { await stop() }
                     .buttonStyle(.primary)
                     .keyboardShortcut(.defaultAction)
                     .off(picked.isEmpty ? "Pick at least one process" : nil)

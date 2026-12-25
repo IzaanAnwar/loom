@@ -267,7 +267,11 @@ struct AgentsCapacity: View {
         _data = State(initialValue: PageData(Self.reading, answered: model))
         _team = State(initialValue: PageData(.teamGet, answered: model))
         _info = State(initialValue: PageData(.settingsGet, answered: model))
+        _health = State(initialValue: PageData(PageRead.health, answered: model))
     }
+
+    /// The machine's own verdict, so the headline never says there is room while heavy runs wait on it.
+    @State private var health: PageData
 
     /// loom's people list, so a pool or account goes by its person's name as on every other page.
     @State private var team: PageData
@@ -292,8 +296,9 @@ struct AgentsCapacity: View {
             let full = limits.filter { $0["status"].string == "full" }
             InsightsColumn {
                 HealthStrip(model: model).padding(.bottom, 18)
-                PageHeadline(title: full.isEmpty ? "There is room for more work"
-                                 : "No room left: \(full.map { inLine($0["name"].text) }.joined(separator: " and "))",
+                let machineOK = health.value.map { $0["ok"].isNull || $0["ok"].bool } ?? true
+                PageHeadline(title: !full.isEmpty ? "No room left: \(full.map { inLine($0["name"].text) }.joined(separator: " and "))"
+                                 : machineOK ? "There is room for more work" : "Builders have room; heavy runs wait on this Mac",
                              lead: "New builders wait while a limit is full; heavy runs go one at a time.")
                 SectionLabel("Limits", top: 0)
                 ForEach(limits, id: \.["name"]) { limit in
@@ -314,8 +319,10 @@ struct AgentsCapacity: View {
                     .padding(.vertical, 8)
                     .accessibilityElement(children: .combine)
                 }
-                CapacityEditor(model: model, info: info).padding(.top, 18)
-                GuardRows(info: info).padding(.top, 18)
+                if info.value != nil {
+                    CapacityEditor(model: model, info: info).padding(.top, 18)
+                    GuardRows(info: info).padding(.top, 18)
+                }
                 let accounts = capacity["accounts"].array
                 if !accounts.isEmpty {
                     SectionLabel("Model accounts this week")
@@ -358,6 +365,7 @@ struct AgentsCapacity: View {
         }
         .keepsFresh(data, model, every: 6)
         .keepsFresh(team, model, every: 300)
+        .keepsFresh(health, model, every: 30)
         .keepsFresh(info, model, every: 30)
     }
 }

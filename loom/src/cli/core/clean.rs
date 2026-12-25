@@ -34,7 +34,9 @@ pub struct CleanArgs {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Item {
-    /// worktree, build, cache, units.
+    /// Names it to `clean.apply`: its `what`, but for build units its worktree and reason too.
+    pub id: String,
+    /// worktree, build, cache, units, or kept (named to `clean.apply` but no longer safe to remove).
     pub kind: &'static str,
     pub what: String,
     /// Its size before removal.
@@ -58,9 +60,11 @@ pub struct Item {
 
 impl Item {
     fn new(kind: &'static str, what: impl Into<String>, bytes: u64, why: impl Into<String>) -> Item {
+        let what = what.into();
         Item {
+            id: what.clone(),
             kind,
-            what: what.into(),
+            what,
             bytes,
             at_most: false,
             why: why.into(),
@@ -266,7 +270,8 @@ fn caches(busy: Option<String>) -> Vec<Item> {
         items.extend(installed.map(|(_, item)| skip(item, why.clone())));
     } else {
         match run(None, "go", &["env", "GOCACHE"]) {
-            Ran::Done(dir) if !dir.is_empty() => items.push(sized(go, &dir, false)),
+            // `off` when the cache is turned off: nothing to free.
+            Ran::Done(dir) if !dir.is_empty() && dir != "off" => items.push(sized(go, &dir, false)),
             Ran::Cut(after) => items.push(skip(go, format!("`go env` {}", cut_words(after)))),
             _ => {}
         }
@@ -401,9 +406,17 @@ pub fn clean(app: &mut App, apply: bool) -> Result<Report> {
     clean_with(app, apply, true, None)
 }
 
-/// `clean --apply` limited to the items listed by `what` (as a preview showed them); the rest stay.
+/// `clean --apply` limited to the items named by `id` (as a preview listed them); the rest stay. One that is no
+/// longer safe to remove is reported as kept.
 pub fn clean_only(app: &mut App, only: &[String]) -> Result<Report> {
-    clean_with(app, true, true, Some(only))
+    let mut report = clean_with(app, true, true, Some(only))?;
+    let gone: Vec<String> = only.iter().filter(|id| !report.items.iter().any(|i| &i.id == *id)).cloned().collect();
+    for id in gone {
+        let mut kept = Item::new("kept", id, 0, "it changed since the preview");
+        kept.skipped = Some("no longer safe to remove; kept".into());
+        report.items.push(kept);
+    }
+    Ok(report)
 }
 
 fn clean_with(app: &mut App, apply: bool, worktrees_too: bool, only: Option<&[String]>) -> Result<Report> {
@@ -414,7 +427,7 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool, only: Option<&[St
     let cap = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.shared_keep_gb"))?;
     items.extend(trim_items(&scans, cap));
     if let Some(only) = only {
-        items.retain(|i| only.contains(&i.what));
+        items.retain(|i| only.contains(&i.id));
     }
     if !apply {
         let sum = |at_most: bool| items.iter().filter(|i| i.at_most == at_most && counts(i)).map(|i| i.bytes).sum();
@@ -423,18 +436,25 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool, only: Option<&[St
     for item in items.iter_mut().filter(|i| i.kind != UNITS) {
         remove(item, &app.cfg);
     }
-    let mut units_freed = 0;
+    // Only the listed units go when items were named; a plain `--apply` also takes what an interrupted removal left.
+    let mut unlisted = 0;
     if let Some(why) = command::refused() {
         for item in items.iter_mut().filter(|i| i.kind == UNITS) {
             item.error = Some(format!("not removed: {why}"));
             item.bytes = 0;
         }
     } else if items.iter().any(|i| i.kind == UNITS) {
-        let freed = cargo::reclaim(app, u64::MAX)?;
+        let ids: std::collections::BTreeSet<String> =
+            items.iter().filter(|i| i.kind == UNITS).map(|i| i.id.clone()).collect();
+        let freed = cargo::reclaim(app, u64::MAX, only.map(|_| &ids))?;
         crate::errln!("loom clean: freed {} build units ({})", freed.units.len(), size_words(freed.bytes));
-        units_freed = freed.bytes;
+        for item in items.iter_mut().filter(|i| i.kind == UNITS) {
+            item.freed_bytes = Some(freed.by_item.get(&item.id).copied().unwrap_or(0));
+        }
+        unlisted =
+            freed.bytes.saturating_sub(freed.by_item.iter().filter(|(id, _)| ids.contains(*id)).map(|(_, b)| b).sum());
     }
-    let freed_bytes = items.iter().filter_map(|i| i.freed_bytes).sum::<u64>() + units_freed;
+    let freed_bytes = items.iter().filter_map(|i| i.freed_bytes).sum::<u64>() + unlisted;
     Ok(Report { applied: true, freed_bytes, up_to_bytes: 0, items })
 }
 
@@ -448,7 +468,7 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
         .filter_map(|t| {
             let why = t.stale.clone()?;
             let bytes = crate::host::usage::dir_bytes(&t.target);
-            Some(Item::new(UNITS, format!("shared {}", t.target.display()), bytes, format!("the whole folder: {why}")))
+            Some(Item::new(UNITS, cargo::folder_id(&t.target), bytes, format!("the whole folder: {why}")))
         })
         .collect();
     let kept: Vec<PathBuf> = scans.iter().filter(|t| t.shared && t.stale.is_none()).map(|t| t.target.clone()).collect();
@@ -462,32 +482,35 @@ fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
         let why = format!(
             "{n} of the workspace's own build outputs past the {cap_gb} GB all shared folders keep, least recently used"
         );
-        Item::new(UNITS, format!("shared {}", target.display()), bytes, why)
+        Item::new(UNITS, cargo::folder_id(&target), bytes, why)
     }));
     items
 }
 
 /// loom's provably unused build units, one line per worktree and reason.
 fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
-    let mut groups: std::collections::BTreeMap<(String, String, bool), (u64, usize)> = Default::default();
+    let mut groups: std::collections::BTreeMap<String, (String, String, bool, u64, usize)> = Default::default();
     for t in scans {
         for r in &t.scan.reclaimable {
-            let why = match (r.incremental, r.superseded) {
-                (true, _) => "compiler cache (incremental/) no current build uses".to_string(),
-                (false, true) => "superseded by a newer build".to_string(),
-                (false, false) => r.why.clone(),
-            };
+            let what = format!("{} in {}", r.worktree, t.target.display());
             let e =
-                groups.entry((format!("{} in {}", r.worktree, t.target.display()), why, r.incremental)).or_default();
-            e.0 += r.bytes;
-            e.1 += 1;
+                groups.entry(cargo::unit_id(&t.target, r)).or_insert((what, cargo::unit_why(r), r.incremental, 0, 0));
+            e.3 += r.bytes;
+            e.4 += 1;
         }
     }
     let mut items: Vec<Item> = groups
         .into_iter()
-        .map(|((what, why, cache), (bytes, n))| {
-            let n = if cache { format!("{n} folder(s)") } else { format!("{n} build unit(s)") };
-            Item::new(UNITS, what, bytes, format!("{n}: {why}"))
+        .map(|(id, (what, why, cache, bytes, n))| {
+            let n = match (cache, n) {
+                (true, 1) => "1 folder".to_string(),
+                (true, n) => format!("{n} folders"),
+                (false, 1) => "1 build unit".to_string(),
+                (false, n) => format!("{n} build units"),
+            };
+            let mut item = Item::new(UNITS, what, bytes, format!("{n}: {why}"));
+            item.id = id;
+            item
         })
         .collect();
     let unknown: u64 = scans.iter().map(|t| t.scan.owner_unknown).sum();
@@ -648,7 +671,7 @@ pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
         remove(item, &app.cfg);
     }
     let mut freed: u64 = items.iter().filter(|i| counts(i)).map(|i| i.bytes).sum();
-    match cargo::reclaim(app, enough.saturating_sub(freed)) {
+    match cargo::reclaim(app, enough.saturating_sub(freed), None) {
         Ok(f) => {
             freed += f.bytes;
             if f.bytes > 0 {

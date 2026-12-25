@@ -4,9 +4,8 @@ import SwiftUI
 /// the heavy-run slots. Calm, it is one quiet line; once a reading nears its limit, that reading leads in the waits
 /// orange (red past the limit) with what to do about it.
 struct HealthStrip: View {
-    let model: TodayModel
+    @Bindable var model: TodayModel
     @State private var data: PageData
-    @State private var sheet: HealthSheet?
 
     /// How often the strip reads the machine again: disk and memory move without anything happening in loom.
     static let every: Duration = .seconds(30)
@@ -19,7 +18,7 @@ struct HealthStrip: View {
     var body: some View {
         Group {
             if let value = data.value {
-                HealthStripBody(health: MachineHealth(value), sheet: $sheet)
+                HealthStripBody(health: MachineHealth(value), sheet: $model.healthSheet)
             }
         }
         .onAppear { data.seed(model) }
@@ -29,14 +28,9 @@ struct HealthStrip: View {
                 try? await Task.sleep(for: Self.every)
             }
         }
-        .sheet(item: $sheet) { which in
-            Group {
-                switch which {
-                case .clean: CleanSheet(model: model) { sheet = nil }
-                case .idle: IdleSheet(model: model) { sheet = nil }
-                }
-            }
-            .onDisappear { Task { await data.load(model) } }
+        // A sheet closed: what it freed or stopped shows at once.
+        .onChange(of: model.healthSheet) { _, open in
+            if open == nil { Task { await data.load(model) } }
         }
     }
 }
@@ -48,13 +42,42 @@ enum HealthSheet: String, Identifiable {
 }
 
 /// The strip drawn from one reading of the machine; split out so a picture can be drawn from a stand-in answer.
+/// Calm, it is one quiet line; once a reading nears its limit it grows into a card that leads with that reading.
 struct HealthStripBody: View {
     let health: MachineHealth
     @Binding var sheet: HealthSheet?
 
     var body: some View {
+        if health.level == .calm && health.heavyOK {
+            calm
+        } else {
+            card
+        }
+    }
+
+    /// One line: a check mark, every reading's value, and a quiet way to free space.
+    private var calm: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle").font(Glyph.lock).foregroundStyle(Ink.secondary).accessibilityHidden(true)
+            Text("This Mac is fine").foregroundStyle(Ink.secondary)
+            Text(health.summary).foregroundStyle(Ink.tertiary).monospacedDigit().lineLimit(1).truncationMode(.tail)
+                .help(health.readings.map(\.sentence).joined(separator: "\n"))
+            Spacer(minLength: 8)
+            if health.idle > 0 { idleButton.buttonStyle(.link).controlSize(.small) }
+            Button("Free Up Space…") { sheet = .clean }
+                .buttonStyle(.link)
+                .controlSize(.small)
+                .help("See what loom can remove safely, and how much each frees")
+        }
+        .font(TextStyle.callout)
+        .frame(minHeight: 22)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("This Mac is fine. " + health.readings.map(\.sentence).joined(separator: " "))
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let worst = health.worst { lead(worst) }
+            if let worst = health.worst { lead(worst) } else { waiting }
             HStack(alignment: .center, spacing: 12) {
                 Wrap(spacing: 4) {
                     ForEach(health.readings.filter { $0.id != health.worst?.id }) { HealthChip(reading: $0) }
@@ -73,13 +96,12 @@ struct HealthStripBody: View {
 
     private var fill: Color {
         switch health.level {
-        case .calm: Ink.fill
-        case .near: Ink.askFill
+        case .calm, .near: Ink.askFill
         case .over: Ink.badFill
         }
     }
 
-    private var line: Color { health.level == .calm ? .clear : HealthChip.ink(health.level).opacity(0.35) }
+    private var line: Color { HealthChip.ink(max(health.level, .near)).opacity(0.35) }
 
     /// The reading that needs a look, said in full.
     private func lead(_ reading: HealthReading) -> some View {
@@ -93,24 +115,36 @@ struct HealthStripBody: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(reading.sentence)
+        .accessibilityLabel(reading.sentence + (health.heavyOK ? "" : " Heavy runs are waiting now."))
+    }
+
+    /// loom holds heavy runs back though no reading on the strip is past its limit (the builds' own memory need).
+    private var waiting: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: HealthChip.symbol(.over)).font(Glyph.banner).foregroundStyle(Ink.bad).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Heavy runs are waiting").font(TextStyle.headline).foregroundStyle(Ink.label)
+                Text(health.why).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func leadDetail(_ reading: HealthReading) -> String {
         let limit = reading.limit.prefix(1).uppercased() + reading.limit.dropFirst()
-        if reading.id == "disk", !health.heavyOK { return "\(limit). Heavy runs are waiting now." }
-        return "\(limit)."
+        return health.heavyOK ? "\(limit)." : "\(limit). Heavy runs are waiting now."
+    }
+
+    private var idleButton: some View {
+        Button("Stop \(health.idle) Idle…") { sheet = .idle }
+            .help("loom’s own processes left running with nobody waiting on them")
+            .accessibilityLabel("Stop \(plural(health.idle, "idle process", "idle processes"))")
     }
 
     @ViewBuilder
     private var actions: some View {
         HStack(spacing: 8) {
-            if health.idle > 0 {
-                Button("Stop \(health.idle) Idle…") { sheet = .idle }
-                    .buttonStyle(.secondary)
-                    .help("loom’s own processes left running with nobody waiting on them")
-                    .accessibilityLabel("Stop \(plural(health.idle, "idle process", "idle processes"))")
-            }
+            if health.idle > 0 { idleButton.buttonStyle(.secondary) }
             let diskShort = (health.disk?.level ?? .calm) > .calm
             Button("Free Up Space…") { sheet = .clean }
                 .buttonStyle(diskShort ? .primary : .secondary)

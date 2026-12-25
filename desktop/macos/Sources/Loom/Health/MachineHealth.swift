@@ -22,6 +22,8 @@ nonisolated struct HealthReading: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     let value: String
+    /// The value alone, for the one-line summary of a calm Mac.
+    let short: String
     /// What the limit is, in words: "builds wait under 10 GB".
     let limit: String
     /// How much of the limit is used, 0 to 1 and past it; nil for a reading with no meter.
@@ -32,8 +34,8 @@ nonisolated struct HealthReading: Identifiable, Equatable, Sendable {
     var sentence: String { "\(title): \(value), \(level.word). \(limit.prefix(1).uppercased() + limit.dropFirst())." }
 }
 
-/// The strip's facts from loom's `health.get`, and when each counts as near its limit. A reading turns near well
-/// before loom holds anything back, so the owner can act while it is still cheap.
+/// The strip's facts from loom's `health.get`. Whether a reading is over its limit is loom's own check (the one that
+/// holds heavy runs back); the app only adds a near band before it, so the owner can act while it is still cheap.
 nonisolated struct MachineHealth: Equatable, Sendable {
     /// Disk is near its floor under one and a half times the floor.
     static let diskNear = 1.5
@@ -52,6 +54,10 @@ nonisolated struct MachineHealth: Equatable, Sendable {
     let why: String
     let diskFree: Double?
     let diskFloor: Double
+    /// The other readings in one quiet line, for a Mac with nothing near a limit.
+    var summary: String {
+        readings.map { "\($0.title) \($0.short)" }.joined(separator: " · ")
+    }
 
     var level: HealthLevel { readings.map(\.level).max() ?? .calm }
     /// The reading most in need of attention, when one is.
@@ -61,52 +67,66 @@ nonisolated struct MachineHealth: Equatable, Sendable {
     /// On the main actor: an account's name comes from the app's plain words.
     @MainActor init(_ json: JSON, people: [String: String] = [:]) {
         var readings: [HealthReading] = []
+        // loom's check per reading; an older loom sends none, and then the app's own limits stand in.
+        var checks: [String: JSON] = [:]
+        for check in json["checks"].array { if let name = check["name"].string { checks[name] = check } }
+        let over = { (name: String, own: Bool) -> Bool in checks[name].map { !$0["ok"].bool } ?? own }
         let disk = json["disk"]
         let floor = disk["floor_bytes"].double ?? 0
         diskFree = disk["free_bytes"].double
         diskFloor = floor
         if let free = diskFree {
             readings.append(HealthReading(
-                id: "disk", title: "Disk", value: "\(Self.bytes(free)) free",
+                id: "disk", title: "Disk", value: "\(Self.bytes(free)) free", short: "\(Self.bytes(free)) free",
                 limit: "builds wait under \(Self.bytes(floor))",
-                share: free > 0 ? min(2, floor / free) : 2, level: Self.diskLevel(free: free, floor: floor)))
+                share: free > 0 ? min(2, floor / free) : 2,
+                level: Self.level(over: over("disk", free < floor), near: free < floor * Self.diskNear)))
         }
         let memory = json["memory"]
         if let free = memory["free_pct"].double {
             let least = memory["min_free_pct"].double ?? 0
             readings.append(HealthReading(
-                id: "memory", title: "Memory", value: "\(Int(free.rounded()))% free",
+                id: "memory", title: "Memory", value: "\(Int(free.rounded()))% free", short: "\(Int(free.rounded()))% free",
                 limit: "builds wait under \(Int(least))% free",
-                share: (100 - free) / max(1, 100 - least), level: Self.memoryLevel(free: free, least: least)))
+                share: (100 - free) / max(1, 100 - least),
+                level: Self.level(over: over("memory", free < least), near: free < least + Self.memoryNearPoints)))
         }
         if let swap = memory["swap_used_bytes"].double, let most = memory["max_swap_bytes"].double {
             readings.append(HealthReading(
-                id: "swap", title: "Swap", value: Self.bytes(swap),
-                limit: "counts past \(Self.bytes(most)) while memory is short",
-                share: most > 0 ? swap / most : nil, level: swap > most ? .near : .calm))
+                id: "swap", title: "Swap", value: "\(Self.bytes(swap)) of \(Self.bytes(most))", short: Self.bytes(swap),
+                limit: "builds wait past \(Self.bytes(most)) while memory is short",
+                share: most > 0 ? swap / most : nil, level: Self.level(over: over("swap", false), near: swap > most)))
         }
         let load = json["load"]
-        if let now = load["one_minute"].double, let most = load["max"].double {
+        if let now = load["one_minute"].double, let set = load["max"].double {
+            // With a heavy run going, loom holds a second one to the core count: its check names the limit in force.
+            let most = checks["load"]?["limit"].double ?? set
+            let limit = most.rounded() == most ? "\(Int(most))" : String(format: "%.1f", most)
             readings.append(HealthReading(
-                id: "load", title: "Load", value: String(format: "%.1f", now),
-                limit: "builds wait past \(Int(most))",
-                share: most > 0 ? now / most : nil, level: Self.loadLevel(now, max: most)))
+                id: "load", title: "Load", value: String(format: "%.1f of %@", now, limit), short: String(format: "%.1f", now),
+                limit: "builds wait past \(limit)",
+                share: most > 0 ? now / most : nil,
+                level: Self.level(over: over("load", now > most), near: now > most * Self.loadNear)))
         }
         let stop = json["weekly_stop_pct"].double ?? 100
         for account in json["accounts"].array {
             let pct = account["pct"].double ?? 0
             let folder = account["account"].string ?? ""
             let stale = !account["fresh"].bool
+            // An account at its stop is full, as Capacity shows it (orange): loom starts nothing new on it.
+            let stopped = account["stopped"].bool || (!stale && pct >= stop)
+            let level = stopped ? .near : stale ? .calm : min(.near, Self.accountLevel(pct, stop: stop))
             readings.append(HealthReading(
                 id: "account:\(folder)", title: PlainWords.account(folder, people: people),
-                value: "\(Int(pct.rounded()))% this week" + (stale ? ", read a while ago" : ""),
+                value: "\(Int(pct.rounded()))% this week" + (stopped ? ", stopped" : stale ? ", read a while ago" : ""),
+                short: "\(Int(pct.rounded()))%",
                 limit: "loom stops starting work on it at \(Int(stop))%",
-                share: pct / 100, level: stale ? .calm : Self.accountLevel(pct, stop: stop)))
+                share: pct / 100, level: level))
         }
         let heavy = json["heavy"]
         if let held = heavy["held"].int, let slots = heavy["slots"].int {
             readings.append(HealthReading(
-                id: "heavy", title: "Heavy runs", value: "\(held) of \(slots)",
+                id: "heavy", title: "Heavy runs", value: "\(held) of \(slots)", short: "\(held) of \(slots)",
                 limit: "\(slots) run at once; more wait for a slot", share: slots > 0 ? Double(held) / Double(slots) : nil,
                 level: slots > 0 && held >= slots ? .near : .calm))
         }
@@ -115,6 +135,9 @@ nonisolated struct MachineHealth: Equatable, Sendable {
         heavyOK = json["ok"].isNull ? true : json["ok"].bool
         why = json["why"].string ?? ""
     }
+
+    /// Over when loom's check fails, near inside the app's band, calm otherwise.
+    static func level(over: Bool, near: Bool) -> HealthLevel { over ? .over : near ? .near : .calm }
 
     static func diskLevel(free: Double, floor: Double) -> HealthLevel {
         if free < floor { return .over }
@@ -136,11 +159,11 @@ nonisolated struct MachineHealth: Equatable, Sendable {
         return pct >= stop - accountNearPoints ? .near : .calm
     }
 
-    /// "3.7 GB", "640 MB": binary units, as Finder's disk sizes read in loom's limits.
+    /// "3.7 GB", "640 MB": decimal units, as Finder and `loom clean` show sizes.
     static func bytes(_ value: Double) -> String {
-        let gib = value / 1_073_741_824
-        if gib >= 10 { return "\(Int(gib.rounded())) GB" }
-        if gib >= 1 { return String(format: "%.1f GB", gib) }
-        return "\(Int((value / 1_048_576).rounded())) MB"
+        let gb = value / 1e9
+        if gb >= 10 { return "\(Int(gb.rounded())) GB" }
+        if gb >= 0.1 { return String(format: "%.1f GB", gb) }
+        return "\(Int((value / 1e6).rounded())) MB"
     }
 }

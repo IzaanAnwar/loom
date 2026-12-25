@@ -9,7 +9,7 @@ import Testing
 @MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["HEALTH_SHOTS"] != nil))
 struct HealthShotsTests {
     private let folder = URL(filePath: ProcessInfo.processInfo.environment["HEALTH_SHOTS"] ?? NSTemporaryDirectory())
-    private static let gib = 1_073_741_824.0
+    private static let gib = 1e9
 
     private func shoot(_ view: some View, _ name: String, width: CGFloat, height: CGFloat) throws {
         for dark in [false, true] {
@@ -75,7 +75,7 @@ struct HealthShotsTests {
 
 /// loom's core for the pictures: the strip's, clean's, idle's, capacity's and settings' reads.
 actor StandInHealth: LoomCalls {
-    private static let gib = 1_073_741_824.0
+    private static let gib = 1e9
 
     func call<T: Decodable & Sendable, Args: Encodable & Sendable>(_ op: LoomOp, arguments: Args) throws -> T {
         let answer: JSON
@@ -88,7 +88,8 @@ actor StandInHealth: LoomCalls {
                 "items": [
                     ["kind": "worktree", "what": "/Users/sam/Work/wt/billing-export", "bytes": .number(1.2 * Self.gib), "why": "billing-export merged, no changes, nobody holds it"],
                     ["kind": "build", "what": "/Users/sam/Work/wt/.target/old-spike", "bytes": .number(3.1 * Self.gib), "why": "its worktree is gone (old-spike)"],
-                    ["kind": "units", "what": "app in /Users/sam/Work/wt/.target/shared", "bytes": .number(2.0 * Self.gib), "why": "212 build unit(s): superseded by a newer build"],
+                    ["id": "units a", "kind": "units", "what": "/Users/sam/Work/wt/billing-export in /Users/sam/Work/wt/.target/shared", "bytes": .number(2.0 * Self.gib), "why": "212 build units: superseded by a newer build"],
+                    ["id": "units b", "kind": "units", "what": "/Users/sam/Work/wt/billing-export in /Users/sam/Work/wt/.target/shared", "bytes": .number(0.6 * Self.gib), "why": "4 folders: compiler cache (incremental/) no current build uses"],
                     ["kind": "cache", "what": "go build cache", "bytes": .number(3.1 * Self.gib), "why": "rebuilt on demand by the next build", "path": "/Users/sam/Library/Caches/go-build"],
                     ["kind": "cache", "what": "pnpm store", "bytes": .number(4.1 * Self.gib), "at_most": true, "why": "packages no project uses"],
                     ["kind": "cache", "what": "docker build cache", "bytes": 0, "at_most": true, "why": "older than 3 days", "skipped": "a container build is going (pid 5120)"],
