@@ -670,7 +670,11 @@ impl Bin {
     }
 
     fn hook(&self, name: &str, input: Value) -> Value {
-        let mut child = self.cmd(&["hook", name], &[]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        self.hook_with(name, input, &[])
+    }
+
+    fn hook_with(&self, name: &str, input: Value, env: &[(&str, &str)]) -> Value {
+        let mut child = self.cmd(&["hook", name], env).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         use std::io::Write;
         child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
@@ -722,19 +726,23 @@ impl Bin {
 #[test]
 fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
     let b = Bin::new("coord-resumed-process", 3);
-    b.hook(
+    // The runtime the hooks run under is this test (where no agent runs it); the pids the hooks name live under it.
+    let now = std::process::id();
+    let runtime = now.to_string();
+    let env = [("CLAUDE_PID", runtime.as_str())];
+    b.hook_with(
         "session-start",
         json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+        &env,
     );
-    let mut exited = Command::new("true").spawn().unwrap();
-    let old = exited.id();
-    exited.wait().unwrap();
-    let now = std::process::id();
+    let mut exiting = Command::new("sleep").arg("60").spawn().unwrap();
+    let old = exiting.id();
     let start = |agent: &str, pid: u32| {
-        b.hook(
+        b.hook_with(
             "subagent-start",
             json!({"session_id": "s1", "agent_id": agent, "agent_pid": pid, "agent_type": "general-purpose",
                    "hook_event_name": "SubagentStart"}),
+            &env,
         )
     };
     let state = |agent: &str| {
@@ -748,19 +756,26 @@ fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
     };
     start("ag-1", old);
     start("ag-2", old);
+    assert_eq!(tracked("ag-1"), Some(old.to_string()), "a process under the runtime");
+    exiting.kill().unwrap();
+    exiting.wait().unwrap();
     assert_eq!((state("ag-1"), state("ag-2")), ("lost".into(), "lost".into()));
     start("ag-1", now);
     assert_eq!(tracked("ag-1"), Some(now.to_string()), "SubagentStart of a run loom already has");
     assert_eq!(state("ag-1"), "running", "and it is back before any tool call");
     for agent in ["ag-1", "ag-2"] {
-        b.hook(
+        b.hook_with(
             "post-tool",
             json!({"session_id": "s1", "cwd": "/w", "agent_id": agent, "agent_pid": now, "hook_event_name": "PostToolUse",
                    "tool_name": "Read", "tool_use_id": format!("t-{agent}"), "tool_input": {}, "tool_response": {}}),
+            &env,
         );
         assert_eq!(tracked(agent), Some(now.to_string()), "{agent}");
         assert_eq!(state(agent), "running", "{agent}");
     }
+    // A pid outside the runtime's tree, named by the hook's input, is never recorded.
+    start("ag-3", 1);
+    assert_ne!(tracked("ag-3"), Some("1".to_string()), "init is no agent's process");
 }
 
 /// `loom session name` from a subagent renames only that subagent's handle; it cannot

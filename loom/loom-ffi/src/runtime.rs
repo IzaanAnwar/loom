@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use loom::cli::ancestry;
 use loom::cli::app::{App, Caller};
 use loom::clock::SystemClock;
 use loom::config::Config;
@@ -132,37 +133,34 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 }
 
 /// The programs whose process, among this app's ancestors, makes it an agent's: loom's own runtimes, which a config
-/// can't remove (the caller names the config), and any the config adds.
+/// can't remove (the caller names the config), and any the config adds. The app's own tests open it with
+/// `open_with`, so even a test build keeps loom's runtimes here.
 pub(crate) fn agent_programs(configured: &[String]) -> Vec<String> {
-    let mut names: Vec<String> = loom::domain::runtime::ALL.iter().map(|rt| rt.process.to_string()).collect();
-    for name in configured {
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
-    names
+    ancestry::programs(configured, false)
 }
 
-/// Whether an agent's process started this app: one of `names` among its ancestors when the process tree can be read
-/// (`nearest`); when it can't, the agent's variables (`env_signal`) decide, as the command line's do. An app opened
-/// the usual way has no agent ancestor, so the variables an agent's shell passed it change nothing then.
-pub(crate) fn agent_started_by(
+/// Whether an agent's process started this app: one of `names` among its ancestors from `parent` up, in the process
+/// table read once (`table`); when it can't be read, the agent's variables (`env_signal`) decide, as the command
+/// line's do. An app opened the usual way has no agent ancestor, so the variables an agent's shell passed it change
+/// nothing then.
+pub(crate) fn agent_started_in(
     names: &[String],
-    nearest: Option<&dyn Fn(&[&str]) -> bool>,
+    table: Option<&ancestry::Table>,
+    parent: u32,
     env_signal: impl FnOnce() -> bool,
 ) -> bool {
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    match nearest {
-        Some(nearest) => nearest(&names),
+    match table {
+        Some(table) => ancestry::nearest_in(table, parent, &names).is_some(),
         None => env_signal(),
     }
 }
 
-/// [`agent_started_by`] on this machine, with `cfg`'s programs added to loom's own.
+/// [`agent_started_in`] on this machine, with `cfg`'s programs added to loom's own.
 fn agent_started(cfg: &Config) -> bool {
-    let nearest: &dyn Fn(&[&str]) -> bool = &|names| loom::cli::ancestry::nearest(names).is_some();
-    let tree = loom::sys::process_table(false).is_some().then_some(nearest);
-    agent_started_by(&agent_programs(&cfg.agent.ancestors), tree, || Caller::from_env().has_env_signal())
+    let table = loom::sys::process_table(false);
+    let names = agent_programs(&cfg.agent.ancestors);
+    agent_started_in(&names, table.as_ref(), loom::sys::parent_pid(), || Caller::from_env().has_env_signal())
 }
 
 pub(crate) struct Runtime {
@@ -847,14 +845,16 @@ mod tests {
         let added = agent_programs(&["my-agent".into(), "claude".into()]);
         assert_eq!(added.iter().filter(|n| *n == "claude").count(), 1, "{added:?}");
         assert!(added.iter().any(|n| n == "my-agent"));
-        let under_claude: &dyn Fn(&[&str]) -> bool = &|names| names.contains(&"claude");
-        let under_none: &dyn Fn(&[&str]) -> bool = &|_| false;
         let cfg: Config = Config::layered("[agent]\nancestors = []\n", "test config").unwrap();
         assert!(cfg.agent.ancestors.is_empty(), "the config names no agent program");
-        assert!(agent_started_by(&agent_programs(&cfg.agent.ancestors), Some(under_claude), || false));
-        assert!(!agent_started_by(&agent_programs(&[]), Some(under_none), || true), "the tree decides");
-        assert!(agent_started_by(&agent_programs(&[]), None, || true), "no tree: the variables decide");
-        assert!(!agent_started_by(&agent_programs(&[]), None, || false));
+        let under_claude: ancestry::Table =
+            std::collections::HashMap::from([(30, (20, "zsh".to_string())), (20, (1, "claude".to_string()))]);
+        let under_none: ancestry::Table = std::collections::HashMap::from([(30, (1, "zsh".to_string()))]);
+        let names = agent_programs(&cfg.agent.ancestors);
+        assert!(agent_started_in(&names, Some(&under_claude), 30, || false));
+        assert!(!agent_started_in(&names, Some(&under_none), 30, || true), "the tree decides");
+        assert!(agent_started_in(&names, None, 30, || true), "no tree: the variables decide");
+        assert!(!agent_started_in(&names, None, 30, || false));
     }
 
     /// `Runtime::open` itself checks the ancestry: a config naming this test's parent program (`cargo`) makes the

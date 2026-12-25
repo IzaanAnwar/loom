@@ -117,8 +117,9 @@ pub fn live_registry(home: &Path, runs: &dyn Fn(i64, &str) -> bool) -> BTreeMap<
 }
 
 /// Session id to when Claude Code registered it (`startedAt`), from each account's `sessions/<pid>.json`: soon after
-/// its process started.
-pub fn registry_starts(home: &Path) -> BTreeMap<String, Ts> {
+/// its process started. Only the file of the process `live` names for the session counts: a file a process left
+/// behind before the session moved on keeps its old start.
+pub fn registry_starts(home: &Path, live: &BTreeMap<String, i64>) -> BTreeMap<String, Ts> {
     let mut starts = BTreeMap::new();
     for acct in account_dirs(home, ".claude") {
         let Ok(entries) = std::fs::read_dir(acct.join("sessions")) else { continue };
@@ -132,7 +133,10 @@ pub fn registry_starts(home: &Path) -> BTreeMap<String, Ts> {
             else {
                 continue;
             };
-            if let (Some(at), Some(id)) = (v["startedAt"].as_i64(), v["sessionId"].as_str()) {
+            if let (Some(at), Some(id), Some(pid)) =
+                (v["startedAt"].as_i64(), v["sessionId"].as_str(), v["pid"].as_i64())
+                && live.get(id) == Some(&pid)
+            {
                 starts.insert(id.to_string(), Ts::from_unix_ms(at));
             }
         }

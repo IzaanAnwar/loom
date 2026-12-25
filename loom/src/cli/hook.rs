@@ -13,7 +13,7 @@ pub mod poll;
 mod push;
 mod rules;
 pub(crate) mod shell;
-mod system;
+pub(crate) mod system;
 pub mod text;
 mod tools;
 mod yard_push;
@@ -1556,7 +1556,9 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
                 f.data["poll_guard"] = true.into();
             }
         }
-        ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref(), input.agent_pid, host_pid)?;
+        // A pid the input names counts only under the runtime's own process.
+        let named = system::vouched(input.agent_pid);
+        ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref(), named, host_pid)?;
         ops::supervise::tool_called(tx, &run, ctx.now)?;
         let work = tx.run(&run)?.and_then(|r| r.work_id);
         emit_facts(tx, ctx, work.as_deref(), facts, input).map(|_| repeated)
@@ -1730,7 +1732,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     let keys = app.item_keys()?;
     app.write(Source::Hook, |tx, ctx| {
         if let Some(known) = tx.run_by_agent(&agent)? {
-            return ops::run::resumed(tx, ctx, &known, input.agent_pid, host_pid);
+            return ops::run::resumed(tx, ctx, &known, system::vouched(input.agent_pid), host_pid);
         }
         let spawn = match input.session_id.as_deref() {
             Some(s) => ops::queue::take(tx, ctx.now, s, input.agent_type.as_deref())?,
@@ -1760,7 +1762,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
             Ok(run) => run,
             Err(e) => return Err(e),
         };
-        if let Some(pid) = input.agent_pid.or_else(host_pid) {
+        if let Some(pid) = system::vouched(input.agent_pid).or_else(host_pid) {
             ops::run::track_agent_process(tx, &run, pid)?;
         }
         // A name is never worth losing the run: on any failure nothing of it is kept and the helper keeps its handle.
