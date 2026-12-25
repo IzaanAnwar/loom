@@ -197,6 +197,7 @@ fn stop_in(rows: Option<Vec<Row>>, pids: &[u32], reread: &dyn Fn() -> Option<Vec
         let kept = pids.iter().map(|&pid| Kept { pid, why: "the process table could not be read".into() }).collect();
         return Stopped { stopped: Vec::new(), kept };
     };
+    let read = Instant::now();
     let idle = find(&rows, std::process::id());
     let mut out = Stopped::default();
     let mut going: Vec<u32> = Vec::new();
@@ -221,19 +222,26 @@ fn stop_in(rows: Option<Vec<Row>>, pids: &[u32], reread: &dyn Fn() -> Option<Vec
     if left.is_empty() {
         return out;
     }
-    // The same process is one with the same command that has run at least as long as it had.
     let before: BTreeMap<u32, &Row> = rows.iter().map(|r| (r.pid, r)).collect();
     let now = reread().unwrap_or_default();
     for pid in left {
-        let same = match (before.get(&pid), now.iter().find(|r| r.pid == pid)) {
-            (Some(was), Some(is)) => was.args == is.args && is.running >= was.running,
-            _ => false,
-        };
-        if same {
+        if before.get(&pid).is_some_and(|was| same_process(was, &now, read.elapsed())) {
             signal(pid, Signal::Kill);
         }
     }
     out
+}
+
+/// `ps` gives running times in whole seconds, so two readings of one process can differ by this much.
+const TABLE_STEP: Duration = Duration::from_secs(2);
+
+/// Whether the process `was` (a row of the table read `since` ago) is still the one under its pid in `now`: alive
+/// there, running the same command, and started at the same moment (its running time grew by `since`). A pid taken
+/// by a new process since fails all three in practice; check this right before signalling a pid read earlier.
+pub(crate) fn same_process(was: &Row, now: &[Row], since: Duration) -> bool {
+    let Some(is) = now.iter().find(|r| r.pid == was.pid) else { return false };
+    let expected = was.running + since;
+    is.args == was.args && is.running + TABLE_STEP >= expected && is.running <= expected + TABLE_STEP
 }
 
 enum Signal {
@@ -312,6 +320,18 @@ mod tests {
         assert!(done.stopped.is_empty(), "{done:?}");
         assert_eq!(done.kept.iter().map(|k| k.pid).collect::<Vec<_>>(), [50, 30, 11]);
         assert_eq!(stop_in(None, &[10], &none, GRACE).kept[0].why, "the process table could not be read");
+    }
+
+    /// Same pid, command and start: the same process. A new start, another command, or gone: not.
+    #[test]
+    fn a_pid_is_the_same_process_only_with_its_command_and_start() {
+        let was = rows().into_iter().find(|r| r.pid == 10).unwrap();
+        let later = |running: Duration, args: &str| vec![Row { running, args: args.into(), ..was.clone() }];
+        let since = Duration::from_secs(60);
+        assert!(same_process(&was, &later(was.running + since, &was.args), since));
+        assert!(!same_process(&was, &later(Duration::from_secs(3), &was.args), since), "a new start");
+        assert!(!same_process(&was, &later(was.running + since, "sleep 9"), since), "another command");
+        assert!(!same_process(&was, &[], since), "gone");
     }
 
     /// A process of the test's own, shown to `stop_in` as a leftover heavy run: its pid, and how it ended.
