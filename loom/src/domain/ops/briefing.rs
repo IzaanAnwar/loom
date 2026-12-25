@@ -253,7 +253,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         let q = DecisionQuery { work_id: Some(id.clone()), states: vec![DecisionState::Open], ..Default::default() };
         for d in r.decisions(&q)? {
             let kind = d.gate_for.map(|g| format!("{g} gate")).unwrap_or_else(|| "decision".into());
-            gates.push(clip(&format!("{} {kind} on {id}, waiting on the owner: {}", d.id, d.what), LINE));
+            gates.push(format!("{}: {} ({kind} on {id}, waiting on the owner)", d.id, clip(&d.what, LINE)));
             waiting.insert(d.id);
         }
     }
@@ -263,7 +263,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
     for d in r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })? {
         let own = d.kind != DecisionKind::Note && d.asked_by_session.as_ref().is_some_and(|s| mine.contains(s));
         if own && waiting.insert(d.id.clone()) {
-            gates.push(clip(&format!("{}, waiting on the owner: {}", d.id, d.what), LINE));
+            gates.push(format!("{}: {} (waiting on the owner)", d.id, clip(&d.what, LINE)));
         }
     }
     let sides = if ctx.cfg.jira.enabled() { crate::jira::map::sides(r)? } else { Default::default() };
@@ -453,12 +453,15 @@ fn ago(now: Ts, t: Ts) -> String {
     }
 }
 
-fn item_text(i: &ItemLine) -> String {
+/// An item on one line. A question it waits on that `gates` lists is not repeated here.
+fn item_text(i: &ItemLine, gates: &[String]) -> String {
     let moved = i.moved.as_deref().map(|m| format!(", {m}")).unwrap_or_default();
     let mut s = clip(&format!("{} {}", i.id, i.title), 90);
     s.push_str(&format!(" [{}{moved}]", i.standing.label()));
     if let Some(n) = &i.next {
-        s.push_str(&format!("; {}", clip(n, 160)));
+        let asked = n.strip_prefix("waits on ").and_then(|n| n.split(':').next());
+        let listed = asked.is_some_and(|id| gates.iter().any(|g| g.starts_with(&format!("{id}: "))));
+        s.push_str(&format!("; {}", if listed { "waits on the owner".into() } else { clip(n, 160) }));
     }
     if let Some(h) = &i.handoff {
         s.push_str(&format!("; handoff: {}", clip(h, 120)));
@@ -508,12 +511,9 @@ impl Page {
 /// since the last look: a fresh context needs every one still stopped.
 pub fn lines(r: &dyn Reader, b: &Briefing, now: Ts, stopped: Option<Vec<String>>) -> Result<Vec<Line>> {
     let mut all = page(b, now, stopped).0;
-    // Named as one text, so an id is explained once; every line is a single one (`clip`).
-    let named = super::question::named(r, &text(&all))?;
-    if named.lines().count() == all.len() {
-        for (l, named) in all.iter_mut().zip(named.lines()) {
-            l.text = named.to_string();
-        }
+    // A question's own line says what it is, and its item is named above it.
+    for l in all.iter_mut().filter(|l| !b.gates.contains(&l.text)) {
+        l.text = super::question::named(r, &l.text)?;
     }
     Ok(fit(all))
 }
@@ -573,7 +573,7 @@ fn page(b: &Briefing, now: Ts, stopped: Option<Vec<String>>) -> Page {
     if nothing {
         p.add(5, "You own nothing yet: `loom next --claim`, or `loom session claim repo:NAME` for an area.");
     } else {
-        let items = b.items.iter().map(|i| format!("You own {}", item_text(i)));
+        let items = b.items.iter().map(|i| format!("You own {}", item_text(i, &b.gates)));
         p.list(2, items, b.more_items as usize, "`loom work list`");
         let held: Vec<String> = b.prs.iter().cloned().chain(b.areas.iter().cloned()).collect();
         if !held.is_empty() {

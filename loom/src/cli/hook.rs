@@ -529,18 +529,23 @@ fn gone_sessions(r: &dyn Reader, me: &str, host: &str) -> Result<Vec<(String, i6
 }
 
 /// Subagent runs of the last week that stopped unfinished and nothing resumed, newest first, one line each: those of
-/// session `sid` or on one of its `items`.
+/// session `sid`, of the one it carries on from, or on one of its `items`.
 fn resumable(r: &dyn Reader, ctx: &Ctx, sid: &str, items: &[String]) -> Result<Vec<String>> {
     let q = RunQuery {
         states: RESUMABLE.to_vec(),
         started_after: Some(ctx.now.minus(RESUMABLE_WINDOW)),
         ..Default::default()
     };
+    let mut mine = ops::session::predecessors(r, ctx.now, sid)?;
+    mine.push(sid.to_string());
     let mut runs: Vec<Run> = r
         .runs(&q)?
         .into_iter()
         .filter(|run| run.kind != RunKind::Session && run.resumed_by.is_none())
-        .filter(|run| run.session_id.as_deref() == Some(sid) || run.work_id.as_ref().is_some_and(|w| items.contains(w)))
+        .filter(|run| {
+            run.session_id.as_ref().is_some_and(|s| mine.contains(s))
+                || run.work_id.as_ref().is_some_and(|w| items.contains(w))
+        })
         .collect();
     runs.sort_by_key(|run| std::cmp::Reverse(run.last_seen_at));
     Ok(runs.iter().map(text::stopped).collect())

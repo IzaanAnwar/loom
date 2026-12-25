@@ -949,8 +949,9 @@ fn every_item_names_its_next_step_and_who_owns_it() {
 
     env.builder("s1", &w).unwrap();
     let b = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, Some("s1"), false));
-    assert!(b.text.contains(&format!("{} decision on {w}, waiting on the owner", d.id)), "{}", b.text);
-    assert!(b.text.contains(&format!("waits on {}: Approve the copy (owner)", d.id)), "{}", b.text);
+    let waiting = format!("{}: Approve the copy (decision on {w}, waiting on the owner)", d.id);
+    assert!(b.text.contains(&waiting) && b.text.contains("; waits on the owner"), "{}", b.text);
+    assert_eq!(b.text.matches("Approve the copy").count(), 1, "said once: {}", b.text);
 }
 
 /// "shipped" read 85 on the Overview, 65 on Progress and 45 on Insights, and each
