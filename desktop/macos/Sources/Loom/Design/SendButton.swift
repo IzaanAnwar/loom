@@ -17,7 +17,7 @@ struct SendButton: View {
                 } else {
                     Image(systemName: "arrow.up")
                         .font(Glyph.send(size))
-                        .foregroundStyle(isEnabled ? AnyShapeStyle(.white) : AnyShapeStyle(Ink.tertiary))
+                        .foregroundStyle(isEnabled ? AnyShapeStyle(Ink.onPrimary) : AnyShapeStyle(Ink.quiet))
                         .transition(.opacity)
                 }
             }

@@ -298,6 +298,8 @@ struct ItemContext<Mark: View>: View {
     let work: String
     var title: String?
     var caption: String?
+    /// What the mark shows in colour, in words for VoiceOver.
+    var status: String?
     @ViewBuilder var mark: () -> Mark
     @Environment(\.openItem) private var openItem
 
@@ -328,7 +330,7 @@ struct ItemContext<Mark: View>: View {
         .buttonStyle(.row())
         .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line).allowsHitTesting(false))
         .help("Open \(work)")
-        .accessibilityLabel("\(short), \(caption ?? work)")
+        .accessibilityLabel([short, caption ?? work, status].compactMap { $0 }.joined(separator: ", "))
     }
 }
 

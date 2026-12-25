@@ -75,7 +75,7 @@ struct ReleasesStatus: View {
                             .font(TextStyle.callout).foregroundStyle(Ink.quiet)
                     }
                     Spacer(minLength: 8)
-                    Text(prs.isEmpty ? "Nothing waiting" : "\(plural(prs.count, "change")) waiting").font(TextStyle.callout).foregroundStyle(prs.isEmpty ? Ink.tertiary : Ink.label)
+                    Text(prs.isEmpty ? "Nothing waiting" : "\(plural(prs.count, "change")) waiting").font(TextStyle.callout).foregroundStyle(prs.isEmpty ? AnyShapeStyle(Ink.quiet) : AnyShapeStyle(Ink.label))
                     Text(service["tag"].string ?? "Never released").font(TextStyle.mono).foregroundStyle(Ink.secondary)
                     if !service["verified_at"].isNull { StateWord("Prod checked") } else if !service["tag"].isNull { StateWord("Prod check missing") }
                 }
@@ -221,7 +221,7 @@ private struct TrainItem: View {
                         let mark = cell["mark"].string
                         Label(cell["label"].text, systemImage: mark == "yes" ? "checkmark.circle.fill" : mark == "no" ? "xmark.circle.fill" : "circle.dashed")
                             .font(TextStyle.detail)
-                            .foregroundStyle(mark == "yes" ? Ink.secondary : mark == "no" ? Ink.bad : Ink.tertiary)
+                            .foregroundStyle(mark == "yes" ? AnyShapeStyle(Ink.secondary) : mark == "no" ? AnyShapeStyle(Ink.bad) : AnyShapeStyle(Ink.quiet))
                             .lineLimit(1)
                             .help(PlainWords.proof(cell["text"].text))
                     }

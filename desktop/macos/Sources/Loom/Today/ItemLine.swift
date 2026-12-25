@@ -51,6 +51,7 @@ struct ItemLine: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.row(selected: selected))
+        .environment(\.selectionIsFocus, true)
         .accessibilityLabel([item.spoken(finished: finished, showsAgent: showsAgent, now: .now), note?.line].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }

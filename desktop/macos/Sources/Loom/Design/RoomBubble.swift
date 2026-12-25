@@ -73,6 +73,7 @@ struct RoomBubble: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+        .environment(\.rowLifted, isOpen || isHovered)
         .background(RoundedRectangle(cornerRadius: Radius.group - 2, style: .continuous).fill(isOpen ? Ink.selected : isHovered ? Ink.hover : .clear))
         .overlay(alignment: .topTrailing) { tools.padding(6).transition(.opacity) }
         .padding(.horizontal, -10)
@@ -89,6 +90,7 @@ struct RoomBubble: View {
                     .lineSpacing(3)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
+                    .environment(\.rowLifted, isOpen)
                     .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(isOpen ? Ink.selected : Ink.fill))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 540, alignment: .trailing)
@@ -130,7 +132,7 @@ struct RoomBubble: View {
         let work = post.work.flatMap { $0 == threadWork ? nil : $0 }
         if replies > 0 || post.waitsForReply || post.kind == "handoff" || work != nil {
             HStack(spacing: 12) {
-                if post.waitsForReply { Text("Waits for a reply").font(TextStyle.callout).foregroundStyle(post.forOwner ? Ink.ask : Ink.tertiary) }
+                if post.waitsForReply { Text("Waits for a reply").font(TextStyle.callout).foregroundStyle(post.forOwner ? AnyShapeStyle(Ink.ask) : AnyShapeStyle(Ink.quiet)) }
                 if post.kind == "handoff" { Text("Handoff").font(TextStyle.callout).foregroundStyle(Ink.quiet) }
                 if let work {
                     Button(work) { openItem(work) }

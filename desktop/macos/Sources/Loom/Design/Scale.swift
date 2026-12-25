@@ -10,7 +10,7 @@ nonisolated enum TextStyle {
     /// What is typed into search.
     static let field = Font.system(.title3)
     /// A page's name in its bar.
-    static let barTitle = Font.system(.title3, weight: .semibold)
+    static let barTitle = Font.system(.headline, weight: .semibold)
     static let headline = Font.system(.body, weight: .semibold)
     /// A row's name, a button, the picked choice: read first in a line.
     static let rowTitle = Font.system(.body, weight: .medium)

@@ -118,7 +118,7 @@ struct Properties: View {
                 if !areas.isEmpty {
                     row("Areas") { Text(areas.joined(separator: ", ")).foregroundStyle(Ink.quiet) }
                 }
-                row("Repo") { Text(repo ?? "None").foregroundStyle(repo == nil ? Ink.tertiary : Ink.label) }
+                row("Repo") { Text(repo ?? "None").foregroundStyle(repo == nil ? AnyShapeStyle(Ink.quiet) : AnyShapeStyle(Ink.label)) }
             }
         }
         .font(TextStyle.body)

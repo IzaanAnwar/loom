@@ -103,6 +103,8 @@ private struct AgentRow: View {
                     Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
                     LineTwo(line: line, isCurrent: isCurrent).font(TextStyle.detail)
                 }
+                // The fill spans the sidebar, as the page rows' does.
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
             .frame(height: 44)

@@ -26,20 +26,24 @@ struct ShortcutsView: View {
     static let pageKeys: [Row] = [
         Row("↑ ↓", "Move through a list, search results or a board column"),
         Row("← →", "Move across board columns"),
-        Row("↩", "Open the picked item in its own window, or run the picked result"),
+        Row("↩", "Open the picked item in its own window, run the picked result, or confirm a sheet"),
         Row("esc", "Close search, a sheet or the item panel"),
-        Row("⌥↑ ⌥↓", "Previous or next conversation in Room"),
-        Row("⌘↩", "Answer an ask with its first option"),
+        Row("⌘↩", "Answer an ask with its first option, or save an edit"),
         Row("tab", "Move between controls (turn on Keyboard Navigation in System Settings to reach every one)"),
     ]
+
+    /// Room's steps, which the Navigate menu adds after its actions.
+    static let roomSteps: [Row] = [Row("⌥↑", "Previous Conversation"), Row("⌥↓", "Next Conversation")]
 
     /// Each menu's commands with their keys, in menu order.
     static func menus(_ actions: [AppAction]) -> [Menu] {
         var menus: [Menu] = []
         for menu in AppAction.Menu.allCases {
-            let rows = actions.filter { $0.menu == menu && !$0.shortcutText.isEmpty }.map { Row($0.shortcutText, $0.title) }
+            var rows = actions.filter { $0.menu == menu && !$0.shortcutText.isEmpty }.map { Row($0.shortcutText, $0.title) }
+            if menu == .navigate { rows += roomSteps }
             if !rows.isEmpty { menus.append(Menu(menu: menu.rawValue, rows: rows)) }
         }
+        menus.append(Menu(menu: "Help", rows: [Row("⌘/", "Keyboard Shortcuts")]))
         return menus
     }
 

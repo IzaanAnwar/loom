@@ -6,7 +6,7 @@ import Testing
 
 /// Every word the app draws reads at 4.5:1 or better (WCAG AA for body text), and every mark at 3:1, on each surface it
 /// is drawn on: at rest, under the pointer, picked and pressed, in light and dark, with and without Increase Contrast.
-@Suite struct TextContrastTests {
+@Suite(.serialized) struct TextContrastTests {
     typealias Look = Swatch.Look
 
     /// One word or mark on one surface, and the least ratio it must reach.
@@ -29,7 +29,7 @@ import Testing
     /// The grounds words sit on with nothing over them.
     static func grounds(_ look: Look) -> [(String, UInt32)] {
         [("window", look.pick(Swatch.window)), ("sidebar", look.pick(Swatch.sidebar)), ("card", look.pick(Swatch.card)),
-         ("board lane", look.pick((0xF5F5F7, 0x1D1D1F)))]
+         ("board lane", look.pick(Swatch.lane))]
     }
 
     /// Each ground under a row's hover wash, and under its picked or pressed wash.
@@ -43,7 +43,7 @@ import Testing
 
     /// A quiet button's fill on the window and on a card.
     static func filled(_ look: Look) -> [(String, UInt32)] {
-        let alpha = look.isDark ? 0.065 : 0.05
+        let alpha = look.isDark ? Swatch.fillAlpha.dark : Swatch.fillAlpha.light
         return [("button on window", over(look.pick(Swatch.selectedTint), alpha, look.pick(Swatch.window))),
                 ("button on card", over(look.pick(Swatch.selectedTint), alpha, look.pick(Swatch.card)))]
     }
@@ -57,8 +57,8 @@ import Testing
     /// The colours each word is drawn in, and where.
     static func words(_ look: Look) -> [(String, UInt32, [(String, UInt32)])] {
         let everywhere = grounds(look) + lifted(look) + filled(look)
-        // Failures show on the window, on cards, and on Work rows, which sit on the window.
-        let failedOn = grounds(look).filter { ["window", "card"].contains($0.0) } + lifted(look).filter { $0.0.hasSuffix("on window") }
+        // Done words ("merged") sit on a card or a note, never on a row.
+        let doneOn = grounds(look).filter { ["window", "card"].contains($0.0) }
         // Quiet words step up to secondary on a lifted row and under Increase Contrast (`QuietInk`).
         let quiet = look.isMore ? look.pick(Swatch.secondary, more: Swatch.More.secondary) : look.pick(Swatch.tertiary)
         return [
@@ -67,8 +67,9 @@ import Testing
             // A quiet button's fill carries quiet words only while it is off, which WCAG exempts.
             ("quiet at rest", quiet, grounds(look)),
             ("ask", look.pick(Swatch.ask, more: Swatch.More.ask), everywhere + askChips(look)),
-            ("failed", look.pick(Swatch.bad, more: Swatch.More.bad), failedOn),
-            ("link", look.pick(Swatch.link, more: Swatch.More.link), grounds(look)),
+            ("failed", look.pick(Swatch.bad, more: Swatch.More.bad), everywhere),
+            ("done", look.pick(Swatch.ok, more: Swatch.More.ok), doneOn),
+            ("link", look.pick(Swatch.link, more: Swatch.More.link), everywhere),
         ]
     }
 
@@ -96,15 +97,22 @@ import Testing
         #expect(failing.isEmpty, "\(look): \(failing)")
     }
 
-    /// The accents macOS offers, in light and dark: the primary button's white label reads 4.5:1 on each, deepened.
-    @Test func whiteOnEveryAccent() {
-        let accents: [UInt32] = [0x007AFF, 0x0A84FF, 0x953D96, 0xA550A7, 0xF74F9E, 0xE0383E, 0xFF453A, 0xF7821B, 0xFF9F0A,
-                                 0xFCB827, 0xFFD60A, 0x62BA46, 0x32D74B, 0x989898, 0x8C8C8C]
-        for accent in accents {
-            let ratio = Swatch.contrast(0xFFFFFF, Swatch.deepened(accent))
-            #expect(ratio >= 4.5, "white on \(String(accent, radix: 16)) deepened: \(ratio)")
+    static let accents: [UInt32] = [0x007AFF, 0x0A84FF, 0x953D96, 0xA550A7, 0xF74F9E, 0xE0383E, 0xFF453A, 0xF7821B,
+                                    0xFF9F0A, 0xFCB827, 0xFFD60A, 0x62BA46, 0x32D74B, 0x989898, 0x8C8C8C]
+
+    /// The accents macOS offers, in light and dark: the primary button's label reads 4.5:1 on its fill at rest, under
+    /// the pointer and pressed.
+    @Test(arguments: Swatch.Press.allCases) func labelOnEveryAccent(press: Swatch.Press) {
+        for accent in Self.accents {
+            let (fill, label) = Swatch.primary(accent, press)
+            let ratio = Swatch.contrast(label, fill)
+            #expect(ratio >= 4.5, "\(press) label on \(String(accent, radix: 16)): \(ratio)")
+            #expect(Swatch.contrast(label, fill) >= Swatch.contrast(label, Swatch.primary(accent, .rest).fill),
+                    "\(press) brings \(String(accent, radix: 16)) closer to its label")
         }
-        #expect(Swatch.deepened(0x0068DA) == 0x0068DA, "an accent white already reads on stays as it is")
+        // An accent white already reads on stays as it is; a light one keeps its colour under black words.
+        #expect(Swatch.primary(0x0068DA, .rest) == (0x0068DA, 0xFFFFFF))
+        #expect(Swatch.primary(0xFFD60A, .rest) == (0xFFD60A, 0x000000))
     }
 
     /// A row's quiet words step up while it is picked, pressed or under the pointer, and nowhere else.
@@ -119,6 +127,15 @@ import Testing
             #expect(QuietInk().resolve(in: row) == Ink.secondary.resolve(in: row))
             #expect(QuietInk(lifted: true).resolve(in: rest) == Ink.secondary.resolve(in: rest))
         }
+    }
+
+    /// Increase Contrast lifts quiet words wherever they are, whether or not SwiftUI passed the setting on.
+    @MainActor @Test func quietWordsLiftUnderIncreaseContrast() {
+        Swatch.Look.contrastOverride = true
+        defer { Swatch.Look.contrastOverride = nil }
+        var rest = EnvironmentValues()
+        rest.colorScheme = .light
+        #expect(QuietInk().resolve(in: rest) == Ink.secondary.resolve(in: rest))
     }
 
     /// Under Increase Contrast every Ink colour takes its stronger value, in light and dark.

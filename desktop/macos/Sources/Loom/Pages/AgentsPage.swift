@@ -72,7 +72,7 @@ private struct RunRow: View {
                 HStack(spacing: 10) {
                     Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.quiet)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
-                    HealthDot(state).frame(width: 12).help(run["last_seen_at"].date.map { "Last heard \(ago($0))" } ?? "Never heard")
+                    HealthDot(state, spoken: false).frame(width: 12).help(run["last_seen_at"].date.map { "Last heard \(ago($0))" } ?? "Never heard")
                     VStack(alignment: .leading, spacing: 2) {
                         Text(work.flatMap { id in model.agents.first { $0.id == id }?.short } ?? run["work"]["title"].string ?? work ?? run["kind"].text.sentence)
                             .font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)

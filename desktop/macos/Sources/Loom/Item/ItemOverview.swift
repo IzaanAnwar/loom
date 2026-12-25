@@ -148,7 +148,7 @@ struct ItemOverview: View {
                             Text("#\(String(pr.number))").font(TextStyle.itemID).foregroundStyle(Ink.quiet)
                             Text(pr.title ?? pr.repo).foregroundStyle(Ink.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             Text(pr.status).font(TextStyle.callout)
-                                .foregroundStyle(pr.isFailing ? Ink.bad : Ink.tertiary)
+                                .foregroundStyle(pr.isFailing ? AnyShapeStyle(Ink.bad) : AnyShapeStyle(Ink.quiet))
                                 .lineLimit(1).fixedSize()
                         }
                         .font(TextStyle.body)

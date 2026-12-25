@@ -81,7 +81,7 @@ private struct PaletteCard: View {
                             if index == 0 || results[index - 1].kind != entry.kind {
                                 Text(entry.kind.rawValue)
                                     .font(TextStyle.caption)
-                                    .foregroundStyle(Ink.tertiary)
+                                    .foregroundStyle(Ink.quiet)
                                     .padding(.horizontal, 12)
                                     .padding(.top, index == 0 ? 4 : 12)
                                     .padding(.bottom, 4)
@@ -95,7 +95,7 @@ private struct PaletteCard: View {
                         }
                         if results.isEmpty {
                             Text("Nothing matches “\(model.query.trimmed)”.")
-                                .foregroundStyle(Ink.tertiary)
+                                .foregroundStyle(Ink.quiet)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 14)
                         }
@@ -156,7 +156,7 @@ private struct PaletteCard: View {
             ForEach([("↑↓", "Move"), ("↩", "Open"), ("esc", "Close")], id: \.0) { key, word in
                 HStack(spacing: 6) {
                     Text(key).foregroundStyle(Ink.secondary)
-                    Text(word).foregroundStyle(Ink.tertiary)
+                    Text(word).foregroundStyle(Ink.quiet)
                 }
             }
             Spacer()

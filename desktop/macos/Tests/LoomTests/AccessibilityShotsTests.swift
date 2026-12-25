@@ -37,21 +37,29 @@ struct AccessibilityShotsTests {
     /// Renders `model`'s window after its reads have settled and writes `<phase>-<name>-<look>.png`. ImageRenderer
     /// leaves every scroll view blank on the Mac, so the view is drawn in a window that is never put on screen.
     private func shoot(_ model: TodayModel, _ name: String, look: Look, contrast: Bool = false) throws {
+        try shoot(Window(model: model), name, look: look, contrast: contrast)
+    }
+
+    /// Draws `content` at `size` in a window never put on screen and writes it as `<phase>-<name>-<look>.png`.
+    private func shoot(_ content: some View, _ name: String, look: Look, contrast: Bool = false, size: CGSize = AccessibilityShotsTests.size) throws {
         // Increase Contrast as the app reads it: the setting for colours, and SwiftUI's own for edges and quiet words.
         Swatch.Look.contrastOverride = contrast
         defer { Swatch.Look.contrastOverride = nil }
-        let view = Window(model: model)
-            .frame(width: Self.size.width, height: Self.size.height)
+        let view = content
+            .frame(width: size.width, height: size.height)
             .environment(\._colorSchemeContrast, contrast ? .increased : .standard)
         let host = NSHostingView(rootView: view)
-        let window = NSWindow(contentRect: CGRect(origin: .zero, size: Self.size), styleMask: [.borderless],
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: look == .dark ? .darkAqua : .aqua)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         // The page's reads answer from the stand-in on the next turns of the run loop.
-        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
-        host.layoutSubtreeIfNeeded()
+        // Room reads its lists, then the conversation they pick, so it gets a few more turns.
+        for _ in 0..<4 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            host.layoutSubtreeIfNeeded()
+        }
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
@@ -103,6 +111,71 @@ struct AccessibilityShotsTests {
         try shoot(search, "search", look: look)
     }
 
+    /// Room on a conversation, the Keyboard Shortcuts window, Settings, and every kind of control with its focus ring.
+    @Test(arguments: Look.allCases) func roomShortcutsSettingsAndFocus(look: Look) throws {
+        // Room's own lists sit in lazy stacks, which a window off screen never fills; its messages are drawn as Room
+        // draws them, one open, so the open bubble's quiet words show stepped up.
+        let me = try model().me
+        try shoot(RoomBubbles(me: me), "room-messages", look: look, size: CGSize(width: 760, height: 520))
+
+        try shoot(ShortcutsView(model: try model()), "shortcuts", look: look, size: CGSize(width: 520, height: 640))
+        try shoot(SettingsView(model: try model()).background(Ink.window), "settings", look: look, size: CGSize(width: 720, height: 560))
+        try shoot(FocusRings(), "focus-rings", look: look, size: CGSize(width: 560, height: 260))
+    }
+
+    /// Messages as Room shows them: theirs, one open with a link, one that waits for a reply, a handoff, and yours.
+    private struct RoomBubbles: View {
+        let me: TodaySnapshot.Person
+
+        private static func post(_ id: String, _ fields: JSON) -> RoomPost {
+            var json: JSON = ["id": .string(id), "at": .string(Date().addingTimeInterval(-1800).formatted(.iso8601)),
+                              "from_actor": "agent:main", "from_name": "Builder"]
+            if case .object(let extra) = fields, case .object(var all) = json {
+                all.merge(extra) { _, new in new }
+                json = .object(all)
+            }
+            return RoomPost(json)
+        }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                RoomBubble(post: Self.post("M-1", ["text": "The expiry email is in review on #412.", "to": "reviewer"]), me: me)
+                RoomBubble(post: Self.post("M-2", ["text": "Notes are in [the checklist](https://example.com/checklist).",
+                                                    "kind": "handoff", "work": "ITEM-131"]), me: me, isOpen: true)
+                RoomBubble(post: Self.post("M-3", ["text": "Can you approve the release of acme-app 2.14 today?",
+                                                    "kind": "request", "open": true, "from_name": "Reviewer"]), me: me)
+                RoomBubble(post: Self.post("M-4", ["text": "Yes, after the QA run.", "via": "board", "from_actor": "owner",
+                                                    "from_name": "Sam"]), me: me)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Ink.window)
+        }
+    }
+
+    /// One of each pressable kind with its focus ring drawn, as Tab shows it.
+    private struct FocusRings: View {
+        var body: some View {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 14) {
+                    Button("Approve") {}.buttonStyle(.primary)
+                    Button("Not now") {}.buttonStyle(.secondary)
+                    Button("Later") {}.buttonStyle(.aside)
+                    IconButton("xmark", help: "Close") {}
+                    SendButton(help: "Send") {}
+                }
+                Button {} label: { Text("A row in a list").frame(maxWidth: .infinity, alignment: .leading).padding(8) }
+                    .buttonStyle(.row())
+                Button {} label: { Text("A card on the board").frame(maxWidth: .infinity, alignment: .leading) }
+                    .buttonStyle(.card())
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Ink.window)
+            .environment(\.showsEveryFocusRing, true)
+        }
+    }
+
     /// Increase Contrast, in both looks.
     @Test(arguments: Look.allCases) func moreContrast(look: Look) throws {
         for page in [Destination.today, .work, .room] {
@@ -123,18 +196,21 @@ actor ShotLoom: LoomCalls {
         "room.who": ["members": [
             ["session_id": "6f1c2d3e", "handle": "Builder", "status": "working", "work": ["ITEM-131"], "address": "builder", "since": iso(240)],
             ["session_id": "7a2b3c4d", "handle": "Reviewer", "status": "waits", "work": [], "address": "reviewer", "unread": 2, "since": iso(120)],
+        ], "teammates": [
+            ["session_id": "1d2e3f4a", "handle": "Planner", "status": "working", "work": [], "address": "ana/planner", "since": iso(60)],
         ]],
-        "room.channels": ["channels": [
-            ["id": "all", "kind": "channel", "label": "Everyone", "unread": 0, "last_at": iso(12)],
+        "room.channels": [
+            ["id": "all", "kind": "all", "label": "Everyone", "unread": 0, "last_at": iso(12)],
+            ["id": "owner", "kind": "owner", "label": "To you", "unread": 1, "last_at": iso(20)],
             ["id": "ITEM-130", "kind": "work", "label": "Certificate expiry alerts", "unread": 3, "last_at": iso(30)],
-        ]],
+        ],
         "room.stream": ["posts": [
             ["id": "M-1", "at": iso(60), "kind": "fyi", "text": "The expiry email is in review on #412.", "from_actor": "agent:main", "from_name": "Builder"],
             ["id": "M-2", "at": iso(30), "kind": "request", "open": true, "text": "Can you approve the release of acme-app 2.14 today?",
-             "from_actor": "agent:main", "from_name": "Reviewer"],
+             "from_actor": "agent:main", "from_name": "Reviewer", "to": "owner", "for_owner": true],
             ["id": "M-3", "at": iso(12), "kind": "fyi", "via": "board", "text": "Yes, after the QA run.", "from_actor": "owner", "from_name": "Sam"],
         ]],
-        "secret.waiting": ["secrets": []],
+        "secret.waiting": [],
         "docs.recent": ["roots": ["/Users/sam/acme-app/docs"], "docs": [
             ["path": "/Users/sam/acme-app/docs/expiry-alerts.md", "by": "Builder", "opened_at": iso(45)],
             ["path": "/Users/sam/acme-app/docs/release-checklist.md", "by": "Reviewer", "opened_at": iso(300)],

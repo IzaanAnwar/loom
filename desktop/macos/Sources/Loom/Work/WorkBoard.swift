@@ -29,6 +29,7 @@ struct WorkBoard: View {
         let column = min(max(Metrics.boardColumn.lowerBound, room), Metrics.boardColumn.upperBound)
         // Both ways always: a board that only scrolled down would be as wide as its columns, so when the panel took
         // room the page would push the sidebar out of the window instead of the columns scrolling.
+        ScrollViewReader { reader in
         ScrollView([.horizontal, .vertical]) {
             // A row of stacks, not a lazy grid: a lazy grid gives each cell the height it guessed, which cut titles
             // that had room for another line.
@@ -50,7 +51,7 @@ struct WorkBoard: View {
         .pageScroll()
         .focusable()
         .focusEffectDisabled()
-        .environment(\.selectionIsFocus, true)
+        .environment(\.holdsListFocus, true)
         .focused($focused)
         .onKeyPress(.downArrow) { move(.down) }
         .onKeyPress(.upArrow) { move(.up) }
@@ -68,6 +69,11 @@ struct WorkBoard: View {
         }
         .onAppear { focused = true }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        // An arrow to a card off screen brings it into view.
+        .onChange(of: model.selection) { _, selection in
+            if let selection { reader.scrollTo(selection) }
+        }
+        }
     }
 
     private var shown: [WorkGroup] { groups.filter { !$0.items.isEmpty || $0.lane != nil } }
@@ -133,6 +139,7 @@ private struct BoardColumn: View {
             ForEach(isOpen ? group.items : Array(group.items.prefix(limit))) { item in
                 WorkCard(model: model, item: item, finished: group.isFinished,
                          selected: model.selection == item.selection)
+                    .id(item.selection)
                     .plansDrop(model, on: group.lane, before: item.id)
                     .transition(.opacity.animation(Motion.swap))
             }
@@ -150,6 +157,8 @@ private struct BoardColumn: View {
             }
         }
         .padding(6)
+        // A drop target's wash lies under its words, so quiet words step up as on a hovered row.
+        .environment(\.rowLifted, isTargeted)
         // A lane under the cards, so white cards never sit straight on a white page.
         .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(Ink.lane))
         .overlay(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(isTargeted ? Ink.hover : .clear).allowsHitTesting(false))
@@ -201,6 +210,7 @@ private struct WorkCard: View {
             }
         }
         .buttonStyle(.card(selected: selected))
+        .environment(\.selectionIsFocus, true)
         .accessibilityLabel(item.spoken(finished: finished, showsAgent: true, now: .now))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }

@@ -99,21 +99,26 @@ private struct NeedRow: View {
         model.session(named: need.from)?.endedAt != nil
     }
 
+    // The open answer starts under the title: the row's inset, the avatar and the gap after it.
+    private static let inset: CGFloat = 12
+    private static let avatar: CGFloat = 18
+    private static let gap: CGFloat = 12
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.group, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withMotion(isOpen ? Motion.shut : Motion.fold) { model.openNeed = isOpen ? nil : need.id }
             } label: {
-                HStack(spacing: 12) {
-                    Avatar(name: need.from ?? "loom", size: 18)
+                HStack(spacing: Self.gap) {
+                    Avatar(name: need.from ?? "loom", size: Self.avatar)
                     Text(need.short).font(TextStyle.rowTitle).foregroundStyle(Ink.label).fadesOut()
                     // Who asked by name as well as colour: Kai, Kaminari and Kaze share a first letter. An asker that
                     // has stopped says so before the age, quieter: nothing reads the answer until it starts again.
                     let askAge = need.at.map { " · " + age($0) } ?? ""
                     Group {
                         if hasStopped {
-                            Text("\(need.from ?? "It") ") + Text("stopped").foregroundStyle(Ink.quiet) + Text(askAge)
+                            Text("\(need.from ?? "It") ") + Text("stopped").italic().foregroundStyle(Ink.quiet) + Text(askAge)
                         } else {
                             Text([showsAsker ? need.from : nil, need.at.map { age($0) }].compactMap { $0 }.joined(separator: " · "))
                         }
@@ -121,10 +126,10 @@ private struct NeedRow: View {
                     .font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize()
                     Image(systemName: "chevron.right")
                         .font(Glyph.disclosure)
-                        .foregroundStyle(Ink.tertiary)
+                        .foregroundStyle(Ink.quiet)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, Self.inset)
                 .frame(height: 42)
                 .contentShape(Rectangle())
             }
@@ -137,7 +142,7 @@ private struct NeedRow: View {
             // the card closes round it; it leaves the hierarchy once the card has closed.
             if isBuilt && (isOpen || isClosing) {
                 content
-                    .padding(.leading, 40)
+                    .padding(.leading, Self.inset + Self.avatar + Self.gap)
                     .padding(.trailing, 14)
                     .padding(.top, 2)
                     .padding(.bottom, 14)
@@ -184,8 +189,8 @@ private struct NeedRow: View {
         case .question(let message): QuestionCard(message: message, model: model, inList: true)
         case .review(let review):
             HStack(spacing: 10) {
-                if let number = review.number { Text("#\(String(number))").foregroundStyle(Ink.tertiary) }
-                if let words = review.ci?.words { Text(words).foregroundStyle(review.ci == .failed ? Ink.bad : Ink.tertiary) }
+                if let number = review.number { Text("#\(String(number))").foregroundStyle(Ink.quiet) }
+                if let words = review.ci?.words { Text(words).foregroundStyle(review.ci == .failed ? AnyShapeStyle(Ink.bad) : AnyShapeStyle(Ink.quiet)) }
                 Spacer(minLength: 8)
                 Link(destination: review.url) { Label("Open the Pull Request", systemImage: "arrow.up.right") }
                     .buttonStyle(.secondary)

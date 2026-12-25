@@ -250,7 +250,8 @@ struct RoomSessionChat: View {
         PageBody(data: data, title: name) { view in
             MessageList(lines: lines) {
                 if let work = view["lane"]["now"]["work"]["id"].string {
-                    ItemContext(model: model, work: work, title: view["lane"]["now"]["work"]["title"].string, caption: "\(name) is on \(work)") {
+                    ItemContext(model: model, work: work, title: view["lane"]["now"]["work"]["title"].string, caption: "\(name) is on \(work)",
+                                status: SessionState(view["lane"]["status"].string).spoken) {
                         HealthDot(SessionState(view["lane"]["status"].string))
                     }
                     .padding(.bottom, 8)

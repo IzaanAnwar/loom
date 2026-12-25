@@ -26,7 +26,7 @@ struct NeedsYouCard: View {
                     .foregroundStyle(Ink.ask)
             }
             ForEach(row["folded"].array.compactMap(\.string), id: \.self) { folded in
-                Text("Also answers \(folded)").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                Text("Also answers \(folded)").font(TextStyle.callout).foregroundStyle(Ink.quiet)
             }
             HStack(spacing: 10) {
                 if let progress = row["progress"].string {

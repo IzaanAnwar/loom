@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// How a pressable surface looks at rest, under the pointer, pressed and picked. One body draws every kind, so a row,
@@ -61,10 +62,12 @@ private struct PressBody<Label: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isFocused) private var isFocused
     @Environment(\.selectionIsFocus) private var selectionIsFocus
+    @Environment(\.holdsListFocus) private var holdsListFocus
+    @Environment(\.showsEveryFocusRing) private var showsEveryFocusRing
 
     var body: some View {
         styled
-            .overlay { if isFocused && !selectionIsFocus { focusRing } }
+            .overlay { if showsRing { focusRing } }
             // A pick moves at once, as in Mail and Finder, whatever animation the change came in.
             .transaction(value: kind.isSelected) { $0.animation = nil }
             .scaleEffect(isPressed && isEnabled && !reduceMotion ? pressedScale : 1)
@@ -75,20 +78,33 @@ private struct PressBody<Label: View>: View {
 
     private func pushInk(_ emphasis: PressKind.Emphasis) -> AnyShapeStyle {
         switch emphasis {
-        case .primary: AnyShapeStyle(.white)
+        case .primary: AnyShapeStyle(Ink.onPrimary)
         case _ where !isEnabled: AnyShapeStyle(Ink.quiet)
         case .secondary: AnyShapeStyle(Ink.label)
         case .aside: AnyShapeStyle(isHovered ? Ink.label : Ink.secondary)
         }
     }
 
-    /// The keyboard's place, in the accent, on the control's own outline. Inside a list that the arrows move through,
-    /// the list holds focus and every row would read as focused, so there the picked row's fill is the place instead.
+    /// Whether this control has the keyboard. An item row in a list the arrows move through shows that by its fill
+    /// instead. Without Keyboard Navigation the list's other buttons can't take focus and only echo the list's, so
+    /// they draw no ring either.
+    private var showsRing: Bool {
+        if showsEveryFocusRing { return true }
+        guard isFocused, !selectionIsFocus else { return false }
+        return !holdsListFocus || NSApplication.shared.isFullKeyboardAccessEnabled
+    }
+
+    /// The keyboard's place, in the accent, on the control's own outline.
+    @ViewBuilder
     private var focusRing: some View {
-        RoundedRectangle(cornerRadius: focusRadius, style: .continuous)
-            .strokeBorder(Ink.accent, lineWidth: 2)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        if case .plain = kind {
+            Circle().strokeBorder(Ink.accent, lineWidth: 2).allowsHitTesting(false).accessibilityHidden(true)
+        } else {
+            RoundedRectangle(cornerRadius: focusRadius, style: .continuous)
+                .strokeBorder(Ink.accent, lineWidth: 2)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private var focusRadius: CGFloat {
@@ -141,8 +157,7 @@ private struct PressBody<Label: View>: View {
                 .foregroundStyle(pushInk(emphasis))
                 .padding(.horizontal, 14)
                 .frame(height: 30)
-                .background(shape.fill(primary ? AnyShapeStyle(Ink.primaryFill) : AnyShapeStyle(isHovered || isPressed ? Ink.selected : Ink.fill)))
-                .overlay { if primary && (isHovered || isPressed) { shape.fill(.white.opacity(isPressed ? 0.12 : 0.07)) } }
+                .background(shape.fill(primary ? AnyShapeStyle(Ink.primaryFill(hovered: isHovered, pressed: isPressed)) : AnyShapeStyle(isHovered || isPressed ? Ink.selected : Ink.fill)))
                 // A quiet button that is off reads in tertiary ink, still legible; only the accent one fades.
                 .opacity(isEnabled || !primary ? 1 : 0.4)
                 .contentShape(shape)

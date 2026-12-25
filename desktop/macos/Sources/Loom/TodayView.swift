@@ -17,10 +17,7 @@ struct TodayView: View {
         PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) {
             PresenceControl(model: model)
         } content: {
-            VStack(alignment: .leading, spacing: 0) {
-                ThrottleNote(model: model)
-                page
-            }
+            page
         }
     }
 
@@ -35,10 +32,14 @@ struct TodayView: View {
                     let sideBySide = wide && (board.needsYouCount > 0 || asksLeaving)
                     let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: Metrics.sideGap))
                                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                    layout {
-                        asks(board).frame(width: sideBySide ? Metrics.column : nil)
-                        work(board, narrow: sideBySide).frame(width: sideBySide ? Metrics.sideColumn : nil)
-                            .padding(.top, sideBySide ? Metrics.sideColumnTop : 0)
+                    VStack(alignment: .leading, spacing: 0) {
+                        // Full throttle's line starts where the page's words do.
+                        ThrottleNote(model: model)
+                        layout {
+                            asks(board).frame(width: sideBySide ? Metrics.column : nil)
+                            work(board, narrow: sideBySide).frame(width: sideBySide ? Metrics.sideColumn : nil)
+                                .padding(.top, sideBySide ? Metrics.sideColumnTop : 0)
+                        }
                     }
                     .pageColumn(sideBySide ? Self.sideBySideWidth : Metrics.column)
                 }
@@ -131,11 +132,7 @@ private struct ThrottleNote: View {
                 .font(TextStyle.caption)
                 .foregroundStyle(Ink.secondary)
                 .help("To turn it off, run “loom throttle off” in Terminal.")
-                // A reading line, not the window's width.
-                .frame(maxWidth: Metrics.column, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 8)
+                .padding(.bottom, 12)
         }
     }
 }

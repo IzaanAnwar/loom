@@ -183,7 +183,7 @@ struct PageHeadline: View {
     let title: String
     var lead: String?
     var stakes: String?
-    var titleInk = Ink.label
+    var titleInk = AnyShapeStyle(Ink.label)
     /// At most this many lines, the rest cut at the end: for a headline made of a name someone else wrote.
     var lines: Int?
 

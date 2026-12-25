@@ -43,10 +43,13 @@ struct StageTrack: View {
 struct HealthDot: View {
     let state: SessionState
     var size: CGFloat = 7
+    /// Whether VoiceOver hears the state: off only where the row already says it in words.
+    var spoken = true
 
-    init(_ state: SessionState, size: CGFloat = 7) {
+    init(_ state: SessionState, size: CGFloat = 7, spoken: Bool = true) {
         self.state = state
         self.size = size
+        self.spoken = spoken
     }
 
     var body: some View {
@@ -58,7 +61,21 @@ struct HealthDot: View {
             case .gone: Circle().strokeBorder(Ink.tertiary, lineWidth: 1.5).frame(width: size, height: size)
             }
         }
-        .accessibilityHidden(true)
+        .accessibilityElement()
+        .accessibilityLabel(state.spoken)
+        .accessibilityHidden(!spoken)
+    }
+}
+
+extension SessionState {
+    /// The state in a word or two, for VoiceOver where a dot alone shows it.
+    var spoken: String {
+        switch self {
+        case .working: "Working"
+        case .waits: "Waits on you"
+        case .quiet: "Quiet"
+        case .gone: "Stopped"
+        }
     }
 }
 
@@ -181,7 +198,7 @@ struct FactMark: View {
     var body: some View {
         Image(systemName: symbol)
             .font(Glyph.fact)
-            .foregroundStyle(isFailure ? Ink.bad : isPass ? Ink.ok : Ink.tertiary)
+            .foregroundStyle(isFailure ? AnyShapeStyle(Ink.bad) : isPass ? AnyShapeStyle(Ink.ok) : AnyShapeStyle(Ink.quiet))
             .frame(width: 16)
             // Its colour says passed or failed, so VoiceOver says it in words; a grey mark only leads its fact's words.
             .accessibilityLabel(isFailure ? "Failed" : "Passed")
@@ -270,7 +287,7 @@ struct PullRequestMark: View {
         let failed = pr.isFailing ? (showsNumber ? " checks failed" : "Checks failed") : ""
         Text("\(merge)\(number)\(failed)")
             .font(TextStyle.callout)
-            .foregroundStyle(pr.isFailing ? Ink.bad : Ink.tertiary)
+            .foregroundStyle(pr.isFailing ? AnyShapeStyle(Ink.bad) : AnyShapeStyle(Ink.quiet))
             .lineLimit(1)
             .fixedSize()
             .accessibilityLabel("Pull request \(pr.number), \(pr.status.lowercased())")

@@ -72,7 +72,7 @@ struct MarkdownText: View {
                 case .number(let number): Text("\(number).").monospacedDigit().foregroundStyle(Ink.quiet)
                 case .box(let checked):
                     Image(systemName: checked ? "checkmark.square.fill" : "square")
-                        .foregroundStyle(checked ? Ink.ok : Ink.tertiary)
+                        .foregroundStyle(checked ? AnyShapeStyle(Ink.ok) : AnyShapeStyle(Ink.quiet))
                         .accessibilityLabel(checked ? "Done" : "Not done")
                 }
                 Text(Markdown.inline(text)).fixedSize(horizontal: false, vertical: true)

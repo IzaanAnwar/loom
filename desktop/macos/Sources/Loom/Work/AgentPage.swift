@@ -112,7 +112,7 @@ struct AgentPage: View {
             PageHeadline(title: title ?? "Not on an item", lead: [items.isEmpty ? nil : plural(items.count, "item"),
                                                                  asks.isEmpty ? nil : "\(plural(asks.count, "ask")) for you"]
                              .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
-                         titleInk: title == nil ? Ink.tertiary : Ink.label, lines: 2)
+                         titleInk: title == nil ? AnyShapeStyle(Ink.quiet) : AnyShapeStyle(Ink.label), lines: 2)
             if !asks.isEmpty {
                 SectionLabel("Waits on you", top: 0)
                 NeedList(model: model, needs: asks, asker: who.name)
