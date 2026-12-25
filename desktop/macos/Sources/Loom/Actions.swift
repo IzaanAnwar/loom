@@ -136,14 +136,6 @@ extension TodayModel {
     }
 }
 
-extension TodayModel {
-    /// A second sheet would queue behind the one up and show later, so actions that open one wait while one is up.
-    var sheetUp: Bool { create || healthSheet != nil || previewedHit != nil }
-
-    /// Whether any window shows a sheet now, the ones pages open themselves too.
-    static var sheetIsOpen: Bool { NSApplication.shared.windows.contains { $0.attachedSheet != nil } }
-}
-
 /// The menu bar: File, View, Navigate, Repo and Item, from the same actions ⌘K runs.
 struct LoomCommands: Commands {
     let model: TodayModel
@@ -171,4 +163,12 @@ struct LoomCommands: Commands {
             }
         }
     }
+}
+
+extension TodayModel {
+    /// A second sheet would queue behind the one up and show later, so actions that open one wait while one is up.
+    var sheetUp: Bool { create || healthSheet != nil || previewedHit != nil }
+
+    /// Whether any window shows a sheet now, the ones pages open themselves too.
+    static var sheetIsOpen: Bool { NSApplication.shared.windows.contains { $0.attachedSheet != nil } }
 }
