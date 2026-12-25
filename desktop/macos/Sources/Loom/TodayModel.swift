@@ -335,7 +335,7 @@ final class TodayModel {
     var query = ""
     var search = false
     /// A search hit read where it matched, in a sheet over the window.
-    var searchPreview: SearchHit?
+    var previewedHit: SearchHit?
     /// Where a search hit asked to land: an item's part, a room message, a mistake. Only the view showing that id
     /// takes it, and clears it; set it after `page`, which drops it.
     var openAt: SearchOpening?
@@ -615,7 +615,7 @@ final class TodayModel {
             page = .insights
             openAt = .mistake(id)
         case .link(let url): Task { await LinkPolicy.open(url, in: self) }
-        case .moment, .preview, .run: searchPreview = hit
+        case .moment, .preview, .run: previewedHit = hit
         }
     }
 
