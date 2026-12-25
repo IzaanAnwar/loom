@@ -114,15 +114,24 @@ pub fn pr_url(cfg: &Config, s: &str) -> Option<String> {
     cfg.gh.pr_url(&format!("{repo}#{n}")).ok()
 }
 
-const NEEDS: [&str; 5] = ["needs:", "depends on:", "deploy after:", "requires:", "ship after:"];
+/// The line starts that name what must merge or ship first.
+pub const NEEDS: [&str; 5] = ["needs:", "depends on:", "deploy after:", "requires:", "ship after:"];
+
+/// The line starts that name what must merge first; `Deploy after:` and `Ship after:` order a release, not a merge.
+pub const MERGE_NEEDS: [&str; 3] = ["needs:", "depends on:", "requires:"];
 
 /// The references on a text's `Needs:` lines: item ids and PRs, as written.
 pub fn needs(text: &str, keys: &ItemKeys) -> Vec<String> {
+    needs_in(text, keys, &NEEDS)
+}
+
+/// The references on a text's lines that start with one of `starts`.
+pub fn needs_in(text: &str, keys: &ItemKeys, starts: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
         let l = line.trim().trim_start_matches(['-', '*', '>', ' ']).trim_start_matches("**").trim();
         let lower = l.to_ascii_lowercase();
-        let Some(n) = NEEDS.iter().find(|n| lower.starts_with(*n)) else { continue };
+        let Some(n) = starts.iter().find(|n| lower.starts_with(*n)) else { continue };
         let rest = l[n.len()..].trim_start_matches("**");
         for word in rest.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '(' || c == ')' || c == '`')
         {
