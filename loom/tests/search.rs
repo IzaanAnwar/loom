@@ -16,6 +16,7 @@ use loom::domain::ops;
 use loom::search::engine::{self, Request};
 use loom::search::eval;
 use loom::search::index::Indexer;
+use loom::store::fault;
 use loom::store::search::SearchDb;
 
 const SESSION: &str = "5e55a0b1-0000-4000-8000-000000000001";
@@ -1195,12 +1196,11 @@ fn a_pass_that_changes_nothing_takes_no_write_lock() {
     let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
     let docs = vec![doc("work:ACME-1", Kind::Item, "Quokka count", Some("ACME-1"), "A body.")];
     assert_eq!(db.put(&docs).unwrap(), 1);
-    let hook = rusqlite::Connection::open(db_path(&fx)).unwrap();
-    hook.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let hook = fault::hold_write_lock(&db_path(&fx)).unwrap();
     let start = std::time::Instant::now();
     assert_eq!(db.put(&docs).unwrap(), 0);
     assert!(start.elapsed() < Duration::from_millis(500), "it did not wait for the lock: {:?}", start.elapsed());
-    hook.execute_batch("ROLLBACK").unwrap();
+    drop(hook);
 }
 
 /// A reader with its budget spent writes one batch, or moves past one small page, so a long backlog never holds one
@@ -1317,7 +1317,7 @@ fn catching_up_a_backlog_measured() {
     let path = db_path(&fx);
     // The hook's writes alone, for the baseline its own commit costs on this machine now.
     let alone = {
-        let c = rusqlite::Connection::open(&path).unwrap();
+        let c = fault::Hook::open(&path).unwrap();
         let mut w: Vec<f64> = (0..500)
             .map(|_| {
                 let start = std::time::Instant::now();
@@ -1334,7 +1334,7 @@ fn catching_up_a_backlog_measured() {
     let hook = {
         let (path, stop) = (path.clone(), stop.clone());
         std::thread::spawn(move || {
-            let c = rusqlite::Connection::open(&path).unwrap();
+            let c = fault::Hook::open(&path).unwrap();
             let mut waits = Vec::new();
             while !stop.load(Ordering::Relaxed) {
                 let start = std::time::Instant::now();
@@ -1484,9 +1484,7 @@ fn the_search_log_never_keeps_a_secret() {
     for q in ["session resume", "sk-learn pipeline", "hf_hub download"] {
         assert!(db.log_palette(now, q, 3, Some(1), Some(900)).unwrap(), "{q}");
     }
-    let c = rusqlite::Connection::open(db_path(&fx)).unwrap();
-    let mut st = c.prepare("SELECT query FROM search_log ORDER BY rowid").unwrap();
-    let rows: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    let rows = fault::search_log_queries(&db_path(&fx)).unwrap();
     assert_eq!(rows, ["registry form", "session resume", "sk-learn pipeline", "hf_hub download"]);
 }
 
@@ -1529,16 +1527,7 @@ fn the_embedding_counts_move_with_every_chunk_write() {
     index(&fx, fx.env.now());
     let path = db_path(&fx);
     let mut db = SearchDb::open(&path, false).unwrap();
-    let counted = || {
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FILTER (WHERE length(emb) = ?), count(*) FILTER (WHERE emb IS NULL) FROM search_chunk",
-                [BLOB_LEN as i64],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-            )
-            .unwrap()
-    };
+    let counted = || fault::embedded_and_waiting(&path, BLOB_LEN).unwrap();
     let kept = |db: &SearchDb| {
         let v = db.meta("search.embed_counts").unwrap().expect("the counts are kept");
         let (_, counts) = v.split_once('|').unwrap();
@@ -1550,10 +1539,7 @@ fn the_embedding_counts_move_with_every_chunk_write() {
     db.put(&[doc("doc:/a.md#a", Kind::Doc, "A", None, "A section long enough to be embedded later on, surely.")])
         .unwrap();
     assert_eq!(kept(&db), counted(), "a new doc's chunks wait");
-    let chunk: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("SELECT id FROM search_chunk WHERE emb IS NULL LIMIT 1", [], |r| r.get(0))
-        .unwrap();
+    let chunk = fault::a_waiting_chunk(&path).unwrap();
     db.set_embeddings(&[(chunk, to_blob(&concept_vector("a section")))]).unwrap();
     assert_eq!(kept(&db), counted(), "a vector moves its chunk from waiting to embedded");
     assert!(db.has_embeddings().unwrap());
@@ -1564,10 +1550,7 @@ fn the_embedding_counts_move_with_every_chunk_write() {
     assert_eq!(db.embed_counts().unwrap(), counted());
     // A chunk too short to embed gets an empty blob: it stops waiting but is no vector.
     db.put(&[doc("doc:/b.md#a", Kind::Doc, "B", None, "Short.")]).unwrap();
-    let short: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("SELECT id FROM search_chunk WHERE emb IS NULL LIMIT 1", [], |r| r.get(0))
-        .unwrap();
+    let short = fault::a_waiting_chunk(&path).unwrap();
     db.set_embeddings(&[(short, Vec::new())]).unwrap();
     assert_eq!(kept(&db), counted(), "an empty blob is no vector");
     assert!(!db.has_embeddings().unwrap(), "only empty blobs: nothing to search by meaning");
@@ -1576,10 +1559,7 @@ fn the_embedding_counts_move_with_every_chunk_write() {
     // A loom from before the counts were kept writes vectors without moving them; the keeper's recount heals it.
     db.put(&[doc("doc:/c.md#a", Kind::Doc, "C", None, "A section long enough to be embedded later on, surely.")])
         .unwrap();
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute("UPDATE search_chunk SET emb = ? WHERE emb IS NULL", [to_blob(&concept_vector("c"))])
-        .unwrap();
+    fault::embed_behind_counts(&path, &to_blob(&concept_vector("c"))).unwrap();
     assert_ne!(kept(&db), counted());
     db.keep_embed_counts(true).unwrap();
     assert_eq!(kept(&db), counted(), "a recount puts them right");
@@ -1707,17 +1687,15 @@ fn a_scrub_waiting_on_readers_never_stalls_hooks() {
     db.put(&[doc(key, Kind::Doc, "Pasted", None, "The vault code is okapisecretxyz for now.")]).unwrap();
     drop(db);
     let (stop, hook) = hook_beside(&path);
-    let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch("BEGIN; SELECT count(*) FROM search_doc;").unwrap();
+    let old = fault::hold_search_reader(&path).unwrap();
     assert_eq!(loom::search::index::forget(&path, key).unwrap().scrub, Scrub::Pending);
-    old.execute_batch("COMMIT").unwrap();
-    let new = rusqlite::Connection::open(&path).unwrap();
-    new.execute_batch("BEGIN; SELECT count(*) FROM search_doc;").unwrap();
+    drop(old);
+    let new = fault::hold_search_reader(&path).unwrap();
     let mut keeper = SearchDb::open(&path, false).unwrap();
     for _ in 0..3 {
         assert_eq!(keeper.scrub(false).unwrap(), Scrub::Pending, "a reader is still on the WAL");
     }
-    new.execute_batch("COMMIT").unwrap();
+    drop(new);
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let waits = hook.join().unwrap();
     assert_eq!(keeper.scrub(false).unwrap(), Scrub::Done);
@@ -1740,13 +1718,11 @@ fn a_forget_beside_an_open_reader_leaves_the_scrub_to_the_keeper() {
     let mut db = SearchDb::open(&path, false).unwrap();
     db.put(&[doc(key, Kind::Doc, "Pasted", None, "The vault code is wombatsecretxyz for now.")]).unwrap();
     drop(db);
-    let reader = rusqlite::Connection::open(&path).unwrap();
-    reader.execute_batch("BEGIN; SELECT count(*) FROM search_doc;").unwrap();
+    let reader = fault::hold_search_reader(&path).unwrap();
     let f = loom::search::index::forget(&path, key).unwrap();
     assert_eq!((f.removed, f.scrub), (1, Scrub::Pending), "an open reader holds the WAL");
     assert!(ask(&fx, "wombatsecretxyz").results.is_empty(), "gone from search at once");
     assert_eq!(reader_meta(&path, SCRUB_PENDING).as_deref(), Some("checkpoint"));
-    reader.execute_batch("COMMIT").unwrap();
     drop(reader);
     let keeper = fresh::start_keeper(path.clone(), fx.env.cfg.clone(), false, fresh::embedder(&path)).unwrap();
     let until = std::time::Instant::now() + Duration::from_secs(30);
@@ -1768,7 +1744,7 @@ fn hook_beside(path: &Path) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, s
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let (path, flag) = (path.to_path_buf(), stop.clone());
     let hook = std::thread::spawn(move || {
-        let c = rusqlite::Connection::open(&path).unwrap();
+        let c = fault::Hook::open(&path).unwrap();
         let mut waits = Vec::new();
         while !flag.load(Ordering::Relaxed) {
             let start = std::time::Instant::now();
@@ -1783,11 +1759,8 @@ fn hook_beside(path: &Path) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, s
 }
 
 /// One write the way loom's store takes the lock: no SQLite busy wait, its own jittered retries.
-fn hook_write(c: &rusqlite::Connection) {
-    c.busy_timeout(Duration::ZERO).unwrap();
-    let end = std::time::Instant::now() + Duration::from_secs(5);
-    loom::store::busy::retry(end, || c.execute_batch("BEGIN IMMEDIATE")).unwrap().expect("the lock within 5 s");
-    c.execute_batch("COMMIT").unwrap();
+fn hook_write(c: &fault::Hook) {
+    c.write(Duration::from_secs(5)).expect("the lock within 5 s");
 }
 
 fn hook_line(waits: &[f64]) -> String {
@@ -1930,10 +1903,7 @@ fn a_typo_among_many_rare_words_measured() {
         db.put(&docs).unwrap();
     }
     drop(db);
-    let held: i64 = rusqlite::Connection::open(db_path(&fx))
-        .unwrap()
-        .query_row("SELECT count(*) FROM search_vocab WHERE term >= 's' AND term < 't' AND doc = 1", [], |r| r.get(0))
-        .unwrap();
+    let held = fault::rare_terms_between(&db_path(&fx), "s", "t").unwrap();
     for quick in [true, false] {
         let mut times = Vec::new();
         let mut last = None;
