@@ -325,7 +325,7 @@ pub fn move_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, req: &MoveRequest) -> Res
         }
         &owner_ctx
     };
-    let accepted = to == WorkState::Done && !w.stage.is_terminal() && !has_passing_qa(tx, id)?;
+    let accepted = to == WorkState::Done && done_missing(tx, &w)?.is_some();
     if accepted && req.accept && reason.is_none() {
         return Err(Error::usage(format!("say why {id} is accepted as done without evidence: --reason")));
     }
@@ -348,6 +348,19 @@ pub fn move_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, req: &MoveRequest) -> Res
     }
     emit(tx, ctx, ev)?;
     need_work(tx, id)
+}
+
+/// What an item lacks before it is done on evidence: nothing once its stage is verified or shipped, or its newest
+/// QA-verified evidence passed.
+pub fn done_missing(r: &dyn Reader, w: &Work) -> Result<Option<String>> {
+    if w.stage.is_terminal() || has_passing_qa(r, &w.id)? {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{} has no evidence it is done: it is at stage {}, with no passing QA check. Record a QA check, or let its \
+         release reach prod",
+        w.id, w.stage
+    )))
 }
 
 fn has_passing_qa(r: &dyn Reader, id: &str) -> Result<bool> {
