@@ -525,11 +525,14 @@ nonisolated struct Space: Decodable, Identifiable, Hashable, Sendable {
     var clone: String? = nil
     /// Whether loom found that clone by itself rather than from loom.toml.
     var cloneFound: Bool? = nil
+    /// The clone loom.toml names for it, when set: loom then looks for no other.
+    var cloneConfigured: String? = nil
     var id: String { key }
 
     private enum CodingKeys: String, CodingKey {
         case key, repo, name, clone
         case cloneFound = "clone_found"
+        case cloneConfigured = "clone_configured"
     }
 
     /// Whether an item's repo (a key, a bare name or owner/name) is this space's.

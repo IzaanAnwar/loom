@@ -146,22 +146,24 @@ impl App {
     }
 
     /// The clones loom found earlier (`gh::clones`), into the config: a read error only leaves them out.
-    fn load_found_clones(&mut self) {
+    pub fn load_found_clones(&mut self) {
         if let Ok(found) = self.db.read(crate::gh::clones::remembered) {
             self.cfg.gh.found_clones = found;
         }
     }
 
     /// Looks for the configured repos' missing clones in the folders loom's runs and sessions worked in, and
-    /// remembers what it finds. Run before a GitHub sync, outside its write.
+    /// remembers what it finds. Run before a GitHub sync, outside its write; git runs outside any transaction.
     pub fn find_clones(&mut self) -> Result<()> {
+        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return Ok(()) };
         let now = self.clock.now();
         let gh = self.cfg.gh.clone();
-        let Some(look) = self.db.read(|r| crate::gh::clones::look(r, &gh, now))? else { return Ok(()) };
+        let Some(plan) = self.db.read(|r| crate::gh::clones::plan(r, &gh, now, &home))? else { return Ok(()) };
+        let look = crate::gh::clones::look(&gh, plan);
         if crate::gh::clones::worth_keeping(&look) {
             self.db.write(|tx| crate::gh::clones::keep(tx, &look))?;
         }
-        self.cfg.gh.found_clones.extend(look.found);
+        self.load_found_clones();
         Ok(())
     }
 

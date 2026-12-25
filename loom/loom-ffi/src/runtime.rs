@@ -380,8 +380,7 @@ impl Runtime {
                     };
                     let writer = loom::cli::core::config::Writer::Desktop { app: &mut self.app, confirm: &confirm };
                     loom::cli::core::config::add_repos_with(&cfg, &file, &entries, writer)?;
-                    self.app.cfg = Config::layered(&std::fs::read_to_string(&file)?, &file.display().to_string())?;
-                    github::configure_thread(&self.app.cfg.gh, github::keychain_allowed());
+                    self.reload_config(&file)?;
                 }
                 let added: Vec<Value> = entries.iter().map(|(k, r)| json!({"key": k, "repo": r})).collect();
                 value(json!({"added": added}))
@@ -400,9 +399,7 @@ impl Runtime {
                 let writer = loom::cli::core::config::Writer::Desktop { app: &mut self.app, confirm: &confirm };
                 let dir = Path::new(&args.dir);
                 let name = loom::cli::core::config::set_clone_dir_with(&cfg, &file, &args.key, dir, writer)?;
-                self.app.cfg = Config::layered(&std::fs::read_to_string(&file)?, &file.display().to_string())?;
-                github::configure_thread(&self.app.cfg.gh, github::keychain_allowed());
-                self.reload_found_clones()?;
+                self.reload_config(&file)?;
                 let space = spaces(&self.app.cfg).into_iter().find(|s| s.name == name);
                 value(space.ok_or_else(|| Error::internal("the repo's space went away"))?)
             }
@@ -415,6 +412,14 @@ impl Runtime {
     /// The clones loom found since this app opened (a sync in another process may have found one).
     fn reload_found_clones(&mut self) -> Result<()> {
         self.app.cfg.gh.found_clones = self.app.read(|r, _| loom::gh::clones::remembered(r))?;
+        Ok(())
+    }
+
+    /// The config as `file` has it now, with the clones loom found, and GitHub bound to it again.
+    fn reload_config(&mut self, file: &Path) -> Result<()> {
+        self.app.cfg = Config::layered(&std::fs::read_to_string(file)?, &file.display().to_string())?;
+        self.reload_found_clones()?;
+        github::configure_thread(&self.app.cfg.gh, github::keychain_allowed());
         Ok(())
     }
 
@@ -444,13 +449,16 @@ fn spaces(cfg: &Config) -> Vec<Space> {
         .map(|(key, entry)| {
             let name = loom::gh::GhConfig::repo_name(entry);
             let clone = cfg.gh.clone_dir(name).ok().filter(|d| d.join(".git").exists());
-            let clone_found = clone.is_some() && clone.as_ref() == cfg.gh.found_clones.get(name);
+            let configured = cfg.gh.clone_dirs.contains_key(name);
+            let clone_found = !configured && clone.is_some() && clone.as_ref() == cfg.gh.found_clones.get(name);
+            let clone_configured = configured.then(|| cfg.gh.clone_dir(name).ok()).flatten();
             Space {
                 key: key.clone(),
                 repo: cfg.gh.repo_full(entry).unwrap_or_else(|_| entry.clone()),
                 name: name.to_owned(),
                 clone: clone.map(|d| d.to_string_lossy().into_owned()),
                 clone_found,
+                clone_configured: clone_configured.map(|d| d.to_string_lossy().into_owned()),
             }
         })
         .collect()

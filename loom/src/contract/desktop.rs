@@ -258,6 +258,9 @@ pub struct Space {
     /// Whether loom found that clone by itself, rather than from `[gh] clones` or `clone_dirs`.
     #[serde(default)]
     pub clone_found: bool,
+    /// The clone `[gh.clone_dirs]` names, when set: it wins, so loom looks for no other, even when it is not there.
+    #[serde(default)]
+    pub clone_configured: Option<String>,
 }
 
 /// `github.clone.set`: the checkout `dir` becomes repo `key`'s clone, as `[gh.clone_dirs]` in loom.toml.

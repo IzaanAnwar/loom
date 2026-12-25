@@ -4,13 +4,15 @@
     "repo": "acme/app",
     "name": "app",
     "clone": "/Users/someone/src/app",
-    "clone_found": true
+    "clone_found": true,
+    "clone_configured": null
   },
   {
     "key": "web",
     "repo": "acme/web",
     "name": "web",
     "clone": null,
-    "clone_found": false
+    "clone_found": false,
+    "clone_configured": "/Users/someone/src/web"
   }
 ]

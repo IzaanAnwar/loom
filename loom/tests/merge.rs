@@ -1623,7 +1623,9 @@ fn a_clone_found_outside_the_clones_folder_keeps_the_review_across_a_base_merge(
     std::fs::create_dir_all(&cwd).unwrap();
     env.as_(&session("s2"), |tx, ctx| ops::session::start(tx, ctx, "s2", Some(&cwd), "startup", None));
     let (gh, now) = (env.cfg.gh.clone(), env.now());
-    let look = env.db.read(|r| loom::gh::clones::look(r, &gh, now)).unwrap().expect("a clone is missing");
+    let home = env.dir.clone();
+    let plan = env.db.read(|r| loom::gh::clones::plan(r, &gh, now, &home)).unwrap().expect("a clone is missing");
+    let look = loom::gh::clones::look(&gh, plan);
     let found: Vec<_> = look.found.iter().map(|(n, d)| (n.clone(), d.canonicalize().unwrap())).collect();
     assert_eq!(found, [("acme-app".to_string(), checkout.canonicalize().unwrap())], "the worktree's main clone");
     env.db.write(|tx| loom::gh::clones::keep(tx, &look)).unwrap();
