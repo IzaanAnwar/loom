@@ -290,7 +290,7 @@ fn review_at(
     let Some(head) = head else { return Ok((false, "no synced head".into(), None)) };
     let seen = seen_heads(r, pr)?;
     let builders = builders(r, pr)?;
-    let commits = crate::gh::heads::PrCommits::of(cfg, pr);
+    let commits = crate::gh::heads::PrCommits::of(r, cfg, pr);
     let clone = || commits.as_ref();
     // A question about a commit takes its full id: a short one is widened only from the heads loom saw.
     let full = |h: &str| -> Option<String> {
@@ -437,18 +437,24 @@ fn migration_unique(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) -> R
 /// The PR's new migration files must number above every migration its target branch already has (goose and Flyway
 /// don't run older numbers out of order): the base branch at the tip GitHub showed (`base_sha`, read from GitHub, never
 /// a clone's `origin/<base>`), and the PRs merged into it. A file the base already has (edited in place) isn't judged,
-/// but still counts toward the highest. The refusal, or none; the base's files not read yet are a refusal too.
+/// but still counts toward the highest. The refusal, or none; no tip from GitHub, or its files not read yet, are a
+/// refusal too.
 fn migration_above_base(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) -> Result<Option<String>> {
     let mine = migrations(cfg, c, pr);
     let Some(base) = pr.base.as_deref().filter(|_| !mine.is_empty()) else { return Ok(None) };
     let mut theirs: Vec<(u64, String, String)> = Vec::new();
-    if let Some(tip) = pr.detail.base_sha.as_deref().filter(|t| crate::gh::heads::is_full(t)) {
-        let Some(list) = crate::gh::heads::numbered_files(cfg, &pr.repo, tip) else {
-            return Ok(Some(format!("loom hasn't read {base}'s migrations at {} from GitHub yet", short(tip))));
-        };
-        let files = Pr { detail: PrDetail { files: list, ..Default::default() }, ..pr.clone() };
-        theirs.extend(migrations(cfg, c, &files).into_iter().map(|(n, p)| (n, p, format!("{base} at {}", short(tip)))));
-    }
+    let Some(tip) = pr.detail.base_sha.as_deref().filter(|t| crate::gh::heads::is_full(t)) else {
+        return Ok(Some(format!(
+            "loom doesn't know {base}'s tip as GitHub has it, so it can't read {base}'s migrations: sync the PR \
+             (`loom sync gh --pr {}`)",
+            pr.url
+        )));
+    };
+    let Some(list) = crate::gh::heads::numbered_files(r, cfg, &pr.repo, tip) else {
+        return Ok(Some(format!("loom hasn't read {base}'s migrations at {} from GitHub yet", short(tip))));
+    };
+    let files = Pr { detail: PrDetail { files: list, ..Default::default() }, ..pr.clone() };
+    theirs.extend(migrations(cfg, c, &files).into_iter().map(|(n, p)| (n, p, format!("{base} at {}", short(tip)))));
     let q = PrQuery { states: vec![PrState::Merged], ..Default::default() };
     for other in r.prs(&q)?.iter().filter(|o| o.repo == pr.repo && o.url != pr.url && o.base.as_deref() == Some(base)) {
         let label = super::proof::label(cfg, other);
@@ -479,6 +485,7 @@ pub fn about_other_pr(cfg: &Config, e: &Evidence, url: &str) -> bool {
 /// the PR only merged its base into since (a base-only merge changes nothing the evidence proved, so it carries
 /// like a review does). The second value names the older head it carried from.
 pub fn flagged(
+    r: &dyn Reader,
     cfg: &Config,
     evidence: &[Evidence],
     c: &CheckConfig,
@@ -493,7 +500,7 @@ pub fn flagged(
     let latest = match c.on_head {
         false => about.last().copied(),
         true => about.iter().rev().find(on_head).copied().or_else(|| {
-            let clone = crate::gh::heads::PrCommits::of(cfg, pr)?;
+            let clone = crate::gh::heads::PrCommits::of(r, cfg, pr)?;
             let mut tried = std::collections::BTreeSet::new();
             about.iter().rev().find_map(|e| {
                 let rev = e.revision.as_deref()?;
@@ -668,7 +675,7 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                 (ci.ok, ci.why, Some(format!("{}/checks", pr.url)))
             }
             CheckKind::EvidenceFlag => {
-                let (ok, why, e) = flagged(cfg, &evidence, c, pr, head);
+                let (ok, why, e) = flagged(r, cfg, &evidence, c, pr, head);
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::MigrationUnique => {

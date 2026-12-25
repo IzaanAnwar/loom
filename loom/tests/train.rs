@@ -1096,6 +1096,8 @@ fn a_gate_check_names_the_failing_check_and_its_command() {
 #[test]
 fn a_migration_below_the_targets_highest_fails() {
     let mut env = Env::new("train-migration-max");
+    // GitHub's release, with no migrations of its own: the base tip the check reads.
+    AppClone::new(&mut env).push();
     let a = env.work("Orders table");
     merged_pr(&mut env, DOMAINS, 790, None, "aaaaaaa7900", "bbbbbbb7900", &["internal/db/migrations/000199_x.up.sql"]);
     open_pr(&mut env, DOMAINS, 801, &a, "ccccccc8010", "SUCCESS", &["internal/db/migrations/000197_orders.up.sql"]);
@@ -1156,6 +1158,8 @@ fn a_merge_that_respaces_the_prs_own_lines_does_not_carry_the_review() {
 #[test]
 fn editing_the_highest_migration_still_counts_it() {
     let mut env = Env::new("train-migration-edit-max");
+    // GitHub's release, with no migrations of its own: the base tip the check reads.
+    AppClone::new(&mut env).push();
     let a = env.work("Orders table");
     let (m197, m199) = ("internal/db/migrations/000197_a.up.sql", "internal/db/migrations/000199_c.up.sql");
     merged_pr(&mut env, DOMAINS, 790, None, "aaaaaaa7900", "bbbbbbb7900", &[m197, m199]);

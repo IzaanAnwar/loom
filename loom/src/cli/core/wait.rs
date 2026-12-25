@@ -211,8 +211,11 @@ fn refresh(app: &mut App, pr: &str, budget: Option<Duration>) -> Result<gh::sync
     // Only a speed-up: if this read fails, the write reads the clones itself.
     let _ = app.read(|r, ctx| gh::sync::warm(r, ctx.cfg, fetched.response(), ctx.now));
     app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))?;
-    // What the write asked of GitHub's commits and couldn't fetch under the lock, for the next read.
+    // What the write asked of GitHub's commits and couldn't fetch under the lock, kept for the next read.
     gh::heads::answer_pending(&app.cfg);
+    if gh::heads::unsaved() {
+        app.write(Source::Sync, |tx, _| gh::heads::save(tx))?;
+    }
     Ok(fetched)
 }
 

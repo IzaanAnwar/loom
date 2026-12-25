@@ -286,7 +286,7 @@ pub fn carrier(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<bool> {
     {
         return Ok(false);
     }
-    let Some(tip) = PrCommits::of(cfg, pr).and_then(|c| c.own_tip()) else { return Ok(false) };
+    let Some(tip) = PrCommits::of(r, cfg, pr).and_then(|c| c.own_tip()) else { return Ok(false) };
     let merged = r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?;
     Ok(merged.iter().any(|o| {
         o.repo == pr.repo

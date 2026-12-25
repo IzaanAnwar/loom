@@ -251,7 +251,7 @@ fn reviewed_after(r: &dyn Reader, cfg: &crate::config::Config, work_id: &str, e:
     Ok(r.evidence(work_id)?.iter().any(|x| {
         x.kind == EvidenceKind::Review
             && x.ok
-            && x.revision.as_deref().is_some_and(|rev| crate::gh::heads::follows(cfg, &repo, weak, rev))
+            && x.revision.as_deref().is_some_and(|rev| crate::gh::heads::follows(r, cfg, &repo, weak, rev))
     }))
 }
 

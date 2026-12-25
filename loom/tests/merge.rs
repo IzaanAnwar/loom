@@ -180,7 +180,7 @@ fn sync(env: &mut Env, work: &str, p: Pull) -> loom::gh::SyncReport {
     });
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let at = env.now();
-    let mut renames = loom::gh::sync::prefetch(&env.cfg.gh, &env.cfg.me.logins(), &resp, at);
+    let mut renames = loom::gh::sync::prefetch(&env.cfg.me.logins(), &resp, at);
     if !p.renamed.is_empty() {
         renames.remember(p.url, p.head, BASE_OID, p.renamed.iter().map(|(_, old)| old.to_string()).collect());
     }
@@ -1700,7 +1700,7 @@ impl Doctored {
 
     /// Plants a loose object in the clone under `id` whose content is `kind` `body`: git never checks a loose
     /// object's content against its name when it reads it.
-    fn forge(&self, env: &Env, id: &str, kind: &str, body: &str) {
+    fn forge(&self, env: &Env, id: &str, kind: &str, body: &[u8]) {
         let scratch = env.dir.join("forge.git");
         if !scratch.exists() {
             run_git(&env.dir, &["init", "-q", "--bare", scratch.to_str().unwrap()]);
@@ -1714,35 +1714,72 @@ impl Doctored {
             .spawn()
             .unwrap();
         use std::io::Write;
-        child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        child.stdin.take().unwrap().write_all(body).unwrap();
         let real = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).trim().to_string();
         let from = scratch.join("objects").join(&real[..2]).join(&real[2..]);
         let to = self.clone.join(".git").join("objects").join(&id[..2]);
         std::fs::create_dir_all(&to).unwrap();
+        // Removed first: a local clone hard-links its objects, and writing through the link would change "GitHub" too.
+        let _ = std::fs::remove_file(to.join(&id[2..]));
         std::fs::copy(from, to.join(&id[2..])).unwrap();
+    }
+
+    /// Fetches every commit "GitHub" has into the clone, as the old gate would have, so a forged object replaces one
+    /// the clone already holds instead of being fetched over.
+    fn fetch_all(&self, env: &Env) {
+        let origin = env.dir.join("origin.git");
+        run_git(&self.clone, &["fetch", "-q", origin.to_str().unwrap(), "+refs/pull/560/head:refs/pr", "+main:refs/main"]);
     }
 }
 
-/// A forged loose commit in the clone, under the sneaky head's id, naming the reviewed tree: read in the clone it is
-/// the reviewed content, but the gate reads GitHub's commits.
-#[test]
-fn a_forged_commit_tree_in_the_clone_cannot_make_a_review_carry() {
-    let mut env = Env::new("merge-forged-tree");
-    let d = doctored(&mut env);
-    let tree = run_git(&d.clone, &["rev-parse", &format!("{}^{{tree}}", d.reviewed)]);
-    let body = format!("tree {tree}\nparent {}\nauthor t <t@example.com> 0 +0000\ncommitter t <t@example.com> 0 +0000\n\nforged\n", d.reviewed);
-    d.forge(&env, &d.sneaky, "commit", &body);
-    d.refused(&mut env, "a forged commit naming the reviewed tree");
+/// The raw bytes of object `id` in `dir`.
+fn object_bytes(dir: &std::path::Path, kind: &str, id: &str) -> Vec<u8> {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(["cat-file", kind, id]).output().unwrap();
+    assert!(out.status.success(), "git cat-file {kind} {id}");
+    out.stdout
 }
 
-/// A forged loose commit in the clone, under the sneaky head's id, with the clean base merge's parents and tree.
+/// A head that merges main in and adds unreviewed work in that same merge, and a forged tree in the clone under the
+/// id of main's tree: redoing the merge in the clone would give the head's tree. git checks the commits a command is
+/// given, never the trees it reads from them, so the old gate carried the review.
 #[test]
-fn a_forged_commit_parent_in_the_clone_cannot_make_a_review_carry() {
+fn a_forged_base_tree_in_the_clone_cannot_make_a_review_carry() {
+    let mut env = Env::new("merge-forged-base-tree");
+    let mut d = doctored(&mut env);
+    let work = env.dir.join("work");
+    run_git(&work, &["checkout", "-q", "-B", "evil", &d.reviewed]);
+    run_git(&work, &["merge", "-q", "--no-commit", "main"]);
+    std::fs::write(work.join("unreviewed.txt"), "slipped into the merge").unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-q", "--no-edit"]);
+    d.sneaky = run_git(&work, &["rev-parse", "HEAD"]);
+    run_git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/560/head"]);
+    d.fetch_all(&env);
+    let base_tree = run_git(&work, &["rev-parse", &format!("{}^{{tree}}", d.base)]);
+    let head_tree = run_git(&work, &["rev-parse", "HEAD^{tree}"]);
+    d.forge(&env, &base_tree, "tree", &object_bytes(&work, "tree", &head_tree));
+    d.refused(&mut env, "a forged tree for main's tip");
+}
+
+/// The unreviewed commit under the head, forged in the clone as a merge of main (a walked parent, which git doesn't
+/// check), and main's tree forged to hold its change: the walk sees only base merges, and the redone merge matches.
+#[test]
+fn a_forged_walked_parent_in_the_clone_cannot_make_a_review_carry() {
     let mut env = Env::new("merge-forged-parent");
     let d = doctored(&mut env);
-    let body = run_git(&env.dir.join("work"), &["cat-file", "commit", &d.merged]);
-    d.forge(&env, &d.sneaky, "commit", &format!("{body}\n"));
-    d.refused(&mut env, "a forged commit with a clean base merge's parents");
+    let work = env.dir.join("work");
+    d.fetch_all(&env);
+    let own = run_git(&work, &["rev-parse", &format!("{}^1", d.sneaky)]);
+    let own_tree = run_git(&work, &["rev-parse", &format!("{own}^{{tree}}")]);
+    let as_merge = format!(
+        "tree {own_tree}\nparent {}\nparent {}\nauthor t <t@example.com> 0 +0000\ncommitter t <t@example.com> 0 +0000\n\nMerge main\n",
+        d.reviewed, d.base
+    );
+    d.forge(&env, &own, "commit", as_merge.as_bytes());
+    let base_tree = run_git(&work, &["rev-parse", &format!("{}^{{tree}}", d.base)]);
+    let head_tree = run_git(&work, &["rev-parse", &format!("{}^{{tree}}", d.sneaky)]);
+    d.forge(&env, &base_tree, "tree", &object_bytes(&work, "tree", &head_tree));
+    d.refused(&mut env, "a walked parent forged as a base merge");
 }
 
 /// A merge driver in the clone's `info/attributes` that "resolves" a conflict with content no one reviewed: the head

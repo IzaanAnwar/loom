@@ -105,6 +105,9 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
     // What the writes asked of GitHub's commits and couldn't fetch under the lock, off the database thread.
     if let Ok(cfg) = db.read(|_, ctx| Ok(ctx.cfg.clone())).await {
         let _ = tokio::task::spawn_blocking(move || crate::gh::heads::answer_pending(&cfg)).await;
+        if crate::gh::heads::unsaved() {
+            let _ = db.write(|tx, _| crate::gh::heads::save(tx)).await;
+        }
     }
     if let Some(e) = all.health.error.filter(|_| all.prs.is_none()) {
         return Err(e);

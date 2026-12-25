@@ -966,8 +966,8 @@ pub struct PrDetail {
     /// The head commit's tree: what local proof is recorded against (`local_proof`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_tree: Option<String>,
-    /// The base branch's tip as GitHub showed it: what an open PR's own commits are told from in its clone, never the
-    /// clone's own `origin/<base>`.
+    /// The base branch's tip as GitHub showed it: what an open PR's own commits are told from (read from GitHub,
+    /// `gh::heads`), and where its base's migrations are read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_sha: Option<String>,
     /// The head has more checks than the sync reads (`checks` holds the first page).

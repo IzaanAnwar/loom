@@ -296,7 +296,7 @@ impl Default for GitIo<'_> {
 }
 
 /// What a `clean` git keeps of loom's environment.
-const KEPT_ENV: &[&str] = &["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "LANG"];
+pub(crate) const KEPT_ENV: &[&str] = &["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "LANG"];
 
 /// The variables that point git at a repository, an index or object store, or change how it reads config (`git
 /// rev-parse --local-env-vars`, and the ones that bound or rename the repo it finds).

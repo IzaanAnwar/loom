@@ -5,8 +5,11 @@
 //! attributes), and git trusts all of it. Each question goes to a throwaway bare repository made for it, with loom's
 //! own config only (no system or global config, no hooks, no attributes, no replace refs), which fetches the full
 //! commit ids from the repo's GitHub URL, as loom builds it. A fetch checks every object's id against its content, so
-//! the commits read are GitHub's. The answer is remembered by those ids, which never change what it is, so each
-//! question costs one fetch. An answer git couldn't give (a failed fetch, an error) is never a yes, and is asked again.
+//! the commits read are GitHub's. The repository is made new under a random name in loom's own data folder, and loom
+//! refuses one that is already there, so nothing planted in it is read. The answer is kept in loom's database by those
+//! ids, which never change what it is, so each question costs one fetch; the merge itself asks again
+//! (`fresh`). An answer git couldn't give (a failed fetch, an error, a fetch past `MAX_FETCH_BYTES`) is never a yes,
+//! is never kept, and is asked again.
 //!
 //! Nothing is fetched inside a database write or on `loom serve`'s database threads (`local_only`): a question asked
 //! there that has no answer yet is a no for now, and waits for `answer_pending`, which runs outside them.
@@ -21,6 +24,7 @@ use super::GhConfig;
 use super::cmd::{GitIo, git_with};
 use crate::config::Config;
 use crate::domain::model::{Pr, PrState};
+use crate::store::{Reader, Tx};
 
 /// How many merges from the base a walk back from the head steps over before it gives up.
 const MAX_BASE_MERGES: usize = 50;
@@ -29,6 +33,24 @@ const FETCH_DEADLINE: Duration = Duration::from_secs(120);
 const READ_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a question whose fetch failed waits before GitHub is asked again.
 const RETRY_AFTER: Duration = Duration::from_secs(300);
+/// The most one fetch may write; past it the fetch is stopped and the question has no answer.
+const MAX_FETCH_BYTES: u64 = 512 * 1024 * 1024;
+/// Where an answer is kept in the database's `meta`, by its question's key.
+const META: &str = "git_answer.";
+/// What git is given of loom's own environment besides what finds programs: how to reach GitHub through a proxy, and
+/// which certificates to trust.
+const NETWORK_ENV: &[&str] = &[
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
 
 /// A full 40-character commit id: the only kind a question takes, since a short one could name a ref.
 pub fn is_full(sha: &str) -> bool {
@@ -126,13 +148,39 @@ pub(crate) fn network_allowed() -> bool {
     LOCAL_ONLY.with(|n| n.get() == 0)
 }
 
+thread_local! {
+    static FRESH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// While one is held on this thread, every question is asked of GitHub again: no kept answer is trusted. The check
+/// right before a merge holds one.
+pub struct Fresh(());
+
+pub fn fresh() -> Fresh {
+    FRESH.with(|n| n.set(n.get() + 1));
+    Fresh(())
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        FRESH.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
+fn is_fresh() -> bool {
+    FRESH.with(|n| n.get() > 0)
+}
+
 /// The questions asked where nothing may be fetched, by repo, for `answer_pending`.
 static PENDING: Mutex<BTreeSet<(String, Ask)>> = Mutex::new(BTreeSet::new());
 /// When a question's fetch last failed, by its key.
 static FAILED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+/// The answers this process read from GitHub, by key; and those not yet written to the database (`save`).
+static ANSWERS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+static UNSAVED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 /// Answers the questions asked where nothing could be fetched: one fetch per repo for all of its questions. Run it
-/// outside any database write and off `loom serve`'s database threads; the next read finds the answers.
+/// outside any database write and off `loom serve`'s database threads; `save` keeps the answers.
 pub fn answer_pending(cfg: &Config) {
     if !network_allowed() {
         return;
@@ -140,7 +188,8 @@ pub fn answer_pending(cfg: &Config) {
     let pending = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
     let mut by_repo: BTreeMap<String, Vec<Ask>> = BTreeMap::new();
     for (repo, ask) in pending {
-        if remembered(cfg, &ask.key(&repo)).is_none() {
+        let known = ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&ask.key(&repo));
+        if !known {
             by_repo.entry(repo).or_default().push(ask);
         }
     }
@@ -149,19 +198,36 @@ pub fn answer_pending(cfg: &Config) {
     }
 }
 
-/// The answer to `ask`: remembered, else read from GitHub now when the network may be reached, else None and the
-/// question waits for `answer_pending`.
-fn answer(cfg: &Config, repo: &str, ask: Ask) -> Option<String> {
+/// Whether answers wait for `save`.
+pub fn unsaved() -> bool {
+    !UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+/// Writes the answers read from GitHub since the last save into the database, each under its question's key.
+pub fn save(tx: &mut dyn Tx) -> crate::error::Result<()> {
+    let answers = std::mem::take(&mut *UNSAVED.lock().unwrap_or_else(|e| e.into_inner()));
+    for (key, answer) in &answers {
+        tx.set_meta(&format!("{META}{key}"), answer)?;
+    }
+    Ok(())
+}
+
+/// The answer to `ask`: kept (in this process, else in the database), else read from GitHub now when the network may
+/// be reached, else None and the question waits for `answer_pending`. While `fresh` holds, only GitHub's answer now.
+fn answer(r: &dyn Reader, cfg: &Config, repo: &str, ask: Ask) -> Option<String> {
     let key = ask.key(repo);
-    if let Some(a) = remembered(cfg, &key) {
-        return Some(a);
+    if !is_fresh() {
+        let kept = ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        if let Some(a) = kept.or_else(|| r.meta(&format!("{META}{key}")).ok().flatten()) {
+            return Some(a);
+        }
     }
     if !network_allowed() {
         PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert((repo.to_string(), ask));
         return None;
     }
     let failed = FAILED.lock().unwrap_or_else(|e| e.into_inner()).get(&key).is_some_and(|t| t.elapsed() < RETRY_AFTER);
-    if failed {
+    if failed && !is_fresh() {
         return None;
     }
     settle(cfg, repo, std::slice::from_ref(&ask)).ok()?.into_iter().next().flatten()
@@ -176,14 +242,14 @@ fn settle(cfg: &Config, repo: &str, asks: &[Ask]) -> Result<Vec<Option<String>>,
         }
         why
     };
-    let probe = Probe::open(&cfg.gh, repo).map_err(|e| fail(asks, e))?;
+    let probe = Probe::open(cfg, repo).map_err(|e| fail(asks, e))?;
     let tips: BTreeSet<&str> = asks.iter().flat_map(Ask::tips).collect();
     probe.fetch(&tips.into_iter().collect::<Vec<_>>()).map_err(|e| fail(asks, e))?;
     let mut out = Vec::new();
     for ask in asks {
         match probe.answer(ask) {
             Ok(a) => {
-                remember(cfg, &ask.key(repo), &a);
+                remember(&ask.key(repo), &a);
                 out.push(Some(a));
             }
             Err(e) => {
@@ -195,31 +261,31 @@ fn settle(cfg: &Config, repo: &str, asks: &[Ask]) -> Result<Vec<Option<String>>,
     Ok(out)
 }
 
-/// Where the answers are kept: beside loom's database, one file per question. A test build keeps them beside its
-/// test remote, never in a real store's folder.
+fn remember(key: &str, answer: &str) {
+    ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), answer.to_string());
+    UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), answer.to_string());
+}
+
+/// Where the throwaway repositories are made: loom's own data folder, beside its database. A test build makes them
+/// beside its test remote.
 #[cfg(not(feature = "test-fault"))]
-fn answers_dir(cfg: &Config) -> Option<PathBuf> {
-    Some(cfg.store.db_path().ok()?.parent()?.join("git-answers"))
+fn probes_dir(cfg: &Config) -> Result<PathBuf, String> {
+    let db = cfg.store.db_path().map_err(|e| e.message)?;
+    Ok(db.parent().ok_or("loom's database has no folder")?.join("git-probes"))
 }
 
 #[cfg(feature = "test-fault")]
-fn answers_dir(cfg: &Config) -> Option<PathBuf> {
-    test_remote(&cfg.gh).map(|r| PathBuf::from(format!("{r}.answers")))
+fn probes_dir(cfg: &Config) -> Result<PathBuf, String> {
+    test_remote(&cfg.gh).map(|r| PathBuf::from(format!("{r}.probes"))).ok_or_else(|| "no test remote".into())
 }
 
-fn remembered(cfg: &Config, key: &str) -> Option<String> {
-    std::fs::read_to_string(answers_dir(cfg)?.join(key)).ok()
-}
-
-fn remember(cfg: &Config, key: &str, answer: &str) {
-    let Some(dir) = answers_dir(cfg) else { return };
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let part = dir.join(format!(".{key}.{}", std::process::id()));
-    if std::fs::write(&part, answer).is_ok() {
-        let _ = std::fs::rename(&part, dir.join(key));
-    }
+/// Makes `path` as a new folder only this user may enter (0700). Fails if anything is already there, so a folder
+/// someone made or filled beforehand is never used.
+fn new_private_dir(path: &std::path::Path) -> Result<(), String> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(path).map_err(|e| format!("cannot make {} as a new folder: {e}", path.display()))
 }
 
 /// The URL loom fetches `repo` (`owner/name`) from: its GitHub web address. A test build reads only its test remote
@@ -244,24 +310,29 @@ struct Probe {
     dir: PathBuf,
     env: Vec<(&'static str, std::ffi::OsString)>,
     options: Vec<String>,
+    repo_name: String,
 }
 
 impl Probe {
-    fn open(gh: &GhConfig, repo: &str) -> Result<Probe, String> {
-        static N: AtomicU64 = AtomicU64::new(0);
+    fn open(cfg: &Config, repo: &str) -> Result<Probe, String> {
+        let gh = &cfg.gh;
         let url = remote_url(gh, repo)?;
         let scheme = match url.split_once("://") {
             Some((s, _)) => s.to_ascii_lowercase(),
             None => "file".to_string(),
         };
-        let dir = std::env::temp_dir().join(format!(
-            "loom-heads-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("home")).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-        let home: std::ffi::OsString = dir.join("home").into();
+        let root = probes_dir(cfg)?;
+        if !root.is_dir() {
+            std::fs::create_dir_all(&root).map_err(|e| format!("cannot make {}: {e}", root.display()))?;
+        }
+        let name = crate::server::random_hex(16).map_err(|e| e.message)?;
+        let dir = root.join(name);
+        new_private_dir(&dir)?;
+        // From here the folder is the probe's, and removed with it.
+        let mut probe = Probe { dir, env: Vec::new(), options: Vec::new(), repo_name: repo.to_string() };
+        new_private_dir(&probe.dir.join("home"))?;
+        new_private_dir(&probe.repo())?;
+        let home: std::ffi::OsString = probe.dir.join("home").into();
         let mut env = vec![
             ("HOME", home.clone()),
             ("XDG_CONFIG_HOME", home),
@@ -270,10 +341,15 @@ impl Probe {
             ("GIT_ATTR_NOSYSTEM", "1".into()),
             ("GIT_NO_REPLACE_OBJECTS", "1".into()),
         ];
+        for k in NETWORK_ENV {
+            if let Some(v) = std::env::var_os(k) {
+                env.push((*k, v));
+            }
+        }
         // The token reaches git only in its environment, as a header for this host: never in an argument, a URL or
         // a log.
         if scheme == "https"
-            && let Some(token) = token(gh)
+            && let Some(token) = super::host::git_token(gh)
         {
             use base64::Engine;
             let basic = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
@@ -281,8 +357,8 @@ impl Probe {
             env.push(("GIT_CONFIG_KEY_0", format!("http.{}/.extraHeader", gh.web()).into()));
             env.push(("GIT_CONFIG_VALUE_0", format!("Authorization: Basic {basic}").into()));
         }
-        let no_hooks = dir.join("no-hooks");
-        let options = vec![
+        let no_hooks = probe.dir.join("no-hooks");
+        probe.options = vec![
             format!("core.hooksPath={}", no_hooks.display()),
             format!("core.attributesFile={}", null_file()),
             "core.fsmonitor=false".into(),
@@ -290,10 +366,12 @@ impl Probe {
             "gc.auto=0".into(),
             "maintenance.auto=false".into(),
             "credential.helper=".into(),
+            // A redirect could take the token's header to another host; a renamed repo is refused instead.
+            "http.followRedirects=false".into(),
             "protocol.allow=never".into(),
             format!("protocol.{scheme}.allow=always"),
         ];
-        let probe = Probe { dir, env, options };
+        probe.env = env;
         probe.git(&["init", "--quiet", "--bare", "."], READ_DEADLINE)?;
         // A partial clone of GitHub's repo: commits and trees now, a file's content only when a merge needs it.
         for (key, value) in [
@@ -314,15 +392,24 @@ impl Probe {
 
     /// git in the probe, as loom configured it, with a clean environment.
     fn run(&self, args: &[&str], deadline: Duration) -> Result<std::process::Output, String> {
-        let repo = self.repo();
-        let _ = std::fs::create_dir_all(&repo);
+        self.run_with(args, deadline, &[])
+    }
+
+    fn run_with(
+        &self,
+        args: &[&str],
+        deadline: Duration,
+        extra: &[(&'static str, &str)],
+    ) -> Result<std::process::Output, String> {
         let mut all: Vec<&str> = Vec::new();
         for o in &self.options {
             all.extend(["-c", o.as_str()]);
         }
         all.extend(args);
-        let io = GitIo { env: self.env.clone(), deadline, isolated: true, clean: true, ..GitIo::default() };
-        git_with(&repo, &all, &io).map_err(|e| format!("cannot run git: {e}"))
+        let mut env = self.env.clone();
+        env.extend(extra.iter().map(|(k, v)| (*k, std::ffi::OsString::from(v))));
+        let io = GitIo { env, deadline, isolated: true, clean: true, ..GitIo::default() };
+        git_with(&self.repo(), &all, &io).map_err(|e| format!("cannot run git: {e}"))
     }
 
     fn git(&self, args: &[&str], deadline: Duration) -> Result<String, String> {
@@ -333,15 +420,73 @@ impl Probe {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// Fetches `ids` from GitHub, stopped once it has written `MAX_FETCH_BYTES` or run `FETCH_DEADLINE`.
     fn fetch(&self, ids: &[&str]) -> Result<(), String> {
-        let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "origin"];
-        args.extend(ids);
-        self.git(&args, FETCH_DEADLINE).map(|_| ())
+        let mut cmd = std::process::Command::new("git");
+        cmd.env_clear();
+        for k in super::cmd::KEPT_ENV {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v))).env("GIT_TERMINAL_PROMPT", "0");
+        cmd.arg("-C").arg(self.repo());
+        for o in &self.options {
+            cmd.args(["-c", o.as_str()]);
+        }
+        cmd.args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "origin"]).args(ids);
+        let errors = self.dir.join("fetch.err");
+        let file = std::fs::File::create(&errors).map_err(|e| format!("cannot write {}: {e}", errors.display()))?;
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(file);
+        let mut child = cmd.spawn().map_err(|e| format!("cannot run git: {e}"))?;
+        let started = Instant::now();
+        let stopped = loop {
+            if let Some(status) = child.try_wait().map_err(|e| format!("git fetch: {e}"))? {
+                break if status.success() { None } else { Some(String::new()) };
+            }
+            let why = if bytes_under(&self.repo()) > MAX_FETCH_BYTES {
+                Some(format!(
+                    "fetching {}'s commits passed {} MB, so loom stopped it and can't answer from them",
+                    self.repo_name,
+                    MAX_FETCH_BYTES / (1024 * 1024)
+                ))
+            } else if started.elapsed() > FETCH_DEADLINE {
+                Some(format!("fetching {}'s commits took over {}s", self.repo_name, FETCH_DEADLINE.as_secs()))
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Some(why);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        match stopped {
+            None => Ok(()),
+            Some(why) if !why.is_empty() => Err(why),
+            Some(_) => {
+                let said = std::fs::read_to_string(&errors).unwrap_or_default();
+                if said.contains("301") || said.contains("302") || said.contains("redirect") {
+                    return Err(format!(
+                        "GitHub redirects {}: it was renamed or moved. Put its new owner/name in loom.toml's [gh.repos]",
+                        self.repo_name
+                    ));
+                }
+                Err(format!("git fetch from GitHub for {}: {}", self.repo_name, said.trim()))
+            }
+        }
     }
 
+    /// Whether the probe holds commit `sha`: git's clean "missing" (exit 1, nothing said) is a no, anything else
+    /// that isn't a yes is an error. Never fetched lazily.
     fn has(&self, sha: &str) -> Result<bool, String> {
-        let out = self.run(&["cat-file", "-e", &format!("{sha}^{{commit}}")], READ_DEADLINE)?;
-        Ok(out.status.success())
+        let out = self.run_with(&["cat-file", "-e", sha], READ_DEADLINE, &[("GIT_NO_LAZY_FETCH", "1")])?;
+        match out.status.code() {
+            Some(0) => Ok(self.git(&["cat-file", "-t", sha], READ_DEADLINE)? == "commit"),
+            Some(1) if out.stderr.is_empty() => Ok(false),
+            _ => Err(format!("git cat-file -e {sha}: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        }
     }
 
     /// Whether `a` is in `b`'s history: git's yes (exit 0) or no (exit 1); anything else is an error, never a no.
@@ -429,37 +574,42 @@ impl Drop for Probe {
     }
 }
 
+/// The bytes of the files under `dir`.
+fn bytes_under(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => bytes_under(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
 fn null_file() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
-/// The token `gh` holds for this GitHub, for a private repo; None reads a public one.
-fn token(gh: &GhConfig) -> Option<String> {
-    let host = if gh.host.is_empty() { "github.com" } else { gh.host.as_str() };
-    let out = super::cmd::run_on_env(host, &[], &["auth", "token", "--hostname", host], None, READ_DEADLINE).ok()?;
-    let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.success && !token.is_empty()).then_some(token)
-}
-
 /// Whether `rev` has `weak` as a proper ancestor in `repo` (`owner/name` or a configured name): a later commit than
 /// it, on top of it. False whenever it can't be told yet: a short id, a commit GitHub doesn't have, the same commit.
-pub fn follows(cfg: &Config, repo: &str, weak: &str, rev: &str) -> bool {
+pub fn follows(r: &dyn Reader, cfg: &Config, repo: &str, weak: &str, rev: &str) -> bool {
     let (weak, rev) = (weak.to_ascii_lowercase(), rev.to_ascii_lowercase());
     if !is_full(&weak) || !is_full(&rev) || weak == rev {
         return false;
     }
     let Some(full) = full_repo(&cfg.gh, repo) else { return false };
-    answer(cfg, &full, Ask::Follows { weak, rev }).as_deref() == Some("yes")
+    answer(r, cfg, &full, Ask::Follows { weak, rev }).as_deref() == Some("yes")
 }
 
 /// The numbered migration files in commit `rev` (in full) of `repo` (`owner/name`), as GitHub holds it. None until
 /// it was read.
-pub fn numbered_files(cfg: &Config, repo: &str, rev: &str) -> Option<Vec<String>> {
+pub fn numbered_files(r: &dyn Reader, cfg: &Config, repo: &str, rev: &str) -> Option<Vec<String>> {
     let rev = rev.to_ascii_lowercase();
     if !is_full(&rev) {
         return None;
     }
-    let list = answer(cfg, repo, Ask::Numbered { rev })?;
+    let list = answer(r, cfg, repo, Ask::Numbered { rev })?;
     Some(list.lines().map(str::to_string).collect())
 }
 
@@ -475,6 +625,7 @@ fn full_repo(gh: &GhConfig, repo: &str) -> Option<String> {
 /// A PR's commits as GitHub names them: its head, and its base (GitHub's base tip for an open PR, the merge's first
 /// parent for a merged one).
 pub struct PrCommits<'a> {
+    r: &'a dyn Reader,
     cfg: &'a Config,
     repo: String,
     head: String,
@@ -483,7 +634,7 @@ pub struct PrCommits<'a> {
 
 impl<'a> PrCommits<'a> {
     /// None when GitHub's ids for it aren't all known in full.
-    pub fn of(cfg: &'a Config, pr: &Pr) -> Option<PrCommits<'a>> {
+    pub fn of(r: &'a dyn Reader, cfg: &'a Config, pr: &Pr) -> Option<PrCommits<'a>> {
         let head = pr.head_sha.clone().filter(|h| is_full(h))?.to_ascii_lowercase();
         let open = matches!(pr.state, PrState::Open | PrState::Draft);
         let base = match (&pr.merge_sha, open) {
@@ -491,11 +642,11 @@ impl<'a> PrCommits<'a> {
             (Some(m), false) if is_full(m) => Base::BeforeMerge(m.to_ascii_lowercase()),
             _ => return None,
         };
-        Some(PrCommits { cfg, repo: pr.repo.clone(), head, base })
+        Some(PrCommits { r, cfg, repo: pr.repo.clone(), head, base })
     }
 
     fn ask(&self, ask: Ask) -> Option<String> {
-        answer(self.cfg, &self.repo, ask)
+        answer(self.r, self.cfg, &self.repo, ask)
     }
 
     /// `sha` (in full) is one of the PR's own commits: in its head's history and not in its base's.
@@ -548,6 +699,28 @@ mod tests {
         assert_eq!(ask(&"a".repeat(40)).key("acme/app"), ask(&"a".repeat(40)).key("ACME/app"));
         assert_ne!(ask(&"a".repeat(40)).key("acme/app"), ask(&"c".repeat(40)).key("acme/app"));
         assert_ne!(ask(&"a".repeat(40)).key("acme/app"), ask(&"a".repeat(40)).key("acme/web"));
+    }
+
+    /// A folder someone made beforehand, holding a planted alternate, is refused rather than used.
+    #[test]
+    fn a_planted_folder_is_never_used() {
+        let dir = std::env::temp_dir().join(format!("loom-heads-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("objects/info")).unwrap();
+        std::fs::write(dir.join("objects/info/alternates"), "/elsewhere/objects\n").unwrap();
+        assert!(new_private_dir(&dir).is_err(), "a folder already there is never taken");
+        std::fs::remove_dir_all(&dir).unwrap();
+        new_private_dir(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700,
+                "only this user enters it"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -95,8 +95,11 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 let mut write = |step: pipeline::Step| app.write(Source::Sync, |tx, ctx| step(tx, ctx));
                 pipeline::apply_steps(&mut write, &plan, fetched)?
             };
-            // What the writes asked of GitHub's commits and couldn't fetch under the lock, for the next read.
+            // What the writes asked of GitHub's commits and couldn't fetch under the lock, kept for the next read.
             gh::heads::answer_pending(&app.cfg);
+            if gh::heads::unsaved() {
+                app.write(Source::Sync, |tx, _| gh::heads::save(tx))?;
+            }
             if app.read(|_, ctx| Ok(ctx.is_human()))? {
                 write_back(app)?;
             }
