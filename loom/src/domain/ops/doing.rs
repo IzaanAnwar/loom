@@ -81,6 +81,9 @@ pub struct Live {
     /// is started again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<Ts>,
+    /// The owner put it to rest: only direct and owner messages, or new work, wake it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resting: bool,
 }
 
 /// The open asks and the live runs, read once for every row that needs them.
@@ -152,6 +155,7 @@ impl Doing {
                 ask: seen.ask,
                 work,
                 ended_at: session.ended_at,
+                resting: session.rest_since.is_some(),
             });
         }
         let mut health = BTreeMap::new();

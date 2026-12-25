@@ -24,6 +24,19 @@ import Testing
         .planSeen(upTo: 4200),
         .plan(issue: "acme/app#12", for: .later),
         .park(["acme/app#13"]),
+        .rest(session: "6f1c2d3e", name: "Kai"), .wake(session: "6f1c2d3e", name: "Kai"),
+        .stop(session: "6f1c2d3e", name: "Kai"), .stop(helper: "01RUN", name: "builder-1"),
+        .resume(helper: "01RUN", name: "builder-1"),
+        .give("ITEM-7", short: "Billing", to: "6f1c2d3e", name: "Kai", note: ""),
+        .startBuilder("ITEM-7", short: "Billing"),
+        .cancel(["ITEM-7", "ITEM-8"], why: "stale"), .block(["ITEM-7"], why: "waits on the bank"), .unblock("ITEM-7"),
+        .snooze(["ITEM-7"], until: Date(timeIntervalSince1970: 1_800_000_000)),
+        .plan(["ITEM-7"], for: .later),
+        .markDone("ITEM-7", short: "Billing"),
+        .archive(["shared:01JAAAAAAAAAAAAAAAAAAAAAAA"]),
+        .newItem(LocalDraft(title: "Faster sign-in", body: "Why", repo: "app", kind: "bug", lane: .now, priority: "high")),
+        .qaCheck("ITEM-7", QACheck(passed: true, revision: "3f2a1c9e", environment: "qa", checks: "signed in", result: "works",
+                                   links: "https://example.com", notes: "Safari"))!,
         .freeSpace(["go build cache", "pnpm store"]),
         .stopIdle([8570]),
         .capacity(builders: 3, was: 2, heavy: 1, wasHeavy: 2, why: "short on memory"),
@@ -31,6 +44,7 @@ import Testing
 
     private static let reads: [PageRead] = [
         .digest, .roadmap, .planned, .health, .freeable, .idle, .livePlan("ITEM-7"), .planReport("ITEM-7"), .decisions("answered"),
+        .doneCheck("ITEM-7"), .why("ITEM-7"),
     ]
 
     /// The kind of a JSON value, as loom's contract types it.
