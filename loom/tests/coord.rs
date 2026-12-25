@@ -2474,7 +2474,9 @@ fn a_queue_wait_without_wait_ends_at_the_guards_bound() {
     let out = waiter.wait_with_output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(6), "{err}");
-    assert!(err.contains("it waited 2s (`[guard] wait`) for heavy is still held by pid"), "{err}");
+    assert!(err.contains("this heavy run did not start: it waited "), "{err}");
+    assert!(err.contains("s for heavy is still held by pid"), "what it waited for: {err}");
+    assert!(err.contains("until `[guard] wait` (2s) ran out"), "the bound that ended it: {err}");
     let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
     assert!(loom::store::Store::read(&mut db, |r| r.lock_waits("heavy")).unwrap().is_empty(), "it left the queue");
     std::fs::write(&release, "").unwrap();

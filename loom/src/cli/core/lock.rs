@@ -319,14 +319,13 @@ fn waited_out(waited_for: &str, waited: Duration, bound: Duration, ci: bool, det
     .with_details(details)
 }
 
-/// A heavy run that never started because loom's database stayed busy until `until` (what bounded it) ran out: exit
-/// 75, to retry.
+/// A heavy run that never started because loom's database was busy when `until` (what bounded it) ran out: exit 75,
+/// to retry.
 fn busy_out(waited: Duration, until: &str) -> Error {
     Error::new(
         ErrorCode::Busy,
         format!(
-            "this heavy run did not start: loom's database stayed busy for the {}s it waited, until {until} ran out; \
-             retry",
+            "this heavy run did not start: it waited {}s; loom's database was busy when {until} ran out; retry",
             waited.as_secs()
         ),
     )
